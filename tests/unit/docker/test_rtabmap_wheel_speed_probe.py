@@ -77,8 +77,8 @@ def test_wheel_that_runs_fast_is_caught_though_joint_states_agree_with_the_comma
     assert results["ЛП"].error == pytest.approx(0.064, abs=0.012)
     assert results["ПЗ"].reported == pytest.approx(0.05)
 
-    text, passed = tool.format_report(list(results.values()), 0.05)
-    assert not passed
+    text, code = tool.format_report(list(results.values()), 0.05)
+    assert code == 1
     verdict = text.splitlines()[-1]
     assert "ПЗ" in verdict and "ЛП" in verdict and "ПП" not in verdict and "ЛЗ" not in verdict
 
@@ -107,19 +107,62 @@ def test_vesc_without_frames_is_not_a_pass(tool):
     stage = tool.build_plan([0.1], 8.0, 1.5)[0]
     tacho, joints = recording(tool, stage, real={}, reported={})
     del tacho[81]
-    text, passed = tool.format_report(tool.judge(stage, STARTED, tacho, joints, RADIUS), 0.05)
-    assert not passed
+    text, code = tool.format_report(tool.judge(stage, STARTED, tacho, joints, RADIUS), 0.05)
+    assert code == 1
     assert "ЛЗ на +0.10 — нет кадров тахометра" in text
 
 
-def test_all_wheels_on_the_command_pass(tool):
-    plan = tool.build_plan([0.05, 0.2], 8.0, 1.5)
+def report_of(tool, *stages):
+    """Отчёт по ступеням ``(команда, настоящая скорость, /joint_states)``; скорости — м/с по подписи колеса."""
     results = []
-    for stage in plan:
-        results += tool.judge(stage, STARTED, *recording(tool, stage, real={}, reported={}), RADIUS)
-    text, passed = tool.format_report(results, 0.05)
-    assert passed and len(results) == 16
+    for command, real, reported in stages:
+        stage = tool.Stage(command, 1.5, 9.5)
+        results += tool.judge(stage, STARTED, *recording(tool, stage, real, reported), RADIUS)
+    return tool.format_report(results, 0.05)
+
+
+def every_wheel(tool, speed: float):
+    return {label: speed for label, _ in tool.WHEELS.values()}
+
+
+def test_all_wheels_on_the_command_pass(tool):
+    text, code = report_of(tool, *((command, {}, {}) for command in (0.05, -0.05, 0.2, -0.2)))
+    assert code == 0 and len(text.splitlines()) == 1 + 16 + 1
     assert text.splitlines()[-1] == "все колёса в пределах ±5% от команды"
+
+
+@pytest.mark.parametrize(
+    "command, real, reported",
+    [(0.05, 0.0, 0.0), (0.10, 0.007, 0.0175), (-0.10, -0.007, -0.0175), (0.20, 0.14, 0.15)],
+    ids=["стояли", "дёрнулись", "дёрнулись назад", "ехали с перерывами"],
+)
+def test_stage_cut_by_the_guard_is_not_a_fault_of_the_wheels(tool, command, real, reported):
+    """23.12.2026: куртка в 12 см от корпуса, сторож близости не пустил две ступени — вышло «−100 %» у всех колёс."""
+    cut = (command, every_wheel(tool, real), every_wheel(tool, reported))
+    text, code = report_of(tool, (0.03, {}, {}), cut)
+    assert code == 2
+    assert text.splitlines()[-1].startswith(f"не состоялись ступени {command:+.2f}: команда до колёс не дошла")
+    assert "за пределом" not in text and "все колёса" not in text
+
+
+def test_faulty_wheel_is_named_next_to_a_stage_that_did_not_happen(tool):
+    cut = (0.05, every_wheel(tool, 0.0), every_wheel(tool, 0.0))
+    text, code = report_of(tool, (0.03, {"ПЗ": 0.027}, {}), cut)
+    assert code == 1
+    fault, skipped = text.splitlines()[-2:]
+    assert "ПЗ на +0.03" in fault and "+0.05" not in fault
+    assert skipped.startswith("не состоялись ступени +0.05:")
+
+
+@pytest.mark.parametrize(
+    "standing, reported",
+    [({"ЛЗ": 0.0}, {"ЛЗ": 0.0}), ({"ЛП": 0.0, "ПП": 0.0, "ЛЗ": 0.0, "ПЗ": 0.0}, {})],
+    ids=["стоит одно колесо", "стоят все, а /joint_states показывает команду"],
+)
+def test_wheels_that_stand_under_the_command_are_a_fault(tool, standing, reported):
+    text, code = report_of(tool, (0.10, standing, reported))
+    assert code == 1
+    assert "ЛЗ на +0.10 — -100.0%" in text and "не состоялись" not in text
 
 
 def test_plan_goes_there_and_back_and_stands_between(tool):
