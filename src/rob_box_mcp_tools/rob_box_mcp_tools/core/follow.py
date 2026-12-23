@@ -6,9 +6,10 @@
 * :class:`Track` - где человек был в последний раз, каким путём шёл, его скорость и когда его видели;
 * :func:`associate` - какое из свежих наблюдений - он: то же лицо (``candidate_id``), иначе ближайшее к предсказанной
   точке в воротах, которые растут со временем без наблюдений (человек идёт до :data:`GATE_SPEED_MPS`);
-* :func:`aim` - цель, пока он виден: по прямой, если робот по ней проходит, иначе - по следу человека;
+* :func:`aim` - цель, пока он виден: по прямой, если робот проходит по ней до самого человека, иначе - по его следу;
 * :func:`chase` - цель, когда он скрылся: туда, где его видели, лицом туда, куда он шёл; там робот осматривается;
-* :func:`lost` - потерян: стоп и фраза.
+* :func:`lost` - потерян: стоп и фраза;
+* :func:`no_way` - человек виден, а робот стоит вдали от цели: пути нет - тоже стоп и фраза.
 
 Почему по положению, а не по лицу: человек, за которым едут, идёт от робота - лица в кадре нет, есть только
 ``person`` YOLO. Лицо узнаётся в начале (по имени) и помогает, если снова в кадре.
@@ -16,6 +17,9 @@
 Почему не всегда по прямой (#7023): человек сворачивает за угол, и точка за дистанцию до него на прямой попадает в стену
 этого угла. Nav2 пути в стену не строит, контроллер упирается в неё и обрывает слежение, а скрывшегося робот раньше ждал
 на месте. Где прошёл человек, там обычно пройдёт и робот, поэтому за углом и в проёме цель стоит на его следе.
+Мало, чтобы робот помещался в самой цели: на прямой к свернувшему он встаёт носом к стене угла, дальше его не пускает
+сторож, и контроллер обрывает слежение (стенд 23.12.2026). Поэтому свободна должна быть вся прямая до человека, а
+курс в цели не упирает нос в стену.
 """
 
 from __future__ import annotations
@@ -55,6 +59,14 @@ BODY_M = 0.35
 #: Ближе к препятствию робот на месте не повернётся, м: угол корпуса с запасом Nav2 - в 0.473 от центра базы, плюс
 #: полклетки костмапа. В проёме уже метра курс цели - вдоль следа: недостижимый поворот контроллер сочтёт упором.
 TURN_M = 0.5
+#: Столько перед центром робота должно быть свободно по курсу цели, м: корпус кончается в 0.306, а за 0.20 до преграды
+#: сторож (``proximity_guard``, ``stop_m``) останавливает ход вперёд.
+NOSE_M = 0.5
+#: Нос упирается в стену - курс отворачивается от неё с таким шагом, рад.
+NOSE_STEP_RAD = 0.1
+#: Человек прошёл вплотную к стене - место на его следе отодвигается от неё до этого, м: у корпуса, который движется
+#: к стене боком, сторож срабатывает в 0.38 от центра (``side_stop_m``).
+WALL_M = 0.42
 #: Точки лидара в этом квадрате вокруг центра базы - сам робот, м (корпус - до 0.306).
 SELF_M = 0.34
 #: Лидар видит что-то ближе этого к месту человека - там он сам (или стена вплотную к нему), м.
@@ -86,6 +98,10 @@ LOOK_RAD = math.pi / 2.0
 #: Сдвиг и поворот меньше - робот стоит, м и рад.
 STILL_M = 0.05
 STILL_RAD = 0.1
+#: Человек виден, робот стоит столько, с, а до цели ему дальше :data:`NO_WAY_M` - пути нет: щель уже корпуса,
+#: загорожено. Ближе - он у цели: контроллер считает её достигнутой в 0.25 м (``xy_goal_tolerance``).
+NO_WAY_S = 10.0
+NO_WAY_M = 0.5
 
 #: Какая цель выбрана (к ``OPTION_DIRECT`` и ``OPTION_TURN`` подъезда): на следе человека; там, где он скрылся;
 #: осмотреться на месте.
@@ -109,8 +125,8 @@ class Track:
 
     ``trail`` - где он шёл (старые точки первыми), ``solid_at`` - когда на его месте что-то видел лидар, ``course`` -
     скрылся, а шёл туда, рад (``None`` - не скрылся), ``looks`` - куда ещё посмотреть, осматриваясь (первым - куда
-    робот смотрит сейчас; ``None`` - ещё едет туда, где его видел), ``robot`` и ``moved_at`` - поза последнего сдвига
-    робота и его время. Все времена - часы тула.
+    робот смотрит сейчас; ``None`` - ещё едет туда, где его видел), ``robot`` - поза последнего сдвига робота,
+    ``moved_at`` - когда он двигался или стоял у цели. Все времена - часы тула.
     """
 
     point: Vec2
@@ -258,13 +274,36 @@ def _path(track: Track, robot: Vec2) -> List[Vec2]:
     return walked[:nearest] + _sampled((walked[nearest], robot))
 
 
+def _forward(place: Vec2, heading: float, distance: float) -> Vec2:
+    return place[0] + distance * math.cos(heading), place[1] + distance * math.sin(heading)
+
+
+def _fitted(place: Vec2, obstacles: Sequence[Vec2]) -> Optional[Vec2]:
+    """Место для корпуса: ``place``, а вплотную к стене - отодвинутое от неё; тесно и там - ``None``."""
+    wall = min(obstacles, key=lambda point: math.dist(point, place), default=None)
+    gap = math.inf if wall is None else math.dist(wall, place)
+    if gap >= BODY_M:
+        return place
+    moved = _forward(place, _heading(wall, place), WALL_M - gap)
+    return moved if clear(obstacles, moved, moved, BODY_M) else None
+
+
 def _facing(path: Sequence[Vec2], index: int, heading: float, obstacles: Sequence[Vec2]) -> float:
-    """Курс в точке ``path[index]``: ``heading``, а где корпусу не повернуться - вдоль дороги."""
-    behind = path[min(index + PATH_SPAN, len(path) - 1)]
-    ahead = path[max(index - PATH_SPAN, 0)]
-    if behind == ahead or clear(obstacles, behind, path[index], TURN_M):
-        return heading
-    return _heading(behind, ahead)
+    """Курс в точке ``path[index]``: ``heading``, а если нос упрётся в стену - ближайший к нему свободный.
+
+    Свободный ищется в сторону дороги. Где корпусу не повернуться, курс - вдоль дороги.
+    """
+    place, behind = path[index], path[min(index + PATH_SPAN, len(path) - 1)]
+    along = _heading(behind, path[max(index - PATH_SPAN, 0)])
+    if not clear(obstacles, behind, place, TURN_M):
+        return along
+    turn = ap.wrap(along - heading)
+    steps = math.ceil(abs(turn) / NOSE_STEP_RAD)
+    for k in range(steps):
+        course = ap.wrap(heading + turn * k / steps)
+        if clear(obstacles, place, _forward(place, course, NOSE_M), BODY_M):
+            return course
+    return along
 
 
 # ============================================================
@@ -284,21 +323,25 @@ def aim(track: Track, robot: Vec2, yaw: float, stop_m: float,
         obstacles: Optional[Sequence[Vec2]]) -> ap.ApproachPlan:
     """Цель, пока человек виден: робот встанет в ``stop_m`` от него.
 
-    Прямая - если корпус по ней проходит (или лидар молчит: ``obstacles`` - ``None``). Иначе - самое близкое к человеку
-    место на дороге к нему (:func:`_path`), где робот помещается. Нет и такого, или человек уже рядом - стоять.
+    Прямая - если корпус проходит по ней почти до человека (или лидар молчит: ``obstacles`` - ``None``). Иначе - самое
+    близкое к человеку место на дороге к нему (:func:`_path`), где робот помещается. Нет и такого, или человек уже
+    рядом - стоять.
     """
     direct = ap.plan_approach(robot, yaw, track.point, stop_m, slack_m=0.0)
     if obstacles is None:
         return direct
     if not direct.turn_only:
-        if clear(obstacles, robot, direct.goal, BODY_M):
+        near_him = _forward(robot, direct.heading, direct.distance_m - ap.MIN_GOAL_GAP_M)
+        if clear(obstacles, robot, near_him, BODY_M):
             return direct
         path = _path(track, robot)
         for index, place in enumerate(path):
-            if math.dist(place, track.point) >= stop_m and clear(obstacles, place, place, BODY_M):
-                heading = _facing(path, index, _heading(place, track.point), obstacles)
-                travel = math.dist(robot, place)
-                return ap.ApproachPlan(place, heading, direct.distance_m, travel, False, OPTION_TRAIL)
+            fitted = _fitted(place, obstacles)
+            if fitted is not None and math.dist(fitted, track.point) >= stop_m:
+                path[index] = fitted
+                heading = _facing(path, index, _heading(fitted, track.point), obstacles)
+                travel = math.dist(robot, fitted)
+                return ap.ApproachPlan(fitted, heading, direct.distance_m, travel, False, OPTION_TRAIL)
     return _stand(track, robot, yaw, direct.heading, obstacles)
 
 
@@ -308,10 +351,13 @@ def chase(track: Track, robot: Vec2, yaw: float, stop_m: float, obstacles: Seque
     Там надо повернуться, поэтому робот заезжает по его ходу дальше (до :data:`ONWARD_M`) - на первое место, где корпус
     поворачивается. Нет такого или на дороге кто-то стоит (он мог встать сразу за углом) - робот встаёт раньше: где
     помещается и ``stop_m`` впереди свободны.
+
+    Пока того места не видно (его закрывает угол), в карте препятствий Nav2 человек там ещё стоит: лучи лидара его не
+    стёрли, и планировщик пути туда не даёт. Поэтому сначала цель - перед ним, а дальше - когда место открылось.
     """
     course = track.course
-    end = track.point[0] + ONWARD_M * math.cos(course), track.point[1] + ONWARD_M * math.sin(course)
-    onward = _sampled((end, track.point))[:-1]
+    open_to_view = clear(obstacles, robot, track.point, BLOCKED_M)
+    onward = _sampled((_forward(track.point, course, ONWARD_M), track.point))[:-1]
     path = onward + _path(track, robot)
     room = [min((math.dist(place, point) for point in obstacles), default=math.inf) for place in path]
     seen = len(onward)
@@ -322,12 +368,14 @@ def chase(track: Track, robot: Vec2, yaw: float, stop_m: float, obstacles: Seque
         return ap.ApproachPlan(path[index], heading, distance, travel, False, OPTION_HIDDEN)
 
     for index in range(seen, -1, -1):
-        if room[index] < BLOCKED_M:
+        if not open_to_view or room[index] < BLOCKED_M:
             break
         if min(room[index:index + PATH_SPAN + 1]) >= TURN_M:
             return plan(index)
     ahead = round(stop_m / PATH_STEP_M)
     for index in range(seen, len(path)):
+        if not open_to_view and math.dist(path[index], track.point) < ap.MIN_GOAL_GAP_M:
+            continue
         if room[index] >= BODY_M and min(room[max(0, index - ahead):index]) >= BLOCKED_M:
             return plan(index)
     return _stand(track, robot, yaw, _heading(robot, track.point), obstacles)
@@ -381,13 +429,11 @@ def _hide(track: Track, robot: Vec2, now: float) -> Track:
 
 def _with_robot(track: Track, robot: Vec2, yaw: float, now: float) -> Track:
     """Трек с позой робота: сдвинулся или повернулся - запомнить, где и когда."""
-    pose = robot[0], robot[1], yaw
-    if track.robot is None:
-        return replace(track, robot=pose)
-    x, y, theta = track.robot
-    if math.dist(robot, (x, y)) < STILL_M and abs(ap.wrap(yaw - theta)) < STILL_RAD:
-        return track
-    return replace(track, robot=pose, moved_at=now)
+    if track.robot is not None:
+        x, y, theta = track.robot
+        if math.dist(robot, (x, y)) < STILL_M and abs(ap.wrap(yaw - theta)) < STILL_RAD:
+            return track
+    return replace(track, robot=(robot[0], robot[1], yaw), moved_at=now)
 
 
 def step(track: Track, candidates: Sequence[Candidate], robot: Vec2, yaw: float, stop_m: float,
@@ -403,7 +449,8 @@ def step(track: Track, candidates: Sequence[Candidate], robot: Vec2, yaw: float,
         track = advance(track, found, now)
         if obstacles is not None and not clear(obstacles, track.point, predict(track, math.inf), PERSON_M):
             track = replace(track, solid_at=now)
-        return track, aim(track, robot, yaw, stop_m, obstacles)
+        plan = aim(track, robot, yaw, stop_m, obstacles)
+        return (replace(track, moved_at=now) if plan.travel_m <= NO_WAY_M else track), plan
     if obstacles is None:
         return track, None
     if track.course is None:
@@ -426,3 +473,12 @@ def lost(track: Track, now: float, limit_s: float = LOST_S) -> bool:
     Пока робот едет туда, где его видели, или осматривается, время не идёт - но не дольше :data:`SEARCH_S`.
     """
     return now - max(track.seen_at, track.moved_at) > limit_s or now - track.seen_at > SEARCH_S
+
+
+def no_way(track: Track, now: float) -> bool:
+    """Робот стоит вдали от цели дольше :data:`NO_WAY_S`: планировщик не даёт пути или что-то не пускает.
+
+    Без этого при отказах планировщика робот стоял бы молча до конца срока слежения. Скрывшегося раньше снимает
+    :func:`lost`.
+    """
+    return track.robot is not None and now - track.moved_at > NO_WAY_S

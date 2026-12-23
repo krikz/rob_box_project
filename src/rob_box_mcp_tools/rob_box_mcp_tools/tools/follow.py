@@ -14,6 +14,7 @@
 * «стой» / ``stop_navigation`` / кнопка - цель снята (CANCELED) - исход ``stopped``, успех;
 * человека не видно, а робот доехал и не нашёл его (``core.follow.lost``) - цель снимает тул, контроллер гасится -
   исход ``follow_lost``;
+* робот стоит вдали от цели (``core.follow.no_way``: пути к ней нет) - так же, исход Nav2 ``aborted``;
 * срок :data:`FOLLOW_MAX_S` - так же, исход ``timeout``;
 * Nav2 отказал (путь перекрыт) - исход Nav2; цель сняла следующая команда - ``preempted``, молча.
 
@@ -60,6 +61,8 @@ FEED_DEPTH = 64
 LOG_PERIOD_S = 1.0
 #: Скан лидара старше - не скан, с (лидар шлёт 10 в секунду).
 SCAN_MAX_AGE_S = 1.0
+#: Как часто смотреть, пришёл ли первый скан, с: подписка на лидар появляется вместе со слежением.
+SCAN_POLL_S = 0.05
 
 # Исходы слежения (поле ``outcome``) - контракт с ядром диалога: фразы исхода строит ядро по ним
 # (``kn.FOLLOW_TOOL_PHRASES``, rob_box_dialog_core 0.7.105), значения берутся оттуда. Отказы до старта - те же,
@@ -366,6 +369,15 @@ class FollowPersonTool(approach_tools.ApproachPersonTool, MCPTool):
         laser_tf = feed.static(scan.frame_id) if scan is not None else None
         return None if laser_tf is None else fl.obstacle_points(scan, laser_tf, robot, yaw)
 
+    def _first_plan(self, feed, pose: MapPose, track: fl.Track, stop_m: float) -> ap.ApproachPlan:
+        """Первая цель - по тому же правилу, что следующие: в стену или в стол перед человеком Nav2 пути не построит,
+        и слежение кончилось бы, не начавшись. Скан так и не пришёл - на прямой."""
+        deadline = self._clock() + approach_tools.SCAN_WAIT_S
+        while feed.scan() is None and self._clock() < deadline:
+            self._sleep(SCAN_POLL_S)
+        robot, yaw = (pose.x, pose.y), pose.theta or 0.0
+        return fl.aim(track, robot, yaw, stop_m, self._obstacles(feed, robot, yaw))
+
     def _update(self, feed, track: fl.Track, stop_m: float, publisher) -> fl.Track:
         """Шаг: новые кадры и лидар → где человек и куда ехать (``core.follow.step``) → цель в ``goal_update``.
 
@@ -424,8 +436,7 @@ class FollowPersonTool(approach_tools.ApproachPersonTool, MCPTool):
     def _follow(self, feed, pose: MapPose, track: fl.Track, stop_m: float, target: str) -> MCPToolResult:
         from geometry_msgs.msg import PoseStamped  # noqa: PLC0415
 
-        plan = ap.plan_approach((pose.x, pose.y), pose.theta or 0.0, track.point, stop_m, slack_m=0.0)
-        started = self._start(plan, pose.frame_id)
+        started = self._start(self._first_plan(feed, pose, track, stop_m), pose.frame_id)
         if isinstance(started, MCPToolResult):
             return started
         mark, handle, result_future = started
@@ -440,6 +451,12 @@ class FollowPersonTool(approach_tools.ApproachPersonTool, MCPTool):
                 if fl.lost(track, self._clock()):
                     self._stop_goal(handle, ao.NAV_CANCELED)
                     return _follow_result(FOLLOW_LOST, target, **self._summary(begun))
+                if fl.no_way(track, self._clock()):
+                    self.log_warning(f"🧍 стою дольше {fl.NO_WAY_S:.0f} с, а до цели далеко - пути к ней нет")
+                    self._stop_goal(handle, ao.NAV_ABORTED)
+                    result = _nav_failure(ao.NAV_ABORTED)
+                    result.data = {**(result.data or {}), **self._summary(begun)}
+                    return result
                 if self._clock() - begun > FOLLOW_MAX_S:
                     self._stop_goal(handle, ao.NAV_TIMEOUT)
                     return _follow_result(FOLLOW_TIMEOUT, target, **self._summary(begun))

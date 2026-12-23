@@ -104,9 +104,9 @@ class Follower:
         self.stop_m = stop_m
         self.goals: Counter[str] = Counter()
 
-    def goal(self, robot: Pose2D) -> Pose2D:
-        """Первая цель: на прямой к человеку, за ``stop_m`` до него, курсом на него."""
-        plan = ap.plan_approach((robot.x, robot.y), robot.yaw, self.track.point, self.stop_m, slack_m=0.0)
+    def goal(self, robot: Pose2D, obstacles: Sequence[Point] | None) -> Pose2D:
+        """Первая цель."""
+        plan = fl.aim(self.track, (robot.x, robot.y), robot.yaw, self.stop_m, obstacles)
         return Pose2D(*plan.goal, plan.heading)
 
     def step(
@@ -128,3 +128,6 @@ class Follower:
 
     def lost(self, now: float) -> bool:
         return fl.lost(self.track, now)
+
+    def no_way(self, now: float) -> bool:
+        return fl.no_way(self.track, now)

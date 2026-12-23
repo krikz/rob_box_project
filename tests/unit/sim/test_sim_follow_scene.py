@@ -134,6 +134,8 @@ def test_with_the_lidar_the_step_is_the_step_of_the_tool():
     first, frames = follow.Candidate((2.0, 0.0), 0.0), [follow.Candidate((2.3, 0.0), 1.0)]
     wall = [(1.0, y / 20) for y in range(-10, 11)]
     follower = follow_scene.Follower(first, now=0.0)
+    begin = follower.goal(AT_START, wall)
+    assert 0.0 < begin.x <= 1.0 - follow.BODY_M and follower.goal(AT_START, None).x == pytest.approx(0.8)
     track = follow.Track(first.point, first.stamp, 0.0)
     track, plan = follow.step(track, frames, (0.0, 0.0), 0.0, follower.stop_m, wall, 1.3)
     assert plan.option == follow.OPTION_TRAIL
@@ -148,3 +150,10 @@ def test_person_out_of_view_is_lost_after_the_time_of_the_tool():
     follower = follow_scene.Follower(follow.Candidate((3.0, 0.0), 0.0), now=0.0)
     assert not follower.lost(follow.LOST_S)
     assert follower.lost(follow.LOST_S + 0.1)
+
+
+def test_robot_that_stands_far_from_the_goal_has_no_way_as_in_the_tool():
+    follower = follow_scene.Follower(follow.Candidate((3.0, 0.0), 0.0), now=0.0)
+    follower.step([follow.Candidate((3.0, 0.0), 0.5)], AT_START, now=1.0)
+    assert not follower.no_way(1.0 + follow.NO_WAY_S)
+    assert follower.no_way(1.1 + follow.NO_WAY_S)

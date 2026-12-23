@@ -190,7 +190,8 @@ def follow(stand: Stand, scene: Scene, boxes: Sequence[Box], speed: float) -> di
             "goals": dict(follower.goals),
         }
 
-    if not nav.goToPose(_pose_stamped(nav, follower.goal(stand.estimate())), behavior_tree=FOLLOW_TREE):
+    robot = stand.estimate()
+    if not nav.goToPose(_pose_stamped(nav, follower.goal(robot, stand.obstacles(robot))), behavior_tree=FOLLOW_TREE):
         return ended("rejected")
     stand.walk = Walk(scene.route, speed, stand.now() + scene.stand_s)
     next_frame = next_step = 0.0
@@ -208,6 +209,8 @@ def follow(stand: Stand, scene: Scene, boxes: Sequence[Box], speed: float) -> di
             stand.send_goal(goal)
         if follower.lost(now):
             outcome = "lost"
+        elif follower.no_way(now):
+            outcome = "no_way"
         elif caught_up(pair(stand.truth, stand.person), stand.walk.end) is not None:
             outcome = "caught_up"
         elif now > stand.walk.end + scene.catch_up_s:
