@@ -21,6 +21,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, FrozenSet, Iterable, Optional, Tuple
 
+from . import motion_calls
+
 #: Отправители-скрипты: подпись ``harness`` (``scripts/ci/e2e/e2e_voice_lib.sh``, проверки и стенд HIL).
 SCRIPTED_SENDERS: FrozenSet[str] = frozenset({"harness"})
 #: Поле запроса ``/mcp/execute``: скрипт осознанно перехватывает чужую поездку.
@@ -87,14 +89,15 @@ class MotionOwner:
     ) -> Any:
         """Исполнить тул под учётом поездок: мешает чужая поездка - ``refuse(причина, данные)`` вместо исполнения.
 
-        Поездка снимается с учёта, как бы тул ни кончился: успех, отказ, вытеснение, исключение.
+        Поездка снимается с учёта, как бы тул ни кончился: успех, отказ, вытеснение, исключение. Когда начатый вызов
+        обязан кончиться («стой», новая команда), решает ``motion_calls`` (#7025).
         """
         ticket, busy = self.admit(sender, tool, request_id, takeover)
         if busy is not None:
             busy_s = self.busy_for(busy)
             return refuse(refusal_message(busy, busy_s), refusal_data(busy, busy_s))
         try:
-            return execute()
+            return execute() if ticket is None else motion_calls.run(tool, execute)
         finally:
             self.release(ticket)
 

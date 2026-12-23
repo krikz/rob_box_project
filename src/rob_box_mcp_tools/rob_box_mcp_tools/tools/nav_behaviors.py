@@ -34,6 +34,7 @@ from ..core.action_outcome import (
     CANCEL_NO_ACTIVE_GOAL,
     NAV_ABORTED,
     NAV_NO_RESPONSE,
+    NAV_PREEMPTED,
     NAV_REJECTED,
     NAV_SERVER_UNAVAILABLE,
     NAV_TIMEOUT,
@@ -43,6 +44,7 @@ from ..core.action_outcome import (
     nav_data,
     nav_outcome,
 )
+from ..motion_calls import CALLS, PREEMPTED_BY_TOOL
 
 SPIN_ACTION = "spin"
 DRIVE_ACTION = "drive_on_heading"
@@ -95,6 +97,22 @@ def _failure(kind: str, status: Optional[int] = None, **extra: Any) -> MCPToolRe
     return MCPToolResult(
         success=False, error=outcome.error, message=outcome.message, data={**nav_data(outcome.kind), **extra}
     )
+
+
+def ended_refusal(ended: Optional[str], log: Any = None, **extra: Any) -> Optional[MCPToolResult]:
+    """Отказ вызову, который кончили снаружи (#7025): ``ended`` - чем (``motion_calls``); ``None`` - идёт, отказа нет.
+
+    ``log`` - журнал узла, если из-за этого не ушла цель: строка о ней могла быть уже записана, и без этой журнал
+    говорил бы, что робот поехал после «стой». Вытесненному - ``preempted_by``, как поездке, чью цель сняла
+    следующая (``navigation._preempted_by``).
+    """
+    if ended is None:
+        return None
+    if log is not None:
+        log.info(f"#7025 цель не ушла: вызов уже кончен ({ended})")
+    if ended == NAV_PREEMPTED:
+        extra["preempted_by"] = PREEMPTED_BY_TOOL
+    return _failure(ended, **extra)
 
 
 def _set_allowance(goal: Any, seconds: float) -> None:
@@ -171,6 +189,10 @@ class BehaviorRunner:
         log = self._node.get_logger()
         if not client.wait_for_server(timeout_sec=SERVER_WAIT_S):
             return _failure(NAV_SERVER_UNAVAILABLE, behavior=name)
+        # #7025: «стой» или новая команда пришли, пока снимали прежнюю поездку, - поворот уже не нужен.
+        refused = ended_refusal(CALLS.ended(), log, behavior=name)
+        if refused is not None:
+            return refused
         sent = client.send_goal_async(goal)
         if not wait_future(sent, ACCEPT_WAIT_S) or sent.result() is None:
             return _failure(NAV_NO_RESPONSE, behavior=name)
@@ -179,7 +201,9 @@ class BehaviorRunner:
             return _failure(NAV_REJECTED, behavior=name)
         started = time.monotonic()
         answer = handle.get_result_async()
-        if not wait_future(answer, allowance_s + RESULT_GRACE_S) or answer.result() is None:
+        with CALLS.cancel_on_end(lambda: handle.cancel_goal_async()):
+            answered = wait_future(answer, allowance_s + RESULT_GRACE_S)
+        if not answered or answer.result() is None:
             try:
                 handle.cancel_goal_async()
             except Exception as exc:  # noqa: BLE001 - отмена вторична, честный исход важнее
@@ -189,9 +213,12 @@ class BehaviorRunner:
         status = getattr(answer.result(), "status", None)
         outcome = classify_nav_status(status)
         log.info(f"#6137 [{name}] итог: {outcome.kind} за {elapsed} с")
-        if not outcome.success:
-            return _failure(outcome.kind, status, behavior=name, elapsed_s=elapsed)
-        return MCPToolResult(success=True, data={**nav_data(outcome.kind, elapsed), "behavior": name})
+        if outcome.success:
+            return MCPToolResult(success=True, data={**nav_data(outcome.kind, elapsed), "behavior": name})
+        if CALLS.ended() == NAV_PREEMPTED:
+            # Снял новый вызов (отменой или своим поворотом: второй spin прерывает первый) - это не «тесно».
+            return ended_refusal(NAV_PREEMPTED, behavior=name, elapsed_s=elapsed)
+        return _failure(outcome.kind, status, behavior=name, elapsed_s=elapsed)
 
 
 class BehaviorHalt:

@@ -11,6 +11,7 @@ mcp_server.py - MCP Server для предоставления инструме�
 ROS 2 интерфейс:
 - Публикует: /mcp/tools (String) - JSON список доступных инструментов
 - Подписывается на: /mcp/execute (String) - JSON запросы на выполнение
+- Подписывается на: /dialog/intent (Intent) - «стой» (stop_motion) кончает идущие тулы движения (motion_calls, #7025)
 - Публикует: /mcp/result (String) - JSON результаты выполнения
 
 Режим e2e (#3904) — своего переключателя у ноды НЕТ: она последователь
@@ -168,7 +169,7 @@ from .mcp_auth import RequestAuthenticator
 from .slice_authority import ToolSliceAuthority, load_default_authority
 from .waypoint_store import WaypointStore
 from .waypoint_adapter import WaypointAdapter
-from . import hil_pace, telemetry_feed, waypoints_topic
+from . import hil_pace, motion_calls, telemetry_feed, waypoints_topic
 from .mapping_state import MappingState
 from . import motion_owner
 from .map_pose import MapPoseSource, OnDemandTf
@@ -627,6 +628,8 @@ class MCPServer(Node):
         self._waypoints_topic = waypoints_topic.attach(self, self.waypoint_store)
         # Стенд HIL: темп сима (/hil/state, rtf) удлиняет сроки поездок; в бою темы нет (hil_pace).
         self._hil_pace_sub = hil_pace.attach(self)
+        # «Стой» кончает вызов тула движения целиком: цели снимает command_node, а поиск между целями поехал бы дальше.
+        self._motion_stop_sub = motion_calls.attach(self)
 
         # Subscriber для запросов на выполнение
         # ReentrantCallbackGroup — критически важно!
