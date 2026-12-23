@@ -115,10 +115,15 @@ def render_per_turn(turns: Sequence[logparse.Turn]) -> str:
 
 def render_db(turns: Sequence[e2e_db.DbTurn]) -> str:
     """Метрики диалога v2 по e2e-БД: A1 (вызовы LLM на ход, Tier-1 — 0), A2 (до первой речи), A13 (служебный текст
-    в начатой речи), A14 (невалидные ответы по провайдерам)."""
+    в начатой речи), A14 (невалидные ответы по провайдерам).
+
+    У A2 два порога (ADR-0150 §14): для хода с LLM и для команды кодом. Общий ряд занижал p50: быстрые команды без
+    модели разбавляли ходы с ней (М8: 3939 мс по всем ходам, 4151 мс по ходам с LLM, #3930)."""
     with_agg = [t for t in turns if t.aggregate]
     llm = [float(t.aggregate.get("llm_calls") or 0) for t in with_agg]
-    lat = [t.first_sound_ms for t in turns if t.first_sound_ms is not None]
+    voiced = [t for t in turns if t.first_sound_ms is not None]
+    lat_llm = [t.first_sound_ms for t in voiced if t.used_llm]
+    lat_code = [t.first_sound_ms for t in voiced if not t.used_llm]
     hits = e2e_db.marker_hits(turns)
     out = [
         f"Ходов в e2e-БД: {len(turns)}; с агрегатом: {len(with_agg)}; без LLM (Tier-1 и др.): "
@@ -127,7 +132,8 @@ def render_db(turns: Sequence[e2e_db.DbTurn]) -> str:
         "| Метрика | ходов | p50 | p95 | max |",
         "|---|---|---|---|---|",
         _stat_row("A1 `llm_calls` на ход (p50 = 1, p100 ≤ 3)", llm),
-        _stat_row("A2 реплика → первая речь, мс (LLM-ход p50 ≤ 4000, p95 ≤ 8000)", lat),
+        _stat_row("A2 реплика → первая речь, мс, ходы с LLM (p50 ≤ 4000, p95 ≤ 8000)", lat_llm),
+        _stat_row("A2 реплика → первая речь, мс, ходы без LLM (p50 ≤ 1000)", lat_code),
         "",
         f"- A13 служебный текст в начатой речи: {len(hits)} "
         f"({'; '.join(f'{tid}: {text[:60]!r}' for tid, text in hits) or '-'}).",
