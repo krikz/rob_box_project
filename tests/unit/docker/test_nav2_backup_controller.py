@@ -1,18 +1,20 @@
-"""Второй контроллер Nav2 — тот же DWB без штрафа за ход назад (#5444).
+"""Второй и третий контроллеры Nav2 — тот же DWB: без штрафа за ход назад (#5444) и для «за мной» (#6080).
 
-``controller_server`` держит два экземпляра DWB: ``FollowPath`` — боевой, с критиком ``PreferForward``, и
-``FollowPathBackUp`` — для пути, который уходит назад, а разворота перед ним нет («сдай назад», тупик). Критик
-штрафует любой ход назад и не знает, куда ведёт путь: стенд разворотов 11.12.2026, 0.8 м назад — 8.6–15.5 с и
-7–17 смен знака скорости с ним, 6.5–7.0 с и ни одной без него. Кому достанется путь, решает узел дерева
-``WouldSpinOnStall`` (``tests/unit/docker/test_turn_in_place_bt.py``).
+``controller_server`` держит три экземпляра DWB. ``FollowPerson`` — точная копия боевого ``FollowPath``: его зовёт
+только дерево слежения, а своя скорость у слежения появляется лишь с оверлеем (``test_nav2_speed_overlays.py``).
 
-Параметры второго блока записаны в ``nav2_params.yaml`` целиком: разборщик параметров ROS 2 якорей YAML не
+У ``FollowPath`` есть критик ``PreferForward``, у ``FollowPathBackUp`` его нет: второй — для пути, который уходит
+назад, а разворота перед ним нет («сдай назад», тупик). Критик штрафует любой ход назад и не знает, куда ведёт путь:
+стенд разворотов 11.12.2026, 0.8 м назад — 8.6–15.5 с и 7–17 смен знака скорости с ним, 6.5–7.0 с и ни одной без
+него. Кому достанется путь, решает узел дерева ``WouldSpinOnStall`` (``tests/unit/docker/test_turn_in_place_bt.py``).
+
+Параметры каждого блока записаны в ``nav2_params.yaml`` целиком: разборщик параметров ROS 2 якорей YAML не
 понимает, а собирать блок при старте контейнера — новая точка отказа у PID 1 nav2. Тест держит, что блоки не
-разошлись: настройка DWB, сделанная в одном, обязана попасть в другой.
+разошлись: настройка DWB, сделанная в одном, обязана попасть в остальные.
 
-Второе отличие — знак точки выравнивания ``PathAlign`` (#6302, опыт Э3 20.12.2026): у контроллера хода назад она
-стоит позади базы на том же расстоянии. Впереди базы она при ходе назад уводит корпус от пути; почему и чем
-измерено — ``tests/unit/docker/test_dwb_reverse_alignment_point.py``.
+Второе отличие ``FollowPathBackUp`` — знак точки выравнивания ``PathAlign`` (#6302, опыт Э3 20.12.2026): она стоит
+позади базы на том же расстоянии. Впереди базы она при ходе назад уводит корпус от пути; почему и чем измерено —
+``tests/unit/docker/test_dwb_reverse_alignment_point.py``.
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ TREES = REPO / "docker" / "main" / "config" / "nav2" / "behavior_trees"
 SIM_OVERLAYS = REPO / "src" / "rob_box_sim" / "config" / "nav2"
 FORWARD = "FollowPath"
 BACK_UP = "FollowPathBackUp"
+PERSON = "FollowPerson"
 CRITIC = "PreferForward"
 ALIGN_POINT = "PathAlign.forward_point_distance"
 
@@ -69,12 +72,23 @@ def test_back_up_controller_still_may_drive_backwards_and_forwards():
     assert back_up["min_vel_x"] < 0.0 < back_up["max_vel_x"]
 
 
-def test_controller_server_loads_both_and_nothing_else():
-    assert _controller()["controller_plugins"] == [FORWARD, BACK_UP]
+def test_follow_controller_is_follow_path_to_the_last_key():
+    """Без оверлея «за мной» едет ровно так, как до своего контроллера (#6080)."""
+    controller = _controller()
+    assert controller[PERSON] == controller[FORWARD]
+
+
+def test_only_the_follow_tree_drives_with_the_follow_controller():
+    named = {tree.name for tree in TREES.glob("*.xml") if PERSON in tree.read_text(encoding="utf-8")}
+    assert named == {"follow_person.xml"}
+
+
+def test_controller_server_loads_these_three_and_nothing_else():
+    assert _controller()["controller_plugins"] == [FORWARD, BACK_UP, PERSON]
 
 
 def test_every_tree_names_a_controller_the_server_has():
-    """При двух контроллерах пустое или незнакомое имя сервер отклоняет: FollowPath падает на каждой цели."""
+    """Контроллеров несколько — пустое или незнакомое имя сервер отклоняет: FollowPath падает на каждой цели."""
     plugins = _controller()["controller_plugins"]
     seen = 0
     for tree in sorted(TREES.glob("*.xml")):

@@ -1,0 +1,32 @@
+# «За мной» — до 0.4 м/с, остальные поездки — 0.25 (#6080). Оверлей поверх nav2_params.yaml, включается, как
+# speed_025.yaml: NAV2_SPEED_OVERLAY=/config/nav2/speed_follow_040.yaml в .env Main Pi, затем перезапуск одного nav2.
+# Только по слову владельца и после 0.25 на полу: на 0.4 робот по полу не ездил.
+#
+# Чем отличается от speed_025.yaml:
+#   FollowPerson (его зовёт только дерево follow_person.xml) — 0.4 по тому же правилу: разгон и торможение численно равны
+#   скорости. Торможение DWB с 0.4 — 0.2 м, короче зоны сторожа: она растёт со скоростью, на 0.4 — 0.27 м (#7022);
+#   сглаживатель — 0.45, на 0.05 шире самого быстрого DWB. Остальным поездкам он ехать быстрее не даёт: их держит свой
+#   DWB, 0.25.
+# Числа стенда (чистый сим) — docs/research/2026-12-23-follow-speed.md. Там же, чем платим: удар о предмет ниже 0.6 м,
+# которого лидар не видит, на 0.4 в 7 раз сильнее, чем на 0.15 (#6972).
+controller_server:
+  ros__parameters:
+    FollowPath:
+      max_vel_x: 0.25
+      max_speed_xy: 0.25
+      acc_lim_x: 0.25
+      decel_lim_x: -0.25
+    FollowPathBackUp:
+      max_vel_x: 0.25
+      max_speed_xy: 0.25
+      acc_lim_x: 0.25
+      decel_lim_x: -0.25
+    FollowPerson:
+      max_vel_x: 0.4
+      max_speed_xy: 0.4
+      acc_lim_x: 0.4
+      decel_lim_x: -0.4
+velocity_smoother:
+  ros__parameters:
+    max_velocity: [0.45, 0.0, 0.8]
+    max_accel: [0.45, 0.0, 1.0]

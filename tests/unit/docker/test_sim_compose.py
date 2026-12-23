@@ -171,8 +171,6 @@ def test_video_overlay_changes_only_world_and_scenario():
 SIM_NAV2 = REPO_ROOT / "src" / "rob_box_sim" / "config" / "nav2"
 # Оверлей сима трогает только то, что сравнивается; остальное — боевой nav2_params.yaml.
 OVERLAY_SECTIONS = {"controller_server", "planner_server", "global_costmap", "local_costmap"}
-# Скорость (#6080) - ещё и сглаживатель: он режет команду контроллера, как в docker/main/config/nav2/speed_025.yaml.
-SPEED_SECTIONS = {"controller_server", "velocity_smoother"}
 
 
 def _overlay_paths(
@@ -256,8 +254,7 @@ def test_nav2_overlays_touch_only_compared_sections_and_name_plugin():
     plugins = {}
     for p in sorted(SIM_NAV2.glob("*.yaml")):
         doc = yaml.safe_load(p.read_text(encoding="utf-8"))
-        allowed = SPEED_SECTIONS if p.name.startswith("speed_") else OVERLAY_SECTIONS
-        assert set(doc) <= allowed, (p.name, set(doc))
+        assert set(doc) <= OVERLAY_SECTIONS, (p.name, set(doc))
         if p.name.startswith("controller_"):
             plugins[p.stem] = doc["controller_server"]["ros__parameters"]["FollowPath"]["plugin"]
         if p.name.startswith("planner_"):

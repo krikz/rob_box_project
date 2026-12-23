@@ -5,7 +5,7 @@
 ``d(w) = max(0.05; 0.02 + 0.13·|w|)`` (0.059 м на 0.3). На 0.6 сторожу нужно 0.098 м, а DWB крутится у стены
 с зазором 0.07–0.11 м — сторож обрывает разворот посреди. Доска KEK ``20261221T1747Z_vector6_release.md``.
 
-Все, кто крутит корпус на месте по Nav2, — DWB (оба контроллера, у цели — ``RotateToGoal``) и ``Spin`` поведений —
+Все, кто крутит корпус на месте по Nav2, — DWB (все контроллеры, у цели — ``RotateToGoal``) и ``Spin`` поведений —
 держат одну скорость. Свой ``TurnSpin`` (разворот перед ``FollowPath``, до π) с ней не укладывался бы в прежние 10 с.
 """
 
@@ -42,8 +42,8 @@ def _turn_time(angle: float, rate: float, accel: float) -> float:
 def test_every_in_place_turn_of_nav2_has_one_speed() -> None:
     controller = _params()["controller_server"]["ros__parameters"]
     behaviors = _params()["behavior_server"]["ros__parameters"]
-    assert controller["FollowPath"]["max_vel_theta"] == SPIN_RAD_S
-    assert controller["FollowPathBackUp"]["max_vel_theta"] == SPIN_RAD_S
+    speeds = {name: controller[name]["max_vel_theta"] for name in controller["controller_plugins"]}
+    assert speeds == {"FollowPath": SPIN_RAD_S, "FollowPathBackUp": SPIN_RAD_S, "FollowPerson": SPIN_RAD_S}
     assert behaviors["max_rotational_vel"] == SPIN_RAD_S
     assert behaviors["min_rotational_vel"] <= SPIN_RAD_S
 
