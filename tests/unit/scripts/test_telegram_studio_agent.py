@@ -5,6 +5,7 @@
 """
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -136,6 +137,49 @@ def test_a_good_post_becomes_a_draft_with_buttons_and_his_answer(env):
     assert record["status"] == "proposed" and record["tags"] == ["#роббокс", "#какэтоработает"]
     assert bot.texts()[-1] == "Сделал пролёт по скану: ролик 15 с и пост, черновик выше."
     assert "Нажми" not in " ".join(bot.texts())
+
+
+def test_the_video_goes_out_with_its_own_cover(env, monkeypatch):
+    """23.12: `deliver` копировал один ролик, `ride.cover.jpg` оставалась в задаче — в ленте был бы первый кадр."""
+    tmp_path, _scan = env
+    jobs = iter(f"a20261223-05{minute}50" for minute in range(10, 60))
+    monkeypatch.setattr(agent, "job_id", lambda: next(jobs))
+    bot, path = Bot(), tmp_path / "state.json"
+
+    def task(words, video, cover=None, **fields):
+        post = dict({"title": "Робот снял мастерскую в 3D", "body_html": BODY, "media": "out/flight.mp4"}, **fields)
+        inner = hermes(tmp_path, post)
+
+        def runner(cmd, **kwargs):
+            done = inner(cmd, **kwargs)
+            out = Path(cmd[cmd.index("--in") + 1]) / "out"
+            (out / "flight.mp4").write_bytes(video)
+            if cover is not None:
+                (out / "flight.cover.jpg").write_bytes(cover)
+            return done
+
+        assert agent.handle(bot, path, [words], [], lambda *_: None, runner=runner, quota=lambda: None,
+                            targets=[fields.get("replaces")]) is True  # fmt: skip
+        sent = [Path(call[1]) for call in bot.calls if call[0] == "sendMedia"][-1]
+        return sent.stem, agent.lib.video_cover(sent)
+
+    post_id, cover = task("пролёт", b"\x00" * 2048, cover=b"first")
+    assert cover.read_bytes() == b"first"
+    # переделан только текст: ролик агент взял из in/drafts как есть, без обложки — она остаётся прежней
+    again, cover = task("короче", b"\x00" * 2048, replaces=post_id)
+    assert again == post_id and cover.read_bytes() == b"first"
+    # ролик новый и без обложки — чужая ему не достаётся
+    assert task("другой ролик", b"\x01" * 2048, replaces=post_id) == (post_id, None)
+
+
+def test_a_cover_from_outside_the_task_is_refused(env):
+    tmp_path, scan = env
+    root = agent.prepare("a3", ["пролёт"], [], [])
+    video, secret = root / "out" / "flight.mp4", tmp_path / "secret.jpg"
+    video.write_bytes(b"\x00")
+    secret.write_bytes(b"\x00")
+    (root / "out" / "flight.cover.jpg").symlink_to(secret)
+    assert agent._cover(root, video) is None, "ссылка из песочницы наружу не ведёт"
 
 
 def test_a_post_with_problems_goes_back_to_the_agent_once(env):
@@ -353,6 +397,15 @@ def test_the_agent_draws_a_ride_from_its_data():
     brief = (REPO / "scripts" / "telegram" / "studio_agent_brief.md").read_text(encoding="utf-8")
     for words in ("feedstudio.cli ride /media/rides/", "--json {JOB}/work/ride.json", "`simulated: true`"):
         assert words in brief
+
+
+def test_a_channel_video_has_music_unless_shifu_wants_silence():
+    """23.12: ролик про обход склада агент сделал без звука и предложил «добавить музыку» — музыка нужна сразу."""
+    assert engine_pins.pinned_pr() >= 43, "cloud --music и трек по имени данных — feed-studio#43"
+    brief = (REPO / "scripts" / "telegram" / "studio_agent_brief.md").read_text(encoding="utf-8")
+    commands = re.findall(r"`[^`]*feedstudio\.cli (render|cloud|ride) ([^`]*)`", brief)
+    assert [name for name, _rest in commands] == ["render", "cloud", "ride"]
+    assert all("--music /inbox" in rest for _name, rest in commands) and "просил тишину" in brief
 
 
 def test_the_engine_is_put_on_the_pinned_version_before_the_agent_starts(monkeypatch):

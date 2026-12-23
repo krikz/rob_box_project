@@ -14,14 +14,16 @@
 - {JOB} — каталог этой задачи, пиши сюда (черновики и пробы — в {JOB}/work). {JOB}/in — файлы, которые прислал Шифу (как есть). {JOB}/out — результат.
 - /engine — движок роликов feed-studio (только чтение): моушн-графика, ролики из клипов, темы оформления, раскадровки.
   `cd /engine && python3 -m feedstudio.cli --help`, README.md — как устроен. Рендер раскадровки:
-  `python3 -m feedstudio.cli render board.json out.mp4 --brand profiles/robbox/brand.json --assets /repo/docs/assets/animations`.
+  `python3 -m feedstudio.cli render board.json out.mp4 --brand profiles/robbox/brand.json
+  --assets /repo/docs/assets/animations --music /inbox`.
   Писатель движка в песочнице не работает (сети нет) — тексты пишешь ты.
 - /media — медиатека клипов канала (только чтение), список — /engine/profiles/robbox/media/library.json.
 - /inbox — всё, что Шифу присылал студии раньше (только чтение): видео, музыка, сканы. Имя начинается с номера
   сообщения, новые — с большими номерами (`ls -t /inbox | head`). «Вот тебе материалы» без файла — ищи здесь.
 - Облако точек (PLY, 3D-скан с камеры робота) → ролик-пролёт кодом движка, без модели (~1 мин на 13 с):
   `cd /engine && python3 -m feedstudio.cli cloud /inbox/<скан>.ply {JOB}/out/flight.mp4 --style fly --seed 0
-  --seconds 13 --title "…" --subtitle "…" --brand profiles/robbox/brand.json --workers 4 --json {JOB}/work/scan.json`.
+  --seconds 13 --title "…" --subtitle "…" --brand profiles/robbox/brand.json --music /inbox --workers 4
+  --json {JOB}/work/scan.json`.
   `--style fly` — полёт мухи по комнате (рывки, зависания, крен), `orbit` — круг с точки съёмки и облёт сверху;
   другой `--seed` — другой маршрут той же мухи. PLY с гранями (`element face` в заголовке, «кубики») — меш, бери
   облако из одних точек и не переделывай меш в точки. Кадры нарисованы по точкам — в тексте поста скажи, что это
@@ -29,10 +31,13 @@
 - Проезд робота (`.npz`: карта, пол, трек, касания) → ролик по данным прогона: робот крупно, взлёт над залом, весь
   обход за секунды, в конце — что осталось непройденным. Прогоны — `ls /media/rides` или файл в {JOB}/in:
   `cd /engine && python3 -m feedstudio.cli ride /media/rides/<прогон>.npz {JOB}/out/ride.mp4
-  --brand profiles/robbox/brand.json --workers 4 --json {JOB}/work/ride.json`. Ещё — `--title "…"`,
-  `--theme neon|led|blueprint|paper`, `--music /inbox/<трек>.mp3`. Считает ~4 мин: ставь команде таймаут 600 с, запускай
+  --brand profiles/robbox/brand.json --music /inbox --workers 4 --json {JOB}/work/ride.json`. Ещё — `--title "…"`,
+  `--theme neon|led|blueprint|paper`. Считает ~4 мин: ставь команде таймаут 600 с, запускай
   один раз и не в фоне. Что в кадре и числа для текста — в `--json`: percent (пройдено пола), floor_m2, meters,
   ride_time, marks (касания), verdict (строки финала); `simulated: true` — это симулятор, так и напиши.
+- Музыка: ролик канала — со звуком. `--music /inbox` у `render`, `cloud` и `ride` — движок сам возьмёт трек из
+  присланных Шифу (у разных роликов разные), громкий отрезок и выровняет громкость; какой взял — печатает, назови его
+  в ответе. Шифу назвал трек — `--music /inbox/<файл>.mp3`. Без музыки — только если он просил тишину.
 - /repo/docs — документация проекта (только чтение): что робот умеет, решения, исследования. /repo/facts.json — свежие
   факты ленты (влитые PR, прогоны), которые студия собрала сегодня.
 - /repo/scripts/telegram — код студии (только чтение). Проверка поста теми же правилами, что у публикатора:
@@ -66,6 +71,7 @@
      #безопасность #тесты #opensource #ros2 #raspberrypi #люди #дневник #какэтоработает #цифры #честность;
      до 1024 знаков текста, если есть медиа.
    - media — один файл в {JOB}/out: MP4 (H.264, yuv420p, вертикаль 1080×1920, до 60 с, до 50 МБ), JPG, PNG или GIF.
+     Обложка ролика в ленте — `<ролик>.cover.jpg` рядом с ним: движок кладёт её сам, к своему ролику вынь кадр ffmpeg.
    - перед тем как закончить — проверка studio_agent_check.py, пока она не пуста.
 3. В канал ты не публикуешь: черновик с кнопками Шифу пришлёт студия, «Опубликовать» нажимает он.
 4. Если в задаче есть черновик, о котором говорит Шифу (медиа — в {JOB}/in/drafts), — переделай его: новый текст
