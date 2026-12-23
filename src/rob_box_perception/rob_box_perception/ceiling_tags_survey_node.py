@@ -20,7 +20,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Tuple
@@ -39,6 +38,7 @@ from rob_box_perception.ceiling_relocalization_node import Lookup, pose2, stamp_
 from rob_box_perception.ceiling_tags_survey import CeilingTagSurvey, SurveyConfig
 from rob_box_perception.ros_exit import shutdown_rclpy
 from rob_box_perception.tag_relocalization import Transform
+from rob_box_perception.utils.atomic_file import write_atomically
 from rob_box_perception.utils.log_by_level import log_by_level
 
 TAGS_TF_TOPIC = "/ceiling_camera/apriltag/tf"
@@ -133,14 +133,6 @@ class SurveyRunner:
         return not self.map_changed
 
 
-def write_atomically(path: Path, text: str) -> None:
-    """Файл целиком или прежний: остановка посреди записи не оставит половину JSON."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(text, encoding="utf-8")
-    os.replace(temporary, path)
-
-
 def next_step(out: str, db: str) -> str:
     """Что делать со снятым файлом: том карт пишет только ``rtabmap``, а ``/dev/shm`` виден на плате по тому же пути."""
     place = layout_path_for(db).as_posix()
@@ -217,7 +209,7 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover - нужен R
             "base": str(declare("base_frame", "base_footprint").value),
         },
         lookup,
-        lambda text: write_atomically(Path(out), text),
+        lambda text: write_atomically(Path(out), text.encode("utf-8")),
         log,
         surveyed,
         map_now,

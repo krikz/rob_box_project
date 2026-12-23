@@ -32,8 +32,10 @@
 #      — только по пробе, начатой не раньше StartedAt нового запуска: старая
 #      запись Health.Log не принимается.
 #
-# stdout — одна JSON-строка {ok: bool, reason: str}. exit 0 всегда:
-# вызывающий валит шаг по .ok, чтобы диагностика успела напечататься.
+# stdout — одна JSON-строка {ok: bool, reason: str, unresolved: [имя]}. exit 0
+# всегда: вызывающий валит шаг по .ok, чтобы диагностика успела напечататься.
+# unresolved — кто в замере статуса (STATUS_JSON) не в норме и кого живой nav2
+# не оправдывает: при непустом списке плата не здорова, хотя .ok=true.
 # docker/sshpass берутся из PATH — тесты подменяют их mock-скриптом.
 # ============================================================================
 set -euo pipefail
@@ -138,8 +140,26 @@ nav2_action() {
     printf 'fail\n'
 }
 
+# Кого из замера статуса живой nav2 не оправдывает: все failed и pending, кроме
+# тех, за кого отвечает этот гейт. Сам nav2 выпадает из списка в двух случаях:
+# был pending (окна гейт дождался) или гейт его перезапустил ($2=true). Упавший
+# по статусу nav2 без нашего рестарта остаётся: Docker при авторестарте не
+# чистит Health.Log, и ExitCode=0 может быть пробой прошлого запуска.
+# Нет списка failed или самого STATUS_JSON — ошибка jq, а не пустой ответ:
+# «не знаем» не равно «жив». STATUS_JSON идёт через --argjson, а не через stdin:
+# на пустом stdin jq 1.6 молча выходит с кодом 0 даже с -e.
+unresolved_names() {  # $1=STATUS_JSON $2=restarted (true|false)
+    jq -nc --argjson status "$1" --argjson restarted "$2" '
+        [$status.failed[] | select(. != "nav2" or ($restarted | not))]
+        + [$status.pending[].name | select(. != "nav2")]'
+}
+
+# status_json и restarted — локальные переменные main, откуда зовут emit.
 emit() {  # $1=ok(true|false) $2=reason
-    jq -nc --argjson ok "$1" --arg reason "$2" '{ok:$ok, reason:$reason}'
+    local unresolved
+    unresolved="$(unresolved_names "$status_json" "$restarted")"
+    jq -nc --argjson ok "$1" --arg reason "$2" --argjson unresolved "$unresolved" \
+        '{ok:$ok, reason:$reason, unresolved:$unresolved}'
     exit 0
 }
 

@@ -16,10 +16,12 @@
 #     (решение Шифу 23.11, #5149): без него гейт не рестартует и честно
 #     краснеет. При =1 — ровно один `docker restart nav2`, и только после
 #     второй подтверждающей пробы при healthy zenoh-router. Таймаут (-1)
-#     рестарт не лечит. После рестарта старая запись Health.Log не принимается.
+#     рестарт не лечит. После рестарта старая запись Health.Log не принимается;
+#   * за остальные контейнеры гейт не отвечает: кто не в норме по замеру
+#     статуса, перечислен в unresolved, и живой nav2 их не оправдывает.
 #
 # docker/sshpass мокаются через PATH. stdout скрипта — одна JSON-строка
-# {ok, reason}; exit 0 всегда, шаг воркфлоу валит джобу по .ok.
+# {ok, reason, unresolved}; exit 0 всегда, шаг воркфлоу валит джобу по .ok.
 #
 # Run:
 #   bash scripts/ci/tests/test_wait_nav2_active.sh
@@ -206,14 +208,18 @@ run_case() {
     assert_eq "$(printf '%s' "$LAST_RESULT" | jq -r '.ok')" "$expect_ok" "ok"
 }
 
+assert_unresolved() {  # $1=ожидаемый JSON-массив $2=label
+    assert_eq "$(printf '%s' "$LAST_RESULT" | jq -c '.unresolved')" "$1" "unresolved ($2)"
+}
+
 NOW_EPOCH="$(date +%s)"
 OLD_STARTED="$(date -u -d "@$((NOW_EPOCH - 120))" +%Y-%m-%dT%H:%M:%SZ)"
 YOUNG_STARTED="$(date -u -d "@$((NOW_EPOCH - 5))" +%Y-%m-%dT%H:%M:%SZ)"
 NAV2_START_PERIOD_NS=90000000000  # 90s, как у nav2
 
-NO_PENDING='{"healthy":true,"failed_count":0,"pending_start":false,"pending":[]}'
+NO_PENDING='{"healthy":true,"failed_count":0,"failed":[],"pending_start":false,"pending":[]}'
 PENDING_NAV2="$(jq -nc --arg started_at "$YOUNG_STARTED" --argjson period_ns "$NAV2_START_PERIOD_NS" \
-    '{healthy:false, failed_count:0, pending_start:true, pending:[{name:"nav2", started_at:$started_at, start_period_ns:$period_ns}]}')"
+    '{healthy:false, failed_count:0, failed:[], pending_start:true, pending:[{name:"nav2", started_at:$started_at, start_period_ns:$period_ns}]}')"
 
 # A: вне окна, healthcheck rc=1 — провал. Тот самый ретро: SIGILL не даёт
 # узлам стать active, healthcheck.sh возвращает 1, а деплой был зелёным.
@@ -250,13 +256,22 @@ run_case false "$PENDING_NAV2" "$FIX1" "$FIX2" -- \
 FIX2="$(inspect_nav2 healthy 0 "$YOUNG_STARTED" "$NAV2_START_PERIOD_NS")"
 run_case true "$PENDING_NAV2" "$FIX1" "$FIX2" -- \
     "F: inside window, wait, re-measure ExitCode=0 → ok=true"
+assert_unresolved '[]' "F: pending nav2 гейт дождался"
 
 # G: pending_start есть, но не про nav2 (другой контейнер ещё стартует).
 # nav2 вне окна с rc=0 — гейт его не держит и не валит.
-OTHER_PENDING='{"healthy":false,"failed_count":0,"pending_start":true,"pending":[{"name":"perception","started_at":"x","start_period_ns":1}]}'
+OTHER_PENDING='{"healthy":false,"failed_count":0,"failed":[],"pending_start":true,"pending":[{"name":"perception","started_at":"x","start_period_ns":1}]}'
 FIX="$(inspect_nav2 healthy 0 "$OLD_STARTED" "$NAV2_START_PERIOD_NS")"
 run_case true "$OTHER_PENDING" "$FIX" -- \
     "G: pending is another container, nav2 ExitCode=0 → ok=true (gate is nav2-only)"
+assert_unresolved '["perception"]' "G: чужое окно гейт не ждал"
+
+# G2: другой контейнер упал. Гейт отвечает за nav2 и отдаёт ok=true, а
+# упавшего называет: иначе шаг воркфлоу принял бы ok за «плата здорова».
+OTHER_FAILED='{"healthy":false,"failed_count":1,"failed":["perception"],"pending_start":false,"pending":[]}'
+run_case true "$OTHER_FAILED" "$FIX" -- \
+    "G2: another container failed, nav2 ExitCode=0 → ok=true, unresolved names it"
+assert_unresolved '["perception"]' "G2"
 
 # --- лечение #5039: один перезапуск nav2 при живом роутере --------------------
 # Рубильник по умолчанию выключен (решение Шифу 23.11, #5149). H/J включают
@@ -276,6 +291,15 @@ assert_contains "$LAST_STDERR" "рестарта ещё нет" \
     "first red probe waits, no restart yet (H)"
 assert_contains "$LAST_STDERR" "nav2 healthcheck ExitCode=1 — однократный restart nav2" \
     "log line about the one-shot restart (H)"
+
+# H2: то же, но статус уже записал в упавшие и nav2, и perception. Рестарт
+# вылечил только nav2 — из списка уходит он один.
+BOTH_FAILED='{"healthy":false,"failed_count":2,"failed":["nav2","perception"],"pending_start":false,"pending":[]}'
+EXTRA_ENV=("NAV2_RESTART_ON_FAIL=1" "CONFIRM_WAIT_S=0")
+ROUTER_FIXTURES=("healthy" "healthy")
+run_case true "$BOTH_FAILED" "$FIX1" "$FIX1" "$FIX2" -- \
+    "H2: nav2 and perception failed, nav2 cured by the restart → ok=true, perception stays unresolved"
+assert_unresolved '["perception"]' "H2"
 
 # I: rc=1, но роутер ещё не healthy → перезапуск не лечит причину: fail, 0 restart.
 ROUTER_FIXTURES=("starting")
@@ -403,6 +427,20 @@ NAV2_RESTART_ON_FAIL=0
 assert_eq "$(nav2_action 1 false healthy false true)" "fail" \
     "decision: NAV2_RESTART_ON_FAIL=0 kills the cure even when confirmed"
 
+# --- таблица: кого живой nav2 не оправдывает ----------------------------------
+FAILED_NAV2='{"failed":["nav2"],"pending":[]}'
+assert_eq "$(unresolved_names "$NO_PENDING" false)" "[]" "unresolved: nobody failed → empty"
+assert_eq "$(unresolved_names "$FAILED_NAV2" false)" '["nav2"]' \
+    "unresolved: nav2 failed in the status sample, no restart → stays (old Health.Log may say 0)"
+assert_eq "$(unresolved_names "$FAILED_NAV2" true)" "[]" "unresolved: nav2 restarted by the gate → excused"
+assert_eq "$(unresolved_names '{"failed":["rtabmap"],"pending":[{"name":"nav2"},{"name":"perception"}]}' false)" \
+    '["rtabmap","perception"]' "unresolved: failed and pending neighbours, nav2 window excused"
+# Нет списка упавших — ошибка, а не «все живы».
+assert_eq "$(unresolved_names '{"pending":[]}' false >/dev/null 2>&1 && echo ok || echo error)" "error" \
+    "unresolved: no failed list in STATUS_JSON → error, not empty"
+assert_eq "$(unresolved_names "" false >/dev/null 2>&1 && echo ok || echo error)" "error" \
+    "unresolved: empty STATUS_JSON → error, not empty"
+
 # --- контракт воркфлоу -------------------------------------------------------
 # Шаг Main Pi обязан звать wait_nav2_active.sh и валить джобу по .ok.
 # Ветка issues в Summary обязана делать exit 1: до #5114 она только писала
@@ -428,10 +466,8 @@ assert "STATUS_JSON" in main, "Main Pi step does not pass STATUS_JSON to the nav
 assert "NAV2_RESTART_ON_FAIL" in main, "Main Pi step does not pass NAV2_RESTART_ON_FAIL"
 assert "inputs.nav2_restart_on_fail" in main, "Main Pi step does not read the dispatch input"
 assert "exit 1" in main, "Main Pi step never exits 1: a dead nav2 would stay green"
-# Приёмка #5118: гейт ok=true обязан писать main_healthy=true. Иначе false из
-# статуса (pending внутри окна) висит до Summary и красит зелёный деплой.
-ok_arm = main.split('".ok"', 1)[-1]
-assert 'main_healthy=true' in ok_arm, "nav2 gate never writes main_healthy=true after ok"
+# Что шаг пишет в main_healthy, проверяет test_deploy_main_status_step.py: он
+# исполняет шаг целиком (приёмка #5118 и упавший сосед при живом nav2).
 # Гейт — только про nav2. Vision/Sound шаги его не зовут.
 for other in ("[Vision Pi] Check Container Status", "[Sound Pi] Check Container Status"):
     assert "wait_nav2_active.sh" not in step(other), other

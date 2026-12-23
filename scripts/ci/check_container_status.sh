@@ -56,8 +56,11 @@
 #   * принимает SSH-параметры через env (PI_HOST, PI_USER, PI_PASSWORD,
 #     PI_COMPOSE_DIR, PI_SSH_OPTS);
 #   * печатает JSON-результат `{healthy: bool, failed_count: int,
-#     pending_start: bool, pending: [{name, started_at, start_period_ns}]}`
-#     в stdout — workflow его парсит и пишет outputs. К финальному JSON
+#     failed: [имя], pending_start: bool,
+#     pending: [{name, started_at, start_period_ns}]}`
+#     в stdout — workflow его парсит и пишет outputs. По именам в failed
+#     гейт nav2 (wait_nav2_active.sh) видит, кого, кроме nav2, он не
+#     проверял. К финальному JSON
 #     pending_start=false в нормальном случае: скрипт сам дождался конца
 #     окон и перемерил (issue #5114, приёмка #5118). Поле остаётся для
 #     диагностики — true, только если ожидание упёрлось в
@@ -166,6 +169,7 @@ if [ -n "$SAMPLE2" ]; then
 fi
 
 FAILED_COUNT=0
+FAILED_NAMES=""  # имена тех же упавших, по одному в строке
 PENDING_FILE="$(mktemp)"
 trap 'rm -f "$PENDING_FILE"' EXIT
 : > "$SUMMARY_FILE"
@@ -177,7 +181,7 @@ FINDINGS_JSONL="${FINDINGS_FILE:-/dev/null}"
 
 # Классификация одной пары замеров. Вынесена в функцию: при pending_start
 # скрипт ждёт конца окна и прогоняет её снова на свежем замере (issue #5114).
-# Читает и пишет глобальные SAMPLE1/SAMPLE2/NAMES/FAILED_COUNT/PENDING_FILE.
+# Читает и пишет глобальные SAMPLE1/SAMPLE2/NAMES/FAILED_COUNT/FAILED_NAMES/PENDING_FILE.
 classify_samples() {
 for name in $NAMES; do
     [ -n "$name" ] || continue
@@ -237,6 +241,7 @@ for name in $NAMES; do
 
     if [ -n "$REASON" ]; then
         FAILED_COUNT=$((FAILED_COUNT + 1))
+        FAILED_NAMES+="$name"$'\n'
         log "❌ $name: $REASON"
         {
             echo "=== $name ==="
@@ -275,6 +280,7 @@ for expected in ${EXPECTED_CONTAINERS:-}; do
     fi
     REASON="expected container is absent from 'docker compose ps -a' (never created or removed)"
     FAILED_COUNT=$((FAILED_COUNT + 1))
+    FAILED_NAMES+="$expected"$'\n'
     log "❌ $expected: $REASON"
     {
         echo "=== $expected ==="
@@ -339,6 +345,7 @@ while [ "$FAILED_COUNT" -eq 0 ] && [ -s "$PENDING_FILE" ] && [ "$waited_s" -lt "
     : > "$PENDING_FILE"
     : > "$SUMMARY_FILE"
     FAILED_COUNT=0
+    FAILED_NAMES=""
     NAMES="$(echo "$SAMPLE2" | jq -r '.name' 2>/dev/null | sort -u || true)"
     classify_samples
 done
@@ -356,13 +363,15 @@ if [ "$FAILED_COUNT" -eq 0 ] && [ -s "$PENDING_FILE" ]; then
     PENDING_START="true"
 fi
 PENDING_JSON="$(jq -sc '.' "$PENDING_FILE")"
+FAILED_JSON="$(printf '%s' "$FAILED_NAMES" | jq -Rnc '[inputs]')"
 
 jq -nc \
     --argjson healthy "$( [ "$HEALTHY_BOOL" = "true" ] && echo true || echo false )" \
     --argjson failed_count "$FAILED_COUNT" \
+    --argjson failed "$FAILED_JSON" \
     --argjson pending_start "$( [ "$PENDING_START" = "true" ] && echo true || echo false )" \
     --argjson pending "$PENDING_JSON" \
-    '{healthy: $healthy, failed_count: $failed_count, pending_start: $pending_start, pending: $pending}'
+    '{healthy: $healthy, failed_count: $failed_count, failed: $failed, pending_start: $pending_start, pending: $pending}'
 
 # Через env, переданный через source, отдаём обратно в workflow.
 # Workflow вызывает `source` и читает HEALTHY_RESULT/FAILED_COUNT_RESULT.

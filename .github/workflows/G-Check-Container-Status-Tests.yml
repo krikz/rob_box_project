@@ -38,6 +38,7 @@ on:
       - 'scripts/ci/tests/test_check_container_logs.py'
       - 'scripts/ci/tests/test_deployment_issue_dedup*.py'
       - 'scripts/ci/tests/test_deploy_hil_lock_no_issue.py'
+      - 'scripts/ci/tests/test_deploy_main_status_step.py'
       - '.github/workflows/L-Deploy and Verify.yml'
       - '.github/workflows/G-Check-Container-Status-Tests.yml'
   workflow_dispatch:
@@ -119,4 +120,5 @@ jobs:
             scripts/ci/tests/test_deployment_issue_dedup_zenoh_startup.py \
             scripts/ci/tests/test_deployment_issue_dedup_zenoh_startup_real.py \
             scripts/ci/tests/test_deploy_hil_lock_no_issue.py \
+            scripts/ci/tests/test_deploy_main_status_step.py \
             -v -o addopts="" -p no:cacheprovider

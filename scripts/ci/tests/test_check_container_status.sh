@@ -163,6 +163,8 @@ inspect() {  # $1=name $2=status $3=health $4=restarts $5=exitcode [$6=started_a
 #   LABEL           = человекочитаемое имя кейса
 #   EXPECT_PENDING  = "true" | "false" | "" (пусто = не проверять; старые
 #                     кейсы не знают про pending_start, issue #5114)
+LAST_FAILED_NAMES=""  # имена из .failed последнего run_case, через пробел
+
 run_case() {
     local expect_healthy="$1" expect_failed="$2" fix1="$3" fix2="$4" label="$5"
     # ${7:-} в `local` нельзя: local — команда, и $? внутри подстановки
@@ -213,7 +215,7 @@ run_case() {
 
     # Берём JSON результат. Скрипт печатает один JSON-объект в stdout.
     local result
-    result="$(echo "$stdout" | jq -c 'select(.healthy != null) | {healthy, failed_count, pending_start}' 2>/dev/null | tail -n 1 || true)"
+    result="$(echo "$stdout" | jq -c 'select(.healthy != null) | {healthy, failed_count, failed, pending_start}' 2>/dev/null | tail -n 1 || true)"
     if [ -z "$result" ]; then
         printf '%s  [ %s ] no JSON result from script — subshell failed\n' "$RED" "$label" >&2
         printf '    stdout: %s\n' "$stdout" >&2
@@ -225,10 +227,14 @@ run_case() {
     local got_healthy got_failed
     got_healthy="$(echo "$result" | jq -r '.healthy')"
     got_failed="$(echo "$result" | jq -r '.failed_count')"
+    LAST_FAILED_NAMES="$(echo "$result" | jq -r '.failed | join(" ")')"
 
     printf '  [%s]\n' "$label"
     assert_eq "$got_healthy" "$expect_healthy" "healthy"
     assert_eq "$got_failed" "$expect_failed" "failed_count"
+    # По именам гейт nav2 узнаёт, кого он не проверял: счётчик и список
+    # расходиться не должны ни в одном кейсе.
+    assert_eq "$(echo "$result" | jq -r '.failed | length')" "$expect_failed" "length of failed"
     if [ -n "$expect_pending" ]; then
         assert_eq "$(echo "$result" | jq -r '.pending_start')" "$expect_pending" "pending_start"
     fi
@@ -248,6 +254,7 @@ run_case true 0 "$FIX1" "$FIX2" "A: running+running → healthy=true (baseline)"
 FIX1="$(inspect rob-box-quest restarting none 1 1)"
 FIX2="$(inspect rob-box-quest restarting none 1 1)"
 run_case false 1 "$FIX1" "$FIX2" "B: restarting+restarting → healthy=false (issue #2122 repro)"
+assert_eq "$LAST_FAILED_NAMES" "rob-box-quest" "failed names (B)"
 
 # Кейс C: один контейнер exited 0 (one-shot init) → healthy=true.
 # Это проверка ретро 7f8939d28: правило «exited → fail» БЕЗ разбора
@@ -289,6 +296,7 @@ FIX1="$(inspect voice-assistant running healthy 0 0)"
 run_case false 1 "$FIX1" "$FIX1" "I: expected supercollider absent from compose ps → healthy=false"
 
 run_case false 2 "" "" "J: empty compose ps with 2 expected → healthy=false (no green on empty list)"
+assert_eq "$LAST_FAILED_NAMES" "voice-assistant supercollider" "failed names (J)"
 EXPECTED_CONTAINERS=""
 
 # Кейс K: без EXPECTED_CONTAINERS пустой список по-прежнему healthy (поведение

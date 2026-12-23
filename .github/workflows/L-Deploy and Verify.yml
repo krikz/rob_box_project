@@ -1706,12 +1706,17 @@ jobs:
             echo "main_healthy=false" >> $GITHUB_OUTPUT
             exit 1
           fi
-          # Приёмка #5118: гейт прошёл — main_healthy честно true. Раньше false
-          # из статуса (pending внутри start_period) оставался висеть, и
-          # Summary красил зелёный деплой. Статус сам дожидается окна, так что
-          # сюда healthy=false доходит только при провале; true здесь —
-          # страховка, что «гейт ok, а флаг false» не переживёт шаг.
-          echo "main_healthy=true" >> $GITHUB_OUTPUT
+          # Гейт прошёл — это ответ только про nav2. main_healthy=true пишем,
+          # если больше никто не упал: false из статуса из-за pending nav2 не
+          # должен висеть и красить зелёный деплой (приёмка #5118). Остальных
+          # живой nav2 не оправдывает: main_healthy остаётся false, шаг —
+          # зелёным (как на Vision и Sound), Summary ниже валит джобу.
+          UNRESOLVED=$(jq -r '.unresolved | join(", ")' /tmp/nav2_gate.json)
+          if [ -n "$UNRESOLVED" ]; then
+            echo "❌ гейт nav2 пройден, но на Main Pi не в норме: $UNRESOLVED (причины — выше)"
+          else
+            echo "main_healthy=true" >> $GITHUB_OUTPUT
+          fi
 
       - name: "[Vision Pi] Check Container Logs"
         if: '!inputs.dry_run'
