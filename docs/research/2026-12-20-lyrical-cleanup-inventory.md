@@ -155,7 +155,7 @@
 
 Карточка #6428: `scripts/music/live_dj/runs_random.sh` зовёт `diversity.py`, которого нет в контейнере; умолчание `scripts/robot_dev/hotpatch.sh` называет `rob_box_music`, которого нет в `/ws/install`; `scripts/e2e/e2e_avatar_mixed.sh` зовёт `ros2` без окружения.
 
-**Исполнено 20.12.2026 (#6428):** `runs_random.sh` кладёт `diversity.py` и `v2log.py` в контейнер на время выбора тем; умолчание `hotpatch.sh` — `rob_box_mcp_tools`, на пакет ядра — подсказка; `e2e_avatar_mixed.sh` зовёт `ros2` через `/ros_scripts/ros_tool.sh`; `measure_doa.py summary` без файла отвечает кодом 2.
+**Исполнено 20.12.2026 (#6428):** `runs_random.sh` кладёт `diversity.py` и `v2log.py` в контейнер на время выбора тем; умолчание `hotpatch.sh` — `rob_box_mcp_tools`, на пакет ядра — подсказка; `e2e_avatar_mixed.sh` зовёт `ros2` через `/ros_scripts/ros_tool.sh`; `measure_doa.py summary` без файла отвечает кодом 2. **Исполнено (Сокол, 24.12):** `scripts/e2e/e2e_avatar_mixed.sh` удалён: его не звал ни один workflow, а четыре шага из семи («руль у шлема», «/say», «обрыв Wi-Fi», «/forward») печатали `SKIP` при любом роботе. Обрыв связи шлема и передачу руля проверяет `src/rob_box_supervisor/test/unit/core/test_mixed_mode_e2e.py`.
 
 ### 4.4. Тесты, которые никто не запускает
 
