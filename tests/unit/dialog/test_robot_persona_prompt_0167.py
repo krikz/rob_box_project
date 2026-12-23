@@ -1,9 +1,8 @@
-"""Промпт Личности робота = основа ядра + персона профиля робота, байт в байт как до переноса (ADR-0167 Ш1б-3).
+"""Промпт Личности робота = основа ядра + персона профиля робота (ADR-0167 Ш1б-3).
 
-До Ш1б-3 промпт Личности лежал целиком в ``src/rob_box_voice/prompts/master_prompt_compact.txt`` (с именем робота).
-Теперь основа без имени продукта - данные пакета ядра (``rob_box_dialog/prompts/personality.txt``), персона - в
-профиле робота (``docker/sound/config/persona.txt``). Эталон - текст, который ``load_system_prompt`` отдавал из
-старого файла на develop 4d9c774 (``fixtures/personality_prompt_develop_4d9c774.txt``): поведение робота не меняется.
+Основа без имени продукта - данные пакета ядра (``rob_box_dialog/prompts/personality.txt``), персона - в профиле робота
+(``docker/sound/config/persona.txt``). Текст основы живёт в одном месте - в ядре: копия «байт в байт», с которой
+сверялся переезд 09.11, убрана (почему - ``test_robot_terminal_prompts_0167.py``).
 """
 
 from __future__ import annotations
@@ -15,16 +14,13 @@ from pathlib import Path
 import pytest
 
 from rob_box_dialog.profile import ProfileError, load_profile
-from rob_box_dialog.prompts import base, personality_prompt
+from rob_box_dialog.prompts import SLOTS, base, personality_prompt
 
 REPO = Path(__file__).resolve().parents[3]
 CONFIG = REPO / "docker" / "sound" / "config"
-GOLDEN = Path(__file__).resolve().parent / "fixtures" / "personality_prompt_develop_4d9c774.txt"
 DIALOG_NODE = REPO / "src" / "rob_box_voice" / "rob_box_voice" / "dialog_node.py"
 #: YAML узла — только у робота (#6302: копий в пакете нет).
-YAMLS = (
-    CONFIG / "voice_assistant" / "dialog_node.yaml",
-)
+YAMLS = (CONFIG / "voice_assistant" / "dialog_node.yaml",)
 
 pytestmark = pytest.mark.skipif(not (CONFIG / "assistant.yaml").is_file(), reason="нет docker/ (без профиля робота)")
 
@@ -33,16 +29,17 @@ def _robot_prompt() -> str:
     return personality_prompt(load_profile(CONFIG).persona)
 
 
-def test_robot_prompt_is_byte_for_byte_the_old_master_prompt():
-    golden = GOLDEN.read_text(encoding="utf-8")
-    assert _robot_prompt().encode("utf-8") == golden.encode("utf-8")
+def test_robot_prompt_is_the_core_base_with_the_robot_persona():
+    persona = load_profile(CONFIG).persona
+    prompt = _robot_prompt()
+    assert prompt.startswith(persona.identity) and prompt.endswith("# 3. CHARACTER\n" + persona.character)
+    assert not any(slot in prompt for slot in SLOTS)
 
 
 def test_robot_system_prompt_is_the_prompt_plus_knowledge_rules():
-    """Мост дописывает правила знания к промпту так же, как к старому файлу: ``промпт + пустая строка + правила``."""
+    """Мост дописывает правила знания к промпту: ``промпт + пустая строка + правила``."""
     ports = pytest.importorskip("rob_box_dialog_host.dialog_v2_ports", reason="мосту нужен rob_box_llm")
-    full = ports.system_prompt(_robot_prompt(), "personality")
-    assert full.startswith(GOLDEN.read_text(encoding="utf-8") + "\n\n")
+    assert ports.system_prompt(_robot_prompt(), "personality").startswith(_robot_prompt() + "\n\n")
 
 
 def test_robot_name_lives_only_in_the_robot_persona():
