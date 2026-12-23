@@ -239,13 +239,6 @@ jobs:
           echo "branch=${{ github.ref_name }}" >> $GITHUB_OUTPUT
           echo "timestamp=$(date -u '+%Y-%m-%d %H:%M:%S UTC')" >> $GITHUB_OUTPUT
 
-          echo "VISION_FINDINGS_FILE=${RUNNER_TEMP}/vision_deployment_findings.jsonl" >> $GITHUB_ENV
-          echo "SOUND_FINDINGS_FILE=${RUNNER_TEMP}/sound_deployment_findings.jsonl" >> $GITHUB_ENV
-          echo "MAIN_FINDINGS_FILE=${RUNNER_TEMP}/main_deployment_findings.jsonl" >> $GITHUB_ENV
-          : > "${RUNNER_TEMP}/vision_deployment_findings.jsonl"
-          : > "${RUNNER_TEMP}/sound_deployment_findings.jsonl"
-          : > "${RUNNER_TEMP}/main_deployment_findings.jsonl"
-
           # SSH options: timeout protection against WiFi flakiness / Pi unresponsiveness
           # ConnectTimeout=10      — fail fast if Pi unreachable
           # ServerAliveInterval=5  — send keepalive every 5s to detect broken connections
@@ -1549,8 +1542,8 @@ jobs:
         # Source-of-truth для логики вынесен в scripts/ci/check_container_status.sh
         # (рефакторинг после #2122 — ретро run 34153246013). Скрипт покрыт
         # регрессионным тестом scripts/ci/tests/test_check_container_status.sh
-        # (14 ассертов, 7 сценариев) и CI G-Check-Container-Status-Tests. Здесь
-        # только тонкий wrapper: выставляем env и парсим JSON-результат.
+        # и CI G-Check-Container-Status-Tests. Здесь только тонкий wrapper:
+        # выставляем env и парсим JSON-результат.
         run: |
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           echo "🔍 Checking Vision Pi container status..."
@@ -1568,9 +1561,6 @@ jobs:
           PI_SSH_OPTS="$SSH_OPTS" \
           CONFIRM_INTERVAL=15 \
           SUMMARY_FILE=vision_status_summary.txt \
-          FINDINGS_FILE="$VISION_FINDINGS_FILE" \
-          ENVIRONMENT="${{ inputs.environment }}" \
-          SCOPE=vision \
             bash scripts/ci/check_container_status.sh > /tmp/vision_status.json
 
           # Гарантируем наличие файла (на случай если скрипт упал до записи)
@@ -1611,9 +1601,6 @@ jobs:
           PI_SSH_OPTS="$SSH_OPTS" \
           CONFIRM_INTERVAL=15 \
           SUMMARY_FILE=sound_status_summary.txt \
-          FINDINGS_FILE="$SOUND_FINDINGS_FILE" \
-          ENVIRONMENT="${{ inputs.environment }}" \
-          SCOPE=sound \
           EXPECTED_CONTAINERS="zenoh-router-sound supercollider voice-assistant avatar-supervisor avatar-arbiter telegram-bot health-agent-sound health-alert" \
             bash scripts/ci/check_container_status.sh > /tmp/sound_status.json
 
@@ -1657,9 +1644,6 @@ jobs:
           PI_SSH_OPTS="$SSH_OPTS" \
           CONFIRM_INTERVAL=15 \
           SUMMARY_FILE=main_status_summary.txt \
-          FINDINGS_FILE="$MAIN_FINDINGS_FILE" \
-          ENVIRONMENT="${{ inputs.environment }}" \
-          SCOPE=main \
             bash scripts/ci/check_container_status.sh > /tmp/main_status.json
 
           touch main_status_summary.txt
@@ -1735,8 +1719,6 @@ jobs:
           PI_COMPOSE_DIR='~/rob_box_project/docker/vision' \
           PI_SSH_OPTS="$SSH_OPTS" \
           SCOPE=vision \
-          ENVIRONMENT="${{ inputs.environment }}" \
-          FINDINGS_FILE="$VISION_FINDINGS_FILE" \
           LOGS_FILE=vision_logs.txt \
             python3 scripts/ci/check_container_logs.py
 
@@ -1757,8 +1739,6 @@ jobs:
           PI_COMPOSE_DIR='~/rob_box_project/docker/sound' \
           PI_SSH_OPTS="$SSH_OPTS" \
           SCOPE=sound \
-          ENVIRONMENT="${{ inputs.environment }}" \
-          FINDINGS_FILE="$SOUND_FINDINGS_FILE" \
           LOGS_FILE=sound_logs.txt \
             python3 scripts/ci/check_container_logs.py
 
@@ -1779,8 +1759,6 @@ jobs:
           PI_COMPOSE_DIR='~/rob_box_project/docker/main' \
           PI_SSH_OPTS="$SSH_OPTS" \
           SCOPE=main \
-          ENVIRONMENT="${{ inputs.environment }}" \
-          FINDINGS_FILE="$MAIN_FINDINGS_FILE" \
           LOGS_FILE=main_logs.txt \
             python3 scripts/ci/check_container_logs.py
 
@@ -1804,16 +1782,6 @@ jobs:
           if [ -z "$TOPICS" ]; then
             echo "❌ No topics found (ROS2 may not be initialized yet)"
             echo "topics_healthy=false" >> $GITHUB_OUTPUT
-            jq -nc \
-              --arg environment "${{ inputs.environment }}" \
-              --arg scope "vision" \
-              --arg container "oak-d" \
-              --arg kind "topic_check" \
-              --arg severity "critical" \
-              --arg summary "No ROS2 topics found" \
-              --arg raw_text "No ROS2 topics found in oak-d container" \
-              '{environment:$environment, scope:$scope, container:$container, kind:$kind, severity:$severity, summary:$summary, raw_text:$raw_text}' \
-              >> "$VISION_FINDINGS_FILE"
           else
             echo "Topics found:"
             echo "$TOPICS" | grep -E "(oak|camera|rgb|depth)" || echo "  (no camera topics)"
@@ -1834,16 +1802,6 @@ jobs:
             if [ ! -z "$MISSING_TOPICS" ]; then
               echo "⚠️  Missing expected topics:$MISSING_TOPICS"
               echo "topics_healthy=partial" >> $GITHUB_OUTPUT
-              jq -nc \
-                --arg environment "${{ inputs.environment }}" \
-                --arg scope "vision" \
-                --arg container "oak-d" \
-                --arg kind "topic_check" \
-                --arg severity "warning" \
-                --arg summary "Expected ROS2 topics missing" \
-                --arg raw_text "Missing expected topics:$MISSING_TOPICS" \
-                '{environment:$environment, scope:$scope, container:$container, kind:$kind, severity:$severity, summary:$summary, raw_text:$raw_text}' \
-                >> "$VISION_FINDINGS_FILE"
             else
               echo "✅ All expected topics present"
               echo "topics_healthy=true" >> $GITHUB_OUTPUT
@@ -1862,7 +1820,7 @@ jobs:
           # /voice/stt/utterance публикует stt_node — его присутствие говорит, что
           # voice-assistant дошёл до Zenoh-графа (ADR-0159: сквозной путь Sound→Main→Vision).
           # Статус topics_healthy НЕ влияет на deploy_status (как на Vision/Main):
-          # это finding, не провал деплоя.
+          # это строка в сводке, не провал деплоя.
           echo "Checking voice-assistant container topics..."
           TOPICS=$(sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
             "docker exec voice-assistant /ros_scripts/ros_tool.sh ros2 topic list --no-daemon 2>/dev/null" || echo "")
@@ -1870,16 +1828,6 @@ jobs:
           if [ -z "$TOPICS" ]; then
             echo "❌ No topics found (ROS2 may not be initialized yet)"
             echo "topics_healthy=false" >> $GITHUB_OUTPUT
-            jq -nc \
-              --arg environment "${{ inputs.environment }}" \
-              --arg scope "sound" \
-              --arg container "voice-assistant" \
-              --arg kind "topic_check" \
-              --arg severity "critical" \
-              --arg summary "No ROS2 topics found" \
-              --arg raw_text "No ROS2 topics found in voice-assistant container" \
-              '{environment:$environment, scope:$scope, container:$container, kind:$kind, severity:$severity, summary:$summary, raw_text:$raw_text}' \
-              >> "$SOUND_FINDINGS_FILE"
           else
             echo "Topics found:"
             echo "$TOPICS" | grep -E "^/voice" || echo "  (no /voice topics)"
@@ -1895,16 +1843,6 @@ jobs:
             if [ -n "$MISSING_TOPICS" ]; then
               echo "⚠️  Missing expected topics:$MISSING_TOPICS"
               echo "topics_healthy=partial" >> $GITHUB_OUTPUT
-              jq -nc \
-                --arg environment "${{ inputs.environment }}" \
-                --arg scope "sound" \
-                --arg container "voice-assistant" \
-                --arg kind "topic_check" \
-                --arg severity "warning" \
-                --arg summary "Expected ROS2 topics missing" \
-                --arg raw_text "Missing expected topics:$MISSING_TOPICS" \
-                '{environment:$environment, scope:$scope, container:$container, kind:$kind, severity:$severity, summary:$summary, raw_text:$raw_text}' \
-                >> "$SOUND_FINDINGS_FILE"
             else
               echo "✅ All expected topics present"
               echo "topics_healthy=true" >> $GITHUB_OUTPUT
@@ -1927,16 +1865,6 @@ jobs:
           if [ -z "$TOPICS" ]; then
             echo "❌ No topics found (ROS2 may not be initialized yet)"
             echo "topics_healthy=false" >> $GITHUB_OUTPUT
-            jq -nc \
-              --arg environment "${{ inputs.environment }}" \
-              --arg scope "main" \
-              --arg container "rtabmap" \
-              --arg kind "topic_check" \
-              --arg severity "critical" \
-              --arg summary "No ROS2 topics found" \
-              --arg raw_text "No ROS2 topics found in rtabmap container" \
-              '{environment:$environment, scope:$scope, container:$container, kind:$kind, severity:$severity, summary:$summary, raw_text:$raw_text}' \
-              >> "$MAIN_FINDINGS_FILE"
           else
             echo "Topics found:"
             echo "$TOPICS" | head -20
@@ -1949,94 +1877,8 @@ jobs:
             else
               echo "⚠️  Few topics found ($TOPIC_COUNT topics)"
               echo "topics_healthy=partial" >> $GITHUB_OUTPUT
-              jq -nc \
-                --arg environment "${{ inputs.environment }}" \
-                --arg scope "main" \
-                --arg container "rtabmap" \
-                --arg kind "topic_check" \
-                --arg severity "warning" \
-                --arg summary "Too few ROS2 topics found" \
-                --arg raw_text "Few topics found ($TOPIC_COUNT topics)" \
-                '{environment:$environment, scope:$scope, container:$container, kind:$kind, severity:$severity, summary:$summary, raw_text:$raw_text}' \
-                >> "$MAIN_FINDINGS_FILE"
             fi
           fi
-
-      # ==================== ISSUE CREATION (DISABLED: creates too many duplicates) ====================
-      # To re-enable, remove 'if: false' and restore the original condition below
-
-      - name: "Analyze Results and Create Issue"
-        if: false
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-          echo "🚨 Issues detected, checking for new deployment problems..."
-          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-
-          CANDIDATES_FILE="${RUNNER_TEMP}/deployment_issue_candidates.json"
-          OPEN_ISSUES_FILE="${RUNNER_TEMP}/open_deployment_issues.json"
-          NEW_ISSUES_FILE="${RUNNER_TEMP}/new_deployment_issues.json"
-
-          python3 scripts/ci/deployment_issue_dedup.py prepare \
-            --findings-file "$VISION_FINDINGS_FILE" \
-            --findings-file "$SOUND_FINDINGS_FILE" \
-            --findings-file "$MAIN_FINDINGS_FILE" \
-            --branch "${{ github.ref_name }}" \
-            --workflow-run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
-            --timestamp "${{ steps.setup.outputs.timestamp }}" \
-            --vision-pi-ip "${{ env.vision_pi_ip }}" \
-            --sound-pi-ip "${{ env.sound_pi_ip }}" \
-            --main-pi-ip "${{ env.main_pi_ip }}" \
-            > "$CANDIDATES_FILE"
-
-          gh issue list \
-            --repo "${{ github.repository }}" \
-            --state open \
-            --label deployment \
-            --limit 200 \
-            --json number,title,body,url \
-            > "$OPEN_ISSUES_FILE"
-
-          python3 scripts/ci/deployment_issue_dedup.py filter \
-            --candidates-file "$CANDIDATES_FILE" \
-            --issues-file "$OPEN_ISSUES_FILE" \
-            > "$NEW_ISSUES_FILE"
-
-          TOTAL_FOUND=$(jq 'length' "$CANDIDATES_FILE")
-          TOTAL_NEW=$(jq 'length' "$NEW_ISSUES_FILE")
-          TOTAL_SKIPPED=$((TOTAL_FOUND - TOTAL_NEW))
-
-          echo "Found deployment problems: $TOTAL_FOUND"
-          echo "Skipped as existing duplicates: $TOTAL_SKIPPED"
-          echo "New issues to create: $TOTAL_NEW"
-
-          if [ "$TOTAL_NEW" -eq 0 ]; then
-            echo "✅ No new deployment issues found; all problems already tracked"
-            exit 0
-          fi
-
-          jq -c '.[]' "$NEW_ISSUES_FILE" | while read -r issue; do
-            TITLE=$(echo "$issue" | jq -r '.title')
-            ASSIGNEE=$(echo "$issue" | jq -r '.assignee')
-            BODY_FILE=$(mktemp)
-            echo "$issue" | jq -r '.body' > "$BODY_FILE"
-
-            LABEL_ARGS=()
-            while IFS= read -r label; do
-              LABEL_ARGS+=(--label "$label")
-            done < <(echo "$issue" | jq -r '.labels[]')
-
-            gh issue create \
-              --repo "${{ github.repository }}" \
-              --title "$TITLE" \
-              --body-file "$BODY_FILE" \
-              --assignee "$ASSIGNEE" \
-              "${LABEL_ARGS[@]}"
-
-            rm -f "$BODY_FILE"
-            echo "✅ Created issue: $TITLE"
-          done
 
       # ==================== SUMMARY ====================
 
@@ -2144,13 +1986,10 @@ jobs:
           fi
 
       # ==================== ISSUE CREATION (retro 14.08 t_d01fe536 + 15.08 t_feca724c) ====================
-      # Ретро 14.08 t_d01fe536: deploy round-109 упал на compose-конфликте
-      # voice-resources-init ('DEPLOYMENT COMPLETED WITH ISSUES', Critical: 0 /
-      # Failed Containers: 0) — issue НЕ создавался, потому что старый шаг
-      # «Analyze Results and Create Issue» выше отключён (if: false, плодил
-      # дубликаты) и срабатывал только на critical-findings из логов. Теперь
       # ЛЮБОЙ 'DEPLOYMENT COMPLETED WITH ISSUES' → один issue на (branch, env, день),
-      # дедуп по маркеру в body.
+      # дедуп по маркеру deploy-signature в body. «Любой» — намеренно: round-109
+      # упал на compose-конфликте voice-resources-init при Critical: 0 и Failed
+      # Containers: 0, то есть по журналам и счётчикам провала не видно.
       # Карточку разбирает координатор (ADR-0162): метки hermes / agent:devops
       # для триажа hermes больше не ставим — триажа нет с 05.10.
 
@@ -2213,8 +2052,7 @@ jobs:
           done
 
           # Дедуп: открытый issue с тем же маркером уже есть → не плодим дубликат,
-          # только комментируем новый run (ретро 14.08: старый шаг был отключён
-          # именно из-за дубликатов).
+          # только комментируем новый run.
           EXISTING="$(gh issue list --repo "${{ github.repository }}" --label deployment --state open --limit 200 --json number,body 2>/dev/null | jq --arg m "$MARKER" '[.[] | select(.body | contains($m))][0].number // empty' 2>/dev/null || true)"
           if [ -n "$EXISTING" ]; then
             echo "✅ Issue #${EXISTING} already tracks ${BRANCH}/${ENV_NAME} today — skip create, comment run"

@@ -7,8 +7,8 @@
 # Тестирует <repo>/scripts/ci/check_container_status.sh (вынесенная из
 # workflow L-Deploy and Verify.yml логика «[Vision Pi] Check Container Status»
 # + «[Main Pi] Check Container Status»). Каждый кейс запускает СКРИПТ с
-# мокнутыми `sshpass`/`docker` через PATH, читает HEALTHY_RESULT/FAILED_COUNT
-# и сверяет с ожиданием.
+# мокнутыми `sshpass`/`docker` через PATH, читает JSON из stdout и сверяет
+# с ожиданием.
 #
 # Зачем: ретро run #34153246013 (2026-09-07) — deploy отрапортовал success
 # при контейнере rob-box-quest в бесконечном «Restarting (1)» loop,
@@ -197,10 +197,7 @@ run_case() {
         "MAX_PENDING_WAIT_S=${MAX_PENDING_WAIT_S:-0}"
         "PROBE_SLACK_S=${PROBE_SLACK_S:-0}"
         "PENDING_POLL_S=${PENDING_POLL_S:-0}"
-        "ENVIRONMENT=test"
-        "SCOPE=vision"
         "SUMMARY_FILE=$(mktemp)"
-        "FINDINGS_FILE=/dev/null"
         "EXPECTED_CONTAINERS=${EXPECTED_CONTAINERS:-}"
     )
 

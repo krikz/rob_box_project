@@ -1,20 +1,19 @@
+"""Правила разбора журналов контейнеров после выкатки.
+
+Берёт их `check_container_logs.py`: `extract_relevant_log_line` возвращает первую строку дампа с нужной
+серьёзностью (critical или warning) после исключений — общих, по плате и по окнам старта. Каждое исключение
+подписано случаем, из-за которого появилось.
+
+Имя файла историческое: раньше здесь же по находкам собирались issue и сигнатуры для их дедупликации.
+"""
+
 from __future__ import annotations
 
-import argparse
-import hashlib
-import json
 import re
-import sys
 from datetime import datetime
-from pathlib import Path
-from typing import Iterable, Mapping
+from typing import Iterable
 
 TIMESTAMP_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}[tT]\d{2}:\d{2}:\d{2}(?:\.\d+)?[zZ]\b")
-URL_RE = re.compile(r"https?://\S+")
-IP_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
-NUMBER_RE = re.compile(r"\b\d+\b")
-WHITESPACE_RE = re.compile(r"\s+")
-SIGNATURE_MARKER_RE = re.compile(r"<!--\s*deploy-signature:\s*(.*?)\s*-->")
 
 CRITICAL_MATCH_RE = re.compile(
     # illegal instruction / sigill — glibc печатает «Illegal instruction» на
@@ -136,7 +135,7 @@ ZENOH_ROUTER_STARTUP_WINDOW_SEC = 10.0
 # Правило окна применяется только к ним: та же строка propagation из
 # voice-assistant / nav2 — не транзиент роутера и остаётся critical.
 ZENOH_ROUTER_CONTAINER_MARKERS = ("zenoh-router", "zenohd", "eclipse/zenoh")
-# Пометка в summary finding: понижение не молчит, в сводке видно, что это
+# Пометка в отчёте: понижение не молчит, в сводке видно, что это
 # стартовый транзиент, а не глухая ошибка.
 ZENOH_ROUTER_STARTUP_SUMMARY = "Стартовый транзиент zenoh-роутера (окно старта, не отказ)"
 
@@ -795,9 +794,8 @@ WARNING_EXCLUDE_COMMON = [
     # Same exclusion class as the `[issue 989] ReSpeaker не принял
     # threshold` rule above (legitimate WARN carrying operator
     # guidance, not a deployment failure). `extract_relevant_log_line`
-    # scans the raw line (no `normalize_pattern` pass), so the PIN
-    # number is still present as digits — `.*` matches any digits
-    # here. Narrow to the literal `quest pin: <digits> (show this to
+    # scans the raw line, so the PIN number is still present as
+    # digits. Narrow to the literal `quest pin: <digits> (show this to
     # operator` signature so we don't accidentally silence unrelated
     # WARN lines from rob_box_quest that DO need operator attention.
     r"quest pin: \d+ \(show this to operator",
@@ -1012,17 +1010,6 @@ WARNING_EXCLUDE_BY_SCOPE = {
         r"hpfonoff: write_parameter вернул false",
     ],
 }
-
-
-def normalize_pattern(raw_text: str) -> str:
-    text = raw_text.strip()
-    text = TIMESTAMP_RE.sub(" ", text)
-    text = text.lower()
-    text = URL_RE.sub("<url>", text)
-    text = IP_RE.sub("<ip>", text)
-    text = NUMBER_RE.sub("<num>", text)
-    text = WHITESPACE_RE.sub(" ", text)
-    return text.strip()
 
 
 def _matches_any(patterns: Iterable[str], text: str) -> bool:
@@ -1389,254 +1376,3 @@ def extract_relevant_log_line(
             continue
         return line
     return None
-
-
-def build_signature(problem: Mapping[str, str]) -> str:
-    normalized = normalize_pattern(problem["raw_text"])
-    payload = ":".join(
-        [
-            problem["environment"],
-            problem["scope"],
-            problem["container"],
-            problem["kind"],
-            normalized,
-        ]
-    )
-    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
-    return (
-        f"deploy-problem:{problem['environment']}:{problem['scope']}:"
-        f"{problem['container']}:{problem['kind']}:{digest}"
-    )
-
-
-def build_signature_marker(signature: str) -> str:
-    return f"<!-- deploy-signature: {signature} -->"
-
-
-def _build_issue_title(candidate: Mapping[str, str]) -> str:
-    severity_emoji = "🚨" if candidate["severity"] == "critical" else "⚠️"
-    severity_text = "Critical" if candidate["severity"] == "critical" else "Warning"
-    scope = candidate["scope"].capitalize()
-    return (
-        f"{severity_emoji} Deployment {severity_text}: {candidate['environment']} / {scope} / "
-        f"{candidate['container']} / {candidate['kind']}"
-    )
-
-
-def _build_issue_body(
-    candidate: Mapping[str, str],
-    *,
-    branch: str,
-    workflow_run_url: str,
-    timestamp: str,
-    vision_pi_ip: str,
-    main_pi_ip: str,
-    sound_pi_ip: str = "",
-) -> str:
-    diagnostic_ip = {"vision": vision_pi_ip, "sound": sound_pi_ip or main_pi_ip}.get(candidate["scope"], main_pi_ip)
-    marker = build_signature_marker(candidate["signature"])
-    return f"""## Deployment Problem Report
-
-{marker}
-
-**Branch:** `{branch}`
-**Environment:** `{candidate['environment']}`
-**Timestamp:** {timestamp}
-**Workflow Run:** {workflow_run_url}
-
-### Problem
-
-- Scope: `{candidate['scope']}`
-- Container: `{candidate['container']}`
-- Kind: `{candidate['kind']}`
-- Severity: `{candidate['severity']}`
-- Occurrences in this run: {candidate['duplicate_count']}
-
-### Summary
-
-{candidate['summary']}
-
-### Evidence
-
-```text
-{candidate['raw_text']}
-```
-
-### Quick Commands
-
-```bash
-sshpass -p 'open' ssh ros2@{diagnostic_ip} 'docker logs {candidate['container']} --tail 50'
-```
-
----
-*Auto-generated by deployment workflow*
-"""
-
-
-def prepare_issue_candidates(
-    findings: Iterable[Mapping[str, str]],
-    *,
-    branch: str,
-    workflow_run_url: str,
-    timestamp: str,
-    vision_pi_ip: str,
-    main_pi_ip: str,
-    sound_pi_ip: str = "",
-) -> list[dict[str, str | int | list[str]]]:
-    grouped: dict[str, dict[str, str | int | list[str]]] = {}
-
-    for finding in findings:
-        signature = build_signature(finding)
-        if signature not in grouped:
-            candidate: dict[str, str | int | list[str]] = {
-                "signature": signature,
-                "signature_marker": build_signature_marker(signature),
-                "environment": finding["environment"],
-                "scope": finding["scope"],
-                "container": finding["container"],
-                "kind": finding["kind"],
-                "severity": finding["severity"],
-                "summary": finding["summary"],
-                "raw_text": finding["raw_text"],
-                "duplicate_count": 1,
-                "labels": ["bug", "deployment"],
-                "assignee": "krikz",
-            }
-            if finding["severity"] == "critical":
-                candidate["labels"] = ["bug", "critical", "deployment"]
-            candidate["title"] = _build_issue_title(candidate)  # type: ignore[arg-type]
-            candidate["body"] = _build_issue_body(
-                candidate,  # type: ignore[arg-type]
-                branch=branch,
-                workflow_run_url=workflow_run_url,
-                timestamp=timestamp,
-                vision_pi_ip=vision_pi_ip,
-                main_pi_ip=main_pi_ip,
-                sound_pi_ip=sound_pi_ip,
-            )
-            grouped[signature] = candidate
-            continue
-
-        grouped[signature]["duplicate_count"] = int(grouped[signature]["duplicate_count"]) + 1
-
-    candidates = list(grouped.values())
-    for candidate in candidates:
-        candidate["title"] = _build_issue_title(candidate)  # type: ignore[arg-type]
-        candidate["body"] = _build_issue_body(
-            candidate,  # type: ignore[arg-type]
-            branch=branch,
-            workflow_run_url=workflow_run_url,
-            timestamp=timestamp,
-            vision_pi_ip=vision_pi_ip,
-            main_pi_ip=main_pi_ip,
-            sound_pi_ip=sound_pi_ip,
-        )
-
-    return sorted(candidates, key=lambda item: str(item["signature"]))
-
-
-def extract_signature_markers(body: str) -> set[str]:
-    return {match.group(1).strip() for match in SIGNATURE_MARKER_RE.finditer(body or "")}
-
-
-def filter_new_candidates(
-    candidates: Iterable[Mapping[str, str | int | list[str]]],
-    existing_issues: Iterable[Mapping[str, object]],
-) -> list[dict[str, str | int | list[str]]]:
-    existing_signatures: set[str] = set()
-    for issue in existing_issues:
-        existing_signatures.update(extract_signature_markers(str(issue.get("body", ""))))
-
-    return [dict(candidate) for candidate in candidates if str(candidate["signature"]) not in existing_signatures]
-
-
-def load_json_file(path: str) -> object:
-    return json.loads(Path(path).read_text(encoding="utf-8"))
-
-
-def load_findings(paths: Iterable[str]) -> list[dict[str, str]]:
-    findings: list[dict[str, str]] = []
-    for path in paths:
-        file_path = Path(path)
-        if not file_path.exists() or file_path.stat().st_size == 0:
-            continue
-        for line in file_path.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            findings.append(json.loads(line))
-    return findings
-
-
-def _cmd_prepare(args: argparse.Namespace) -> int:
-    findings = load_findings(args.findings_file)
-    candidates = prepare_issue_candidates(
-        findings=findings,
-        branch=args.branch,
-        workflow_run_url=args.workflow_run_url,
-        timestamp=args.timestamp,
-        vision_pi_ip=args.vision_pi_ip,
-        main_pi_ip=args.main_pi_ip,
-        sound_pi_ip=args.sound_pi_ip,
-    )
-    json.dump(candidates, sys.stdout, ensure_ascii=False, indent=2)
-    sys.stdout.write("\n")
-    return 0
-
-
-def _cmd_filter(args: argparse.Namespace) -> int:
-    candidates = load_json_file(args.candidates_file)
-    existing_issues = load_json_file(args.issues_file)
-    filtered = filter_new_candidates(candidates, existing_issues)  # type: ignore[arg-type]
-    json.dump(filtered, sys.stdout, ensure_ascii=False, indent=2)
-    sys.stdout.write("\n")
-    return 0
-
-
-def _cmd_extract_log(args: argparse.Namespace) -> int:
-    log_text = sys.stdin.read()
-    line = extract_relevant_log_line(log_text, scope=args.scope, severity=args.severity, container=args.container)
-    if line:
-        sys.stdout.write(line + "\n")
-    return 0
-
-
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Prepare and deduplicate deployment issue candidates.")
-    subparsers = parser.add_subparsers(dest="command", required=True)
-
-    prepare_parser = subparsers.add_parser("prepare", help="Build issue candidates from JSONL findings files.")
-    prepare_parser.add_argument("--findings-file", action="append", required=True)
-    prepare_parser.add_argument("--branch", required=True)
-    prepare_parser.add_argument("--workflow-run-url", required=True)
-    prepare_parser.add_argument("--timestamp", required=True)
-    prepare_parser.add_argument("--vision-pi-ip", required=True)
-    prepare_parser.add_argument("--main-pi-ip", required=True)
-    # ADR-0159: третий узел. Необязателен — старые вызовы без него валидны
-    # (scope=sound без адреса получит диагностику с main_pi_ip, как раньше любой не-vision).
-    prepare_parser.add_argument("--sound-pi-ip", default="")
-    prepare_parser.set_defaults(func=_cmd_prepare)
-
-    filter_parser = subparsers.add_parser("filter", help="Remove candidates that already exist as open issues.")
-    filter_parser.add_argument("--candidates-file", required=True)
-    filter_parser.add_argument("--issues-file", required=True)
-    filter_parser.set_defaults(func=_cmd_filter)
-
-    extract_parser = subparsers.add_parser("extract-log", help="Extract the first relevant log line for a scope and severity.")
-    extract_parser.add_argument("--scope", required=True, choices=["main", "vision", "sound"])
-    extract_parser.add_argument("--severity", required=True, choices=["critical", "warning"])
-    # Имя контейнера нужно окну старта zenoh-роутера (issue #5124). Старые
-    # вызовы без него валидны: окно просто не откроется, строка останется critical.
-    extract_parser.add_argument("--container", default="")
-    extract_parser.set_defaults(func=_cmd_extract_log)
-
-    return parser
-
-
-def main(argv: list[str] | None = None) -> int:
-    parser = build_parser()
-    args = parser.parse_args(argv)
-    return args.func(args)
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

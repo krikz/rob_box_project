@@ -86,7 +86,6 @@ def _run_step(tmp_path, *, board, nav2, restart_on_fail=False):
     (body,) = [s["run"] for job in jobs for s in job.get("steps", []) if s.get("id") == "main_status"]
     values = {
         "env.main_pi_ip": "10.1.1.10",
-        "inputs.environment": "staging",
         "inputs.nav2_restart_on_fail == true && '1' || '0'": "1" if restart_on_fail else "0",
     }
     body = re.sub(r"\$\{\{(.*?)\}\}", lambda match: values[match.group(1).strip()], body)
@@ -98,7 +97,6 @@ def _run_step(tmp_path, *, board, nav2, restart_on_fail=False):
         "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
         "GITHUB_OUTPUT": str(output),
         "SSH_OPTS": "-o BatchMode=yes",
-        "MAIN_FINDINGS_FILE": str(tmp_path / "findings.jsonl"),
         "MAX_PENDING_WAIT_S": "1",  # sleep не ждёт: один перемер вместо 36
     }
     proc = subprocess.run(

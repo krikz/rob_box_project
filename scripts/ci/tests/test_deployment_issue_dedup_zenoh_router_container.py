@@ -6,7 +6,7 @@
 (в) ошибка без строки старта в дампе → critical.
 
 Плюс узкость правила: та же строка в дампе чужого контейнера остаётся critical,
-даже если рядом есть строка старта. Понижение не молчит — summary несёт пометку
+даже если рядом есть строка старта. Понижение не молчит — отчёт несёт пометку
 стартового транзиента.
 """
 
@@ -129,20 +129,18 @@ class _RouterPi:
         raise AssertionError(command)
 
 
-def test_demoted_line_stays_in_the_report_and_summary_names_the_transient() -> None:
-    # Понижение не молчит: строка в отчёте как warning, summary говорит «транзиент».
+def test_demoted_line_stays_in_the_report_with_the_transient_note() -> None:
+    # Понижение не молчит: строка в отчёте как warning, перед ней — пометка «транзиент».
     pi = _RouterPi(ROUTER, "\n".join([START, ERROR_1S]))
-    result = LOGS.check_logs(pi, scope="sound", environment="dev", compose_dir="~/unused")
+    result = LOGS.check_logs(pi, scope="sound", compose_dir="~/unused")
 
     assert result["critical"] == 0
     assert result["warning"] == 1
     report = "\n".join(result["report"])
     assert ERROR_1S in report
     assert "WARNINGS" in report
-    assert DEDUP.ZENOH_ROUTER_STARTUP_SUMMARY in report
-    assert result["findings"][0]["severity"] == "warning"
-    assert result["findings"][0]["summary"] == DEDUP.ZENOH_ROUTER_STARTUP_SUMMARY
-    assert result["findings"][0]["raw_text"] == ERROR_1S
+    assert f"=== {ROUTER} {DEDUP.ZENOH_ROUTER_STARTUP_SUMMARY} ===" in report
+    assert result["findings"] == [(ROUTER, "warning", ERROR_1S)]
 
 
 def test_startup_transient_of_this_start_is_not_listed_as_recovered() -> None:
@@ -150,7 +148,7 @@ def test_startup_transient_of_this_start_is_not_listed_as_recovered() -> None:
     # critical и положил бы его в RECOVERED BEFORE START. Старт не старше
     # StartedAt — это окно текущего запуска, не отработанный рестарт.
     pi = _RouterPi(ROUTER, "\n".join([START, ERROR_1S]), window="[INFO] router up", inspect_rc=0)
-    result = LOGS.check_logs(pi, scope="sound", environment="dev", compose_dir="~/unused")
+    result = LOGS.check_logs(pi, scope="sound", compose_dir="~/unused")
     report = "\n".join(result["report"])
 
     assert result["critical"] == 0
@@ -170,7 +168,7 @@ def test_startup_transient_of_a_previous_run_stays_recovered() -> None:
         ]
     )
     pi = _RouterPi(ROUTER, previous, window="[INFO] router up", inspect_rc=0)
-    result = LOGS.check_logs(pi, scope="sound", environment="dev", compose_dir="~/unused")
+    result = LOGS.check_logs(pi, scope="sound", compose_dir="~/unused")
     report = "\n".join(result["report"])
 
     assert result["critical"] == 0

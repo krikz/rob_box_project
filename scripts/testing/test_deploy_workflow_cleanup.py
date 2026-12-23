@@ -175,8 +175,10 @@ def test_every_node_compose_dir_has_a_deploy_pipeline():
             assert f"[{pi}] {action}" in steps, f"нет шага [{pi}] {action}"
         for action in ("Pull Docker Images", "Stop Containers", "Start Containers"):
             assert f"docker/{short}" in steps[f"[{pi}] {action}"], f"[{pi}] {action} не ходит в docker/{short}"
-        assert f"docker/{short}" in steps[f"[{pi}] Check Container Status"]
-        assert f"SCOPE={short}" in steps[f"[{pi}] Check Container Status"]
+        status = steps[f"[{pi}] Check Container Status"]
+        assert f"docker/{short}" in status
+        assert f"env.{short}_pi_ip" in status, f"[{pi}] проверка статуса ходит не на свою плату"
+        assert f"{short}_healthy=" in status, f"[{pi}] проверка статуса пишет чужой выход"
         assert f"SCOPE={short}" in steps[f"[{pi}] Check Container Logs"]
         assert "ROBBOX_SOUND_HOST:-10.1.1.12" in workflow
 

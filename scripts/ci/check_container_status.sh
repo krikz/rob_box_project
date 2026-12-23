@@ -4,8 +4,7 @@
 #
 # Источник истины: <repo>/scripts/ci/check_container_status.sh
 # Копия на runner (self-hosted) обновляется через checkout — НЕ через
-# hardlink/symlink. Шаблон дистрибуции совпадает с deployment_issue_dedup.py
-# (вызывается из .github/workflows/L-Deploy and Verify.yml).
+# hardlink/symlink. Вызывается из .github/workflows/L-Deploy and Verify.yml.
 #
 # Ретро run #34153246013 (2026-09-07, staging): deploy отрапортовал success
 # при контейнере rob-box-quest в бесконечном "Restarting (1)" loop, потому что
@@ -66,8 +65,6 @@
 #     диагностики — true, только если ожидание упёрлось в
 #     MAX_PENDING_WAIT_S, а контейнер всё ещё starting внутри окна.
 #   * в stderr — диагностика (как в workflow).
-#   * в FINDINGS_FILE (env) — JSONL одна запись на каждый failed-контейнер
-#     (для совместимости с остальным deploy-verify pipeline).
 #   * EXPECTED_CONTAINERS (env, опционально) — имена, обязанные присутствовать
 #     в compose ps -a; отсутствующий засчитывается как failed (ADR-0159, Sound Pi).
 #
@@ -95,8 +92,6 @@ PENDING_POLL_S="${PENDING_POLL_S:-5}"
 
 # Optional env
 SUMMARY_FILE="${SUMMARY_FILE:-/tmp/${PI_HOST//./_}_status_summary.txt}"
-HEALTHY_OUTPUT="${HEALTHY_OUTPUT:-true}"  # default, переписывается ниже
-FAILED_COUNT_OUTPUT="${FAILED_COUNT_OUTPUT:-0}"
 
 # --- helpers ----------------------------------------------------------------
 log() { printf '[check_container_status] %s %s\n' "$(date -Iseconds)" "$*" >&2; }
@@ -177,8 +172,6 @@ trap 'rm -f "$PENDING_FILE"' EXIT
 NAMES="$(echo "$SAMPLE2" | jq -r '.name' 2>/dev/null | sort -u || true)"
 [ -n "$NAMES" ] || log "(no containers in sample #2)"
 
-FINDINGS_JSONL="${FINDINGS_FILE:-/dev/null}"
-
 # Классификация одной пары замеров. Вынесена в функцию: при pending_start
 # скрипт ждёт конца окна и прогоняет её снова на свежем замере (issue #5114).
 # Читает и пишет глобальные SAMPLE1/SAMPLE2/NAMES/FAILED_COUNT/FAILED_NAMES/PENDING_FILE.
@@ -251,19 +244,6 @@ for name in $NAMES; do
             echo "RestartCount: sample1=${RC1:-unknown} sample2=$RC2"
             echo ""
         } >> "$SUMMARY_FILE"
-
-        # Findings для остального pipeline (формат совпадает с тем, что
-        # workflow пишет руками в *_findings.jsonl).
-        if [ "$FINDINGS_JSONL" != "/dev/null" ]; then
-            jq -nc \
-                --arg container "$name" \
-                --arg kind "container_status" \
-                --arg severity "critical" \
-                --arg summary "Container is unhealthy or restart-looping" \
-                --arg raw_text "$REASON (State.Status: sample1=${ST1:-unknown} sample2=$ST2, Health.Status: sample1=${HE1:-none} sample2=$HE2, RestartCount: sample1=${RC1:-unknown} sample2=$RC2)" \
-                '{environment:env.ENVIRONMENT, scope:env.SCOPE, container:$container, kind:$kind, severity:$severity, summary:$summary, raw_text:$raw_text}' \
-                >> "$FINDINGS_JSONL" 2>/dev/null || true
-        fi
     fi
 done
 # Внутри classify_samples: перемер после ожидания окна обнуляет FAILED_COUNT,
@@ -287,16 +267,6 @@ for expected in ${EXPECTED_CONTAINERS:-}; do
         echo "Reason: $REASON"
         echo ""
     } >> "$SUMMARY_FILE"
-    if [ "$FINDINGS_JSONL" != "/dev/null" ]; then
-        jq -nc \
-            --arg container "$expected" \
-            --arg kind "container_status" \
-            --arg severity "critical" \
-            --arg summary "Expected container is missing" \
-            --arg raw_text "$REASON" \
-            '{environment:env.ENVIRONMENT, scope:env.SCOPE, container:$container, kind:$kind, severity:$severity, summary:$summary, raw_text:$raw_text}' \
-            >> "$FINDINGS_JSONL" 2>/dev/null || true
-    fi
 done
 }
 
@@ -373,13 +343,6 @@ jq -nc \
     --argjson pending "$PENDING_JSON" \
     '{healthy: $healthy, failed_count: $failed_count, failed: $failed, pending_start: $pending_start, pending: $pending}'
 
-# Через env, переданный через source, отдаём обратно в workflow.
-# Workflow вызывает `source` и читает HEALTHY_RESULT/FAILED_COUNT_RESULT.
-HEALTHY_RESULT="$HEALTHY_BOOL"
-FAILED_COUNT_RESULT="$FAILED_COUNT"
-export HEALTHY_RESULT FAILED_COUNT_RESULT
-
-# Дефолтный exit code = 0 (workflow проверяет HEALTHY_RESULT). В тестах
-# удобно: скрипт не падает на каждом failed-контейнере, а сообщает
-# через JSON.
+# Код выхода 0 и при упавших контейнерах: вердикт — в JSON выше, по нему
+# workflow пишет *_healthy.
 exit 0
