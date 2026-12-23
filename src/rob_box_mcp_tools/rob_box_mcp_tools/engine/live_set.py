@@ -172,6 +172,11 @@ class _Played:
         self.edits = 0
         self.held = False
 
+    def outdated(self, edits: int) -> bool:
+        """Вариация, собранная при ``edits`` правках человека, вернула бы прежний звук: он правит трек сейчас или уже
+        поправил."""
+        return self.held or self.edits != edits
+
 
 class LiveConductor:
     """Смены вариаций играющего трека сета.
@@ -359,12 +364,11 @@ class LiveConductor:
             self._publish(build_music_code_payload(track_id, code, changed, set_id=self._set_id, section=section))
 
     def _yields(self, track_id: str, played: _Played, variation: int, edits: int) -> bool:
-        """Вариация, собранная при ``edits`` правках, уступает человеку: он правит трек сейчас или уже поправил — она
-        вернула бы прежний звук."""
-        if not played.held and played.edits == edits:
-            return False
-        self._log.info(f"🎛️ [live] {track_id} вариация {variation} уступила правке — фраза как была")
-        return True
+        """Вариация, собранная при ``edits`` правках, уступает правке человека (:meth:`_Played.outdated`)."""
+        outdated = played.outdated(edits)
+        if outdated:
+            self._log.info(f"🎛️ [live] {track_id} вариация {variation} уступила правке — фраза как была")
+        return outdated
 
     def _build(self, generation: int, track_id: str, played: _Played, boundary: float, variation: int) -> None:
         """Фон: собрать вариацию и поставить правку за долю до границы фразы."""
@@ -393,12 +397,10 @@ class LiveConductor:
         base, edit = played.lines, changed_players(played.lines, program)
         for prepared in (program, edit):  # код правки (как у ``retune``) — в фоне, не в клоке
             compiled(at_form_start(prepared.code, where[1]))
-        now = self._owner.position(track_id)  # доля клока после сборки, проверки и компиляции
-        if now is None:
-            return
-        if now[0] > boundary - LIVE_AHEAD_BEATS:
+        now = self._adapter.beat_now()  # доля клока после сборки, проверки и компиляции
+        if now > boundary - LIVE_AHEAD_BEATS:
             self._log.warning(f"⚠️ [live] {track_id} вариация {variation} опоздала к доле {boundary:g} "
-                              f"(сейчас {now[0]:.2f}) — фраза как была")
+                              f"(сейчас {now:.2f}) — фраза как была")
             return
         self._at(boundary - LIVE_AHEAD_BEATS, track_id, generation,
                  lambda: self._apply(track_id, played, (where[1], boundary),
@@ -450,5 +452,5 @@ class LiveConductor:
 
 
 __all__ = ["LIVE_AHEAD_BEATS", "LIVE_APPLIED_KEPT", "LIVE_PHRASE_BARS", "LIVE_PREPARE_BARS", "LIVE_TAIL_BARS",
-           "LIVE_THEME_S", "LiveConductor", "LiveOrder", "ProgramOf", "Sounding", "Source", "Variant", "changed_players",
-           "live_theme_s", "phrase_starts"]
+           "LIVE_THEME_S", "LiveConductor", "LiveOrder", "ProgramOf", "Sounding", "Source", "Variant",
+           "changed_players", "live_theme_s", "phrase_starts"]

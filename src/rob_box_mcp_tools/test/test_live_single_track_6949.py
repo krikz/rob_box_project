@@ -1,7 +1,7 @@
 """Свой синт-трек заказа живёт, как трек сета (rob_box_project#6949): «включи клубняк» — это ``request_music``
 одиночного трека, а не сет, и его форма идёт по кругу. Дирижёр меняет вариации каждые 16 тактов каждого прохода (номера
-подряд), трек не перезапускается. Правка человека словами («добавь баса», #4029) смен не выключает: правится та вариация,
-что звучит, и следующие собираются уже по поправленному рецепту (Ж5).
+подряд), трек не перезапускается. Правка человека словами («добавь баса», #4029) смен не выключает: правится та
+вариация, что звучит, и следующие собираются уже по поправленному рецепту (Ж5).
 
 Настоящие ``PlayerOwner`` + ``RenardoAdapter`` + ``compose``/``render`` на симуляторе клока (``test_engine_session``).
 """
@@ -73,7 +73,8 @@ def _sounding(req, track_id):
 
 
 def _program(req, track_id, variation):
-    """Полная программа вариации по рецепту редактора: столько и должно звучать — частичные правки не разошлись с ней."""
+    """Полная программа вариации по рецепту редактора: столько и должно звучать, частичные правки с ней не
+    разошлись."""
     recipe = req.editor.recipe(track_id)
     return variation, _statements(render(recipe.model(variation), recipe.deck).code.splitlines())
 
@@ -127,12 +128,15 @@ def test_an_edit_lands_in_the_sounding_variation_and_the_next_ones_keep_it(caplo
     assert not [w for w in rig.log.warnings() if "[live]" in w or "[edit]" in w]
 
 
-def test_a_variation_built_before_the_edit_yields_and_the_next_one_lands_with_it(caplog):
+@pytest.mark.parametrize("beats_left", [10, live_set.LIVE_AHEAD_BEATS / 2])
+def test_a_variation_built_before_the_edit_yields_and_the_next_one_lands_with_it(caplog, beats_left):
+    """Вариация 2 собрана (за 4 такта) и ждёт границы фразы; за полдоли она уже в очереди клока на тот же такт, что и
+    правка: встали бы обе — вышла бы смесь двух рисунков."""
     caplog.set_level(logging.INFO)
     rig = _rig()
     req, track_id, start, form = _order(rig)
     starts = phrase_starts(start, form, 16, 0)
-    rig.clock.run_until(starts[1] - 10)  # вариация 2 собрана (за 4 такта) и ждёт границы фразы
+    rig.clock.run_until(starts[1] - beats_left)
 
     assert _edit(req, HEAVIER).data["changes"] == ["heavier"]
     rig.clock.run_until(starts[1] + 1)
