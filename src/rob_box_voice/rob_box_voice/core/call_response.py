@@ -3,9 +3,10 @@
 Просьба владельца 21.12.2026: игра без вейка, ответ сразу, без модели. STT русский и пишет английские слова кириллицей
 как придётся — журнал робота: «анфолт», «эллердж анфол», «эмирович». Поэтому слово сравнивается по звучанию: кириллица
 переводится в латинскую транскрипцию (:func:`phonetic`) и сверяется с формами пароля по расстоянию Левенштейна
-(:data:`MAX_DISTANCE` от длины), плюс известные искажения STT, далёкие по звучанию (:data:`_KNOWN`).
+(:data:`MAX_DISTANCE` от длины), плюс известные искажения STT, далёкие по звучанию (:data:`_KNOWN`). Первый звук
+«emerge» STT часто пишет отдельным «и»: «и марч», «и ночь».
 
-Срабатывает только фраза-пароль: одно слово, пара слов-паролей («эмёрдж анфолд» — по первому) или пароль после вейка.
+Срабатывает только фраза-пароль: один пароль, пара паролей («эмёрдж анфолд» — по первому) или пароль после вейка.
 Посреди обычной фразы — нет. Своё эхо: сказав «Unfold!», робот :data:`ECHO_S` секунд не отвечает на «unfold» —
 сверка эха в ``stt_node`` сравнивает слова текстом, а латиница ответа и кириллица распознанного не совпадут.
 
@@ -38,8 +39,24 @@ _FORMS = {
     EMERGE: ("emerge", "emerdzh", "imerdzh", "emerzh"),
     UNFOLD: ("unfold", "anfold"),
 }
-#: Искажения STT, далёкие по звучанию, но услышанные на паролях (журнал робота 21.12.2026).
-_KNOWN = {"эмирович": EMERGE}
+#: Искажения STT, далёкие по звучанию, но услышанные на паролях (журнал робота 21 и 23.12.2026).
+_KNOWN = {
+    "эмирович": EMERGE,
+    "леч": EMERGE,
+    "илерч": EMERGE,
+    "имяч": EMERGE,
+    "иначе": EMERGE,
+    "и марч": EMERGE,
+    "и ночь": EMERGE,
+    "не ночь": EMERGE,
+    "и мне ночь": EMERGE,
+    "или орч": EMERGE,
+    "анхуолт": UNFOLD,
+}
+#: Сколько слов в самом длинном искажении.
+_KNOWN_WORDS = max(len(phrase.split()) for phrase in _KNOWN)
+#: Паролей во фразе — не больше: один или пара.
+_MAX_PASSWORDS = 2
 #: Источник голоса робота (``Utterance.SOURCE_RESPEAKER``); чат и шлем игру не ведут.
 _SOURCE_RESPEAKER = "respeaker"
 #: Кадр сессии «оператор держит личность» (``rob_box_dialog.address`` — ``HELD``).
@@ -86,14 +103,29 @@ def word_of(token: str) -> Optional[str]:
     return best[1] if best[0] <= MAX_DISTANCE else None
 
 
+def _next_password(tokens: Sequence[str]) -> tuple[Optional[str], int]:
+    """Пароль в начале фразы и сколько слов он занял: длинное искажение, «и» с обрывком слова, одно слово."""
+    for size in range(min(_KNOWN_WORDS, len(tokens)), 1, -1):
+        known = _KNOWN.get(" ".join(tokens[:size]))
+        if known is not None:
+            return known, size
+    if len(tokens) > 1 and tokens[0] == "и" and word_of(tokens[0] + tokens[1]) == EMERGE:
+        return EMERGE, 2
+    return word_of(tokens[0]), 1
+
+
 def password_of(text: str, wake_words: Sequence[str] = ()) -> Optional[str]:
-    """Пароль фразы: одно слово-пароль, пара слов-паролей (по первому) или пароль после вейка; иначе ``None``."""
+    """Пароль фразы: один пароль, пара паролей (по первому) или пароль после вейка; иначе ``None``."""
     rest = strip_wake_word(text, wake_words) if wake_addresses(text, wake_words) else text
-    tokens = _WORD.findall((rest or "").lower())
-    if not 1 <= len(tokens) <= 2:
-        return None
-    words = [word_of(token) for token in tokens]
-    return words[0] if all(words) else None
+    tokens = _WORD.findall((rest or "").lower().replace("ё", "е"))
+    words: list[str] = []
+    while tokens:
+        word, size = _next_password(tokens)
+        if word is None or len(words) == _MAX_PASSWORDS:
+            return None
+        words.append(word)
+        tokens = tokens[size:]
+    return words[0] if words else None
 
 
 class CallResponse:
