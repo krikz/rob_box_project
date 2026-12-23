@@ -209,6 +209,13 @@ WHEEL_JOINTS: Dict[str, str] = {
     "right_rear_wheel_joint": "rear_right",
 }
 WHEEL_ORDER: Tuple[str, ...] = ("front_left", "front_right", "rear_left", "rear_right")
+#: Колесо в готовой фразе для человека.
+WHEEL_TITLES: Dict[str, str] = {
+    "front_left": "левое переднее",
+    "front_right": "правое переднее",
+    "rear_left": "левое заднее",
+    "rear_right": "правое заднее",
+}
 #: Топик состояния колёс ros2_control (joint_state_broadcaster: position, velocity, effort). До Lyrical тул читал
 #: ``/dynamic_joint_states`` (там же было напряжение joint ``battery``), но joint_state_broadcaster ros2_controllers 6.x
 #: его не публикует (#2187, #6302).
@@ -252,17 +259,21 @@ def with_battery_voltage(
     if not present or not isinstance(voltage, (int, float)) or not math.isfinite(voltage) or voltage <= 0:
         return joint_names, interface_values
     return joint_names + [BATTERY_JOINT], interface_values + [InterfaceValues(("voltage",), (float(voltage),))]
+
+
 #: Что просили показать -> какие имена полей считаются этим измерением (имя в ROS не выдумываем: берём то, что есть).
+#: ``effort`` колеса у vesc_nexus - ток мотора в амперах, а не момент (README драйвера, «Интерфейсы»).
 VESC_MEASURES: Dict[str, Tuple[str, ...]] = {
+    "speed_rad_s": ("velocity",),
     "voltage_v": ("voltage_input", "input_voltage", "voltage", "vin"),
-    "current_a": ("current_motor", "motor_current", "current"),
+    "current_a": ("current_motor", "motor_current", "current", "effort"),
     "rpm": ("rpm", "erpm"),
     "temp_fet_c": ("temperature_pcb", "temp_fet", "temperature_fet", "fet_temperature"),
     "temp_motor_c": ("temperature_motor", "temp_motor", "motor_temperature"),
 }
 #: Измерения, которые ROS на этом роботе не отдаёт, пока их не выведет vesc_nexus (причина - в тексте отказа).
 VESC_MISSING_HINT = (
-    "в ROS их нет: vesc_nexus отдаёт в ros2_control только скорость и позицию колеса; прямо с CAN (can0) тул не читает"
+    "в ROS их нет: vesc_nexus отдаёт в ros2_control скорость, позицию и ток колеса; прямо с CAN (can0) тул не читает"
 )
 
 
@@ -290,7 +301,7 @@ def vesc_from_joint_states(joint_names: Sequence[str], interface_values: Sequenc
 def _pick(values: Dict[str, float], aliases: Tuple[str, ...]) -> Optional[float]:
     for name in aliases:
         if name in values:
-            return round(values[name], 3)
+            return round(values[name], 3) + 0.0  # стоящее колесо отдаёт и «-0.0»
     return None
 
 
@@ -315,12 +326,14 @@ def vesc_report(source: Dict[str, Any]) -> Dict[str, Any]:
     return {"wheels": rows, "pack_voltage_v": pack, "missing": missing}
 
 
-_MEASURE_TITLES = {
-    "voltage_v": "напряжение, В",
-    "current_a": "ток, А",
-    "rpm": "обороты",
-    "temp_fet_c": "температура FET, °C",
-    "temp_motor_c": "температура мотора, °C",
+#: Измерение -> название и единица в готовом тексте.
+_MEASURE_TITLES: Dict[str, Tuple[str, str]] = {
+    "speed_rad_s": ("скорость", "рад/с"),
+    "voltage_v": ("напряжение", "В"),
+    "current_a": ("ток", "А"),
+    "rpm": ("обороты", "об/мин"),
+    "temp_fet_c": ("температура FET", "°C"),
+    "temp_motor_c": ("температура мотора", "°C"),
 }
 
 
@@ -328,15 +341,14 @@ def vesc_message(report: Dict[str, Any]) -> str:
     """Готовый текст телеметрии: числа из отчёта, отсутствующее названо отсутствующим."""
     if not report["wheels"]:
         return f"В ROS нет данных по колёсам: в {JOINT_STATES_TOPIC} не нашлось joint колёс."
-    lines = []
+    lines = [f"Сейчас ({JOINT_STATES_TOPIC}):"]
     for label, row in report["wheels"].items():
-        raw = ", ".join(f"{k}={v}" for k, v in row["raw"].items()) or "интерфейсов нет"
-        got = ", ".join(f"{_MEASURE_TITLES[m]} {row[m]}" for m in VESC_MEASURES if row[m] is not None)
-        lines.append(f"{label}: {got + '; ' if got else ''}интерфейсы ROS: {raw}")
+        got = [f"{title} {row[m]} {unit}" for m, (title, unit) in _MEASURE_TITLES.items() if row[m] is not None]
+        lines.append(f"{WHEEL_TITLES[label]}: {', '.join(got) or 'данных нет'}")
     if report["pack_voltage_v"] is not None:
         lines.append(f"напряжение пакета ({BATTERY_STATE_TOPIC}): {report['pack_voltage_v']} В")
     if report["missing"]:
-        names = ", ".join(_MEASURE_TITLES[m] for m in report["missing"])
+        names = ", ".join(_MEASURE_TITLES[m][0] for m in report["missing"])
         lines.append(f"Нет данных: {names} ({VESC_MISSING_HINT}).")
     return "\n".join(lines)
 
