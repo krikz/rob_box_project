@@ -1,6 +1,7 @@
 import re
 from pathlib import Path
 
+import pytest
 
 WORKFLOW_PATH = Path(__file__).resolve().parents[2] / ".github/workflows/L-Deploy and Verify.yml"
 
@@ -237,16 +238,23 @@ def test_sound_pi_checks_host_secrets_before_stopping_the_stack():
     assert "exit 1" in body and "docker/sound/.env.secrets" in body
 
 
-def test_sound_expected_containers_match_compose_services_without_profile():
-    """Список EXPECTED_CONTAINERS в шаге статуса не должен разойтись с compose."""
+@pytest.mark.parametrize("pi, directory", NODES)
+def test_expected_containers_match_compose_services_without_profile(pi, directory):
+    """Список EXPECTED_CONTAINERS в шаге статуса не должен разойтись с compose платы.
+
+    До 23.12.2026 список был только у Sound Pi: пустой `docker compose ps` на Vision или Main давал
+    «✅ All … containers running»."""
     import yaml
 
-    compose = yaml.safe_load((Path(__file__).resolve().parents[2] / "docker/sound/docker-compose.yaml").read_text(encoding="utf-8"))
-    always_on = sorted(s["container_name"] for s in compose["services"].values() if not s.get("profiles"))
-    body = dict(_steps(WORKFLOW_PATH.read_text(encoding="utf-8")))["[Sound Pi] Check Container Status"]
+    compose_path = Path(__file__).resolve().parents[2] / "docker" / directory / "docker-compose.yaml"
+    compose = yaml.safe_load(compose_path.read_text(encoding="utf-8"))
+    always_on = [s for s in compose["services"].values() if not s.get("profiles")]
+    body = dict(_steps(WORKFLOW_PATH.read_text(encoding="utf-8")))[f"[{pi}] Check Container Status"]
     m = re.search(r'EXPECTED_CONTAINERS="([^"]*)"', body)
-    assert m, "EXPECTED_CONTAINERS не задан для Sound Pi"
-    assert sorted(m.group(1).split()) == always_on
+    assert m, f"EXPECTED_CONTAINERS не задан для {pi}"
+    assert sorted(m.group(1).split()) == sorted(s["container_name"] for s in always_on)
+    # Обязательный контейнер обязан работать, а не завершаться: разовому (restart: no) здесь не место.
+    assert {s.get("restart") for s in always_on} == {"unless-stopped"}
 
 
 def test_no_systemd_unit_reinstall_for_sound():
