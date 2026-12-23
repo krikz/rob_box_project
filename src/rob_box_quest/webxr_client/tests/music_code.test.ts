@@ -189,7 +189,10 @@ describe("пульт ?desk=1: раздел «Код»", () => {
     expect(root.textContent).toContain("ДРОП");
     expect(document.getElementById("d-tab-code")!.textContent).toContain("Код");
     const shown = (): boolean => !document.getElementById("d-code")!.hidden;
+    expect(desk.wing.page()).toBe("tars");
+    expect(desk.wing.vacant()).toBe(true); // раздел по умолчанию оператор не выбирал
     desk.wing.openAuto("code");
+    expect(desk.wing.vacant()).toBe(true);
     expect(shown()).toBe(true);
     expect(desk.wing.page()).toBe("code");
     desk.wing.release("observe"); // чужой повод
@@ -200,6 +203,7 @@ describe("пульт ?desk=1: раздел «Код»", () => {
     document.getElementById("d-tab-code")!.click();
     desk.wing.release();
     expect(shown()).toBe(true); // выбрал оператор
+    expect(desk.wing.vacant()).toBe(false);
     desk.code.show(null);
     expect(root.querySelector("li")).toBeNull();
     desk.dispose();
@@ -211,11 +215,11 @@ describe("проводка «КОДА» в main.ts и сцене", () => {
   const main = readFileSync(join(src, "main.ts"), "utf-8");
   const bridge = readFileSync(join(src, "scene", "captain_bridge.ts"), "utf-8");
 
-  it("новый сет открывает вкладку только вместо «ГОЛОВЫ», смолк — уступает; связь пропала — код гаснет", () => {
+  it("новый сет открывает вкладку только на свободном крыле, смолк — уступает; связь пропала — код гаснет", () => {
     expect(main).toMatch(
       /const musicCode = parseMusicCode\(event\);\s*if \(musicCode !== null\) \{\s*applyMusicCode\(musicCode\.card\);\s*return;/
     );
-    expect(main).toContain('if (bridge.wing.page() === "mind") bridge.wing.openAuto("code");');
+    expect(main).toContain('if (bridge.wing.vacant()) bridge.wing.openAuto("code");');
     expect(main).toMatch(/if \(card === null\) \{\s*bridge\.wing\.release\("code"\);/);
     expect(main).toMatch(/applyMusicCode\(null\);\s*frontPerson\.reset\(\);/);
   });

@@ -1546,8 +1546,8 @@ export function bootstrap(opts: BootstrapOptions): {
     showObserve();
   }
 
-  // Панель «КОД» (#6949, Ж4): живой код играющего трека. Новый сет (или отдельный трек) открывает её сам, но только
-  // вместо «ГОЛОВЫ»: вкладку, которую выбрал оператор, музыка не закрывает. Код смолк — крыло снова у «ГОЛОВЫ».
+  // Панель «КОД» (#6949, Ж4): живой код играющего трека. Новый сет (или отдельный трек) открывает её сам, но только на
+  // свободном крыле: вкладку, которую выбрал оператор, музыка не закрывает. Код смолк — крыло снова у «ГОЛОВЫ».
   let codeShownFor: string | null = null;
 
   function applyMusicCode(card: MusicCode | null): void {
@@ -1560,7 +1560,7 @@ export function bootstrap(opts: BootstrapOptions): {
       return;
     }
     journal.note(`живой код: ${card.title || card.track}`);
-    if (bridge.wing.page() === "mind") bridge.wing.openAuto("code");
+    if (bridge.wing.vacant()) bridge.wing.openAuto("code");
   }
 
   function requestVoiceList(): void {
@@ -2650,7 +2650,9 @@ export function bootstrap(opts: BootstrapOptions): {
           const taskDraft = parseTaskDraft(event);
           if (taskDraft !== null) {
             bridge.taskDraft.show(taskDraft);
-            bridge.wing.open("task");
+            // Вопрос ждёт глаз оператора и держит крыло; отправленное уступает «ГОЛОВЕ» (робот поехал) и «КОДУ» (сет).
+            if (taskDraft.outcome === "sent") bridge.wing.openAuto("task");
+            else bridge.wing.open("task");
             return;
           }
           // #6033 — экран «ЛИЦА»: список и снимки от владельца лиц через консоль.

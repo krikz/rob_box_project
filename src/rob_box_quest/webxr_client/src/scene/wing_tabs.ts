@@ -87,8 +87,13 @@ export function wingSelection(
   function release(next: Page | null = auto) {
     if (next !== null && auto === next && page === next) open("mind");
   }
+  /** Крыло свободно: на нём «ГОЛОВА» или то, что открыло событие, — сам оператор здесь ничего не выбирал. */
+  const vacant = () => page === "mind" || page === auto;
   open("mind");
-  return { open, openAuto, release, sync, page: () => page, toggle: () => open(page === "mind" ? "metrics" : "mind") };
+  return {
+    open, openAuto, release, vacant, sync, page: () => page,
+    toggle: () => open(page === "mind" ? "metrics" : "mind")
+  };
 }
 
 export function createWingTabs(

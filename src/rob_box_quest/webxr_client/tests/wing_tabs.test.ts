@@ -134,4 +134,17 @@ describe("одно окно правого крыла", () => {
     wing.release();
     expect(wing.page()).toBe("code");
   });
+  it("vacant (сет заиграл): свободно на «ГОЛОВЕ» и на открытом событием, занято — тем, что выбрал оператор", () => {
+    const { wing, task } = setup();
+    expect(wing.vacant()).toBe(true);
+    wing.open("metrics");
+    expect(wing.vacant()).toBe(false);
+    task(true);
+    wing.open("task"); // вопрос «Отправляю?» ждёт глаз оператора
+    expect(wing.vacant()).toBe(false);
+    wing.openAuto("task"); // «Отправил»: читать дальше нечего
+    expect(wing.vacant()).toBe(true);
+    wing.release();
+    expect(wing.page()).toBe("mind");
+  });
 });

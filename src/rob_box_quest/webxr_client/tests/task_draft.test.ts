@@ -297,10 +297,12 @@ describe("проводка", () => {
     expect(bridge).toMatch(/taskDraft: taskDraftPanel,/);
   });
 
-  it("страница: итог хода ТАРС — на экран; графики ТАРС закрывают экран задания", () => {
+  it("страница: итог хода ТАРС — на экран, отправленное — как открытое событием; графики закрывают задание", () => {
     expect(main).toMatch(/const taskDraft = parseTaskDraft\(event\);\s*if \(taskDraft !== null\) \{\s*bridge\.taskDraft\.show\(taskDraft\);/);
     expect(main.match(/bridge\.taskDraft\.dismiss\(\);/g)).toHaveLength(1);
     expect(main).toContain("opts.simRooms.switchTo(index)");
-    expect(main).toContain('bridge.wing.open("task")');
+    expect(main).toMatch(
+      /if \(taskDraft\.outcome === "sent"\) bridge\.wing\.openAuto\("task"\);\s*else bridge\.wing\.open\("task"\);/
+    );
   });
 });

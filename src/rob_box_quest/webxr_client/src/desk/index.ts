@@ -165,6 +165,8 @@ export function createDesk(opts: CaptainBridgeOptions, input: DeskInput) {
     release(id: Section | null = auto) {
       if (id !== null && auto === id && active === id) show("mind");
     },
+    /** Как у крыла шлема; «ТАРС» — раздел, с которого пульт начинает, его оператор тоже не выбирал. */
+    vacant: () => active === "tars" || active === "mind" || active === auto,
     page: () => active,
     toggle() { show(active === "mind" ? "metrics" : "mind"); }
   };
