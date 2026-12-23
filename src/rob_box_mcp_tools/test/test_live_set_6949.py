@@ -92,6 +92,28 @@ def test_variation_with_other_deck_slots_is_skipped_loudly():
     assert any("слоты деки другие" in w for w in rig.log.warnings())
 
 
+def test_variations_keep_the_plan_their_track_was_made_of():
+    """Поправка LLM к плану сета приходит через ~5 с после старта трека 1 — до его первой вариации (Loki 21.12,
+    set91126: ответ за 5,7 с сменил хуки): играющий трек доживает в своём ладу, новый план — со следующего трека."""
+    plans, rendered = [PLAN], []
+
+    def program_of(track, deck):
+        rendered.append(track)
+        return _program(track, deck)
+
+    source = plan_source(lambda: (plans[-1], None))
+    rig = _live_rig(source=source, program_of=program_of)
+    first = _start(rig)
+    other = "minor" if PLAN.profile.mode == "major" else "major"
+    plans.append(replace(PLAN, profile=replace(PLAN.profile, mode=other)))
+    rig.session.replan()
+    _until_blend(rig, first)
+    modes = [track.key.mode for track in rendered if track.track_id.startswith("s7:01:")]
+    assert rig.live.applied and len(modes) == 1 + len(rig.live.applied)
+    assert set(modes) == {PLAN.profile.mode}
+    assert source(2, "B").key.mode == other
+
+
 def test_failing_variant_keeps_the_phrase():
     def broken(no, deck, k):
         raise RuntimeError("нет вариации")
