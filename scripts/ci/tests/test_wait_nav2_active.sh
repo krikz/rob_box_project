@@ -124,7 +124,7 @@ inspect_nav2() {
 
 assert_contains() {  # $1=haystack $2=needle $3=label
     TOTAL=$((TOTAL + 1))
-    if printf '%s\n' "$1" | grep -qF -- "$2"; then
+    if grep -qF -- "$2" <<<"$1"; then
         printf '  %s✓%s %s\n' "$GREEN" "$NC" "$3"
     else
         printf '  %s✗%s %s: не найдено %s\n' "$RED" "$NC" "$3" "$2" >&2

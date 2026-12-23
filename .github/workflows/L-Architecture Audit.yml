@@ -106,7 +106,7 @@ jobs:
           ssh_config="${RUNNER_TEMP:-/tmp}/robbox_audit_ssh_config"
           board_targets="$(bash scripts/ci/board_ssh_targets.sh "$main_host" "$vision_host" "$sound_host" "$ssh_config")"
           printf '%s\n' "$board_targets" >> "$GITHUB_ENV"
-          if ! printf '%s\n' "$board_targets" | grep -q '^main_pi_ip='; then
+          if ! grep -q '^main_pi_ip=' <<<"$board_targets"; then
             # Все порты 22: имён нет, платы зовутся по адресам.
             {
               echo "main_pi_ip=$main_host"
@@ -114,7 +114,7 @@ jobs:
               echo "sound_pi_ip=$sound_host"
             } >> "$GITHUB_ENV"
           fi
-          if printf '%s\n' "$board_targets" | grep -q '^ssh_target_opts=-F '; then
+          if grep -q '^ssh_target_opts=-F ' <<<"$board_targets"; then
             echo "audit_ssh_config=$ssh_config" >> "$GITHUB_ENV"
           else
             echo "audit_ssh_config=" >> "$GITHUB_ENV"

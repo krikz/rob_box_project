@@ -143,6 +143,23 @@ def test_working_main_pi_is_left_alone(tmp_path):
     assert "уже записаны" in result.stdout
 
 
+def test_long_file_with_all_lines_is_left_alone(tmp_path):
+    """Строки оверлеев в начале, за ними 400 КБ настроек — больше буфера трубы.
+
+    Со связкой `printf … | grep -q` grep выходит на найденной строке, printf получает SIGPIPE, и под pipefail
+    строка считается отсутствующей: скрипт дописал бы второй оверлей того же контроллера. На файле обычной длины
+    это редкая гонка, на длинном — каждый раз.
+    """
+    text = LIVE_MAIN_CONFIG + "".join(f"dtparam=robbox_filler_{number:06d}=on\n" for number in range(12500))
+    config = write_config(tmp_path, text)
+
+    result = run_script(config)
+
+    assert result.returncode == UNCHANGED, result.stdout + result.stderr
+    assert config.read_text(encoding="utf-8") == text
+    assert not backup_of(config).exists()
+
+
 def test_clean_card_gets_the_three_overlay_lines(tmp_path):
     """Чистая карта: dtparam=spi=on уже есть в образе, дописываются три строки оверлеев."""
     config = write_config(tmp_path, STOCK_CONFIG)

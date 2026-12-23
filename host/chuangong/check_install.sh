@@ -14,8 +14,8 @@ ok() { echo "OK   $*"; }
 bad() { echo "FAIL $*"; fail=1; }
 
 units="$(systemctl list-unit-files --no-pager chuangong.service chuangong.timer 2>&1)"
-echo "$units" | grep -q '^chuangong.service' && ok "chuangong.service в systemd" || bad "нет chuangong.service: $units"
-echo "$units" | grep -q '^chuangong.timer' && ok "chuangong.timer в systemd" || bad "нет chuangong.timer"
+grep -q '^chuangong.service' <<<"$units" && ok "chuangong.service в systemd" || bad "нет chuangong.service: $units"
+grep -q '^chuangong.timer' <<<"$units" && ok "chuangong.timer в systemd" || bad "нет chuangong.timer"
 
 state="$(systemctl is-enabled chuangong.timer 2>/dev/null || true)"
 if [ "$EXPECT_ENABLED" = 1 ]; then

@@ -226,22 +226,22 @@ push_block="$(awk '/^[[:space:]]*push\)/,/^[[:space:]]*;;/' "$HOTPATCH")"
 revert_block="$(awk '/^[[:space:]]*revert\)/,/^[[:space:]]*;;/' "$HOTPATCH")"
 status_block="$(awk '/^[[:space:]]*status\)/,/^[[:space:]]*;;/' "$HOTPATCH")"
 logs_block="$(awk '/^[[:space:]]*logs\)/,/^[[:space:]]*;;/' "$HOTPATCH")"
-if printf '%s\n' "$push_block" | grep -q set_chuangong_dirty_flag; then
+if grep -q set_chuangong_dirty_flag <<<"$push_block"; then
   ok "push вызывает set_chuangong_dirty_flag"
 else
   ko "push вызывает set_chuangong_dirty_flag"
 fi
-if printf '%s\n' "$revert_block" | grep -q clear_chuangong_dirty_flag; then
+if grep -q clear_chuangong_dirty_flag <<<"$revert_block"; then
   ok "revert вызывает clear_chuangong_dirty_flag"
 else
   ko "revert вызывает clear_chuangong_dirty_flag"
 fi
-if printf '%s\n' "$status_block" | grep -q chuangong_dirty_flag; then
+if grep -q chuangong_dirty_flag <<<"$status_block"; then
   ko "status не вызывает set/clear dirty"
 else
   ok "status не вызывает set/clear dirty"
 fi
-if printf '%s\n' "$logs_block" | grep -q chuangong_dirty_flag; then
+if grep -q chuangong_dirty_flag <<<"$logs_block"; then
   ko "logs не вызывает set/clear dirty"
 else
   ok "logs не вызывает set/clear dirty"
