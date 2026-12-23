@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Офлайн-тест окна паттернов с грейсом (issue #5030).
 #
-# Класс бага: шаг n701_sasha_back_recognized 21.11 покраснел, хотя робот
-# узнал голос. check_patterns судил лог в момент проверки, а строка
-# «Speaker: ...» пришла на 15.9 с позже. Повтор шага был запрещён гардом
-# #2902 (регистрация уже принята) -- шаг не мог пройти ни первой попыткой,
-# ни повтором.
+# Класс бага: шаг n751_sasha_back_recognized (до #4077 -- n701_…) 21.11
+# покраснел, хотя робот узнал голос. check_patterns судил лог в момент
+# проверки, а строка «Speaker: ...» пришла на 15.9 с позже. Повтор шага был
+# запрещён гардом #2902 (регистрация уже принята) -- шаг не мог пройти ни
+# первой попыткой, ни повтором.
 #
 # Контракт фикса:
 #   1. строка паттерна появляется позже первого чтения окна, но её timestamp
@@ -100,7 +100,7 @@ reset_log() {
 # 1. Строка приходит на втором опросе, её timestamp внутри грейса -> OK.
 reset_log
 printf '%s\n' "$LATE_LINE" > "$WORKDIR/arrive_at_1"
-OUT="$(E2E_PATTERN_GRACE_SEC=5 E2E_PATTERN_GRACE_POLL=1 STEP_LABEL=n701 \
+OUT="$(E2E_PATTERN_GRACE_SEC=5 E2E_PATTERN_GRACE_POLL=1 STEP_LABEL=n751 \
     E2E_PATTERN_UNTIL="$SINCE" check_patterns "$SINCE" "$PAT")"
 RC=$?
 { [ "$RC" = 0 ] && printf '%s' "$OUT" | grep -q "PATTERN_OK: $PAT"; } \
@@ -111,7 +111,7 @@ RC=$?
 # Ждать её нечего: она не в окне. Гард #5002.
 reset_log
 printf '%s\n' "$AFTER_LINE" > "$WORKDIR/arrive_at_0"
-OUT="$(E2E_PATTERN_GRACE_SEC=5 E2E_PATTERN_GRACE_POLL=1 STEP_LABEL=n701 \
+OUT="$(E2E_PATTERN_GRACE_SEC=5 E2E_PATTERN_GRACE_POLL=1 STEP_LABEL=n751 \
     E2E_PATTERN_UNTIL="$SINCE" check_patterns "$SINCE" "$PAT")"
 RC=$?
 { [ "$RC" = 1 ] && printf '%s' "$OUT" | grep -q "PATTERN_MISS: $PAT"; } \
@@ -121,7 +121,7 @@ RC=$?
 # 3. Грейса нет: строка, которая пришла бы на следующем опросе, не судится.
 reset_log
 printf '%s\n' "$LATE_LINE" > "$WORKDIR/arrive_at_1"
-OUT="$(E2E_PATTERN_GRACE_SEC=0 STEP_LABEL=n701 \
+OUT="$(E2E_PATTERN_GRACE_SEC=0 STEP_LABEL=n751 \
     E2E_PATTERN_UNTIL="$SINCE" check_patterns "$SINCE" "$PAT")"
 RC=$?
 { [ "$RC" = 1 ] && printf '%s' "$OUT" | grep -q "PATTERN_MISS: $PAT"; } \
@@ -134,7 +134,7 @@ reset_log
 printf '%s\n%s\n' "$LATE_LINE" \
     "2026-11-21T14:34:01.400000000Z [speaker_id_node-8] [INFO] ✅ Speaker 'Саша' registered (id=abc)" \
     > "$WORKDIR/arrive_at_1"
-OUT="$(E2E_PATTERN_GRACE_SEC=5 E2E_PATTERN_GRACE_POLL=1 STEP_LABEL=n701 \
+OUT="$(E2E_PATTERN_GRACE_SEC=5 E2E_PATTERN_GRACE_POLL=1 STEP_LABEL=n751 \
     E2E_PATTERN_UNTIL="$SINCE" check_patterns "$SINCE" "$PAT")"
 RC=$?
 BLOCK="$(PYTHONPATH="$REPO_ROOT/scripts/ci/e2e${PYTHONPATH:+:$PYTHONPATH}" \

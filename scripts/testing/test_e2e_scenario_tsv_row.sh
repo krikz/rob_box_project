@@ -177,14 +177,14 @@ PARSED2B="$WORKDIR/act2b.tsv"
 parse_scenario_to_tsv "$ACT2B" "$PARSED2B"
 
 declare -A want_when=() want_required=() want_sleep=()
-for label in n701_sasha_back_recognized n702_sasha_recognized_no_question n703_sasha_memory_from_act2 \
-        n704_sasha_after_gap_no_question n705_boris_back_recognized n706_boris_recognized_no_question \
-        n707_boris_memory_from_act2 n708_sasha_not_boris n709_grisha_drop_in n710_grisha_not_named_by_voice; do
+for label in n751_sasha_back_recognized n752_sasha_recognized_no_question n753_sasha_memory_from_act2 \
+        n754_sasha_after_gap_no_question n755_boris_back_recognized n756_boris_recognized_no_question \
+        n757_boris_memory_from_act2 n758_sasha_not_boris n759_grisha_drop_in n760_grisha_not_named_by_voice; do
     want_when[$label]=""
     want_required[$label]="0"
     want_sleep[$label]="0.0"
 done
-want_sleep[n704_sasha_after_gap_no_question]="150.0"
+want_sleep[n754_sasha_after_gap_no_question]="150.0"
 check_rows_exact "$PARSED2B" "act2b" 10
 
 # =============================================================================

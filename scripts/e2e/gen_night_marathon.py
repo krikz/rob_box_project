@@ -2988,22 +2988,20 @@ MANUAL_ACTS: List[Dict[str, Any]] = [
     {
         "after_act": 2,
         "act": "2b",
-        "title": "Переспрос личности",
+        "title": "Узнавание без переспроса",
         "stability": "new-unproven",
         "steps": 10,
         "slug": "act2b_identity_question",
-        "_manual_not_generated": "issue #2809 -- этот акт НЕ входит в SSoT gen_night_marathon.py. "
-        "Перегенерация манифеста скриптом ЗАТРЁТ эту запись -- см. \"generated_by\" в самом файле сценария.",
+        "issue": 2809,
     },
     {
         "after_act": 2,
         "act": "2c",
-        "title": "Вы разные люди?",
+        "title": "Один голос — одна личность",
         "stability": "new-unproven",
         "steps": 3,
         "slug": "act2c_voice_conflict_question",
-        "_manual_not_generated": "issue #2828 -- этот акт НЕ входит в SSoT gen_night_marathon.py. "
-        "Перегенерация манифеста скриптом ЗАТРЁТ эту запись -- см. \"generated_by\" в самом файле сценария.",
+        "issue": 2828,
     },
 ]
 
@@ -3017,7 +3015,8 @@ def _manual_entry(m: Dict[str, Any]) -> Dict[str, Any]:
         "steps": m["steps"],
         "scenario_file": ".github/e2e/scenarios/night/" + base + "_v1.json",
         "acceptance_file": ".github/e2e/scenarios/night/" + base + "_acceptance_v1.json",
-        "_manual_not_generated": m["_manual_not_generated"],
+        "_manual_not_generated": "рукописный акт (#%d): файл сценария генератор не пишет, эту запись манифеста "
+        "вносит из MANUAL_ACTS -- заголовок и число шагов правьте и там" % m["issue"],
     }
 
 
