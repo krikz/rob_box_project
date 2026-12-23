@@ -19,9 +19,10 @@
 Те же значения продублированы у хоста (``rob_box_voice/core/chat_reply.py``): образы бота и голоса собираются
 из разных пакетов. Равенство держит ``tests/unit/dialog/test_chat_reply_contract.py``.
 
-Стоп самого робота (``/stop`` и кнопка «Стоп навиг.») — обычная реплика из чата, но теми словами, которые диалог
-узнаёт кодом, без модели: :data:`STOP_ALL_WORDS`, :data:`STOP_MOTION_WORDS`. Строка ``/stop`` для него просто
-текст: остановить ли робота, решала модель (#7002). Держит ``tests/unit/dialog/test_chat_stop_words.py``.
+Команды, которые обязан исполнить код (``/stop``, кнопка «Стоп навиг.», ``/stopmusic``, ``/clear``), — обычные реплики
+из чата, но теми словами, которые диалог узнаёт без модели: :data:`STOP_ALL_WORDS`, :data:`STOP_MOTION_WORDS`,
+:data:`STOP_MUSIC_WORDS`, :data:`NEW_SESSION_WORDS`. Строка ``/stop`` для него просто текст: исполнять ли её, решала
+модель (#7002, #7034). Держит ``tests/unit/dialog/test_chat_stop_words.py``.
 
 Чистый модуль: ни ROS, ни Bot API.
 """
@@ -43,6 +44,10 @@ STOP_TOPIC = "/dialog/chat/stop"
 STOP_ALL_WORDS = "стоп"
 #: Кнопка «Стоп навиг.»: остановить движение, музыка играет дальше.
 STOP_MOTION_WORDS = "стой, а музыку оставь"
+#: ``/stopmusic``: выключить музыку и сет, робот едет дальше. «Останови музыку» останавливает и поездку.
+STOP_MUSIC_WORDS = "выключи музыку"
+#: ``/clear``: начать разговор этого чата заново.
+NEW_SESSION_WORDS = "новая сессия"
 
 
 def message_ref(chat_id: int, message_id: int) -> str:
@@ -97,10 +102,12 @@ class IncomingLog:
 
 
 __all__ = [
+    "NEW_SESSION_WORDS",
     "REF_PREFIX",
     "STOPPED_KIND",
     "STOP_ALL_WORDS",
     "STOP_MOTION_WORDS",
+    "STOP_MUSIC_WORDS",
     "STOP_TOPIC",
     "TURN_END_KIND",
     "IncomingLog",

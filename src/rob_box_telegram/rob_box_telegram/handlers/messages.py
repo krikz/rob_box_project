@@ -216,6 +216,22 @@ async def _flush_buffer(chat_id: int, context: ContextTypes.DEFAULT_TYPE) -> Non
     node.forward_to_stt(combined_text, chat_id=chat_id, message_id=message_ids[0])
 
 
+# ─── Команда, которой у бота нет (#7034) ─────────────────────────────────────
+
+
+@authorized
+async def unknown_command_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Опечатка или убранная команда: сказать, что такой нет, а не промолчать.
+
+    Диалогу она не уходит: для него это непонятная строка с косой чертой. В ``[tg-in]`` остаётся — иначе сообщения
+    владельца не видно нигде.
+    """
+    message = update.message
+    log_incoming(_node(context), update.effective_chat.id, message.text, reply_to=quote_of(message))
+    name = message.text[: message.entities[0].length]
+    await message.reply_text(f"Команды {name} нет. Список — /help")
+
+
 # ─── Voice messages ──────────────────────────────────────────────────────
 
 
