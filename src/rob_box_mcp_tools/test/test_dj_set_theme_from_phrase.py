@@ -61,7 +61,7 @@ def test_dj_set_starts_with_the_current_phrase_theme_and_logs_the_swap(caplog):
     dj, _req = _tools(_rig())
     with caplog.at_level(logging.WARNING):
         result = dj.execute(action="start", theme=OLD_THEME, persona="диджей 8битный", style="club", tracks=30,
-                            heard_tracks=24, heard_text=PHRASE)
+                            heard_text=PHRASE)
     assert result.data["theme"] == heard_theme(PHRASE)
     assert genre_of(result.data["theme"]) == "classical"
     assert any("[dj_set] тема LLM не из текущей реплики → из реплики" in r.getMessage() for r in caplog.records)
@@ -77,10 +77,9 @@ def test_theme_and_length_are_the_same_with_a_stale_llm_theme_and_without_any():
     слов реплики (``heard_text``), одной функцией."""
     command = {"action": "start", "persona": "диджей 8битный", "tracks": 24}
     dj, _req = _tools(_rig())
-    no_theme = dj.execute(**command, heard_tracks=24, heard_text=LIVE_1908).data
+    no_theme = dj.execute(**command, heard_text=LIVE_1908).data
     dj, _req = _tools(_rig())
-    stale_theme = dj.execute(action="start", theme=OLD_THEME, persona="диджей 8битный", heard_tracks=24,
-                             heard_text=LIVE_1908).data
+    stale_theme = dj.execute(action="start", theme=OLD_THEME, persona="диджей 8битный", heard_text=LIVE_1908).data
     assert no_theme["theme"] == stale_theme["theme"] == heard_theme(LIVE_1908)
     assert "денди" in no_theme["theme"] and "классической" in no_theme["theme"]
     assert genre_of(no_theme["theme"]) == "classical"

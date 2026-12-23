@@ -59,11 +59,10 @@ def test_shifu_phrase_routes_every_track_cache_or_generate(tmp_path, caplog):
 
 
 def test_shifu_phrase_through_dj_set_starts_generated_set(tmp_path):
-    """Тот же ход, что 14.10 (LLM: theme, persona, style=auto; ход: heard_text, heard_tracks=8): сет из генерации на
+    """Тот же ход, что 14.10 (LLM: theme, persona, style=auto; ход: heard_text): сет из генерации на
     5 треков по стилям, мост — синтез первого стиля, пока пишется первый трек; фраза — от кода."""
     dj = _dj(_lib(tmp_path), Kie())
-    out = dj.execute(action="start", theme="патриотический", persona="Кукорек", style="auto", heard_text=PHRASE,
-                     heard_tracks=8)
+    out = dj.execute(action="start", theme="патриотический", persona="Кукорек", style="auto", heard_text=PHRASE)
     assert out.success, out.error
     assert out.data["source"] == "generated" and out.data["styles"] == list(FIVE) and out.data["tracks"] == 5
     assert out.data["routes"] == [GEN] * 5 and dj.running
@@ -91,8 +90,7 @@ def test_no_money_synth_set_is_fallback_with_reason(tmp_path):
     dj.gen_sets = _maker(lib, Kie(), balance=lambda: 0.0)
     plan = _plan(dj)
     assert {r.kind for r in plan.routes} <= {"synth", "decline"} and plan.gen_reason() == "no_credits"
-    out = dj.execute(action="start", theme="патриотический", persona="Кукорек", style="auto", heard_text=PHRASE,
-                     heard_tracks=8)
+    out = dj.execute(action="start", theme="патриотический", persona="Кукорек", style="auto", heard_text=PHRASE)
     assert out.success, out.error
     assert out.data["source_note"] == ("Сгенерировать сет сейчас не могу: на счёте генерации нет кредитов — "
                                        "играю своё: клуб.")
