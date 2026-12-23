@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from rob_box_sim.geometry2d import ROBOT_FOOTPRINT, Box, Pose2D, clearance
+from rob_box_sim.geometry2d import ROBOT_FOOTPRINT, SIM_LIDAR_Z, Box, Pose2D, clearance
 from rob_box_sim.robot_camera import CAMERA, CAMERA_HFOV
 from rob_box_sim.world_sdf import boxes_from_sdf
 
@@ -24,7 +24,6 @@ from rob_box_sim import stage_people as sp
 REPO = Path(__file__).resolve().parents[3]
 BUILDING = REPO / "src" / "rob_box_sim" / "worlds" / "building.sdf"
 NAV2_PARAMS = REPO / "docker" / "main" / "config" / "nav2" / "nav2_params.yaml"
-LIDAR_Z = 0.1143 + 0.4765  # rob_box.xacro: base_link над полом + лидар над base_link
 
 
 @pytest.fixture(scope="module")
@@ -187,7 +186,7 @@ def _standing(x, y, height=1.72, sits=False):
 
 def test_camera_sees_a_standing_person_only_from_a_distance():
     """Замер кадром сима 14.12.2026 (камера ещё горизонтально): с точки кабинета у ближнего манекена в кадре одни
-    ноги. Камера на 0,57 м, половина кадра по высоте - 21,4° (на Lyrical; на Humble драйвер v2 резал кадр - 19,7°);
+    ноги. Камера на 0,54 м, половина кадра по высоте - 21,4° (на Lyrical; на Humble драйвер v2 резал кадр - 19,7°);
     на проставке ось поднята на 15° (#5790): макушка 1,72 м входит в кадр с 1,6 м от камеры (горизонтально было
     с 3,4 м)."""
     robot = Pose2D(0.0, 0.0, 0.0)
@@ -428,12 +427,12 @@ def test_actual_mesh_fits_collision_and_crosses_lidar(bundle, close):
             back = model.find("visual[@name='chair_back']")
             height = float(back.findtext("pose").split()[2])
             half = float(back.findtext("geometry/box/size").split()[2]) / 2
-            assert height - half < LIDAR_Z < height + half
+            assert height - half < SIM_LIDAR_Z < height + half
             assert min(x for x, y, z in vertices if z < 0.1) > 0.2 * k
         else:
             assert model.find("visual[@name='chair_back']") is None
             uri = model.findtext("visual[@name='clothes']/geometry/mesh/uri")
-            assert _lidar_hits(bundle / uri, LIDAR_Z / k) == {-1, 1}
+            assert _lidar_hits(bundle / uri, SIM_LIDAR_Z / k) == {-1, 1}
 
 
 def test_restroom_plumber_has_a_cap_and_holds_an_open_wrench(bundle, figures):

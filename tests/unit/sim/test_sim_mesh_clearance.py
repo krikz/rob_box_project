@@ -102,17 +102,17 @@ def test_low_edge_close_to_what_lidar_sees_is_not_blind(tmp_path):
 
 def test_only_body_heights_count(tmp_path):
     """Порог ниже корпуса и полка выше него не мешают, даже если робот стоит прямо в них."""
-    parts = {"SILL": _box(-1, 1, -1, 1, 0, 0.10), "SHELF": _box(-1, 1, -1, 1, 0.65, 0.7)}
+    parts = {"SILL": _box(-1, 1, -1, 1, 0, 0.07), "SHELF": _box(-1, 1, -1, 1, 0.65, 0.7)}
     rep = _report(_model(tmp_path / "m", parts), STAND)
     assert rep["closest"] is None and rep["closest_blind"] is None
     assert rep["contacts"] == [] and rep["parts"] == {}
 
 
 def test_slope_is_cut_at_body_bottom(tmp_path):
-    """Наклонная грань от пола у x = 1 до метра у x = 2: корпус задевает её там, где она выше 0.109 м."""
+    """Наклонная грань от пола у x = 1 до метра у x = 2: корпус задевает её там, где она выше 0.080 м."""
     ramp = ([(1, -1, 0), (1, 1, 0), (2, 1, 1), (2, -1, 1)], ((0, 1, 2), (0, 2, 3)))
     near = _report(_model(tmp_path / "m", {"RAMP": ramp}), STAND)["closest"]
-    assert near["gap_m"] == pytest.approx(1.109 - ROBOT_FOOTPRINT.x_max, abs=CM)
+    assert near["gap_m"] == pytest.approx(1.080 - ROBOT_FOOTPRINT.x_max, abs=CM)
 
 
 def test_scale_node_matrix_and_model_pose(tmp_path):
