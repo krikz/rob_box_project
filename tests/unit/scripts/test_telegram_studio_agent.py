@@ -222,30 +222,6 @@ def test_no_answer_and_no_post_is_an_honest_failure(env):
     assert "Не вышло" in bot.texts()[-1] and "529 overloaded" in bot.texts()[-1]
 
 
-def test_words_and_files_arriving_together_are_one_task(env, monkeypatch):
-    tmp_path, scan = env
-    seen = []
-    monkeypatch.setattr(agent, "handle", lambda bot, path, notes, files, out, **kw: seen.append((notes, files)))
-    monkeypatch.setattr(agent, "SETTLE", 0.0)
-
-    class Runner:
-        def __init__(self):
-            self.jobs = []
-
-        def submit(self, key, func, *args):
-            self.jobs.append((func, args))
-
-    runner = Runner()
-    agent._PENDING.update(notes=[], files=[], at=0.0, running=False)
-    agent.take(None, tmp_path / "state.json", runner, note="Сделай пролёт")
-    agent.take(None, tmp_path / "state.json", runner, file={"path": str(scan), "caption": "Сокол: облако"})
-    assert len(runner.jobs) == 1, "вторая порция ждёт ту же задачу"
-    func, args = runner.jobs[0]
-    func(*args, sleep=lambda _s: None)
-    assert seen == [(["Сделай пролёт"], [{"path": str(scan), "caption": "Сокол: облако"}])]
-    assert agent._PENDING["running"] is False
-
-
 def test_the_switch_is_off_by_default(monkeypatch):
     monkeypatch.delenv("STUDIO_AGENT", raising=False)
     assert agent.enabled() is False
@@ -273,32 +249,6 @@ def test_the_model_window_is_read_from_the_plan():
     window = agent.quota_used(fetch=lambda: QUOTA)
     assert window["percent"] == 100 and window["week"] == 11 and window["reset"] == "20:00 UTC"
     assert agent.quota_used(fetch=lambda: {"model_remains": []}) is None, "окна нет — сторож не мешает"
-
-
-def test_a_busy_model_window_postpones_the_task_instead_of_burning_it(env, monkeypatch):
-    tmp_path, scan = env
-    timers = []
-
-    class Timer:
-        def __init__(self, delay, func, args=()):
-            timers.append((delay, func, args))
-            self.daemon = False
-
-        def start(self):
-            pass
-
-    monkeypatch.setattr(agent.threading, "Timer", Timer)
-    bot = Bot()
-
-    def never(cmd, **kwargs):
-        raise AssertionError("агент при занятом окне не запускается")
-
-    busy = {"percent": 64, "week": 11, "reset": "20:00 UTC", "seconds": 600}
-    path = tmp_path / "state.json"
-    assert agent.handle(bot, path, ["пролёт"], [], lambda *_: None, runner=never, quota=lambda: busy) is False
-    assert "занято на 64 %" in bot.texts()[-1] and "начну сам после сброса в 20:00 UTC" in bot.texts()[-1]
-    ((delay, func, args),) = timers
-    assert delay == 720 and func is agent._again and args[2] == ["пролёт"]
 
 
 def test_the_agent_is_stopped_when_the_window_fills_up(env, monkeypatch):

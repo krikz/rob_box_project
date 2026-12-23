@@ -1226,6 +1226,12 @@ def watch(
             studio_file_post.resume(bot, state_path, runner, out)
         except Exception as exc:  # noqa: BLE001 — опрос важнее: причина в журнал, сервис работает
             out(f"[studio-watch] заявку по файлу поднять не удалось: {type(exc).__name__}: {exc}")
+        try:
+            import studio_agent
+
+            studio_agent.resume(bot, state_path, runner, out)  # просьба, которую оборвал перезапуск (#7045)
+        except Exception as exc:  # noqa: BLE001 — опрос важнее: причина в журнал, сервис работает
+            out(f"[studio-watch] просьбы агенту поднять не удалось: {type(exc).__name__}: {exc}")
         while True:
             try:
                 total += poll_once(bot, state_path, timeout=timeout, out=out, runner=runner)
