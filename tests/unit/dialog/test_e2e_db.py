@@ -82,6 +82,9 @@ def test_turn_metrics_db_report(db, capsys):
     out = capsys.readouterr().out
     assert "Ходов в e2e-БД: 3; с агрегатом: 3; без LLM (Tier-1 и др.): 1." in out
     assert "| A1 `llm_calls` на ход (p50 = 1, p100 ≤ 3) | 3 | 1 | 2 | 2 |" in out
+    # A2 (#3930): команда кодом (400 мс) не разбавляет ходы с моделью (1800 и 5000 мс) - пороги у них разные
+    assert "| A2 реплика → первая речь, мс, ходы с LLM (p50 ≤ 4000, p95 ≤ 8000) | 2 | 3400 | 4840 | 5000 |" in out
+    assert "| A2 реплика → первая речь, мс, ходы без LLM (p50 ≤ 1000) | 1 | 400 | 400 | 400 |" in out
     assert "неуспех по факту" in out and "0." in out.split("неуспех по факту", 1)[1][:80]
     assert "- A13 служебный текст в начатой речи: 1" in out
     assert "- A14 `minimax`: ответов 2, невалидных 1 (50 %; порог ≤ 10 %)." in out
@@ -103,6 +106,17 @@ def test_speech_requested_without_start_is_not_kept(tmp_path):
     ev.close()
     turn = e2e_db.load(tmp_path / "e2e.db")[0]
     assert turn.kept() is False
+
+
+def test_interrupted_turn_without_aggregate_counts_as_llm_turn(tmp_path):
+    """Ход оборвался до агрегата, но модель ответила: в A2 это ход с LLM (#3930)."""
+    ev = open_events(str(tmp_path / "e2e.db"), "s1")
+    ev.write("user", turn_id="t5", epoch=0, agent="personality", text="расскажи сказку")
+    ev.write("command", turn_id="t5", epoch=0, agent="personality", data={"provider": "deepseek", "valid": True})
+    ev.close()
+    turn = e2e_db.load(tmp_path / "e2e.db")[0]
+    assert turn.aggregate == {}
+    assert turn.used_llm is True
 
 
 def test_log_mode_still_requires_log():
