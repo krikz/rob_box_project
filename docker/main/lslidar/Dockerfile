@@ -117,6 +117,16 @@ RUN f=lslidar_ros2_driver/lslidar_driver/src/lslidar_driver.cc && \
     grep -qF 'const double step = (points[last].degree + 360 - points[first].degree) / (last - first);' "$f" && \
     test "$(grep -c 'delete packet_bytes;' "$f")" = 4
 
+# Порт больше не лидара (#7061): после сброса USB адаптер мог получить другой номер ttyACM, а драйвер вечно открывал
+# прежний. 30 с без целого пакета — выход с кодом 1, контейнер поднимается заново и находит адаптер по USB-номеру.
+# Подробно и с числами — в шапке port_lost.patch. Проверяем обе половины: метку целого пакета (на старте и у каждого
+# пакета) и сам выход.
+COPY lslidar/port_lost.patch /tmp/port_lost.patch
+RUN f=lslidar_ros2_driver/lslidar_driver/src/lslidar_driver.cc && \
+    git -C lslidar_ros2_driver apply --verbose /tmp/port_lost.patch && \
+    test "$(grep -c 'last_packet = std::chrono::steady_clock::now();' "$f")" = 2 && \
+    test "$(grep -c '_exit(1);' "$f")" = 1
+
 # Собираем все пакеты из репозитория
 # ВАЖНО: конфиги и скрипты НЕ копируются в образ!
 # Они монтируются через volumes в docker-compose.yaml:

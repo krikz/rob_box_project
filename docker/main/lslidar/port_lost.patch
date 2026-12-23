@@ -1,0 +1,56 @@
+От: vector5 (Мотор), #7061 — драйвер выходит, если его порт больше не отдаёт пакеты лидара.
+Адаптер отвалился и вернулся под тем же номером ttyACM — драйвер продолжает сам, за 0,1 с (recvThread_crc закрывает
+порт и открывает снова). Но если USB сбросился целиком, номер лидара мог достаться приёмнику пульта: тогда драйвер
+вечно открывал прежний номер — /scan нет, байты приёмника съедены, а контейнер жив, и перезапускать докеру нечего.
+Теперь 30 с без единого целого пакета — выход с кодом 1: контейнер поднимается заново, и start_lslidar.sh находит
+адаптер по USB-номеру, какой бы ttyACM ему ни достался.
+Настоящий драйвер, порт — pty, до правки → с ней. Имя порта исчезло на 45 с: жив, 5 строк «serial open fail» в
+секунду → вышел через 30,1 с. Под именем порта приёмник пульта: жив, забрал все его байты → вышел через 30,0 с.
+Вернулся под тем же именем через 4 и 20 с, помолчал 4 и 20 с: сканы пошли через 0,1 с — и до, и с правкой.
+Весь путь (start_lslidar.sh → launch → драйвер): порт замолчал — через 31 с докер поднял новый контейнер.
+Накладывает docker/main/lslidar/Dockerfile (git apply) на закреплённый коммит после scan_rays.patch; другой текст —
+сборка остановится.
+
+--- a/lslidar_driver/src/lslidar_driver.cc
++++ b/lslidar_driver/src/lslidar_driver.cc
+@@ -15,6 +15,7 @@
+  * along with the driver.  If not, see <http://www.gnu.org/licenses/>.
+  */
+ #include <string>
++#include <chrono>
+ #include <cmath>
+ #include <unistd.h>
+ #include <sys/socket.h>
+@@ -33,6 +34,10 @@
+ 
+ namespace lslidar_driver
+ {
++	// rob_box (#7061): when the last whole packet came. A port that gives none for this long is not ours any more:
++	// after a USB reset the adapter may get another ttyACM number, and this one may belong to another device.
++	static const double PORT_LOST_S = 30.0;
++	static std::chrono::steady_clock::time_point last_packet = std::chrono::steady_clock::now();
+ 
+ 	static void my_hander(int sig)
+ 	{
+@@ -524,6 +529,13 @@
+ 
+ 	void LslidarDriver::recvThread_crc(int &count, int &link_time)
+ 	{
++		const std::chrono::duration<double> quiet = std::chrono::steady_clock::now() - last_packet;
++		if (quiet.count() > PORT_LOST_S)
++		{
++			RCLCPP_FATAL(this->get_logger(), "%.0f с нет ни одного целого пакета с %s - выхожу: новый контейнер "
++				"найдёт адаптер по USB-номеру (#7061)", quiet.count(), serial_port_.c_str());
++			_exit(1);
++		}
+ 		if (count <= 0)
+ 			link_time++;
+ 		else
+@@ -610,6 +622,7 @@
+ 			if (packet_bytes[PACKET_SIZE - 1] != N10_CalCRC8(packet_bytes, PACKET_SIZE - 1))
+ 				return 0;
+ 		}
++		last_packet = std::chrono::steady_clock::now();
+ 		return len;
+ 	}
+ 
