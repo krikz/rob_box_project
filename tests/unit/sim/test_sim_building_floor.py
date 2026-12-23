@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from rob_box_core.object_classes import STATIC_INANIMATE_CLASSES
 
 from rob_box_sim import building_floor as bf
 from rob_box_sim import worlds_catalog as wc
@@ -380,6 +381,15 @@ def test_east_wing_rooms_stay_alike_in_colour():
     assert len(east) == 12
     per_room = {tuple(colors[box.name] for box in bf.room_items(room)) for room in east}
     assert len(per_room) == 1
+
+
+def test_furniture_is_named_as_the_detector_names_it():
+    """Слой карты берёт не всё, что находит детектор: мебель этажа — из того, что берёт (#4369)."""
+    assert set(bf.ITEM_CLASSES.values()) <= set(STATIC_INANIMATE_CLASSES)
+    classes = bf.item_classes()
+    assert classes.keys() <= {box.name for box in bf.floor_boxes()}
+    assert classes["room_203_desk"] == classes["aud_101_desks_2"] == "dining table"
+    assert "room_203_cabinet" not in classes
 
 
 def test_new_furniture_kind_must_get_a_colour():

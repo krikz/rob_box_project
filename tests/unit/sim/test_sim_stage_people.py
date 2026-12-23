@@ -1,14 +1,13 @@
 """Манекены этажа для съёмки (#5773): места проверяет код, мир с людьми - копия, исходный building.sdf тот же.
 
 Геометрия проверяется по SDF, прочитанному обратно (то, что увидит Gazebo): коллизии - ``boxes_from_sdf``, визуалы -
-разбором XML. Кадр камеры робота - расчётом по тем же числам, что стоят в rob_box.xacro. ROS не нужен.
+разбором XML. Кадр камеры робота - расчётом. ROS не нужен.
 """
 
 from __future__ import annotations
 
 import json
 import math
-import re
 import xml.etree.ElementTree as ET
 from dataclasses import replace
 from pathlib import Path
@@ -16,6 +15,7 @@ from pathlib import Path
 import pytest
 import yaml
 from rob_box_sim.geometry2d import ROBOT_FOOTPRINT, Box, Pose2D, clearance
+from rob_box_sim.robot_camera import CAMERA, CAMERA_HFOV
 from rob_box_sim.world_sdf import boxes_from_sdf
 
 from rob_box_sim import building_floor as bf
@@ -23,7 +23,6 @@ from rob_box_sim import stage_people as sp
 
 REPO = Path(__file__).resolve().parents[3]
 BUILDING = REPO / "src" / "rob_box_sim" / "worlds" / "building.sdf"
-XACRO = REPO / "src" / "rob_box_description" / "urdf" / "rob_box.xacro"
 NAV2_PARAMS = REPO / "docker" / "main" / "config" / "nav2" / "nav2_params.yaml"
 LIDAR_Z = 0.1143 + 0.4765  # rob_box.xacro: base_link над полом + лидар над base_link
 
@@ -159,22 +158,6 @@ def test_unknown_room_in_the_table_is_an_error(monkeypatch):
 
 
 # ── кадр камеры робота ───────────────────────────────────────────────────────
-
-
-def test_camera_numbers_are_those_of_the_robot_urdf():
-    xacro = XACRO.read_text(encoding="utf-8")
-    origin = re.search(
-        r'<xacro:oak_d_camera name="camera" parent_link="base_link" origin_xyz="([-\d.]+) [-\d.]+ ([-\d.]+)"', xacro
-    )
-    wheel = re.search(r'<xacro:property name="wheel_radius" value="([\d.]+)"', xacro)
-    assert float(origin.group(1)) == sp.CAMERA_X
-    assert float(wheel.group(1)) + float(origin.group(2)) == pytest.approx(sp.CAMERA_Z)
-    tilt = re.search(r'<xacro:property name="camera_mount_tilt_deg" value="([\d.]+)"', xacro)
-    assert math.radians(float(tilt.group(1))) == pytest.approx(sp.CAMERA_TILT)
-    sensor = xacro[xacro.index('<sensor name="oak_rgb_sensor"') :]
-    assert float(re.search(r"<horizontal_fov>([\d.]+)</horizontal_fov>", sensor).group(1)) == sp.CAMERA_HFOV
-    width, height = re.search(r"SIM_CAMERA_WIDTH (\d+)\).*?SIM_CAMERA_HEIGHT (\d+)\)", sensor, re.S).groups()
-    assert int(width) / int(height) == pytest.approx(sp.CAMERA_ASPECT)
 
 
 def test_stop_tolerances_are_those_of_nav2():
@@ -518,7 +501,7 @@ def test_close_up_keeps_cast_and_paths_but_brings_faces_into_view(figures, bundl
     profile = yaml.safe_load((REPO / "docker/vision/config/hailo_models.yaml").read_text(encoding="utf-8"))
     threshold = profile["vision_face_node"]["min_face_px"]
     root = ET.parse(bundle / "close.sdf")
-    focal = 640 / math.tan(sp.CAMERA_HFOV / 2)
+    focal = 640 / math.tan(CAMERA_HFOV / 2)
     for room in bf.ROOMS:
         if room.id in sp.ROOMS_WITHOUT_VIEW:
             continue
@@ -528,7 +511,7 @@ def test_close_up_keeps_cast_and_paths_but_brings_faces_into_view(figures, bundl
         # Поперечник сетки у глаз (без затылка и ушей). Это проекция, детектор проверяется отдельно.
         width = 2 * max(y for x, y, z in _vertices(bundle / uri) if x > 0.02 and abs(z) < 0.03)
         for pose in sp.stop_poses(bf.room_point(room)):
-            distance = math.hypot(talker.x - pose.x, talker.y - pose.y) + abs(sp.CAMERA_X)
+            distance = math.hypot(talker.x - pose.x, talker.y - pose.y) + abs(CAMERA.x)
             assert focal * width * talker.scale / distance > threshold
 
 

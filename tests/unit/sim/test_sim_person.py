@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 import yaml
-from follow_modules import follow_scene
 from rob_box_sim.geometry2d import SIM_LIDAR_Z
+from rob_box_sim.robot_camera import CAMERA_Z
 
 from rob_box_sim import walking_person
 
@@ -68,7 +68,7 @@ def test_model_is_a_visible_pillar_that_pushes_nobody():
     middle, half = float(link.findtext("pose").split()[2]), float(cylinder.findtext("length")) / 2
     # Лидару и камере он виден, а до пола не достаёт: видимая геометрия пола ни с чем не пересекается.
     assert 0.0 < middle - half < 0.05
-    assert middle + half > max(SIM_LIDAR_Z, follow_scene.CAMERA_Z) + 0.5
+    assert middle + half > max(SIM_LIDAR_Z, CAMERA_Z) + 0.5
 
 
 def test_bridge_joins_the_topics_of_the_model_and_of_the_bench():

@@ -1,10 +1,9 @@
-"""Сцены и зрение стенда слежения (#6080): камера - из URDF, расчёт цели - из тула follow_person."""
+"""Сцены и зрение стенда слежения (#6080): расчёт цели - из тула follow_person."""
 
 from __future__ import annotations
 
 import ast
 import math
-import re
 from pathlib import Path
 
 import pytest
@@ -15,7 +14,6 @@ from rob_box_sim.walking_person import PERSON_RADIUS_M
 from rob_box_sim.world_sdf import load_world_boxes
 
 REPO = Path(__file__).resolve().parents[3]
-XACRO = (REPO / "src" / "rob_box_description" / "urdf" / "rob_box.xacro").read_text(encoding="utf-8")
 TOOL = REPO / "src" / "rob_box_mcp_tools" / "rob_box_mcp_tools" / "tools" / "follow.py"
 SCENES = REPO / "src" / "rob_box_sim" / "scenarios" / "follow.yaml"
 MAPPING = SCENES.with_name("mapping.yaml")
@@ -31,17 +29,6 @@ def _tool_constants() -> dict:
     tree = ast.parse(TOOL.read_text(encoding="utf-8"))
     assigns = [node for node in tree.body if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)]
     return {node.targets[0].id: node.value.value for node in assigns}
-
-
-def test_camera_is_where_the_urdf_puts_it():
-    origin = re.search(r'<xacro:oak_d_camera name="camera"[^>]*origin_xyz="([^"]+)"', XACRO).group(1)
-    x, y, z = map(float, origin.split())
-    wheel = float(re.search(r'<xacro:property name="wheel_radius" value="([^"]+)"', XACRO).group(1))
-    sensor = XACRO[XACRO.index('name="oak_rgb_sensor"') :]
-    fov = float(re.search(r"<horizontal_fov>([\d.]+)</horizontal_fov>", sensor).group(1))
-    assert follow_scene.CAMERA == Pose2D(x, y)
-    assert follow_scene.CAMERA_Z == pytest.approx(wheel + z, abs=1e-3)
-    assert follow_scene.CAMERA_HALF_FOV == pytest.approx(fov / 2)
 
 
 def test_bench_sends_what_the_tool_sends():
