@@ -27,7 +27,7 @@ def test_names_and_descriptions_follow_bot_api_rules():
 def test_menu_lists_public_commands_and_hides_operator_and_service_ones():
     names = [name for name, _ in cm.menu_commands()]
     assert "help" in names and "photo" in names
-    for hidden in ("repl", "cmd", "operator", "myid"):
+    for hidden in ("cmd", "operator", "myid"):
         assert hidden not in names and hidden in cm.MENU
     assert len(names) <= 100  # потолок Bot API на меню
 

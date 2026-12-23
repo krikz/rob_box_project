@@ -1,8 +1,8 @@
-"""#7002: ``/stop`` и кнопку «Стоп навиг.» узнаёт код диалога, а не модель.
+"""#7002, #7034: ``/stop``, кнопку «Стоп навиг.», ``/stopmusic`` и ``/clear`` узнаёт код диалога, а не модель.
 
 Бот слал диалогу строку ``/stop``. Стоп-слова в ней нет, реплика уходила модели, и останавливать ли робота, решала
-она. Теперь бот шлёт слова из ``chat_refs``. Тест берёт правила стопа из того же пакета ядра, что стоит в образе
-голоса: перестанет ядро узнавать эти слова — кнопка снова начнёт спрашивать модель, и робот поедет дальше.
+она. Теперь бот шлёт слова из ``chat_refs``. Тест берёт правила из того же пакета ядра, что стоит в образе голоса:
+перестанет ядро узнавать эти слова — кнопка снова начнёт спрашивать модель, и робот поедет дальше.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from rob_box_dialog.agents import agent_spec, allows_tier1
 from rob_box_dialog.grammar import match
 from rob_box_dialog.interrupt import on_interrupt
 from rob_box_dialog.profile import load_profile
@@ -59,6 +60,34 @@ def test_stop_words_of_the_bot_are_a_clear_stop_of_motion(words, keeps_music, st
     assert bool(stop.music) is (not keeps_music and state in ("music", "dj"))
 
 
-def test_the_slash_command_itself_is_not_a_stop_for_the_dialogue():
-    """Почему бот не может просто переслать ``/stop``: для ядра это обычный текст."""
-    assert match("/stop", _snapshot("idle")) is None
+@pytest.mark.parametrize("state", ["music", "dj"])
+def test_stopmusic_words_turn_the_music_off_and_leave_the_motion(state):
+    snapshot = _snapshot(state)
+    command = match(BOT.STOP_MUSIC_WORDS, snapshot)
+    assert (command.kind, command.disputed, command.rest) == ("music_off", False, "")
+    assert not on_interrupt(BOT.STOP_MUSIC_WORDS, snapshot).stop_motion
+
+
+@pytest.mark.parametrize("state", ["idle", "silence"])
+def test_stopmusic_words_are_ordinary_text_while_nothing_plays(state):
+    """Гасить нечего: ответит модель. Поездку эти слова не трогают и тогда."""
+    assert match(BOT.STOP_MUSIC_WORDS, _snapshot(state)) is None
+    assert not on_interrupt(BOT.STOP_MUSIC_WORDS, _snapshot(state)).stop_motion
+
+
+@pytest.mark.parametrize("state", ["idle", "music", "dj", "silence"])
+def test_clear_words_start_the_conversation_over(state):
+    command = match(BOT.NEW_SESSION_WORDS, _snapshot(state))
+    assert (command.kind, command.disputed, command.rest) == ("new_session", False, "")
+
+
+@pytest.mark.parametrize("kind", ["stop_all", "music_off", "new_session"])
+def test_chat_agent_is_allowed_to_run_these_by_code(kind):
+    assert allows_tier1(agent_spec("telegram"), kind)
+
+
+@pytest.mark.parametrize("command", ["/stop", "/stopmusic", "/clear"])
+def test_the_slash_command_itself_is_ordinary_text_for_the_dialogue(command):
+    """Почему бот не может просто переслать команду строкой: код ядра её не узнаёт, решала бы модель."""
+    for state in ("idle", "music", "dj", "silence"):
+        assert match(command, _snapshot(state)) is None

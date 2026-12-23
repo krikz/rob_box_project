@@ -47,6 +47,7 @@ from .handlers.messages import (
     edited_message_handler,
     every_update_handler,
     text_message_handler,
+    unknown_command_handler,
     voice_message_handler,
 )
 from .update_routing import register_handlers
@@ -728,6 +729,7 @@ class TelegramNode(Node):
             voice=voice_message_handler,
             attachment=attachment_message_handler,
             text=text_message_handler,
+            unknown_command=unknown_command_handler,
         )
         await app.initialize()
         await publish_menu(app.bot, self.get_logger())  # меню команд в клиенте - из той же таблицы, что обработчики

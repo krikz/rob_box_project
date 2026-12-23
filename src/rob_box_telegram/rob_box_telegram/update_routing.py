@@ -7,7 +7,8 @@
 той же причине исполняла бы команду второй раз.
 
 Правило: команды, текст, голос и вложения получают только новые сообщения. Правка идёт одному обработчику: он пишет
-новый текст в ``[tg-in]`` с пометкой ``edited=true`` и больше ничего не делает.
+новый текст в ``[tg-in]`` с пометкой ``edited=true`` и больше ничего не делает. Команда, которой у бота нет, тоже не
+теряется молча: на неё отвечает ``unknown_command`` (#7034).
 """
 
 from __future__ import annotations
@@ -30,11 +31,14 @@ def register_handlers(
     voice: Handler,
     attachment: Handler,
     text: Handler,
+    unknown_command: Handler,
 ) -> None:
     """Повесить обработчики на приложение бота. ``commands`` — имя команды без косой черты → обработчик."""
     new_message = filters.UpdateType.MESSAGE
     for name, handler in commands.items():
         app.add_handler(CommandHandler(name, handler, filters=new_message))
+    # Команда, которой нет в ``commands`` (#7034). Только в личке: в группе она может быть обращена к другому боту.
+    app.add_handler(MessageHandler(new_message & filters.COMMAND & filters.ChatType.PRIVATE, unknown_command))
     # #4243: до остальных обработчиков (группа -1) — номер входящего сообщения и нажатие «стоп» на черновике.
     app.add_handler(TypeHandler(Update, every_update), group=-1)
     app.add_handler(CallbackQueryHandler(callback))

@@ -1,4 +1,5 @@
 """Правка сообщения в Telegram (#5603): обработчики новых сообщений её не получают, в ``[tg-in]`` идёт ``edited=true``.
+Команда, которой у бота нет (#7034): в личке на неё есть ответ, в группе бот молчит.
 
 Маршрут сверяется на настоящей python-telegram-bot: падение было в том, как сама библиотека раздаёт правки
 (``MessageHandler`` и ``CommandHandler`` по умолчанию получают и их), подделка библиотеки этого не показывает.
@@ -13,7 +14,7 @@ import asyncio
 import inspect
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import telegram
 
@@ -48,7 +49,7 @@ class _Bot:
     defaults = None
 
     def __init__(self) -> None:
-        self.send_message = MagicMock(name="send_message")
+        self.send_message = AsyncMock(name="send_message")
 
 
 def _update(kind: str, chat_id: int = OWNER_CHAT, **content) -> Update:
@@ -58,7 +59,13 @@ def _update(kind: str, chat_id: int = OWNER_CHAT, **content) -> Update:
     return Update.de_json({"update_id": 1, kind: _message(chat_id, **content)}, _Bot())
 
 
-COMMAND = {"text": "/status", "entities": [{"type": "bot_command", "offset": 0, "length": 7}]}
+def _command(name: str, tail: str = "") -> dict:
+    return {"text": name + tail, "entities": [{"type": "bot_command", "offset": 0, "length": len(name)}]}
+
+
+COMMAND = _command("/status")
+UNKNOWN_COMMAND = _command("/repl", " p1 >> pluck([0, 2])")
+GROUP = {"id": -100500, "type": "supergroup", "title": "мастерская"}
 PHOTO = {"photo": [{"file_id": "f", "file_unique_id": "u", "width": 1, "height": 1}], "caption": "Клод, глянь фото"}
 VOICE = {"voice": {"file_id": "v", "file_unique_id": "w", "duration": 1}}
 
@@ -103,6 +110,7 @@ def _routed_app() -> _App:
         voice=_named("voice"),
         attachment=_named("attachment"),
         text=_named("text"),
+        unknown_command=_named("unknown_command"),
     )
     return app
 
@@ -124,7 +132,16 @@ class TestUpdateRouting(unittest.TestCase):
         self.assertEqual(self.app.routed_to(_update("edited_message", text="Клод привет, и ещё"))[0], "edited")
 
     def test_edited_command_is_not_run_again(self) -> None:
-        self.assertEqual(self.app.routed_to(_update("edited_message", **COMMAND))[0], "edited")
+        for command in (COMMAND, UNKNOWN_COMMAND):
+            self.assertEqual(self.app.routed_to(_update("edited_message", **command))[0], "edited")
+
+    def test_unknown_command_in_a_private_chat_is_not_lost(self) -> None:
+        """#7034: опечатку и убранную команду не получал никто, бот молчал."""
+        self.assertEqual(self.app.routed_to(_update("message", **UNKNOWN_COMMAND))[0], "unknown_command")
+
+    def test_unknown_command_in_a_group_is_left_to_other_bots(self) -> None:
+        self.assertNotIn(0, self.app.routed_to(_update("message", **{**UNKNOWN_COMMAND, "chat": GROUP})))
+        self.assertEqual(self.app.routed_to(_update("message", **{**COMMAND, "chat": GROUP}))[0], "status_command")
 
     def test_edited_caption_goes_to_the_edit_handler_not_to_the_attachment_handler(self) -> None:
         self.assertEqual(self.app.routed_to(_update("edited_message", **PHOTO))[0], "edited")
@@ -151,8 +168,8 @@ class TestUpdateRouting(unittest.TestCase):
         self.assertEqual(passed, wanted)
 
 
-class TestEditedMessageHandler(unittest.TestCase):
-    """Что делает обработчик правки: строка координатору и ничего роботу."""
+class _HandlerCase(unittest.TestCase):
+    """Обработчик на настоящем обновлении: разрешён один чат, нода и бот подставные."""
 
     def setUp(self) -> None:
         self._allowed_before = auth_module._allowed_users
@@ -165,11 +182,15 @@ class TestEditedMessageHandler(unittest.TestCase):
     def tearDown(self) -> None:
         auth_module._allowed_users = self._allowed_before
 
-    def _handle(self, update: Update) -> None:
-        asyncio.run(messages.edited_message_handler(update, self.context))
-
     def _logged(self) -> list:
         return [call.args[0] for call in self.node.get_logger.return_value.info.call_args_list]
+
+
+class TestEditedMessageHandler(_HandlerCase):
+    """Что делает обработчик правки: строка координатору и ничего роботу."""
+
+    def _handle(self, update: Update) -> None:
+        asyncio.run(messages.edited_message_handler(update, self.context))
 
     def test_edit_is_logged_for_the_coordinator_with_the_new_text(self) -> None:
         self._handle(_update("edited_message", text="Клод, сними видео, когда робот едет по коридору"))
@@ -205,6 +226,35 @@ class TestEditedMessageHandler(unittest.TestCase):
 
     def test_edit_without_text_or_caption_is_ignored(self) -> None:
         self._handle(_update("edited_message", **VOICE))
+        self.assertEqual(self._logged(), [])
+
+
+class TestUnknownCommandHandler(_HandlerCase):
+    """Что видит человек на команду, которой у бота нет (#7034): ответ в чате, роботу ничего."""
+
+    def _handle(self, update: Update) -> dict:
+        """Обработать обновление; параметры отправленного в чат сообщения."""
+        asyncio.run(messages.unknown_command_handler(update, self.context))
+        update.get_bot().send_message.assert_awaited_once()
+        return update.get_bot().send_message.await_args.kwargs
+
+    def test_person_is_told_the_command_does_not_exist(self) -> None:
+        # Имя с подчёркиванием: в разметке Markdown такое сообщение Telegram не принял бы.
+        for name in ("/repl", "/photo_dwn"):
+            sent = self._handle(_update("message", **_command(name, " и ещё слова")))
+            self.assertEqual((sent["chat_id"], sent["text"]), (OWNER_CHAT, f"Команды {name} нет. Список — /help"))
+            self.assertFalse(sent["parse_mode"])
+
+    def test_coordinator_sees_the_message_and_the_robot_gets_nothing(self) -> None:
+        self.context.user_data["operator_mode"] = True
+        self._handle(_update("message", **UNKNOWN_COMMAND))
+        self.assertEqual(self._logged(), ["📨 [tg-in] chat_id=42 coordinator=false text=/repl p1 >> pluck([0, 2])"])
+        self.node.forward_to_stt.assert_not_called()
+        self.node.publish_avatar_command.assert_not_called()
+
+    def test_stranger_gets_the_usual_refusal(self) -> None:
+        sent = self._handle(_update("message", chat_id=STRANGER_CHAT, **UNKNOWN_COMMAND))
+        self.assertIn("Access denied", sent["text"])
         self.assertEqual(self._logged(), [])
 
 

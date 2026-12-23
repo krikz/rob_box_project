@@ -103,52 +103,13 @@ class TestTelegramCommandForwarding(unittest.IsolatedAsyncioTestCase):
         update.message.reply_text.assert_awaited_once()
         self.assertIn("Голос удерживает Quest", update.message.reply_text.await_args.args[0])
 
-    async def test_repl_handler_requires_code(self):
-        update, context, node = self._make_update_and_context("/repl")
-
-        await self.commands.repl_handler(update, context)
-
-        node.forward_to_stt.assert_not_called()
-        update.message.reply_text.assert_awaited_once_with("Использование: /repl <Renardo/FoxDot код>")
-
-    async def test_repl_handler_forwards_single_line_code(self):
-        update, context, node = self._make_update_and_context("/repl p1 >> pluck([0,2,4])")
-
-        await self.commands.repl_handler(update, context)
-
-        node.forward_to_stt.assert_called_once()
-        self.assertEqual(
-            node.forward_to_stt.call_args.args[0],
-            "/repl p1 >> pluck([0,2,4])",
-        )
-
-    async def test_repl_handler_preserves_newlines_in_multiline_code(self):
-        multiline_code = "Clock.bpm = 83\np1 >> pads((2, 4, 6), amp=0.3)"
-        update, context, node = self._make_update_and_context(f"/repl\n{multiline_code}")
-
-        await self.commands.repl_handler(update, context)
-
-        self.assertEqual(
-            node.forward_to_stt.call_args.args[0],
-            f"/repl {multiline_code}",
-        )
-
-    async def test_repl_handler_strips_botname_suffix(self):
-        update, context, node = self._make_update_and_context("/repl@RoBBoxbot p1 >> blip([0,2])")
-
-        await self.commands.repl_handler(update, context)
-
-        self.assertEqual(
-            node.forward_to_stt.call_args.args[0],
-            "/repl p1 >> blip([0,2])",
-        )
-
-    async def test_stopmusic_handler_forwards_stop_music_intent(self):
-        update, context, node = self._make_update_and_context("")
+    async def test_stopmusic_handler_sends_words_the_dialogue_knows_by_code(self):
+        """#7034: строку ``/stopmusic`` диалог не узнаёт. Слова сверяет ``test_chat_stop_words.py``."""
+        update, context, node = self._make_update_and_context("/stopmusic")
 
         await self.commands.stopmusic_handler(update, context)
 
-        node.forward_to_stt.assert_called_once_with("/stopmusic", chat_id=42)
+        node.forward_to_stt.assert_called_once_with("выключи музыку", chat_id=42)
 
     async def test_status_handler_forwards_status_intent(self):
         update, context, node = self._make_update_and_context("/status")
@@ -164,12 +125,12 @@ class TestTelegramCommandForwarding(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(node.forward_to_stt.call_args.args[0], "/goto kitchen")
 
-    async def test_clear_handler_forwards_clear_intent(self):
+    async def test_clear_handler_sends_words_the_dialogue_knows_by_code(self):
         update, context, node = self._make_update_and_context("/clear")
 
         await self.commands.clear_handler(update, context)
 
-        node.forward_to_stt.assert_called_once_with("/clear", chat_id=42)
+        node.forward_to_stt.assert_called_once_with("новая сессия", chat_id=42)
 
     async def test_volume_handler_validates_range(self):
         update, context, node = self._make_update_and_context("/volume 200", args=["200"])
