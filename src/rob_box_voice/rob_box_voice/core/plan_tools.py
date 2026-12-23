@@ -28,11 +28,17 @@ from rob_box_voice.core.track_start_guard import TrackStartGuard, refusal_conten
 
 _LOG = logging.getLogger(__name__)
 SPEAK_TOOL = kn.SPEECH_CHANNEL_TOOLS[0]
-#: Тул подложки выступления: ``intent=backing`` заказывает только код выступления (:func:`_code_only_refusal`). Музыка,
+#: Тул подложки выступления: ``intent=backing`` заказывает только код выступления (:data:`_CODE_INTENTS`). Музыка,
 #: которую человек заказал этим тулом во время выступления, — его музыка, а не бит выступления: исполняется как
 #: просил (настроение, движок, длина) и концом выступления не снимается (#4085). Бит к идущему выступлению — команда
 #: выступления ``perform{backing}`` без куплетов (#993, A22), его ставит хост выступления.
 BACKING_TOOL = "request_music"
+#: Намерения :data:`BACKING_TOOL`, которые шлёт только код (:meth:`PlanToolExecutor.execute_owned`): причина отказа
+#: модели и чьё это дело.
+_CODE_INTENTS = {
+    kn.BACKING_INTENT: ("backing_code_only", "бит под выступление ставит код выступления"),
+    kn.KNOWN_INTENT: ("known_code_only", "о том, знает ли робот пьесу, до модели спрашивает код хода"),
+}
 #: Тул вне таблицы классов (служебный, транспорт) идёт без допуска: ресурсов он не занимает.
 _NO_PLAN = "query"
 
@@ -54,13 +60,16 @@ def _plan_refusal(call: ToolCall, status: str, reason: str, event: Optional[Plan
 
 def _code_only_refusal(call: ToolCall) -> Optional[ToolResult]:
     """Бит выступления заказывает код (:meth:`PlanToolExecutor.execute_owned`), не LLM: ``intent=backing`` из хода —
-    отказ с причиной, а не молчаливый запуск бита без выступления и без outro (#3700, робот 22.10)."""
-    if call.name != BACKING_TOOL or (call.arguments or {}).get("intent") != kn.BACKING_INTENT:
+    отказ с причиной, а не молчаливый запуск бита без выступления и без outro (#3700, робот 22.10). Так же с вопросом
+    ``intent=known`` (#3609): музыки по нему нет, а модель приняла бы ответ за заказ."""
+    intent = str((call.arguments or {}).get("intent") or "")
+    if call.name != BACKING_TOOL or intent not in _CODE_INTENTS:
         return None
-    data = {"status": "rejected", "reason": "backing_code_only", "tool": call.name}
-    text = (f"Не исполнено: intent={kn.BACKING_INTENT} недоступен — бит под выступление ставит код выступления. "
+    reason, owner = _CODE_INTENTS[intent]
+    data = {"status": "rejected", "reason": reason, "tool": call.name}
+    text = (f"Не исполнено: intent={intent} недоступен — {owner}. "
             "Для музыки по просьбе человека допустимы intent=track и intent=melody.")
-    _LOG.warning(f"issue #3700: refusing {call.name} intent={kn.BACKING_INTENT} — only the performance code orders it")
+    _LOG.warning(f"refusing {call.name} intent={intent} from the model: {reason} (#3700, #3609)")
     return ToolResult(tool_call_id=call.id, content=json.dumps({**data, "message": text}, ensure_ascii=False),
                       is_error=True, data=data)
 

@@ -816,6 +816,20 @@ def test_sing_route_takes_the_chooser_mode_of_the_music_path_4079(monkeypatch, m
     assert host("Робот, спой вживую", (), False) == "live:song"
 
 
+def test_the_sing_route_asks_the_music_process_whether_the_piece_is_known_3609(monkeypatch):
+    """«Сыграй калинку»: хост спрашивает библиотеки музыки через исполнитель тулов ноды и отдаёт заказ коду."""
+    import logging
+
+    asked = []
+    monkeypatch.setattr(dn, "robot_knows", lambda node, text: asked.append((node, text)) or True)
+    node = types.SimpleNamespace(
+        get_parameter=lambda name: types.SimpleNamespace(value="deterministic"),
+        get_logger=lambda: logging.getLogger("dialog_node_test"),
+    )
+    host = dn.build_sing(node, lambda: [])
+    assert host("сыграй калинку", (), False) == "play:named" and asked == [(node, "сыграй калинку")]
+
+
 def test_dialog_node_declares_the_music_chooser_parameter(node):
     assert node.get_parameter("music_chooser").value == ""
 

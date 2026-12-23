@@ -678,6 +678,14 @@ def instrument_in(text: str) -> str:
     return split_instrument(_words(extract_user_utterance(text)))[0]
 
 
+def order_verb(user_input: str) -> str:
+    """Глагол заказа реплики, как его прочёл :func:`parse_media_command` («сыграй», «включи»; опечатка исправлена), или
+    ``""``: «сыграть» можно только музыку, «включить» — и свет, и сирену (#3609)."""
+    words = _fixed_verb(_theme_words(_without_engine(extract_user_utterance(user_input))))
+    body = _strip_lead_in(split_instrument(words)[1])
+    return body[0] if body and body[0] in _PLAY_NAMED_VERBS else ""
+
+
 def _instrument_command(words: Sequence[str]) -> Optional[MediaCommand]:
     """«сыграй Баха на балалайке» → ``PLAY_NAMED(name="баха", instrument="balalaika")``; «сыграй (что-нибудь) на
     арфе» → ``REQUEST_MUSIC`` с инструментом (ADR-0157 §3.1): слово инструмента — слот, не название, поэтому поиск
@@ -1288,5 +1296,6 @@ __all__ = [
     "is_dj_request",
     "is_music_stop_command",
     "is_spoken_theme_set",
+    "order_verb",
     "parse_media_command",
 ]

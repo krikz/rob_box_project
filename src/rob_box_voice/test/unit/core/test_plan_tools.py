@@ -199,6 +199,18 @@ def test_3700_llm_cannot_order_the_performance_beat():
     assert executor.performer.touched == []  # хост выступления по нему не зовётся
 
 
+def test_3609_the_question_about_a_piece_belongs_to_the_code_of_the_turn():
+    """``intent=known`` («знаешь такую пьесу?») спрашивает код хода до модели. Позовёт его модель — музыки не будет,
+    поэтому из хода это отказ с подсказкой заказа, а путь кода (``execute_owned``) открыт."""
+    executor, under, events, _ = _executor()
+    question = _call("1", "request_music", intent=kn.KNOWN_INTENT, text="сыграй калинку")
+    result = asyncio.run(executor.execute(question))
+    assert result.is_error is True and under.executed == [] and events == []
+    assert (result.data["status"], result.data["reason"]) == ("rejected", "known_code_only")
+    assert "intent=known" in result.content and "intent=melody" in result.content
+    assert asyncio.run(executor.execute_owned(question)).is_error is False and under.executed == ["request_music"]
+
+
 def test_3700_performance_code_still_orders_the_beat_through_the_owned_path():
     """Код выступления заказывает бит напрямую (``execute_owned``): без допуска плана и без отказа для LLM."""
     executor, under, events, _ = _executor()

@@ -14,9 +14,10 @@ import pytest
 from rob_box_dialog import knowledge as dkn
 from rob_box_dialog.address import VOICE, Addressed
 from rob_box_dialog.command import Command, Form, current_form, parse, validate
+from rob_box_dialog.respond import ActionResult
 from rob_box_dialog.session import Session
 from rob_box_dialog.turn import Answer, TurnEngine
-from rob_box_mcp_tools.engine.sing_route import GEN_KIND, SingRouteHost, gen_health
+from rob_box_mcp_tools.engine.sing_route import GEN_KIND, NAMED_ROUTE, SingRouteHost, gen_health
 from rob_box_music.choice import Choice, DeterministicChooser
 
 pytestmark = pytest.mark.unit
@@ -137,6 +138,57 @@ def test_chat_host_is_the_same_route_with_its_own_log_mark():
     assert lines[0].startswith("💬 [tg-agent] [source] пение ") and "🎚️" not in lines[0]
 
 
+# -- третий путь: пьеса по имени (#3609) ------------------------------------------------------------------------
+
+
+def _named_host(known=True):
+    """Хост с портом к библиотекам музыки: порт помнит вопросы и на все отвечает ``known``."""
+    lines, asked = [], []
+
+    def port(text):
+        asked.append(text)
+        return known
+
+    host = SingRouteHost(DeterministicChooser(NoModel()), lambda: [], lines.append, known=port)
+    return host, lines, asked
+
+
+def test_a_piece_the_robot_knows_is_ordered_by_code():
+    host, lines, asked = _named_host()
+    assert host("сыграй калинку", (), False) == NAMED_ROUTE == "play:named"
+    assert asked == ["сыграй калинку"]
+    assert lines == ["🎚️ [named] путь хода play:named: пьесу «калинку» робот знает, заказ — кодом"]
+
+
+def test_a_piece_the_robot_does_not_know_is_left_to_the_model():
+    host, lines, asked = _named_host(known=False)
+    assert host("сыграй калинку", (), False) == ""
+    assert asked == ["сыграй калинку"] and lines == []
+
+
+@pytest.mark.parametrize("text", [
+    "спой калинку", "сгенерируй калинку",  # пение и генерация — свой путь
+    "сыграй калинку и станцуй", "сыграй калинку, а потом расскажи анекдот",  # просят ещё что-то: ход собирает модель
+    "сыграй калинку потише",
+    "сыграй ещё что-нибудь", "сыграй калинку в стиле техно",  # не «ровно эту пьесу»
+    "сделай бит потяжелее", "не играй", "расскажи про калинку", "поставь будильник на семь", "как дела?",
+])
+def test_the_library_is_not_asked_when_the_remark_is_not_just_a_piece(text):
+    host, _lines, asked = _named_host()
+    assert host(text, (), True) != NAMED_ROUTE and asked == []
+
+
+def test_a_process_without_the_music_library_leaves_the_piece_to_the_model():
+    host, lines = _host()
+    assert host("сыграй калинку", (), False) == "" and lines == []
+
+
+def test_the_chat_host_asks_the_same_library():
+    host, lines, asked = _named_host()
+    assert host.for_log("💬 [tg-agent]")("сыграй калинку", (), False) == NAMED_ROUTE
+    assert asked == ["сыграй калинку"] and lines[0].startswith("💬 [tg-agent] [named] ")
+
+
 # -- связка целиком: реплика → хост → форма хода → срез и валидатор ----------------------------------------------
 
 
@@ -254,6 +306,34 @@ def test_a_negated_or_theme_engine_keeps_the_generation_the_person_asked_for(tex
     assert form.sing == "generate:song:V6" and "generate_music" in tools
     song = parse({"perform": {"kind": "song", "segments": ["Енот", "поёт"]}})
     assert validate(song, tools, form=form).reason == dkn.VIOLATION_SING_ROUTE
+
+
+class OrderPorts(Ports):
+    """Порты хода: исполненные вызовы запоминаются, заказ музыки отвечает фразой тула."""
+
+    def __init__(self):
+        super().__init__(None)
+        self.executed, self.said = [], []
+
+    async def execute(self, actions, snapshot, turn_id):
+        self.executed += [(call.tool, dict(call.args)) for call in actions]
+        return [ActionResult(f"{turn_id}/{at}", snapshot.epoch, snapshot.agent, call.tool, dkn.TOOL_CLASSES[call.tool],
+                             "done", None, {"source_message": "Ставлю «Калинка»."}) for at, call in enumerate(actions)]
+
+    def say(self, turn_id, epoch, text, *args, **kwargs):
+        self.said.append(text)
+        return "sp"
+
+
+def test_the_turn_orders_a_known_piece_without_the_model():
+    """Живой ход 23.12 20:18:11Z «сыграй калинку»: 3,4 с, из них 1,9 с — модель. Теперь её вызовов нет."""
+    host, _lines, _asked = _named_host()
+    ports = OrderPorts()
+    engine = TurnEngine(Session("personality"), ports, system_prompt="Ты робот.", sing=host)
+    done = asyncio.run(engine.run(Addressed("сыграй калинку", VOICE)))
+    assert ports.asked == [] and done.llm_calls == 0
+    assert ports.executed == [("request_music", {"intent": "melody", "text": "сыграй калинку"})]
+    assert ports.said == ["Ставлю «Калинка»."]
 
 
 def test_host_line_is_logged_once_per_sing_turn(caplog):
