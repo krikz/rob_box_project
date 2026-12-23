@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
 """map_items.py - тул ``map_items``: что стоит на карте и где (#4369, ADR-0169 §4).
 
-Предметы копит нода ``map_layer`` на Main и рассказывает о них защёлкнутой темой; фразу по ней строит
-``core.map_items``.
+Предметы - последнее слово слоя карты (``map_layer_source``); фразу по ним строит ``core.map_items``.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
-
-from rob_box_nav_common import map_layer_status
 
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
 from ..core import map_items
@@ -22,28 +19,17 @@ if TYPE_CHECKING:
 class MapItemsTool(MCPTool):
     """Мебель и техника, которые робот видел и отметил на карте."""
 
-    def __init__(self, node: Any, waypoint_store: "WaypointAdapter", pose_source: Callable[[], MapPose]) -> None:
+    def __init__(
+        self,
+        node: Any,
+        waypoint_store: "WaypointAdapter",
+        pose_source: Callable[[], MapPose],
+        layer_source: Callable[[], Optional[Dict[str, Any]]],
+    ) -> None:
         super().__init__(node)
         self._waypoints = waypoint_store
         self._pose_source = pose_source
-        self._layer: Optional[Dict[str, Any]] = None
-        self._listen(node)
-
-    def _listen(self, node: Any) -> None:
-        """Подписка постоянная: слой меняется редко, а последнее сообщение темы приходит и опоздавшему."""
-        from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy  # noqa: PLC0415 - только в рантайме ноды
-        from std_msgs.msg import String  # noqa: PLC0415
-
-        qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        node.create_subscription(String, map_layer_status.TOPIC, self.on_layer, qos)
-
-    def on_layer(self, message: Any) -> None:
-        """Сообщение слоя карты."""
-        layer = map_layer_status.parse(message.data)
-        if layer is None:
-            self.log_warning(f"{map_layer_status.TOPIC}: сообщение чужого формата")
-            return
-        self._layer = layer
+        self._layer_source = layer_source
 
     @property
     def name(self) -> str:
@@ -95,7 +81,7 @@ class MapItemsTool(MCPTool):
         return False
 
     def execute(self, target: str = "", near: str = "") -> MCPToolResult:
-        layer = self._layer
+        layer = self._layer_source()
         if layer is None:
             return MCPToolResult(
                 success=False,

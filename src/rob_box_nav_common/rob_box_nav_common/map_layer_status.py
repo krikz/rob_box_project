@@ -1,7 +1,7 @@
 """Слой карты на шине (#4369, ADR-0169 §2.1): тема, формат, разбор.
 
-Издатель — нода ``map_layer`` на Main (``rob_box_perception.map_layer.runner``). Читатель — тул ``map_items`` на Sound Pi:
-он говорит, что где стоит.
+Издатель — нода ``map_layer`` на Main (``rob_box_perception.map_layer.runner``). Читают тулы на Sound Pi: ``map_items``
+говорит, что где стоит, ``go_to_map_item`` подъезжает.
 
 Тема защёлкнута (transient_local, глубина 1): поздний подписчик сразу получает последнее сообщение. Сообщение —
 ``std_msgs/String`` с JSON::

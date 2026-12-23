@@ -20,6 +20,7 @@ from rob_box_core.object_classes import STATIC_INANIMATE_CLASSES
 
 from rob_box_mcp_tools.base import ToolExecutionType
 from rob_box_mcp_tools.core import map_items
+from rob_box_mcp_tools.map_layer_source import MapLayerSource
 from rob_box_mcp_tools.map_pose import MapPose
 from rob_box_mcp_tools.perception_projection import ru_class
 from rob_box_mcp_tools.waypoint_store import WaypointStore
@@ -259,7 +260,7 @@ def test_map_the_registry_does_not_know_is_called_by_its_file():
 
 
 class Node:
-    """Нода сервера: часы, журнал и подписки."""
+    """Нода сервера: часы, журнал и подписки. Слушает слой :class:`MapLayerSource`, общий на тулы о предметах карты."""
 
     def __init__(self):
         self.subscriptions = []
@@ -288,7 +289,7 @@ def server(monkeypatch):
     store.set_active_map(store.create_map("дом", db_path="/maps/home.db"))
     store.save_waypoint("кухня", KITCHEN["x"], KITCHEN["y"], 0.0, frame_id="map")
     node = Node()
-    yield SimpleNamespace(node=node, tool=MapItemsTool(node, store, lambda: HERE))
+    yield SimpleNamespace(node=node, tool=MapItemsTool(node, store, lambda: HERE, MapLayerSource(node)))
     store.close()
 
 

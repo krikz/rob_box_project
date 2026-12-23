@@ -58,6 +58,7 @@ class _FakeServer:
         self.waypoint_store = object()
         self.mapping_state = object()
         self.map_pose_source = object()
+        self.map_layer_source = object()
         self._logger = _FakeLogger()
 
     def get_parameter(self, name):

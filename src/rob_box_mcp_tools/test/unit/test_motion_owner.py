@@ -118,7 +118,7 @@ def test_motion_is_every_tool_that_sets_a_nav2_goal_and_stop_is_not():
     sources = _nav_goal_tools()
     motion = {name for name, source in sources.items() if source == mo.NAV_ACTION_SOURCE}
     assert {"navigate_to_waypoint", "navigate_to_coordinates", "move_direction", "approach_person", "find_person",
-            "follow_person", "follow_object"} <= motion
+            "follow_person", "follow_object", "go_to_map_item"} <= motion
     assert "stop_navigation" in sources and "stop_navigation" not in motion
 
 
