@@ -54,8 +54,9 @@ def test_follow_service_is_the_bench_with_sources_of_the_checkout():
     sources = _targets(service)
     assert (SIM / sources["/follow/rob_box_sim"] / "follow_bench.py").is_file()
     assert (SIM / sources["/follow/scenarios"] / "follow.yaml").is_file()
-    # Цель считает модуль тула робота, а не его копия.
+    # Цель считает модуль тула робота, а не его копия; место лидара на роботе ищет модуль Nav-узлов.
     assert (SIM / sources["/follow/rob_box_mcp_tools"] / "core" / "follow.py").is_file()
+    assert (SIM / sources["/follow/rob_box_nav_common"] / "tf_lookup.py").is_file()
 
 
 def test_speed_of_the_trial_is_the_robot_overlay_scaled_and_stays_in_the_sim():

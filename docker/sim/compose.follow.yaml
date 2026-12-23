@@ -2,7 +2,8 @@
 #
 # Навигация, сеть и конфиги — как у compose.yaml. Отличия:
 #   * /maps rtabmap и nav2 — каталог прогона на хосте: карту мира снимают один раз, её копию берёт каждый прогон;
-#   * follow — rob_box_sim.follow_bench и расчёт цели тула follow_person (rob_box_mcp_tools) из чекаута.
+#   * follow — rob_box_sim.follow_bench, шаг тула follow_person (rob_box_mcp_tools) и поиск TF (rob_box_nav_common)
+#     из чекаута.
 # Человека ставит SIM_PERSON (compose.yaml).
 
 services:
@@ -26,3 +27,4 @@ services:
       - ../../src/rob_box_sim/rob_box_sim:/follow/rob_box_sim:ro
       - ../../src/rob_box_sim/scenarios:/follow/scenarios:ro
       - ../../src/rob_box_mcp_tools/rob_box_mcp_tools:/follow/rob_box_mcp_tools:ro
+      - ../../src/rob_box_nav_common/rob_box_nav_common:/follow/rob_box_nav_common:ro

@@ -1,8 +1,8 @@
 """Слежение за человеком без нейросети (#6080): сцены, что видит камера и куда тул ``follow_person`` шлёт цель.
 
-Расчёт цели - модули самого тула (``rob_box_mcp_tools.core.follow`` и ``core.approach``), в том же порядке, что в его
-шаге. Вместо OAK-D и YOLO - геометрия: точка на ближней к камере стороне человека, если он в поле зрения, не дальше
-CAMERA_RANGE_M и не за стеной.
+Кого и куда - шаг самого тула (``rob_box_mcp_tools.core.follow.step``): кадры камеры и точки лидара. Вместо OAK-D и
+YOLO - геометрия: точка на ближней к камере стороне человека, если он в поле зрения, не дальше CAMERA_RANGE_M и не за
+стеной.
 
 Чего здесь нет: шума глубины, пропусков детектора и ложных людей - отставание на роботе будет не меньше. Стены мира
 ниже человека, но считаются стенами до потолка: через них его не видно. Ошибка локализации в точке человека есть.
@@ -11,6 +11,7 @@ CAMERA_RANGE_M и не за стеной.
 from __future__ import annotations
 
 import math
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
@@ -96,24 +97,37 @@ class Camera:
 
 
 class Follower:
-    """Шаг тула ``follow_person``: новые кадры - тот же человек - цель в ``goal_update``."""
+    """Слежение, как у тула ``follow_person``: где человек, цель в ``goal_update`` и сколько каких целей было."""
 
     def __init__(self, first: fl.Candidate, now: float, stop_m: float = ap.STOP_DISTANCE_M):
         self.track = fl.Track(first.point, first.stamp, now)
         self.stop_m = stop_m
+        self.goals: Counter[str] = Counter()
 
-    def goal(self, robot: Pose2D) -> Pose2D:
-        """Цель Nav2: на прямой к человеку, за ``stop_m`` до него, курсом на него."""
-        plan = ap.plan_approach((robot.x, robot.y), robot.yaw, self.track.point, self.stop_m, slack_m=0.0)
+    def goal(self, robot: Pose2D, obstacles: Sequence[Point] | None) -> Pose2D:
+        """Первая цель."""
+        plan = fl.aim(self.track, (robot.x, robot.y), robot.yaw, self.stop_m, obstacles)
         return Pose2D(*plan.goal, plan.heading)
 
-    def step(self, frames: Sequence[fl.Candidate], robot: Pose2D | None, now: float) -> Pose2D | None:
-        """Новая цель; ``None`` - кадров с этим человеком нет, робот едет к прежней."""
-        found = fl.associate(self.track, frames) if robot is not None else None
-        if found is None:
+    def step(
+        self,
+        frames: Sequence[fl.Candidate],
+        robot: Pose2D | None,
+        now: float,
+        obstacles: Sequence[Point] | None = None,
+    ) -> Pose2D | None:
+        """Новая цель; ``None`` - робот едет к прежней. ``obstacles`` - точки лидара в карте (``None`` - скана нет)."""
+        if robot is None:
             return None
-        self.track = fl.advance(self.track, found, now)
-        return self.goal(robot)
+        place = robot.x, robot.y
+        self.track, plan = fl.step(self.track, frames, place, robot.yaw, self.stop_m, obstacles, now)
+        if plan is None:
+            return None
+        self.goals[plan.option] += 1
+        return Pose2D(*plan.goal, plan.heading)
 
     def lost(self, now: float) -> bool:
         return fl.lost(self.track, now)
+
+    def no_way(self, now: float) -> bool:
+        return fl.no_way(self.track, now)

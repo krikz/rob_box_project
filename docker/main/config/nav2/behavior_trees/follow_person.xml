@@ -6,7 +6,7 @@
 
   Основа - штатное nav2_bt_navigator/behavior_trees/follow_point.xml (есть и в 1.5.4) без TruncatePath: дистанцию считает тул.
   Путь перестраивается 2 раза в секунду к свежей цели. FollowPath - под KeepRunningUntilFailure: цель сама не
-  завершается, её снимает тул (человек пропал, «стой», срок) или отказ планировщика/контроллера (тогда ABORTED).
+  завершается, её снимает тул (человек пропал, пути к нему нет, «стой», срок) или отказ контроллера (ABORTED).
   Восстановлений нет нарочно: за человеком не крутятся на месте и не отъезжают - потеряли, встали, сказали.
 
   Nav2 1.5.4 (#6302, C5, 20.12.2026). bt_navigator грузит это дерево только по требованию - когда цель называет его
@@ -25,12 +25,19 @@
     <PipelineSequence name="FollowWithReplanning">
       <!-- Путь к свежей цели не построился (цель у человека попала в раздутое им препятствие, стенд 16.12.2026:
            «GridBased failed to create plan» через 4 с после начала шага - и вся цель ABORTED) - едем по прежнему
-           пути, следующая цель через полсекунды. Первый путь не построился - FollowPath без пути откажет. -->
+           пути, следующая цель через полсекунды. Первый путь не построился - FollowPath без пути откажет.
+           Новый путь - в своём ключе и переписывает прежний только при удаче (#7023): при отказе и при снятии
+           ComputePathToPose (1.5.4) кладёт в path ПУСТОЙ путь. На ходу FollowPath его пропускал, а стоя - начинал с
+           ним заново и обрывал слежение: «Path is empty» (стенд 23.12.2026). Отказы без конца прекращает тул:
+           робот стоит, а до цели далеко (core.follow.no_way). -->
       <RateController hz="2.0">
         <ForceSuccess>
-          <GoalUpdater input_goal="{goal}" output_goal="{updated_goal}">
-            <ComputePathToPose goal="{updated_goal}" path="{path}" planner_id="GridBased"/>
-          </GoalUpdater>
+          <Sequence>
+            <GoalUpdater input_goal="{goal}" output_goal="{updated_goal}">
+              <ComputePathToPose goal="{updated_goal}" path="{new_path}" planner_id="GridBased"/>
+            </GoalUpdater>
+            <SetBlackboard value="{new_path}" output_key="path"/>
+          </Sequence>
         </ForceSuccess>
       </RateController>
       <KeepRunningUntilFailure>

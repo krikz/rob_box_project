@@ -133,7 +133,13 @@ def run_metrics(samples: Sequence[Sample], walk: Walk, boxes: Sequence[Box], zer
     }
 
 
-OUTCOMES = {"caught_up": "догнал", "lost": "потерял", "timeout": "не догнал", "rejected": "цель не принята"}
+OUTCOMES = {
+    "caught_up": "догнал",
+    "lost": "потерял",
+    "no_way": "пути нет",
+    "timeout": "не догнал",
+    "rejected": "цель не принята",
+}
 RUN_COLUMNS = (
     ("gap_end_m", "отстал к концу ходьбы, м"),
     ("gap_max_m", "наибольшее, м"),
