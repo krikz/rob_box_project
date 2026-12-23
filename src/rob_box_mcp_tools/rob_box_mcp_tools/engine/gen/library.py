@@ -85,7 +85,7 @@ CREATE INDEX IF NOT EXISTS idx_generated_tracks_rating
 
 #: Колонки, добавленные ADR-0158 поверх прежней схемы: (имя, DDL-тип с DEFAULT).
 _NEW_COLUMNS = (
-    ("kind", "TEXT NOT NULL DEFAULT ''"),            # instrumental / song / robot_song / cover
+    ("kind", "TEXT NOT NULL DEFAULT ''"),            # instrumental / song / robot_song / cover / choir
     ("style_key", "TEXT NOT NULL DEFAULT ''"),
     ("request_key", "TEXT"),
     ("pool_key", "TEXT"),

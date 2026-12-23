@@ -32,7 +32,7 @@ from rob_box_mcp_tools.engine.gen.library import GeneratedMusicLibrary
 from rob_box_mcp_tools.engine.request_slots import Catalog, RequestSlotParser, doubt_text
 from rob_box_mcp_tools.engine.search import (HEARD_SLACK_WORD, ThemeHits, _aligned, _vocab, find, heard_title,
                                              names_itself, phonetic_key, terms, warm_heard)
-from rob_box_mcp_tools.engine.engine_tools import DjSetTool, NOT_FOUND, RequestMusicTool, _classic_outcome
+from rob_box_mcp_tools.engine.engine_tools import DjSetTool, NOT_FOUND, RequestMusicTool, classic_outcome
 from rob_box_music import knowledge as kn
 from rob_box_music.request_slots import RequestSlots
 from rob_box_voice.core.media_command_grammar import parse_media_command
@@ -380,9 +380,9 @@ def test_sound_match_counts_as_named_for_a_sing_request():
     раннинг ап дэд хилл» — чужая песня по названию, хотя каталог её не подтвердил."""
     pick = SimpleNamespace(program="p", title="Running Up That Hill", melody_id="runningu", bpm=100, key="C",
                            history={}, track={}, work="Running Up That Hill")
-    staged = _classic_outcome(None, "Running Up That Hill", (pick, {"named": False}, [], 1), None, True)
+    staged = classic_outcome(None, "Running Up That Hill", (pick, {"named": False}, [], 1), None, True)
     assert staged["played"]["named"] is True
-    assert _classic_outcome(None, "x", (pick, {"named": False}, [], 1), None)["played"]["named"] is False
+    assert classic_outcome(None, "x", (pick, {"named": False}, [], 1), None)["played"]["named"] is False
     assert RequestSlots(source="sound").by_sound and not RequestSlots(source="llm").by_sound
 
 

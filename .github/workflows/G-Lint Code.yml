@@ -640,6 +640,8 @@ jobs:
       # в репо, но их не звал ни один workflow. Все офлайновые (numpy/scipy/
       # soundfile/librosa/music21, без ROS, сети и робота). music21 и librosa
       # ставим явно: без них часть тестов ушла бы в importorskip — тихий SKIP.
+      # Сведение хора (test_issue_5542_choir_sound.py) — тоже здесь: ему нужна scipy,
+      # а в образе G-Run Tests её нет, и файл там пропускается целиком.
       - name: scripts/music offline tests (ADR-0166)
         run: |
           pip install scipy soundfile librosa music21
@@ -656,6 +658,7 @@ jobs:
             scripts/music/critic/test_verify.py \
             scripts/music/live_dj/test_v2log.py \
             scripts/music/live_dj/test_diversity.py \
+            src/rob_box_mcp_tools/test/test_issue_5542_choir_sound.py \
             -v \
             -rs \
             -o addopts="" \

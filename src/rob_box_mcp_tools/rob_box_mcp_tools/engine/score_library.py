@@ -328,6 +328,12 @@ class ScoreLibrary:
         self.rows()
         return {i: str(self._by_id[i]["title"]) for i in ids if i in self._by_id and self._by_id[i]["title"]}
 
+    def source(self, material_id: str) -> Tuple[pathlib.Path, str]:
+        """``(файл партитуры, жанры индекса)``: хор читает ноты в своём процессе (#5542). Нет такой — ``KeyError``."""
+        self.rows()
+        row = self._by_id[material_id]
+        return self.path / str(row["file"]), str(row.get("genres") or "")
+
     def load(self, ids: Sequence[str]) -> Tuple[Dict[str, ScoreMaterial], List[str]]:
         """``({material_id: материал}, [причины пропуска])``: JSON по колонке ``file``, валидатор ``material.py``."""
         self.rows()

@@ -290,6 +290,16 @@ def _instrumental_maker(node: Any, cover: Any) -> Any:
                              balance=cover.balance, log=node.get_logger)
 
 
+def _choir_order(node: Any) -> Any:
+    """«Спой хором …» (#5542): ноты каталога и библиотеки партитур голосами Химеры. Денег не стоит: счёт на самом
+    роботе; готовое лежит в том же кэше (поднимается позже движка — читаем лениво)."""
+    from .engine.choir_order import ChoirOrder
+    from .engine.gen.choir import ChoirMaker
+
+    maker = ChoirMaker(lambda: getattr(node, "_generated_music_library", None), log=node.get_logger)
+    return ChoirOrder(maker, _play_cached(node), _speaker(node), log=node.get_logger)
+
+
 def _gen_set_maker(node: Any, cover: Any) -> Any:
     """Сет из генерации (ADR-0158 PR-8): тот же KIE, тот же кэш, баланс — последний известный у кавера; путь сета
     выбирает тот же чойсер (``music_chooser``). Ключа нет — исполнитель есть, но не готов: генерации в сете нет."""
@@ -370,6 +380,7 @@ def _attach_player_owner(node: Any, runtime: Any) -> Optional[PlayerOwner]:
                                cover=cover, speak=_speaker(node),  # PR-4: кавер пьесы
                                songs=_song_studio(node, events),  # PR-7: песня голосом робота
                                instrumental=_instrumental_maker(node, cover))  # «сгенерируй рок»
+    request.choir = _choir_order(node)
     # ADR-0150 PR-7c: подложка выступления — request_music(intent=backing); outro — stop_music(boundary=bar)
     request.backing = BackingDeck(owner, adapter, lambda mood: request._stage_club("", mood),  # noqa: SLF001
                                   confirm, lambda: music_busy(owner, dj_set), log=node.get_logger())

@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from types import SimpleNamespace
 
@@ -189,6 +190,16 @@ def test_late_llm_falls_back_to_code_and_fills_the_cache(archive):
     jobs[0]()  # ответ пришёл в фоне
     again = _parse(parser, "давай вагнера полет волкирий ебанем")
     assert again.source == "cache" and again.query == "Wagner Ride of the Valkyries"
+
+
+def test_order_that_can_wait_gets_the_late_answer(archive):
+    """Хор готовится минуту (#5542): его заказ ждёт LLM дольше общего срока, прочие — как прежде."""
+    parser, _log = _parser(archive, FakeLLM(delay=0.05), wait_s=0.01,
+                           spawn=lambda fn: threading.Thread(target=fn, daemon=True).start())
+    text = "давай вагнера полет волкирий ебанем"
+    command = parse_media_command(text)
+    slots = parser.parse(text, command.name, command, wait_s=5.0)
+    assert slots.source == "llm" and slots.query == "Wagner Ride of the Valkyries"
 
 
 def test_llm_error_is_code_parse(archive):

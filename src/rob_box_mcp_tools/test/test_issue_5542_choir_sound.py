@@ -1,0 +1,223 @@
+"""Звук хора (#5542): сведение записей движка (``choir_mix``) и процесс заказа (``choir_render``).
+
+Движок голосов и ffmpeg подставные, сигналы простые — тоны и щелчки: видно, где партия легла, какой она высоты и
+громкости. В образе ``rob-box-ci`` нет scipy, там файл пропускается; гоняет его «G-Lint Code», шаг «scripts/music».
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+np = pytest.importorskip("numpy")
+pytest.importorskip("scipy")
+
+from scipy.io import wavfile  # noqa: E402 — после importorskip
+
+from rob_box_mcp_tools.engine.gen import choir as gc  # noqa: E402
+from rob_box_mcp_tools.engine.gen import choir_mix as cm  # noqa: E402
+from rob_box_mcp_tools.engine.gen import choir_render as cr  # noqa: E402
+from rob_box_music.arrange.choir import NA, Beat, ChoirPlan, ChoirSong, Clip, Voice  # noqa: E402
+from rob_box_music.material import ScoreMaterial, to_json  # noqa: E402
+from rob_box_music.model import Key, PitchEvent  # noqa: E402
+from rob_box_music.render.chimera import BEAT_LEAD_S, VOICE_LEAD_S  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+BEAT_S = 0.5  # 120 ударов в минуту
+SONG = ChoirSong(120.0, 4.0, 0, "major", ((60, 0.0, 8.0),))
+#: Гамма рингтоном: записи каталога хватает нот и темпа.
+SCALE = {"id": "scale", "name": "Scale", "title": "Scale", "artist": "",
+         "rtttl": "Scale:d=4,o=5,b=120:c,d,e,f,g,a,b,c6,b,a,g,f,e,d,c,c"}
+
+
+def _tone(pitch, seconds, at=0.0, gain=0.5):
+    """Тон с тишиной ``at`` секунд впереди."""
+    axis = np.arange(int(seconds * cm.RATE)) / cm.RATE
+    return np.concatenate([np.zeros(int(round(at * cm.RATE))), gain * np.sin(2 * np.pi * pitch * axis)])
+
+
+def _voice(group="voices", at=0.0, body="female"):
+    return Voice(group, Clip(body, ((60, 0.0, 0.5, NA),)), at, group, 0.0)
+
+
+def _plan(*voices, beats=(), levels=(), bars=2):
+    return ChoirPlan(SONG, bars, voices, beats, levels)
+
+
+def _sung(job):
+    """Запись движка: до первой доли тишина, затем полсекунды тона; у битбокса тишина короче."""
+    return _tone(440, 0.5, VOICE_LEAD_S if job.kind == "notes" else BEAT_LEAD_S)
+
+
+def _onset(sound):
+    """Секунда, с которой звук слышен."""
+    level = np.abs(sound).max(axis=1)
+    return int(np.argmax(level > level.max() * 0.2)) / cm.RATE
+
+
+def _power(sound, first_s, last_s):
+    return float((sound[int(first_s * cm.RATE): int(last_s * cm.RATE)] ** 2).mean())
+
+
+# ── сведение ──
+
+@pytest.mark.parametrize("group", ["voices", "lead", "bass", "amp"])
+@pytest.mark.parametrize("at", [0.0, 3.0])
+def test_a_part_sounds_on_its_beat(group, at):
+    """Тишина записи до первой доли в счёт не идёт; ``NUDGE_S`` — насколько раньше доли начинается слог."""
+    sound = cm.mix_choir(_plan(_voice(group, at)), _sung)
+    assert _onset(sound) == pytest.approx(cm.START_S + at * BEAT_S + cm.NUDGE_S[group], abs=0.004)
+
+
+def test_the_beatbox_bar_sounds_on_the_bar_line():
+    sound = cm.mix_choir(_plan(beats=(Beat("kit", 1, "B . . .", 4),), levels=((0, 0.0, 0.0),)), _sung)
+    assert _onset(sound) == pytest.approx(cm.START_S + 4 * BEAT_S, abs=0.004)
+
+
+@pytest.mark.parametrize("tint", [3.0, -4.0])
+def test_the_other_singer_returns_to_the_pitch_and_the_length_of_the_song(tint):
+    """Движок поёт на ``tint`` полутонов выше и во столько же раз быстрее; в песне — та же нота той же длины."""
+    size = 2 ** (tint / 12)
+    sound = cm.untint(_tone(440 * size, 1.0 / size), tint)
+    spectrum = np.abs(np.fft.rfft(sound[: cm.RATE]))
+    assert np.argmax(spectrum) == pytest.approx(440, abs=1)
+    heard = np.flatnonzero(np.abs(sound) > 0.05)
+    assert (heard[-1] - heard[0]) / cm.RATE == pytest.approx(1.0, abs=0.01)
+
+
+def test_how_loud_the_engine_recorded_a_part_does_not_matter():
+    """Тела движка поют с разной силой: громкость партии — из плана, а не из записи."""
+    plan = _plan(_voice(), _voice("lead", 2.0, body="male"))
+    quiet_man = cm.mix_choir(plan, lambda job: _sung(job) * (0.01 if job.args == ("male",) else 1.0))
+    assert np.allclose(quiet_man, cm.mix_choir(plan, _sung), atol=1e-6)
+
+
+def test_the_track_is_whole_stereo_without_clipping_and_fades_out():
+    plan = _plan(*(_voice(group) for group in ("voices", "lead", "bass", "amp_left", "amp_right")))
+    sound = cm.mix_choir(plan, lambda job: _tone(440, 20.0))  # партии тянутся и после конца песни
+    assert sound.shape == (int(cm.seconds_of(plan) * cm.RATE), 2) and np.isfinite(sound).all()
+    assert np.abs(sound).max() == pytest.approx(cm.PEAK) and np.abs(sound[-100:]).max() < 1e-4
+
+
+@pytest.mark.parametrize("group, louder, quieter", [("amp_left", 0, 1), ("amp_right", 1, 0)])
+def test_two_guitars_stand_on_their_sides(group, louder, quieter):
+    """Сторона слышна в прямом звуке: зал отвечает через 29 мс и уже с обеих сторон."""
+    sound = cm.mix_choir(_plan(_voice(group)), _sung)
+    first = int(_onset(sound) * cm.RATE)
+    power = (sound[first: first + cm.RATE // 40] ** 2).mean(axis=0)
+    assert power[louder] > 3 * power[quieter]
+
+
+def test_the_beatbox_steps_down_where_the_section_is_quiet():
+    beats = tuple(Beat("kit", bar, "B . . .", 4) for bar in (0, 1))
+    sound = cm.mix_choir(_plan(beats=beats, levels=((0, 0.0, 0.0), (1, -20.0, -20.0))), _sung)
+    loud, quiet = (_power(sound, cm.START_S + bar * 2.0, cm.START_S + bar * 2.0 + 0.4) for bar in (0, 1))
+    assert 10 * np.log10(loud / quiet) == pytest.approx(20, abs=3)
+
+
+def test_the_choir_without_a_beatbox_stands_in_a_hall():
+    """Классика поётся в зале: через секунду после ноты он ещё звучит, комната — уже нет."""
+    silent_hats = (Beat("hats", 0, ". . . .", 4),)
+    hall = cm.mix_choir(_plan(_voice()), _sung)
+    room = cm.mix_choir(_plan(_voice(), beats=silent_hats, levels=((0, 0.0, 0.0),)),
+                        lambda job: _sung(job) * (job.kind == "notes"))
+    after = cm.START_S + 0.5 + 1.0
+    assert _power(hall, after, after + 0.5) > 100 * _power(room, after, after + 0.5)
+
+
+# ── процесс заказа ──
+
+class Studio:
+    """Подставной ``subprocess`` модуля: движок пишет записи, ffmpeg — то, что ему прислали."""
+
+    DEVNULL, SubprocessError = subprocess.DEVNULL, subprocess.SubprocessError
+
+    def __init__(self, rate=cm.RATE, fault=""):
+        self.rate, self.fault, self.sung, self.encoded = rate, fault, [], None
+
+    def run(self, command, cwd=None, input=None, **_options):  # noqa: A002 — имя параметра subprocess.run
+        if command[0] == "ffmpeg":
+            self.encoded = np.frombuffer(input, "<f4").reshape(-1, 2)
+            Path(command[-1]).write_bytes(b"ID3")
+        elif not self.fault:
+            self._sing(command, Path(cwd))
+        return SimpleNamespace(returncode=int(bool(self.fault)), stdout=b"", stderr=self.fault.encode())
+
+    def _sing(self, command, folder):
+        kind = command[2]
+        key = command[4] if kind == "notes" else command[3]
+        assert kind == "beatbox" or json.loads((folder / command[3]).read_text(encoding="utf-8"))["notes"]
+        out = folder / (f"{key}.wav" if kind == "notes" else f"{key}/pattern.wav")
+        out.parent.mkdir(exist_ok=True)
+        wavfile.write(out, self.rate, _tone(220, 1.0, VOICE_LEAD_S).astype(np.float32))
+        self.sung.append(key)
+
+
+@pytest.fixture
+def studio(monkeypatch):
+    def made(**options):
+        ready = Studio(**options)
+        monkeypatch.setattr(cr, "subprocess", ready)
+        return ready
+    return made
+
+
+def _score(tmp_path):
+    """Файл библиотеки: вальс, мелодия и бас без аккордов."""
+    melody = tuple(PitchEvent(64 + (i * 2) % 7, float(i), 1.0, 2) for i in range(36))
+    bass = tuple(PitchEvent(43 + i % 5, i * 3.0, 3.0, 2) for i in range(12))
+    path = tmp_path / "waltz.json"
+    path.write_text(to_json(ScoreMaterial("pdmx:w", "Waltz", "", "s", "PD", (3, 4), 120, Key(0, "major"), melody, (),
+                                          bass=bass)), encoding="utf-8")
+    return str(path)
+
+
+def test_a_ringtone_order_is_sung_mixed_and_encoded(studio, tmp_path):
+    engine, out = studio(), tmp_path / "choir.mp3"
+    answer = cr.render_order({"title": "Scale", "record": SCALE, "out": str(out)}, engine="chimera")
+    assert answer["ok"] and out.read_bytes() == b"ID3" and answer["bpm"] == 120
+    assert len(engine.sung) == len(set(engine.sung)) == answer["jobs"] <= answer["voices"] + 2 * answer["bars"]
+    assert len(engine.encoded) / cm.RATE == pytest.approx(answer["seconds"], abs=0.06) and engine.encoded.any()
+    assert set(answer["spent"]) == {"plan", "sing", "mix", "encode"}
+
+
+def test_a_score_order_is_sung_in_its_own_meter(studio, tmp_path):
+    studio()
+    answer = cr.render_order({"title": "Waltz", "score": _score(tmp_path), "out": str(tmp_path / "choir.mp3")},
+                             engine="chimera")
+    bar_s = 3 * 60.0 / answer["bpm"]
+    assert answer["seconds"] == pytest.approx(cm.START_S + (answer["bars"] + 1) * bar_s + cm.TAIL_S, abs=0.06)
+
+
+@pytest.mark.parametrize("options, order, error", [
+    ({"fault": "нет тела child"}, {"record": SCALE}, "движок не спел"),
+    ({"rate": 44100}, {"record": SCALE}, "44100 Гц вместо 48000"),
+    ({}, {}, "нет ни рингтона, ни партитуры"),
+    ({}, {"score": "/нет/такой.json"}, "FileNotFoundError"),
+])
+def test_what_went_wrong_is_the_last_line_of_the_answer(studio, tmp_path, capsys, monkeypatch, options, order, error):
+    """``ChoirMaker`` читает последнюю строку stdout: причина доезжает до журнала робота, процесс выходит с кодом 1."""
+    studio(**options)
+    monkeypatch.setattr(cr.os, "nice", lambda _step: 0, raising=False)
+    monkeypatch.setattr(cr, "ChimeraHost", lambda: SimpleNamespace(binary_path=lambda: "chimera"))
+    request = tmp_path / "order.json"
+    request.write_text(json.dumps({"title": "x", "out": str(tmp_path / "choir.mp3"), **order}), encoding="utf-8")
+    assert cr.main([str(request)]) == 1
+    answer = gc.render_answer(capsys.readouterr().out.encode(), b"")
+    assert answer["ok"] is False and error in answer["error"]
+
+
+def test_the_module_the_maker_starts_runs_as_a_process(tmp_path):
+    """Настоящий дочерний процесс: модуль поднимается сам, без ноды, и отвечает строкой JSON."""
+    request = tmp_path / "order.json"
+    request.write_text(json.dumps({"title": "x", "out": str(tmp_path / "choir.mp3")}), encoding="utf-8")
+    done = subprocess.run([sys.executable, "-m", gc.RENDER_MODULE, str(request)], capture_output=True, timeout=60,
+                          check=False)
+    assert done.returncode == 1, done.stderr.decode("utf-8", "replace")
+    assert "нет ни рингтона, ни партитуры" in gc.render_answer(done.stdout, done.stderr)["error"]
