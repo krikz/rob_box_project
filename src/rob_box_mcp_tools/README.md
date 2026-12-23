@@ -214,6 +214,7 @@ self.registry.register(MyCustomTool(self))
 
 ### Принимаемые MCP Server:
 - `/mcp/execute` (String) - JSON запросы на выполнение инструментов
+- `/dialog/intent` (Intent) - «стой» (`stop_motion`) кончает идущие тулы движения (`motion_calls.py`)
 
 Формат запроса:
 ```json
@@ -231,6 +232,13 @@ self.registry.register(MyCustomTool(self))
 получает отказ `data.reason = "motion_busy"` (кто едет и сколько) — чтобы скрипт не снял чужую цель (запись шлема
 18.12.2026, `motion_owner.py`). Осознанный перехват — `"takeover": true` на верхнем уровне запроса; `stop_navigation`
 проходит всегда.
+
+Начатый тул движения кончается целиком, а не одной своей целью (#7025, `motion_calls.py`):
+
+- «стой» или `stop_navigation` - исход `canceled`; если тул сам кончился бы иначе, прежний вид - в `data.stopped_from`;
+- новый тул движения в миг, когда берёт руль, вытесняет начатые раньше - исход `preempted`, `data.preempted_by`.
+
+Поэтому поиск человека, который стоял и смотрел, не едет к следующему месту ни после «стой», ни поверх новой команды.
 
 Формат ответа:
 ```json
