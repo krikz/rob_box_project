@@ -70,6 +70,7 @@ STALE = 24 * 3600  # с: просьба старше суток без ново�
 BUSY_NAME = "agent.lock"  # в run/ студии: взят, пока агент работает, — studio_sync.sh не обновляет код студии
 _LOCK = threading.Lock()
 _WORKER: dict = {"running": False, "timer": None}  # разбор очереди в этом процессе
+TITLE = 60  # знаков просьбы в индикаторе и ответах
 DRAFTS_SHOWN = 3  # черновиков на обсуждении в задаче агента: целевые и свежие
 DRAFT_MEDIA_MAX = 60 * 1024 * 1024  # байт: медиа черновика копируется в задачу, если не больше
 
@@ -124,7 +125,9 @@ def _new(queue: list) -> dict:
 
 
 def _title(task: dict) -> str:
-    return (task["notes"][0] if task["notes"] else f"файл {Path(task['files'][0]['path']).name}")[:60]
+    """Просьба в одну строку; длинная кончается целым словом: проба 23.12 показала «обхода склада из меди»."""
+    title = " ".join((task["notes"][0] if task["notes"] else f"файл {Path(task['files'][0]['path']).name}").split())
+    return title if len(title) <= TITLE else title[: TITLE + 1].rsplit(" ", 1)[0] + "…"
 
 
 def _submit(runner, key: str, func: Callable, *args) -> None:

@@ -235,6 +235,15 @@ def test_he_sees_that_the_request_is_received_while_the_studio_waits_for_more(st
     assert seen[0] == ("typing", 0), "«печатает…» — раньше первого сообщения индикатора"
 
 
+def test_a_long_request_is_named_by_whole_words(studio, env):  # noqa: F811
+    folder, _scan = env
+    studio.agent(hermes(folder, POST))
+    studio.ask("Собери короткий пост с готовым роликом обхода склада из медиатеки")
+    studio.jobs.run()
+    (indicator,) = [text for text in studio.chat.shown.values() if "Готово" in text]
+    assert "Студия: Собери короткий пост с готовым роликом обхода склада из…" in indicator
+
+
 def test_a_busy_model_window_postpones_the_request_with_its_draft(studio, env):  # noqa: F811
     """Отложенная просьба держалась на таймере в памяти, и после сброса окна агент не знал, о каком она черновике."""
     folder, _scan = env
