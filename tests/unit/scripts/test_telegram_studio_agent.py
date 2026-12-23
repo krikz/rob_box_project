@@ -63,6 +63,7 @@ def env(tmp_path, monkeypatch):
 
     monkeypatch.setattr(agent.sp.Progress, "__init__", fast)
     monkeypatch.setattr(agent, "engine_ready", lambda run=None: "")
+    monkeypatch.setattr(agent, "sweep", lambda: 0)  # тесты не ходят в docker машины, где запущены
     scan = tmp_path / "inbox" / "352-cloud.ply"
     scan.parent.mkdir()
     scan.write_bytes(b"ply\nformat binary_little_endian 1.0\n")
@@ -262,6 +263,63 @@ def test_the_agent_is_stopped_when_the_window_fills_up(env, monkeypatch):
     result = agent.run(root, quota=lambda: {"percent": 65, "week": 11, "reset": "20:00 UTC", "seconds": 60})
     assert result["code"] == -1 and "занято на 65 %" in result["reason"] and result["seconds"] < 30
     assert "модель нужна роботу" in result["reason"]
+
+
+def test_the_sandbox_is_swept_before_the_agent_and_after_it_however_it_ends(env, monkeypatch):
+    tmp_path, _scan = env
+    root = agent.prepare("a4", ["пролёт"], [], [])
+    order = []
+    monkeypatch.setattr(agent, "sweep", lambda: order.append("уборка"))
+    monkeypatch.setattr(agent, "_watched", lambda *args: order.append("агент") or ("", "", -1, "срок"))
+    assert agent.run(root, quota=lambda: None)["reason"] == "срок"
+    assert order == ["уборка", "агент", "уборка"]
+
+    def broken(*args):
+        raise OSError("hermes не запустился")
+
+    monkeypatch.setattr(agent, "_watched", broken)
+    with pytest.raises(OSError):
+        agent.run(root, quota=lambda: None)
+    assert order[3:] == ["уборка", "уборка"]
+
+
+class Host:
+    """Подставка pgrep и docker: контейнеры профиля агента и жив ли рядом другой Hermes этого профиля."""
+
+    def __init__(self, containers, hermes_alive=False):
+        self.containers, self.hermes_alive = list(containers), hermes_alive
+
+    def __call__(self, cmd, **kwargs):
+        code, stdout = 0, ""
+        if cmd[0] == "pgrep":
+            assert "--profile studioagent chat" in cmd[-1]
+            code = 0 if self.hermes_alive else 1
+        elif cmd[:2] == ["docker", "ps"]:
+            assert "label=hermes-profile=studioagent" in cmd, "контейнеры других профилей Hermes — не наши"
+            stdout = "\n".join(self.containers)
+        elif cmd[:3] == ["docker", "rm", "-f"]:
+            self.containers = [name for name in self.containers if name not in cmd[3:]]
+        return subprocess.CompletedProcess(cmd, code, stdout, "")
+
+
+def test_a_sandbox_that_outlived_its_agent_is_removed():
+    """22.12: пробу агента остановил срок, а рендер в её контейнере занимал хост ещё восемь часов."""
+    host = Host(["99b660a7", "0c1d2e3f"])
+    assert agent.sweep(host) == 2 and host.containers == []
+    assert agent.sweep(host) == 0, "убирать нечего — docker rm не зовётся"
+
+
+def test_the_sandbox_of_a_living_agent_stays():
+    host = Host(["99b660a7"], hermes_alive=True)
+    assert agent.sweep(host) == 0 and host.containers == ["99b660a7"]
+
+
+def test_no_docker_does_not_break_the_task(capsys):
+    def missing(cmd, **kwargs):
+        raise FileNotFoundError(cmd[0])
+
+    assert agent.sweep(missing) == 0
+    assert "песочница не убрана" in capsys.readouterr().out
 
 
 def test_a_spent_week_is_not_postponed_but_left_to_shifu(env):
