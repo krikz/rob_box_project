@@ -79,6 +79,7 @@ from .tools import (
     ObserveTool,
     FollowObjectTool,
     FaceGroupTool,
+    GoToMapItemTool,
     MapItemsTool,
     FollowPersonTool,
     NavigateToWaypointTool,
@@ -172,6 +173,7 @@ from .waypoint_adapter import WaypointAdapter
 from . import hil_pace, motion_calls, telemetry_feed, waypoints_topic
 from .mapping_state import MappingState
 from . import motion_owner
+from .map_layer_source import MapLayerSource
 from .map_pose import MapPoseSource, OnDemandTf
 from rob_box_core.provider_publisher import ProviderStatePublisher
 from .engine.gen.provider import gen_provider_states
@@ -574,6 +576,8 @@ class MCPServer(Node):
         # Поза робота в кадре map для точек и «где ты» (#4390): TF map ← base_footprint,
         # слушатель /tf только на время запроса (постоянный жёг CPU, mcp-server-cpu-loop-2026-08-22).
         self.map_pose_source = MapPoseSource(lambda: OnDemandTf(self))
+        # Предметы карты (#4369): подписка на защёлкнутую тему слоя, меняется она редко.
+        self.map_layer_source = MapLayerSource(self)
 
         # Подача телеметрии (#6604): /odom (10 Гц) и /battery_state тулов - в своём узле и своём исполнителе. В
         # исполнителе сервера каждое сообщение будило перебор сотни его сущностей: главный поток - 24,5 % ядра Sound
@@ -937,8 +941,12 @@ class MCPServer(Node):
         self.registry.register(FollowObjectTool(self, self.map_pose_source))
         # #6270: повернуться к людям рядом (гид); ядро знает тул с 0.7.169
         self.registry.register(FaceGroupTool(self, self.map_pose_source))
-        # #4369: что стоит на карте; ядро тул пока не знает - личности скрыт, исполняется по /mcp/execute
-        self.registry.register(MapItemsTool(self, self.waypoint_store, self.map_pose_source))
+        # #4369: предметы карты - что где стоит и подъехать; ядро этих тулов пока не знает - личности скрыты,
+        # исполняются по /mcp/execute
+        self.registry.register(MapItemsTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source))
+        self.registry.register(
+            GoToMapItemTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source)
+        )
 
         # System tools
         self.registry.register(SetVolumeTool(self))

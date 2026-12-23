@@ -1,7 +1,7 @@
 """Что стоит на карте и где — словами (#4369, ADR-0169 §4).
 
 Без ROS. Предметы приносит тема слоя карты (``rob_box_nav_common.map_layer_status``), точки и имя карты — реестр, позу
-робота — ``map_pose``; спрашивает тул ``map_items``.
+робота — ``map_pose``. Спрашивают тулы ``map_items`` («что стоит») и ``go_to_map_item`` («к какому ехать»).
 
 Человеку место понятно от знакомого ориентира и от самого робота: «диван — 1.2 м от точки «кухня», от меня 3.0 м слева».
 Ориентир — ближайшая точка реестра; спросили «что рядом с диваном» — диван. Координаты — только когда больше сказать
@@ -74,6 +74,17 @@ class _Spot(NamedTuple):
     side: str
 
 
+class Choice(NamedTuple):
+    """Предмет, к которому просят подъехать. Не выбран — почему, словами."""
+
+    item: Optional[Dict[str, Any]] = None
+    #: Он же в данных тула.
+    facts: Optional[Dict[str, Any]] = None
+    trouble: str = ""
+    #: Подошли несколько — они в данных тула.
+    options: Sequence[Dict[str, Any]] = ()
+
+
 def class_of(said: str) -> Optional[str]:
     """Класс предмета по слову человека в любом падеже: «дивана», «красный диван». Такого слой не отмечает — ``None``."""
     for phrase in (said, *waypoint_names.tokens(said)):
@@ -110,9 +121,7 @@ def answer(
 
     Возвращает фразу и данные тула.
     """
-    items = [item for item in layer["items"] if item["state"] != map_layer_status.GONE]
-    marks = _marks(near, place.points, items)
-    refusal = _refusal(layer, place, items, marks, target, near)
+    items, marks, refusal = _found(layer, place, target, near)
     if refusal:
         return _sentences(refusal, place.trouble), {"map_name": place.name, "total": 0, "items": []}
     pose = pose_source()
@@ -121,6 +130,43 @@ def answer(
     told = _sentences(f"{place.where}: {_listing(spots, now, target, marks)}", lost, place.trouble)
     facts = [_facts(spot, now) for spot in spots[:MAX_SHOWN]]
     return told, {"map_name": place.name, "total": len(spots), "items": facts}
+
+
+def choose(
+    layer: Dict[str, Any],
+    place: Place,
+    pose: MapPose,
+    now: float,
+    target: str,
+    near: str = "",
+    nearest: bool = False,
+) -> Choice:
+    """К какому предмету ехать: ``target`` рядом с ``near``, а подошли несколько — ``nearest`` к роботу или переспрос."""
+    if not target:
+        return Choice(trouble="К чему ехать, не сказано")
+    items, marks, refusal = _found(layer, place, target, near)
+    if refusal:
+        return Choice(trouble=refusal)
+    spots = _spots(items, marks, pose, class_of(target), bool(near))
+    if not spots:
+        return Choice(trouble=f"{place.where}: {_listing(spots, now, target, marks)}")
+    if nearest:
+        spots = [min(spots, key=lambda spot: spot.robot_m)]
+    if len(spots) > 1:
+        options = [_facts(spot, now) for spot in spots[:MAX_SHOWN]]
+        return Choice(
+            trouble=f"{place.where} несколько: {_listing(spots, now, '', marks)}. К какому ехать?", options=options
+        )
+    return Choice(spots[0].item, _facts(spots[0], now))
+
+
+def _found(
+    layer: Dict[str, Any], place: Place, target: str, near: str
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], str]:
+    """Предметы на карте, ориентиры к ним и, если говорить не о чем, почему."""
+    items = [item for item in layer["items"] if item["state"] != map_layer_status.GONE]
+    marks = _marks(near, place.points, items)
+    return items, marks, _refusal(layer, place, items, marks, target, near)
 
 
 def _marks(near: str, points: Sequence[Dict[str, Any]], items: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:

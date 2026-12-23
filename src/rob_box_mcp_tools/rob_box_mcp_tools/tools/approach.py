@@ -299,6 +299,8 @@ class PathVerdict(NamedTuple):
 
     reachable: Optional[bool]
     length_m: float = 0.0
+    #: Сам путь: от робота до цели.
+    path: Tuple[ap.Vec2, ...] = ()
 
 
 class RosPathCheck:
@@ -351,7 +353,8 @@ class RosPathCheck:
         poses = list(outcome.result.path.poses) if outcome.status == GOAL_STATUS_SUCCEEDED else []
         if not poses:
             return PathVerdict(False)
-        return PathVerdict(True, ap.path_length([(p.pose.position.x, p.pose.position.y) for p in poses]))
+        path = tuple((p.pose.position.x, p.pose.position.y) for p in poses)
+        return PathVerdict(True, ap.path_length(path), path)
 
 
 # ============================================================
