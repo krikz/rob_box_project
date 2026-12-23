@@ -142,13 +142,14 @@ def club_theme(text: str) -> str:
     """Тема одиночного трека: «сыграй (что-нибудь) на арфе» — заказ без названия, слова заказа и инструмента не тема
     (грамматика разобрала их в ``REQUEST_MUSIC`` с инструментом, ADR-0157 §3.1). Иначе — слова реплики без глаголов
     заказа и служебных слов (:func:`theme_grounding.heard_theme`, одно место, где тема выделяется из свободных слов)
-    и без названия движка («на синтезаторе», «на Ренардо» — путь, а не тема, #3960 п.2, #4070)."""
-    from rob_box_voice.core.media_command_grammar import MediaIntent, parse_media_command
+    и без названия движка («на синтезаторе», «на Ренардо» — путь, а не тема, #3960 п.2, #4070). В заказе какой-нибудь
+    музыки («что-нибудь бодрое под работу», «новый трек про космос») не тема и его родовые слова (#6997)."""
+    from rob_box_voice.core.media_command_grammar import MediaIntent, ORDER_WORDS, parse_media_command
 
     command = parse_media_command(text)
-    if command.intent is MediaIntent.REQUEST_MUSIC and command.instrument:
-        return command.name
-    return heard_theme(blank_engine(text))
+    if command.intent is not MediaIntent.REQUEST_MUSIC:
+        return heard_theme(blank_engine(text))
+    return command.name if command.instrument else heard_theme(blank_engine(text), ORDER_WORDS)
 
 
 def asks_more(heard_text: Optional[str]) -> bool:
