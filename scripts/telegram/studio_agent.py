@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import filecmp
 import json
 import os
 import re
@@ -170,6 +171,9 @@ def prepare(job: str, notes: list, files: list, history: list, drafts: list = ()
             (root / "in" / "drafts").mkdir(exist_ok=True)
             name = f"drafts/{draft['id']}{media.suffix.lower()}"
             shutil.copy2(media, root / "in" / name)
+            cover = lib.video_cover(media)
+            if cover is not None:
+                shutil.copy2(cover, root / "in" / "drafts" / f"{draft['id']}{lib.COVER_SUFFIX}")
         shown.append({"id": draft["id"], "title": draft.get("title") or "", "body_html": draft.get("body_html") or "",
                       "media": name, "targeted": bool(draft.get("targeted"))})  # fmt: skip
     (root / "prompt.md").write_text(prompt(job, notes, listed, history, shown), encoding="utf-8")
@@ -361,21 +365,32 @@ def collect(root: Path) -> tuple:
     return answer, post, problems(post, root)
 
 
-def _media(out: Path, name: str) -> Optional[Path]:
-    """Файл медиа — только внутри out/ задачи и только фото, GIF или видео."""
+def _media(folder: Path, name: str) -> Optional[Path]:
+    """Файл медиа — только внутри ``folder`` задачи (out/ или in/) и только фото, GIF или видео."""
     if not name:
         return None
     candidate = Path(name)
     if not candidate.is_absolute():
-        candidate = out.parent / candidate if candidate.parts[:1] == ("out",) else out / candidate
+        candidate = folder.parent / candidate if candidate.parts[:1] == ("out",) else folder / candidate
     if str(candidate).startswith(CONTAINER_JOBS + "/"):
         candidate = JOBS / Path(str(candidate)[len(CONTAINER_JOBS) + 1:])
     try:
         resolved = candidate.resolve(strict=True)
-        resolved.relative_to(out.resolve())
+        resolved.relative_to(folder.resolve())
     except (OSError, ValueError):
         return None
     return resolved if resolved.suffix.lower() in MEDIA_EXT and resolved.is_file() else None
+
+
+def _cover(root: Path, media: Path) -> Optional[Path]:
+    """Обложка ролика: рядом с ним в out/; у ролика, взятого из черновика как есть, — обложка черновика."""
+    same = [draft for draft in sorted((root / "in" / "drafts").glob("*" + media.suffix))
+            if filecmp.cmp(draft, media, shallow=False)]  # fmt: skip
+    for folder, video in [(root / "out", media), *((root / "in", draft) for draft in same)]:
+        cover = _media(folder, str(video.with_name(video.stem + lib.COVER_SUFFIX)))
+        if cover is not None:
+            return cover
+    return None
 
 
 def problems(post: dict, root: Path) -> list:
@@ -409,6 +424,11 @@ def deliver(bot, state_path: Path, root: Path, post: dict, out=print, allowed=No
         target = media_dir / f"{post_id}{Path(post['media_path']).suffix.lower()}"
         shutil.copy2(post["media_path"], target)
         record["media_path"] = str(target)
+        # без обложки в ленте — случайный первый кадр; у переделанного черновика id прежний, обложка — нет
+        cover, kept = _cover(root, Path(post["media_path"])), target.with_name(target.stem + lib.COVER_SUFFIX)
+        kept.unlink(missing_ok=True)
+        if cover is not None:
+            shutil.copy2(cover, kept)
     cs.register_post(state_path, record)
     if not cs.send_post(bot, record, cs.SHIFU_CHAT_ID, out=out):
         return ""
