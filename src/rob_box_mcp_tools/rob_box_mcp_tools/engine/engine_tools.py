@@ -12,9 +12,10 @@ Classic («поставь Калинку», PR-11): ``request_music`` с ``inten
 песню движка v2 (``engine.classic``: поиск и ``harmonize`` старой библиотеки → ``arrange.song`` → ``render``),
 один проход формы, потом ``finished``. Не нашлась — ``ok: false, found: false`` (I16).
 
-Длина сета (06.10, сет без конца дошёл до 53-го трека): ``dj_set(tracks)`` — целое 1..``MAX_TRACKS`` из фразы
-человека (LLM передаёт его узким параметром); без числа — ``DEFAULT_TRACKS``, а посреди
-идущего сета (смена темы) — сколько треков ему оставалось: длина считается от начала сета (:meth:`DjSetTool.set_length`).
+Длина сета (06.10, сет без конца дошёл до 53-го трека): число или время из реплики хода читает код
+(:func:`brief_args`, ``set_length_words``), ``dj_set(tracks)`` от LLM — запас, когда в реплике числа нет; ни того ни
+другого — ``DEFAULT_TRACKS``, а посреди идущего сета (смена темы) — сколько треков ему оставалось: длина считается от
+начала сета (:meth:`DjSetTool.set_length`).
 
 Партитуры (ADR-0154 PR-5): тема ищется ещё и в индексе партитур (``engine.score_library.ScoreIndex``) теми же
 строками поиска, что мелодии RTTTL (``ThemeHits.query``, ``search.part_query``, #3512) — найденные материалы идут в план первыми треками (``set_plan.plan_materials``), приоритет:
@@ -166,20 +167,24 @@ def lead_data(lead: Optional[LeadChoice]) -> Dict[str, Any]:
     return {"instrument": lead.asked, "instrument_played": lead.played} if lead else {}
 
 
-def brief_args(heard_text: Optional[str], heard_tracks: Optional[int], style: Optional[str],
-               styles: Optional[List[str]]) -> Tuple[Optional[str], Optional[int], Optional[str], Optional[List[str]], str]:
-    """Подробный промт (#3845, :mod:`brief`): ``(реплика, длина, стиль, стили, фраза о неиспользованном)`` для ``dj_set``.
-    Тема, длина, стиль и громкость - из просьбы (первый абзац), а не из роли/BPM/нот/таблицы; стили спецификации, что
-    движок знает (``source.set_genres``), заменяют ``auto`` и пустые ``styles``; темп, тональность и ноты называет
-    ``brief.unsupported`` - код скажет, что они не использованы. Короткая реплика - без изменений."""
-    brief = split_brief(heard_text)
-    if not brief.spec:
-        return heard_text, heard_tracks, style, styles, ""
-    from rob_box_music.source import set_genres
+def brief_args(heard_text: Optional[str], style: Optional[str], styles: Optional[List[str]],
+               ) -> Tuple[Optional[str], Optional[int], Optional[str], Optional[List[str]], str]:
+    """``(реплика, длина, стиль, стили, фраза о неиспользованном)`` для ``dj_set`` по реплике хода. Длину, названную
+    человеком («сет на 3 трека», «на полчаса»), читает код (``set_length_words``), не назвал - ``None``.
+    Подробный промт (#3845, :mod:`brief`): тема, длина, стиль и громкость - из просьбы (первый абзац), а не из
+    роли/BPM/нот/таблицы; стили спецификации, что движок знает (``source.set_genres``), заменяют ``auto`` и пустые
+    ``styles``; темп, тональность и ноты называет ``brief.unsupported`` - код скажет, что они не использованы.
+    Реплика, стиль и стили короткой просьбы - без изменений."""
     from rob_box_voice.core.set_length_words import heard_set_length
 
+    brief = split_brief(heard_text)
+    length = heard_set_length(brief.head)
+    if not brief.spec:
+        return heard_text, length, style, styles, ""
+    from rob_box_music.source import set_genres
+
     named = style if style not in (None, AUTO_STYLE) else (match_style_text(brief.spec) or style)
-    return (brief.head, heard_set_length(brief.head), named, styles or list(set_genres(brief.spec)[0]) or None,
+    return (brief.head, length, named, styles or list(set_genres(brief.spec)[0]) or None,
             unsupported_note(unsupported(brief.spec)))
 
 
@@ -580,18 +585,17 @@ class DjSetTool(MCPTool):
     def execute(self, action: str = "start", theme: Optional[str] = None,
                 persona: Optional[str] = None, style: Optional[str] = None,
                 tracks: Optional[int] = None, styles: Optional[List[str]] = None, minutes: Optional[int] = None,
-                heard_tracks: Optional[int] = None, turn_id: Optional[str] = None,
-                heard_text: Optional[str] = None) -> MCPToolResult:
-        """``heard_tracks``, ``turn_id`` и ``heard_text`` — скрытые аргументы хода (``llm_adapter.TURN_CONTEXT_ARGS``):
-        длина сета из слов человека по грамматике (``set_length_words``; есть — она решает, а не ``tracks`` от LLM,
-        ADR-0148), ход, запустивший сет (:meth:`started_in_turn`), и реплика хода: тема LLM не из неё (взята из
-        истории диалога, 06.10 18:04) — тема реплики (``theme_grounding``). ``styles``/``minutes`` LLM — подсказка:
-        стили и время из слов человека решает код (``GenSetMaker.plan``)."""
+                turn_id: Optional[str] = None, heard_text: Optional[str] = None) -> MCPToolResult:
+        """``turn_id`` и ``heard_text`` — скрытые аргументы хода (``llm_adapter.TURN_CONTEXT_ARGS``): ход, запустивший
+        сет (:meth:`started_in_turn`), и реплика хода. По ней код решает (ADR-0148) длину: число или время, названные
+        человеком, важнее ``tracks`` от LLM (:func:`brief_args`); и тему: тема LLM не из реплики (взята из истории
+        диалога, 06.10 18:04) — тема реплики (``theme_grounding``). ``styles``/``minutes`` LLM — подсказка: стили и
+        время из слов человека решает код (``GenSetMaker.plan``)."""
         refusal = set_refusal(heard_text, self.running) if action == "start" else None
         if refusal is not None:
             return tool_result(refusal, "сет не начался")
-        heard_text, heard_tracks, style, styles, spec_note = brief_args(heard_text, heard_tracks, style, styles)
-        tracks = heard_tracks or tracks
+        heard_text, heard_length, style, styles, spec_note = brief_args(heard_text, style, styles)
+        tracks = heard_length or tracks
         free, theme_named = False, True
         if action == "start":  # «диджей X» одним видом
             theme, persona, free, theme_named = self._set_slots(theme, persona_title(persona) or None, heard_text)

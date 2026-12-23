@@ -584,24 +584,27 @@ def test_dj_set_length_is_decided_by_code_named_default_or_what_was_left():
         "description": "Сколько треков в сете — только если человек назвал число"}
 
 
-def test_dj_set_length_from_the_persons_words_on_the_llm_path(caplog):
-    """06.10: «… замути сэт на 30 минут» закрыла LLM, ``dj_set`` без ``tracks`` → «длина сета: 10 (по умолчанию)».
-    Длину из реплики решает грамматика (``set_length_words``) и везёт скрытый аргумент хода ``heard_tracks``
-    (``llm_adapter.TURN_CONTEXT_ARGS``, test_register_speaker_ros_mcp_utterance): 30 мин / 75 с = 24 трека."""
-    from rob_box_music.knowledge import SET_TRACK_SECONDS
-    from rob_box_voice.core.set_length_words import split_set_length
+#: 06.10: эту фразу закрыла LLM, ``dj_set`` без ``tracks`` → «длина сета: 10 (по умолчанию)». 30 мин / 75 с = 24.
+HALF_AN_HOUR = ("Ты диджей 8битный и нас сегодня вечеринка любителей денди и классической музыки, "
+                "замути сэт на 30 минут")
 
-    phrase = ("Ты диджей 8битный и нас сегодня вечеринка любителей денди и классической музыки, "
-              "замути сэт на 30 минут")
-    heard, _rest = split_set_length(phrase)
-    assert heard == 30 * 60 // SET_TRACK_SECONDS == 24
+
+@pytest.mark.parametrize("phrase, llm_tracks, tracks, why", [
+    (HALF_AN_HOUR, None, 24, "названо"),
+    (HALF_AN_HOUR, 30, 24, "названо"),  # 06.10 на 8539a8367: LLM передала минуты как треки
+    ("Поставь сет про денди на 3 трека", None, 3, "названо"),
+    ("Поставь сет про денди на три трека", 12, 3, "названо"),
+    ("Поставь сет про денди", 5, 5, "названо"),  # в реплике числа нет — решает ``tracks`` от LLM
+    ("Поставь сет про денди", None, DEFAULT_TRACKS, "по умолчанию"),
+])
+def test_dj_set_length_from_the_persons_words_on_the_llm_path(caplog, phrase, llm_tracks, tracks, why):
+    """Длину, названную человеком, читает из реплики хода код (``brief_args``, ADR-0148), а не LLM: ход везёт тулу
+    только ``heard_text`` (``llm_adapter.TURN_CONTEXT_ARGS``)."""
     tool = DjSetTool(None, _rig().owner, melodies=lambda ids: {}, finder=lambda theme: ThemeHits(), seed=lambda: 7)
     with caplog.at_level("INFO"):
-        result = tool.execute(action="start", theme="денди", heard_tracks=heard)
-    assert result.data["tracks"] == 24
-    assert "длина сета: 24 (названо)" in caplog.text
-    # 06.10 на 8539a8367: LLM передала tracks=30 (минуты как треки) — названное время не перекрывается
-    assert tool.execute(action="start", theme="денди", tracks=30, heard_tracks=heard).data["tracks"] == 24
+        result = tool.execute(action="start", theme="денди", tracks=llm_tracks, heard_text=phrase)
+    assert result.data["tracks"] == tracks
+    assert f"длина сета: {tracks} ({why})" in caplog.text
 
 
 def test_dj_set_status_tells_the_set_ended_and_stop_after_the_end_is_idle():

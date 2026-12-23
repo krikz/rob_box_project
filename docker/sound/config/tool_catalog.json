@@ -431,7 +431,6 @@
           "tracks",
           "styles",
           "minutes",
-          "heard_tracks",
           "turn_id",
           "heard_text"
         ],
