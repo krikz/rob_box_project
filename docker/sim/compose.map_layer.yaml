@@ -1,0 +1,54 @@
+# Оверлей docker/sim/compose.yaml для слоя карты (#4369, ADR-0169 §7.2). Запускает его docker/sim/run_map_layer_bench.sh.
+#
+# Навигация, сеть и конфиги — как у compose.yaml. Отличия:
+#   * /maps rtabmap и nav2 — каталог прогона на хосте: карту этажа снимают один раз, прогон берёт её копию;
+#   * map-layer — узел слоя карты, как на роботе. Слой пишет в каталог прогона и находит его там после перезапуска стека;
+#   * lap — rob_box_sim.map_layer_bench: ведёт робота, снимает кадры по правде мира, пишет проезд.
+# Код слоя и стенда — из чекаута, rob_box_core — из SIM_CORE_DIR: в образе сима их нет.
+
+services:
+  rtabmap:
+    volumes:
+      - ${SIM_RESULTS_DIR:?SIM_RESULTS_DIR — каталог прогона}/maps:/maps
+    # rtabmap пишет базу при остановке: срок — как у сервиса робота (docker/main/docker-compose.yaml, #5312).
+    stop_grace_period: 150s
+
+  nav2:
+    volumes:
+      - ${SIM_RESULTS_DIR:?SIM_RESULTS_DIR — каталог прогона}/maps:/maps:ro
+
+  map-layer:
+    # Образ, сеть и пользователь хоста — как у стенда, но работает вместе со стеком, а не по команде.
+    extends:
+      file: compose.yaml
+      service: bench
+    container_name: ${SIM_PREFIX:-rob-box-sim}-map-layer
+    profiles: !reset []
+    environment:
+      PYTHONPATH: /layer
+    volumes:
+      - ../../src/rob_box_perception/rob_box_perception:/layer/rob_box_perception:ro
+      - ../../src/rob_box_nav_common/rob_box_nav_common:/layer/rob_box_nav_common:ro
+      - ${SIM_CORE_DIR:?SIM_CORE_DIR — чекаут rob_box_dialog_core}/src/rob_box_core/rob_box_core:/layer/rob_box_core:ro
+      - ${SIM_RESULTS_DIR:?SIM_RESULTS_DIR — каталог прогона}/maps:/maps:ro
+      - ${SIM_RESULTS_DIR:?SIM_RESULTS_DIR — каталог прогона}/layer:/map_layer
+    command:
+      - /ros_scripts/ros_with_namespace.sh
+      - python3
+      - -m
+      - rob_box_perception.map_layer_node
+      - --ros-args
+      - -p
+      - use_sim_time:=true
+
+  lap:
+    # Образ, сеть, миры и пользователь хоста — как у стенда; команду даёт run_map_layer_bench.sh.
+    extends:
+      file: compose.yaml
+      service: bench
+    container_name: ${SIM_PREFIX:-rob-box-sim}-lap
+    volumes:
+      - ../../src/rob_box_sim/rob_box_sim:/lap/rob_box_sim:ro
+      - ../../src/rob_box_perception/rob_box_perception:/lap/rob_box_perception:ro
+      - ../../src/rob_box_nav_common/rob_box_nav_common:/lap/rob_box_nav_common:ro
+      - ${SIM_CORE_DIR:?SIM_CORE_DIR — чекаут rob_box_dialog_core}/src/rob_box_core/rob_box_core:/lap/rob_box_core:ro

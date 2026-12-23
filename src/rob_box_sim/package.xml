@@ -35,6 +35,8 @@
   <exec_depend>apriltag_ros</exec_depend>
   <exec_depend>apriltag_msgs</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>
+  <!-- стенд слоя карты rob_box_sim.map_layer_bench (#4369): кадры камеры и рассказ слоя -->
+  <exec_depend>std_msgs</exec_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

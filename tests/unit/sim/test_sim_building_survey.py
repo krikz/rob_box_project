@@ -180,29 +180,18 @@ def drive_route(legs, pivot=bs.PIVOT_M, delay_steps=2, dt=0.05, boxes=None):
         return Pose2D(px + pivot * math.cos(yaw), py + pivot * math.sin(yaw), yaw)
 
     for leg in legs:
-        turning, steps = False, 0
-        while True:
-            cmd = bs.steer(base(), here, (leg.x, leg.y), turning, leg.slow)
-            turning = cmd.turning
-            if cmd.done:
-                break
-            queue.append((cmd.vx, cmd.wz))
+        run, steps = bs.LegRun(leg, here, t, base()), 0
+        while run.passed is None:
+            queue.append(run.command(t, base()))
             vx, wz = queue.pop(0)
             px, py, yaw = px + vx * math.cos(yaw) * dt, py + vx * math.sin(yaw) * dt, wrap_angle(yaw + wz * dt)
             t += dt
             steps += 1
             assert steps < 40000, f"{leg.name}: не доехал"
-            if not cmd.turning:
-                worst_cross = max(worst_cross, abs(cmd.cross))
             if boxes is not None:
                 worst_gap = min(worst_gap, clearance(base(), boxes, search_radius=1.5))
-        if leg.yaw is not None:
-            for _ in range(4000):
-                wz, done = bs.turn_to(yaw, leg.yaw)
-                if done:
-                    break
-                yaw = wrap_angle(yaw + wz * dt)
-                t += dt
+        assert run.passed and run.retries == 0, leg.name
+        worst_cross = max(worst_cross, run.cross_max_m)
         here = (leg.x, leg.y)
     return base(), t, worst_cross, worst_gap
 
@@ -280,6 +269,66 @@ def test_stall_policy_releases_then_gives_up():
     assert not stall.moved(here, Pose2D(1.0, 1.0, 3.1 - 2 * math.pi + 0.01))  # тот же курс через ±π
     assert not stall.stalled(7.9) and stall.stalled(8.1)
     assert [stall.give_up(k) for k in (1, 3, 4)] == [False, False, True]
+
+
+def stand_still(run, pose, start=0.0, dt=0.05, until=80.0):
+    """Корпус не двигается с места: команды стенда и момент каждого повтора."""
+    commands, retries, t = [], [], start
+    while run.passed is None and t < until:
+        before = run.retries
+        commands.append((t, run.command(t, pose)))
+        if run.retries > before:
+            retries.append(t)
+        t += dt
+    return commands, retries
+
+
+def test_leg_run_releases_the_stick_and_tries_again():
+    """Корпус упёрся: 8 с толкает, 2.5 с стик отпущен, снова толкает — и так до последнего повтора."""
+    pose, stall = Pose2D(0.0, 0.0, 0.0), bs.StallPolicy()
+    run = bs.LegRun(bs.Leg("wall", 3.0, 0.0), (0.0, 0.0), 0.0, pose)
+    commands, retries = stand_still(run, pose)
+    assert run.passed is False and run.retries == stall.retries + 1
+    cycle = stall.stall_s + stall.release_s
+    assert retries == pytest.approx([stall.stall_s + k * cycle for k in range(4)], abs=0.3)
+    for t, (vx, wz) in commands:
+        waiting = any(begun <= t < begun + stall.release_s for begun in retries)
+        assert (vx, wz) == (0.0, 0.0) if waiting else vx > 0.0, t
+    assert run.command(100.0, pose) == (0.0, 0.0)  # отрезок брошен — стик больше не жмём
+
+
+def test_leg_run_counts_standing_from_the_last_move():
+    """Едет медленно, но едет: сдвиг больше ``move_m`` начинает отсчёт заново, повторов нет."""
+    run, x = bs.LegRun(bs.Leg("far", 5.0, 0.0), (0.0, 0.0), 0.0, Pose2D(0.0, 0.0, 0.0)), 0.0
+    for k in range(600):
+        x += 0.0003  # 6 мм/с: 0.03 м за 5 с
+        assert run.command(k * 0.05, Pose2D(x, 0.0, 0.0))[0] > 0.0
+    assert run.retries == 0 and run.passed is None
+
+
+def test_leg_run_turns_to_the_leg_course_at_the_end():
+    """Линия пройдена — доворот на месте в курс отрезка; без курса отрезок кончается сразу."""
+    at_end = Pose2D(3.0 + bs.PIVOT_M, 0.0, 0.0)
+    plain = bs.LegRun(bs.Leg("plain", 3.0, 0.0), (0.0, 0.0), 0.0, at_end)
+    assert plain.command(0.0, at_end) == (0.0, 0.0) and plain.passed is True
+    turned = bs.LegRun(bs.Leg("home", 3.0, 0.0, yaw=1.0), (0.0, 0.0), 0.0, at_end)
+    vx, wz = turned.command(0.0, at_end)
+    assert vx == 0.0 and wz > 0.0 and turned.passed is None
+    # на довороте центр корпуса уходит с линии: к линии отрезка руление не возвращается
+    aside = Pose2D(3.0, 0.2, 0.5)
+    vx, wz = turned.command(0.05, aside)
+    assert vx == 0.0 and wz > 0.0
+    assert turned.command(0.10, Pose2D(3.0, 0.2, 0.99)) == (0.0, 0.0) and turned.passed is True
+
+
+def test_leg_run_cross_ignores_turning_in_place():
+    """Боковой уход меряется на ходу: пока корпус разворачивается, он стоит боком к новой линии."""
+    aside = Pose2D(0.3, 0.0, 0.0)
+    run = bs.LegRun(bs.Leg("up", 0.0, 3.0), (0.0, 0.0), 0.0, aside, bs.Drive(pivot_m=0.0))
+    assert run.command(0.0, aside)[0] == 0.0
+    assert run.cross_max_m == 0.0
+    assert run.command(0.05, Pose2D(0.1, 0.5, math.atan2(0.4, -0.1)))[0] > 0.0  # довернулся на точку прицеливания
+    assert run.cross_max_m == pytest.approx(0.1)
 
 
 def test_turn_to_shortest_way_and_done():

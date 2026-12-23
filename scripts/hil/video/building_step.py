@@ -182,46 +182,21 @@ def _release(n, pub, sim_s):
 def _survey_leg(n, pub, leg, a, drive, stall):
     """Один отрезок съёмки. Вернуть (ok, боковой уход макс, повторов).
 
-    Решения — ``bs.steer``/``bs.turn_to`` (куда рулить) и ``bs.StallPolicy`` (что делать, когда корпус встал).
+    Решения — ``bs.LegRun`` (куда рулить и что делать, когда корпус встал): здесь только такт и отправка.
     """
     period, nxt = 1.0 / SURVEY_RATE_HZ, 0.0
-    turning, cross_max, retries = False, 0.0, 0
-    mark_t, mark = n.simt(), _truth(n)
-    done_line = False
-    while True:
+    run = bs.LegRun(leg, a, n.simt(), _truth(n), drive, stall)
+    while run.passed is None:
         rclpy.spin_once(n, timeout_sec=0.02)
         now = n.simt()
         if now < nxt:
             continue
         nxt = now + period
-        pose = _truth(n)
-        if not done_line:
-            cmd = bs.steer(pose, a, (leg.x, leg.y), turning, leg.slow, drive)
-            turning = cmd.turning
-            if not cmd.turning:
-                cross_max = max(cross_max, abs(cmd.cross))
-            done_line = cmd.done
-            vx, wz = cmd.vx, cmd.wz
-        if done_line:
-            if leg.yaw is None:
-                break
-            wz, turned = bs.turn_to(pose.yaw, leg.yaw, drive)
-            vx = 0.0
-            if turned:
-                break
-        _teleop(pub, vx, wz)
-        if stall.moved(mark, pose):
-            mark_t, mark = now, pose
-        elif stall.stalled(now - mark_t):
-            retries += 1
-            emit(n, "SURVEY_STALL", name=leg.name, x=pose.x, y=pose.y, retry=retries)
-            if stall.give_up(retries):
-                _release(n, pub, 0.5)
-                return False, cross_max, retries
-            _release(n, pub, stall.release_s)
-            mark_t, mark = n.simt(), _truth(n)
-    _teleop(pub)
-    return True, cross_max, retries
+        pose, retries = _truth(n), run.retries
+        _teleop(pub, *run.command(now, pose))
+        if run.retries > retries:
+            emit(n, "SURVEY_STALL", name=leg.name, x=pose.x, y=pose.y, retry=run.retries)
+    return run.passed, run.cross_max_m, run.retries
 
 
 def survey(n):
