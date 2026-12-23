@@ -6,6 +6,7 @@ import pytest
 
 from rob_box_mcp_tools.engine.live_code import ROLE_ORDER, changed_lines, code_lines, drum_bar
 from rob_box_mcp_tools.engine.session import compose_source, deck_program
+from rob_box_music.arrange.mix import level_amp
 from .test_engine_session import PLAN
 
 pytestmark = pytest.mark.unit
@@ -25,7 +26,8 @@ def test_card_has_a_line_per_sounding_role_with_deck_players():
     for line, role in zip(lines[1:], roles):
         assert line.startswith(f"{program.slots[role]} >> ")
     bass = next(line for line in lines if line.startswith(program.slots["bass"]))
-    assert bass.endswith(f"{track.parts['bass'].synth_or_sample}({track.history_key.bass_figure})")
+    amp = level_amp("bass", track.parts["bass"])  # громкость баса видна: «добавь баса» — правка строки кода
+    assert bass.endswith(f"{track.parts['bass'].synth_or_sample}({track.history_key.bass_figure}, amp={amp:.2f})")
 
 
 def test_drum_line_is_one_bar_of_sixteenths():

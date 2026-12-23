@@ -845,9 +845,8 @@ class RequestMusicTool(MCPTool):
         self.level: Optional[LevelSetter] = None
         #: Правка играющего (#4029): рецепты своих синт-треков (трек и подложка) — тул ``edit_music``.
         self.editor = TrackEditor(owner, log=self._log, restyle=partial(restyle_set, dj))  # «помягче» под сетом
-        #: Живой свой синт-трек заказа (#6949): вариации по фразам; правка человека смены останавливает.
+        #: Живой свой синт-трек заказа (#6949): вариации по фразам, правка человека держится и в них.
         self.live = LiveOrder(owner, dj, render, logger=self._log())
-        self.editor.on_applied = lambda _track_id: self.live.stop()
         # кавер пьесы (ADR-0158 PR-4): ``cover`` — gen.cover.CoverMaker; нет — кавер-кандидатов нет
         self._cover = PieceCover(cover, speak, self._log) if cover is not None else None
         self._tracks_dir = tracks_dir or None  # модели сыгранных пьес, как у треков сета (I24)
@@ -971,7 +970,7 @@ class RequestMusicTool(MCPTool):
         """Заказ зазвучал: пьеса — в память свежести, модель трека — в каталог моделей (I24); свой синт-трек
         (``live`` — ``track_id`` и модель) — живой: вариации по фразам по кругу формы (#6949)."""
         if live is not None:
-            self.live.start(live[0], live[1], self.editor.recipe(live[0]))
+            self.live.start(live[0], live[1], self.editor)
         else:
             self.live.stop()
         if row:
@@ -1043,8 +1042,7 @@ class RequestMusicTool(MCPTool):
         try:
             recipe = LiveRecipe(plan, track_no, self._melodies(profile.hook_ids), self._dj.plan_materials(plan),
                                 lead and lead.synth, "A", label)
-            model = compose(plan, track_no, melodies=recipe.melodies, deck="A", materials=recipe.materials,
-                            lead_synth=recipe.lead_synth)
+            model = recipe.model()
             program = render(model, "A")
         except Exception as exc:  # noqa: BLE001 — отказ громкий (I25), звука нет
             return self._owner.reject(f"{plan.set_id}:{track_no:02d}:A", "compose_error",
