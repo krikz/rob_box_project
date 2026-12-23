@@ -22,6 +22,7 @@ from rob_box_dialog import knowledge as kn
 from rob_box_mcp_tools import map_pose as mp
 from rob_box_mcp_tools import motion_calls as mc
 from rob_box_mcp_tools.core import action_outcome as ao
+from rob_box_mcp_tools.core import approach as ap
 
 _PKG = Path(__file__).resolve().parents[2] / "rob_box_mcp_tools"
 _ROS_MODULES = (
@@ -29,7 +30,6 @@ _ROS_MODULES = (
     "nav_msgs", "nav_msgs.msg", "action_msgs", "action_msgs.srv", "action_msgs.msg", "std_msgs", "std_msgs.msg",
 )
 _NOW = 1_765_989_200.0  # 17.12.2025 19:33:20 МСК
-FOLLOW_TREE = "/config/nav2/behavior_trees/follow_person.xml"
 NAV, SPIN, STEP = "navigate_to_pose", "spin", "drive_on_heading"
 
 
@@ -53,7 +53,7 @@ def tools(monkeypatch):
     tools_pkg.__path__ = [str(_PKG / "tools")]
     monkeypatch.setitem(sys.modules, "rob_box_mcp_tools.tools", tools_pkg)
     modules = {}
-    for short in ("nav_behaviors", "navigation", "people", "approach", "find_person", "face_group"):
+    for short in ("nav_behaviors", "navigation", "people", "approach", "find_person", "face_group", "follow"):
         full = f"rob_box_mcp_tools.tools.{short}"
         monkeypatch.delitem(sys.modules, full, raising=False)
         spec = importlib.util.spec_from_file_location(full, _PKG / "tools" / f"{short}.py")
@@ -505,7 +505,7 @@ def test_command_refused_by_the_locks_leaves_the_search_alone(tools):
     assert nav.goals == 6 and _outcome(res) == "person_not_found"
 
 
-# ---------------------------------------------------------------- слежение (общее место - _switch_tree)
+# ---------------------------------------------------------------- слежение
 
 
 class _TreeWatch:
@@ -531,41 +531,107 @@ class _TreeWatch:
         return True
 
 
-def _follow(tools, watch, before=None):
-    """Слежение берёт руль тем же :func:`navigation._switch_tree`; ответ - ``None`` (цель уйдёт) или отказ."""
-    nav = tools.navigation
+def _person(stamp):
+    """Человек стоит в 2.5 м перед роботом."""
+    return ap.Sighting(
+        "person", "oak_d", stamp, "cam", (640.0, 360.0, 120.0, 400.0), (1280, 720), confidence=0.9, base=(2.5, 0.0, 0.5)
+    )
 
-    def execute():
-        if before is not None:
-            before()
-        mark = nav._GOAL_LEDGER.sent(FOLLOW_TREE)
-        try:
-            return nav._switch_tree(watch, FOLLOW_TREE, mark, MagicMock())
-        finally:
-            nav._GOAL_LEDGER.closed(mark)
 
-    return mc.run("follow_person", execute)
+class _Walk:
+    """Кадры, пока робот едет следом: ``events[n]`` - что случится на n-м шаге слежения (с единицы)."""
+
+    def __init__(self, events):
+        self.events, self.steps = events, 0
+
+    def drain(self):
+        self.steps += 1
+        self.events.get(self.steps, lambda: None)()
+        return [_person(100.0 + self.steps)]
+
+    def scan(self):
+        return None
+
+    def robot_pose(self):
+        return _here()
+
+    def close(self):
+        """Подписок у фейка нет."""
+
+
+def _follower(tools, nav, events=None, look=lambda: None, watch=None):
+    """``follow_person``: ``look`` - что случится, пока он ищет человека (цели ещё нет). Часы свои: ждать нечего."""
+    clock = types.SimpleNamespace(now=0.0)
+
+    def observations(seconds):
+        look()
+        return [_person(100.0)], True
+
+    def sleep(seconds):
+        clock.now += seconds
+
+    tool = tools.follow.FollowPersonTool.__new__(tools.follow.FollowPersonTool)
+    tool.node, tool.nav_client, tool.controller_halt = MagicMock(), nav, _Halt()
+    tool.twist_locks, tool.goal_watch, tool.localization_watch = _no_locks(), watch, None
+    tool._pose_source, tool._sensors = _here, types.SimpleNamespace(observations=observations)
+    tool._open_feed = lambda: _Walk(events or {})
+    tool._clock, tool._sleep = (lambda: clock.now), sleep
+    return tool
+
+
+def _follow(tool):
+    return mc.run("follow_person", tool.execute)
 
 
 @pytest.mark.unit
 def test_stopped_follow_does_not_take_the_wheel(tools):
-    watch = _TreeWatch()
-    assert _outcome(_follow(tools, watch, before=mc.CALLS.stop)) == ao.NAV_CANCELED
+    nav, watch = _Server(NAV, []), _TreeWatch()
+    res = _follow(_follower(tools, nav, look=mc.CALLS.stop, watch=watch))
+    assert _outcome(res) == ao.NAV_CANCELED and nav.goals == 0
     assert watch.cancels == 0, "кончившийся вызов чужих целей не снимает"
-    assert _follow(tools, watch) is None and watch.cancels == 1
 
 
 @pytest.mark.unit
 def test_stop_while_the_tree_is_switched_leaves_the_follow_unsent(tools):
-    assert _outcome(_follow(tools, _TreeWatch(on_cancel=mc.CALLS.stop))) == ao.NAV_CANCELED
+    nav = _Server(NAV, [])
+    res = _follow(_follower(tools, nav, watch=_TreeWatch(on_cancel=mc.CALLS.stop)))
+    assert _outcome(res) == ao.NAV_CANCELED and nav.goals == 0
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("server, events", [
+    ({"flying": [mc.CALLS.stop]}, {}),
+    ({}, {3: mc.CALLS.stop}),
+], ids=["goal_flies", "robot_follows"])
+def test_stop_takes_the_follow_down(tools, server, events):
+    """Цель слежения сама не кончается: не снятая «стой» в полёте вела бы робота за человеком дальше."""
+    journal = []
+    tool = _follower(tools, _Server(NAV, journal, **server), events)
+    res = _follow(tool)
+    assert journal == [("goal", NAV), ("cancel", NAV)]
+    assert res.success is True and _outcome(res) == kn.FOLLOW_STOPPED and tool.controller_halt.calls == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("behavior, order", [(SPIN, {"direction": "налево"}), (STEP, {"direction": "вперёд"})])
+def test_turn_or_step_during_the_follow_is_not_a_stop(tools, behavior, order):
+    """«За мной… повернись»: слежение снял поворот. Раньше вызов слежения говорил поверх него «Остановился»."""
+    journal, moved = [], []
+    nav = _Server(NAV, journal)
+    mover = _mover(tools, nav, _Server(behavior, journal))
+    tool = _follower(tools, nav, {3: lambda: moved.append(_move(mover, **order))})
+    _assert_preempted(_follow(tool))
+    assert moved[0].success is True and tool.controller_halt.calls == []
+    assert journal == [("goal", NAV), ("cancel_all", NAV), ("goal", behavior)]
 
 
 @pytest.mark.unit
 def test_follow_during_the_search_ends_the_search(tools):
-    nav, answers = _Server(NAV, []), []
-    res = _find(_finder(tools, nav, {2: lambda: answers.append(_follow(tools, _TreeWatch()))}))
+    nav, follows = _Server(NAV, []), []
+    follower = _follower(tools, nav, {1: mc.CALLS.stop})
+    res = _find(_finder(tools, nav, {2: lambda: follows.append(_follow(follower))}))
     _assert_preempted(res)
-    assert answers == [None] and nav.goals == 1
+    assert _outcome(follows[0]) == kn.FOLLOW_STOPPED and nav.goals == 2
 
 
 # ---------------------------------------------------------------- вызов без учёта

@@ -439,6 +439,18 @@ def test_nav2_abort_is_a_failure_with_halt(follow, monkeypatch):
 
 
 @pytest.mark.unit
+def test_goal_taken_down_by_the_localization_guard_is_not_a_stop(follow, monkeypatch):
+    """Сторож снимает цель так же, как «стой» (CANCELED), но причина - он; контроллер он гасит сам."""
+    feed = _Feed([[_sighting(2.6, 0.0, stamp=100.25)]] * 3)
+    tool, _publisher, _clock = _tool(follow, feed, monkeypatch=monkeypatch)
+    lost = types.SimpleNamespace(guard_lost_reason=lambda: "/odom молчит")
+    tool.localization_watch = types.SimpleNamespace(start=lambda: lost, stop=lambda watch: None)
+    feed.on_drain = lambda n: tool.nav_client.handle.finish(ao.GOAL_STATUS_CANCELED) if n == 2 else None
+    res = tool.execute()
+    assert res.success is False and res.data[kn.NAV_OUTCOME_FIELD] == ao.NAV_LOCALIZATION_GUARD and tool.halts == []
+
+
+@pytest.mark.unit
 def test_next_command_preempts_silently(follow, monkeypatch):
     feed = _Feed([[_sighting(2.6, 0.0, stamp=100.25)]] * 3)
     tool, _publisher, _clock = _tool(follow, feed, monkeypatch=monkeypatch)
