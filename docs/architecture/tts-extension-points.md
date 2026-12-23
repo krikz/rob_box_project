@@ -106,7 +106,14 @@
 
 `TTSCapabilities` — `frozen @dataclass` с **11 boolean-полями**: streaming, voice_cloning, ssml, pronunciation_dict, audio_format_pcm, audio_format_mp3, audio_format_ogg, custom_endpoint и флаги сервиса из ADR-0160 §2.5 — `reads_digits` (сам читает цифры), `sets_stress` (сам ставит ударения), `pause_markup` (адаптер передаёт паузы такта своей меткой). Default = все `False`. Провайдер переопределяет **только те, что реально поддерживает**.
 
-**`prepare(text) → text`** (#4240, ADR-0160 §2.5) — шестая точка: адаптер сам готовит голый текст реплики под свой сервис (паузы, нормализация, ударения, конверт). Default — текст как есть. Адаптеры: MiniMax — `rob_box_llm.providers.minimax_tts` (текст как есть, паузы `<#x#>` родные); Yandex и Silero — `rob_box_voice.tts_providers` (снимают метки MiniMax; конверт `<speak>` у Silero — на каждый чанк). Флаги отражают то, что адаптер делает сейчас: `sil<[мс]>` у Yandex и `<break>` у Silero — PR-4, нормализатор для Silero — PR-5, поэтому у них `pause_markup=False`, у Silero `reads_digits=False`.
+**`prepare(text, beat_s=0.0) → text`** (#4240, ADR-0160 §2.5) — шестая точка: адаптер сам готовит голый текст реплики под свой сервис. Default — текст как есть. Что делают нынешние адаптеры:
+
+- **MiniMax** (`rob_box_llm.providers.minimax_tts`) отдаёт текст как есть. Паузы такта `<#x#>` ставит перед ним `rob_box_voice.tts_providers.beat.minimax_text`: числа словами, затем раскладка строк по такту `beat_s`.
+- **Yandex** (`rob_box_voice.tts_providers.yandex`) — текст как есть.
+- **Silero** (`rob_box_voice.tts_providers.silero`) пишет числа и знаки словами (`spell_out`), конверт `<speak>` — на каждый чанк.
+- **Химера** (`rob_box_voice.tts_providers.chimera`) пишет числа и знаки словами и сама расставляет ударения.
+
+Yandex, Silero и Химера читают рэп без такта и пишут об этом строку в лог (решение Шифу 30.10).
 
 Зачем: `tts_node` (и CLI) могут до вызова проверить `if not provider.capabilities().streaming: use sync path`. Это убирает неявный fallback `mini_max_provider.stream → synthesize` (см. ADR-0003 §2.4) и даёт **явный failure** вместо silent-degradation.
 

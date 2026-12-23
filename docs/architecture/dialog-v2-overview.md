@@ -212,8 +212,7 @@ flowchart TD
 - **Адаптер провайдера голоса** готовит голый текст под свой сервис (`src/rob_box_voice/rob_box_voice/tts_providers/__init__.py:1-9`):
   Yandex — `prepare` (`tts_node.py:3853`), Silero — `prepare` и SSML-конверт (`tts_node.py:3908`,
   `src/rob_box_voice/rob_box_voice/tts_providers/silero.py:140`, `src/rob_box_voice/rob_box_voice/tts_ssml.py:18`), MiniMax — паузы такта рэпа `minimax_text` (`tts_node.py:3707`,
-  `src/rob_box_voice/rob_box_voice/tts_providers/beat.py:27`). ADR-0160 §2.5. Статус ADR-0160 в файле — Proposed, а
-  шаги PR-2 и адаптеры (#4239–#4241) в коде есть.
+  `src/rob_box_voice/rob_box_voice/tts_providers/beat.py:27`). ADR-0160 §2.5.
 - Звук: `playback_manager.play_audio` → `sounddevice` на устройство `device_index` (`tts_node.py:4138-4150`);
   синтезированный PCM динамиков публикуется ещё и в `/voice/audio/speech` (`tts_node.py:829`, `:4010`, `:4749-4759`). Приёмник `headset` (ТАРС) — звук в
   `/avatar/tts/audio` (`tts_node.py:836`, `speech_owner.py:20`).
