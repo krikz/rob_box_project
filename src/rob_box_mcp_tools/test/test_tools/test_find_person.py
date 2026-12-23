@@ -176,9 +176,10 @@ class _Future:
 class _NavClient:
     """Фейк Nav2: цели запоминает (координаты - в момент отправки), отвечает статусами по очереди, потом успехом."""
 
-    def __init__(self, statuses=()):
+    def __init__(self, statuses=(), accepted=True):
         self.goals = []
         self.statuses = list(statuses)
+        self.accepted = accepted
 
     def wait_for_server(self, timeout_sec=0.0):
         return True
@@ -189,7 +190,7 @@ class _NavClient:
         self.goals.append((goal.pose.header.frame_id, pose.position.x, pose.position.y, yaw))
         status = self.statuses.pop(0) if self.statuses else ao.GOAL_STATUS_SUCCEEDED
         handle = types.SimpleNamespace(
-            accepted=True,
+            accepted=self.accepted,
             get_result_async=lambda: _Future(types.SimpleNamespace(status=status)),
             cancel_goal_async=lambda: None,
         )
@@ -567,6 +568,18 @@ def test_cancelled_trip_ends_the_search(tools, clock):
     assert res.success is False and res.data[kn.NAV_OUTCOME_FIELD] == ao.NAV_CANCELED
     assert res.data["places_checked"] == 1 and len(nav.goals) == 1
     assert res.data[kn.NAV_TARGET_FIELD] == "Максим"
+
+
+@pytest.mark.unit
+def test_nav2_that_takes_no_goals_ends_the_search(tools, clock):
+    """Сервер Nav2 не активен: робот не сдвинется ни к одному месту. «Не нашёл» было бы неправдой - он не искал."""
+    rows = [_visit(6.0, 2.0, (4.5, 2.0, 0.0)), _visit(-3.0, 0.0, (-1.5, 0.0, math.pi))]
+    nav = _NavClient(accepted=False)
+    tool = _tool(tools.find_person, _Sensors(), rows=rows, nav=nav)
+    res = tool.execute(name="Максим")
+    assert res.success is False and res.data[kn.NAV_OUTCOME_FIELD] == ao.NAV_REJECTED
+    assert len(nav.goals) == 1, "к следующему месту не пробует"
+    assert "Не нашёл" not in res.message
 
 
 @pytest.mark.unit
