@@ -8,7 +8,8 @@
 
 ``run`` повторяет тул ``follow_person``: цель ``NavigateToPose`` с его деревом, потом цели в ``goal_update`` по точкам
 человека и лидару (follow_scene). Человек стоит ``stand_s``, идёт по маршруту сцены и встаёт; конец - робот догнал
-его, потерял или вышло время. Пишет ``run.json`` (follow_metrics) и ``track.csv``.
+его, потерял или вышло время. С ``--camera noisy`` точки человека - с ошибками и провалами камеры робота. Пишет
+``run.json`` (follow_metrics) и ``track.csv``.
 
 ``brake`` - торможение перед стоящим человеком: команда вперёд, как с джойстика, пока сторож близости не остановит
 робота. Пишет ``brake.json``: путь от первого нуля сторожа до остановки.
@@ -23,14 +24,14 @@ import math
 import sys
 import time
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import Callable
 
 from rob_box_mcp_tools.core import approach as ap
 from rob_box_mcp_tools.core import follow as fl
 
 from rob_box_sim.follow_metrics import braking, caught_up, pair, person_clearance, pose_at, run_metrics
-from rob_box_sim.follow_scene import FRAME_PERIOD_S, Camera, Follower, Scene, load_scene
-from rob_box_sim.geometry2d import Box, Point, Pose2D
+from rob_box_sim.follow_scene import CAMERAS, FRAME_PERIOD_S, Camera, Follower, Scene, load_scene
+from rob_box_sim.geometry2d import Point, Pose2D
 from rob_box_sim.nav_bench import Recorder, _pose_stamped, _spin_for, _yaw
 from rob_box_sim.ros_exit import shutdown_rclpy
 from rob_box_sim.walking_person import PERSON_CMD_TOPIC, PERSON_ODOM_TOPIC, Walk
@@ -51,6 +52,8 @@ DRIVE_TURN_MAX = 0.3
 BACK_OFF_MPS = -0.2
 # Сколько держать команду после стопа: робот встал, запись до неподвижности есть.
 HOLD_S = 2.0
+# Дольше первого кадра с человеком не ждать: шумная камера не видит никого до 3.5 с подряд.
+FIRST_FRAME_S = 10.0
 
 
 class Stand:
@@ -169,17 +172,19 @@ def connect() -> Stand:
     return stand
 
 
-def follow(stand: Stand, scene: Scene, boxes: Sequence[Box], speed: float) -> dict:
+def follow(stand: Stand, scene: Scene, camera: Camera, speed: float) -> dict:
     """Слежение одной сцены: исход, сколько кадров было и на скольких человек, сколько каких целей послано."""
-    nav, camera = stand.nav, Camera(boxes)
+    nav, deadline = stand.nav, stand.now() + FIRST_FRAME_S
 
     def shoot() -> None:
         camera.shoot(stand.now(), stand.robot(), stand.estimate(), stand.person[-1][1:])
 
     shoot()
-    first = camera.drain(math.inf)
-    if not first:
-        raise SystemExit("[follow] на старте камера не видит человека")
+    while not (first := camera.drain(math.inf)):
+        if stand.now() > deadline:
+            raise SystemExit("[follow] на старте камера не видит человека")
+        _spin_for(nav, FRAME_PERIOD_S)
+        shoot()
     follower = Follower(first[0], stand.now())
 
     def ended(outcome: str) -> dict:
@@ -226,13 +231,15 @@ def follow(stand: Stand, scene: Scene, boxes: Sequence[Box], speed: float) -> di
 def run(stand: Stand, args) -> dict:
     scene = load_scene(args.scenes, args.scene)
     boxes = load_world_boxes(args.worlds_dir / f"{scene.world}.sdf")
+    camera = Camera(boxes, detector=CAMERAS[args.camera], seed=args.seed)
     begun, wall = stand.now(), time.monotonic()
-    outcome = follow(stand, scene, boxes, args.person)
+    outcome = follow(stand, scene, camera, args.person)
     ended = stand.now()
     result = {
         "scene": scene.name,
         "robot_mps": args.robot,
         "person_mps": args.person,
+        "camera": args.camera,
         **outcome,
         "time_s": round(ended - begun, 1),
         "rtf": round((ended - begun) / (time.monotonic() - wall), 2),
@@ -279,6 +286,8 @@ def main(argv: list[str] | None = None) -> int:
     one.add_argument("--scene", required=True)
     one.add_argument("--robot", type=float, required=True, help="скорость робота, м/с: подпись, задаёт её оверлей Nav2")
     one.add_argument("--person", type=float, required=True, help="скорость человека, м/с")
+    one.add_argument("--camera", choices=sorted(CAMERAS), default="exact")
+    one.add_argument("--seed", type=int, default=0, help="зерно шумной камеры: какие кадры она пропустит")
     one.add_argument("--scenes", type=Path, default=Path("/follow/scenarios/follow.yaml"))
     one.add_argument("--worlds-dir", type=Path, default=Path("/sim_worlds"))
     stops = commands.add_parser("brake", help="торможение перед стоящим человеком")

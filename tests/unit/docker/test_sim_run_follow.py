@@ -155,7 +155,8 @@ def test_first_run_maps_the_world_without_the_person_then_measures(tmp_path):
         "world=turn90 mode=localization person=1.5,0 speed=/config/nav2/speed_025.yaml",
     ]
     measured = next(call for call in bench.calls() if "rob_box_sim.follow_bench" in call)
-    assert measured.endswith("rob_box_sim.follow_bench run --scene corner --robot 0.25 --person 0.5")
+    call = "rob_box_sim.follow_bench run --scene corner --robot 0.25 --person 0.5 --camera exact --seed 2"
+    assert measured.endswith(call)
     assert bench.runs() == {"corner_r0.25_p0.5_2"}
     assert "[follow] {" in done.stdout
     assert " down " in bench.calls()[-1]
@@ -177,13 +178,25 @@ def test_world_of_every_scene_is_read_from_the_scenes(tmp_path, scene):
 
 
 @needs_bash
+def test_noisy_camera_has_its_own_runs_and_the_repeat_is_its_seed(tmp_path):
+    bench = Bench(tmp_path, "polygon")
+    matrix = {"FOLLOW_SCENES": "doors", "FOLLOW_ROBOT": "0.25", "FOLLOW_PERSON": "0.5", "FOLLOW_REPEAT": "2"}
+    assert bench.run("one", "doors", "0.25", "0.5", "1").returncode == 0
+    done = bench.run(FOLLOW_CAMERA="exact noisy", **matrix)
+    assert done.returncode == 0, done.stderr
+    assert bench.runs() == {f"doors_r0.25_p0.5_{name}" for name in ("1", "2", "noisy_1", "noisy_2")}
+    measured = [call.partition(" --person 0.5 ")[2] for call in bench.calls() if "rob_box_sim.follow_bench" in call]
+    assert measured == ["--camera noisy --seed 1", "--camera exact --seed 2", "--camera noisy --seed 2"]
+
+
+@needs_bash
 def test_matrix_measures_every_pair_and_goes_on_from_where_it_stopped(tmp_path):
     bench = Bench(tmp_path, "polygon")
     matrix = {"FOLLOW_SCENES": "doors", "FOLLOW_ROBOT": "0.15 0.25", "FOLLOW_PERSON": "0.25", "FOLLOW_REPEAT": "2"}
     failed = bench.run(crash="--robot 0.15", **matrix)
     # Сбой одного сочетания не останавливает остальные и назван в конце.
     assert failed.returncode == 1
-    assert "doors 0.15 0.25 1; doors 0.15 0.25 2" in failed.stderr and "человека не видно" in failed.stderr
+    assert "doors_r0.15_p0.25_1 doors_r0.15_p0.25_2" in failed.stderr and "человека не видно" in failed.stderr
     assert bench.runs() == {"doors_r0.25_p0.25_1", "doors_r0.25_p0.25_2"}
     done = bench.run(**matrix)
     assert done.returncode == 0, done.stderr
@@ -207,6 +220,7 @@ def test_brake_stands_before_the_person_at_the_speed_of_the_robot(tmp_path):
     [
         (("one", "stairs", "0.15", "0.25", "1"), {}, "сцены stairs нет"),
         (("one", "doors", "0.3", "0.25", "1"), {}, "нет оверлея на 0.3"),
+        (("one", "doors", "0.15", "0.25", "1", "blurry"), {}, "камеры blurry нет"),
         (("one", "doors"), {}, "usage:"),
         (("one", "doors", "0.15", "0.25", "1"), {"mapping": "FAILED"}, "картография не доехала"),
         (("one", "doors", "0.15", "0.25", "1"), {"fallen": "proximity-guard"}, "упали: proximity-guard"),

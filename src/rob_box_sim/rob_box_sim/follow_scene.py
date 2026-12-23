@@ -4,13 +4,15 @@
 YOLO - геометрия: точка на ближней к камере стороне человека, если он в поле зрения, не дальше CAMERA_RANGE_M и не за
 стеной.
 
-Чего здесь нет: шума глубины, пропусков детектора и ложных людей - отставание на роботе будет не меньше. Стены мира
-ниже человека, но считаются стенами до потолка: через них его не видно. Ошибка локализации в точке человека есть.
+Камера бывает точная (``exact``) и шумная (``noisy``): с ошибкой глубины, пропущенными кадрами и провалами детектора,
+как на роботе, - :data:`CAMERAS`. Чего здесь нет: ложных и чужих людей. Стены мира ниже человека, но считаются стенами
+до потолка: через них его не видно. Ошибка локализации в точке человека есть.
 """
 
 from __future__ import annotations
 
 import math
+import random
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +31,28 @@ CAMERA_RANGE_M = 8.0
 # допущение: OAK-D, YOLO на Hailo, сеть между платами.
 FRAME_PERIOD_S = 0.5
 LATENCY_S = 0.3
+
+
+@dataclass(frozen=True)
+class Detector:
+    """Чем камера хуже геометрии. Без параметров - ничем."""
+
+    range_m: float = 0.0  # ошибка дальности (сигма), м
+    range_per_m2: float = 0.0  # она же у стерео растёт как квадрат дальности: столько на каждый м², м
+    bearing_rad: float = 0.0  # ошибка направления (сигма), рад
+    miss: float = 0.0  # доля кадров, где человека не нашёл
+    gap_s: float = 0.0  # провал: столько подряд никого не видит
+    gap_every_s: float = 1.0  # провал раз в столько, с
+
+
+# Глубина OAK-D на 6 м ошибается до 4 % (паспорт: docs.luxonis.com, depth accuracy). Детектор на ходу теряет человека на
+# 3 с и дольше (стенд HIL 16.12.2026); что пропущен каждый пятый кадр, а провал - раз в 15 с, - допущение.
+CAMERAS = {
+    "exact": Detector(),
+    "noisy": Detector(
+        range_m=0.02, range_per_m2=0.0067, bearing_rad=math.radians(0.5), miss=0.2, gap_s=3.5, gap_every_s=15.0
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -68,23 +92,51 @@ def surface_point(robot: Pose2D, person: Point) -> Point:
 
 
 class Camera:
-    """Кадры камеры: точки человека в карте, доступные тулу через ``latency_s`` после кадра."""
+    """Кадры камеры: точки человека в карте, доступные тулу через ``latency_s`` после кадра.
 
-    def __init__(self, boxes: Sequence[Box], latency_s: float = LATENCY_S):
+    ``seed`` - какие кадры пропустит и как ошибётся ``detector``: с тем же зерном - так же.
+    """
+
+    def __init__(
+        self,
+        boxes: Sequence[Box],
+        latency_s: float = LATENCY_S,
+        detector: Detector = CAMERAS["exact"],
+        seed: int = 0,
+    ):
         self.boxes = boxes
         self.latency_s = latency_s
+        self.detector = detector
         self.shots = 0
         self.seen = 0
+        self._random = random.Random(seed)
+        self._gap_shift = self._random.uniform(0.0, detector.gap_every_s)
         self._ready: list[tuple[float, fl.Candidate]] = []
 
     def shoot(self, now: float, truth: Pose2D, estimate: Pose2D | None, person: Point) -> None:
         """Кадр: видно ли человека - по истинной позе, точка в карте - по позе, которую знает робот."""
         self.shots += 1
-        if estimate is None or not visible(truth, person, self.boxes):
+        if estimate is None or not visible(truth, person, self.boxes) or self._missed(now):
             return
         self.seen += 1
-        point = estimate.compose(truth.inverse().compose(Pose2D(*surface_point(truth, person))))
+        point = estimate.compose(truth.inverse().compose(Pose2D(*self._measured(truth, person))))
         self._ready.append((now + self.latency_s, fl.Candidate((point.x, point.y), now)))
+
+    def _missed(self, now: float) -> bool:
+        """Человек в кадре, а детектор его не нашёл."""
+        gap = (now + self._gap_shift) % self.detector.gap_every_s < self.detector.gap_s
+        return gap or self._random.random() < self.detector.miss
+
+    def _measured(self, truth: Pose2D, person: Point) -> Point:
+        """Точка человека с ошибкой камеры: вдоль луча - дальность, поперёк - направление."""
+        eye, point = truth.compose(CAMERA), surface_point(truth, person)
+        dx, dy = point[0] - eye.x, point[1] - eye.y
+        reach = math.hypot(dx, dy)
+        spread = math.hypot(self.detector.range_m, self.detector.range_per_m2 * reach * reach)
+        share = max(0.0, 1.0 + self._random.gauss(0.0, spread) / reach) if reach > 0.0 else 1.0
+        turn = self._random.gauss(0.0, self.detector.bearing_rad)
+        cos, sin = share * math.cos(turn), share * math.sin(turn)
+        return eye.x + dx * cos - dy * sin, eye.y + dx * sin + dy * cos
 
     def drain(self, now: float) -> list[fl.Candidate]:
         """Кадры, которые к ``now`` дошли до тула; отдаются один раз."""

@@ -99,6 +99,8 @@ def _run(robot, gap_end, outcome="caught_up", caught=10.0) -> dict:
 
 def test_report_gathers_repeats_into_one_row(tmp_path):
     rows = {"a": _run(0.15, 4.6, "lost", None), "b": _run(0.25, 1.9), "c": _run(0.25, 1.5), "d": _run(0.25, 1.6)}
+    rows["c"]["camera"] = "exact"  # у прогонов b и d, снятых раньше, камера не названа - она та же
+    rows["e"] = {**_run(0.25, 2.5), "camera": "noisy"}
     for name, row in rows.items():
         (tmp_path / name).mkdir()
         (tmp_path / name / "run.json").write_text(json.dumps(row), encoding="utf-8")
@@ -106,8 +108,9 @@ def test_report_gathers_repeats_into_one_row(tmp_path):
     (tmp_path / "brake").mkdir()
     (tmp_path / "brake" / "brake.json").write_text(json.dumps(stops), encoding="utf-8")
     cells = [[cell.strip() for cell in line.split("|")[1:-1]] for line in fm.report(tmp_path).splitlines() if line]
-    assert cells[2][:7] == ["doors", "0.15", "0.25", "1", "потерял 1", "4.6", "1"]
-    assert cells[2][7] == "-"
-    assert cells[3][:8] == ["doors", "0.25", "0.25", "3", "догнал 3", "1.6 (1.5…1.9)", "1", "10"]
+    assert cells[2][:8] == ["doors", "0.15", "0.25", "exact", "1", "потерял 1", "4.6", "1"]
+    assert cells[2][8] == "-"
+    assert cells[3][:9] == ["doors", "0.25", "0.25", "exact", "3", "догнал 3", "1.6 (1.5…1.9)", "1", "10"]
+    assert cells[4][:7] == ["doors", "0.25", "0.25", "noisy", "1", "догнал 1", "2.5"]
     assert cells[-1] == ["0.4", "2"] + ["0.15 (0.1…0.2)"] * len(fm.BRAKE_COLUMNS)
     assert "нет" in fm.report(tmp_path / "brake")

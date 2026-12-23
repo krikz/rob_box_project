@@ -189,9 +189,12 @@ def _outcomes(rows: Sequence[dict]) -> str:
 def report(root: Path) -> str:
     """Таблицы Markdown по ``<root>/<прогон>/run.json`` и ``<root>/brake/brake.json``."""
     parts = []
-    runs = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(root.glob("*/run.json"))]
+    # У прогонов до шумной камеры поля camera нет: они сняты точной.
+    runs = [
+        {"camera": "exact", **json.loads(path.read_text(encoding="utf-8"))} for path in sorted(root.glob("*/run.json"))
+    ]
     if runs:
-        keys = (("scene", "сцена"), ("robot_mps", "робот, м/с"), ("person_mps", "человек, м/с"))
+        keys = (("scene", "сцена"), ("robot_mps", "робот, м/с"), ("person_mps", "человек, м/с"), ("camera", "камера"))
         parts.append(_table(runs, keys, RUN_COLUMNS, "прогонов", _outcomes))
     brake = root / "brake" / "brake.json"
     if brake.is_file():
