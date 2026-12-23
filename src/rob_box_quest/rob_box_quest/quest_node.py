@@ -67,6 +67,7 @@ from rob_box_core.speech_segmentation import (
 from .core.nav_goal import NavGoalRequest, pose_with_age  # noqa: E402
 from .core.safety import Watchdog
 from .core.service_watch import ServiceWatch
+from .core.static_frames import StaticFrames, subscribe_static_frames  # noqa: E402
 from .core.tars_status import TarsStatusRelay, tars_voice  # noqa: E402
 from .core.waypoints import WaypointsRelay  # noqa: E402
 from .core.mind_feed import MindRelay  # noqa: E402
@@ -513,7 +514,11 @@ class QuestBridge:
         self._map_png_encoded_ts: float = 0.0
         self._map_png_sent_ts: float = 0.0
         # lidar_2d: скан кодирует и отдаёт LidarScanRelay; битый скан он пропускает, узел не падает.
-        self._lidar_relay = LidarScanRelay(lambda payload: self.publish_frame("lidar_2d", payload))
+        # Курс лидара на корпусе — из /tf_static (подписку заводит узел): на роботе лидар повёрнут на −7,7° (#6715).
+        self.static_frames = StaticFrames()
+        self._lidar_relay = LidarScanRelay(
+            lambda payload: self.publish_frame("lidar_2d", payload), self.static_frames.yaw_of
+        )
         # ── AV-27 voices-cache ────────────────────────────────────────────
         # Кэш последнего /voice/tts/voices (latched, TRANSIENT_LOCAL). tts_node издаёт список вслед за каждым
         # provider_state (старт, смена провайдера или голоса, удачная реплика); по расписанию не повторяет.
@@ -2328,6 +2333,7 @@ class QuestNode(Node):
         )
         # Replace NoOpBridge на реальный (после создания обоих).
         self.ws_server.bridge = self.bridge
+        self._tf_static_sub = subscribe_static_frames(self, self.bridge.static_frames)
         # Экран «ЛИЦА» (#6033): команды face_* берут FacesRelay как bridge.faces (server/faces_cmd.py). Мост сервера —
         # QuestBridge, не узел: без этой строки консоль отвечала шлему «unavailable» (консоль площадки 16.12 18:41Z).
         self.bridge.faces = self.faces
@@ -2431,7 +2437,9 @@ class QuestNode(Node):
         # на роботе — base_controller, IMU, camera_link), и каждый tf-кадр
         # пробуждал rclpy executor на этой ноде + пересобирал WaitSet на
         # rmw_zenoh. Получался busy-loop в покое: ~62% одного ядра (см. py-spy
-        # top из issue #2618). Теперь лёгкая подписка только на
+        # top из issue #2618). ``/tf`` узел не читает и сейчас; защёлкнутый ``/tf_static`` —
+        # отдельной подпиской, пара сообщений на старте (core/static_frames.py).
+        # Поза — лёгкая подписка только на
         # ``/rtabmap/localization_pose`` (PoseWithCovarianceStamped, ~1 Гц при стоящем
         # роботе, эпизодически чаще при SLAM-локализации). Подход зеркалит
         # fix в rob_box_mcp_tools/mcp_server.py e90f8a4ff (там — /odom;

@@ -177,6 +177,7 @@
           "robots/*/0/perception/observe/mosaic/*/*/_buf_cpu",
           "robots/*/0/hil/state/*/*",
           "robots/*/0/navigate_to_pose/_action/feedback/*/*",
+          "robots/*/0/tf_static/*/*",
           "robots/*/0/avatar/state/*/*",
           "robots/*/0/voice/music/state/*/*",
           "robots/*/0/voice/music/code/*/*",
@@ -226,6 +227,7 @@
           "robots/*/0/navigate_to_pose/_action/**",
           "robots/*/0/dock_robot/_action/**",
           "robots/*/0/undock_robot/_action/**",
+          "robots/*/0/tf_static/*/*",
           "robots/*/0/avatar/state/*/*",
           "robots/*/0/voice/music/state/*/*",
           "robots/*/0/voice/music/code/*/*",
@@ -244,6 +246,7 @@
       { id: "site-history-asks", messages: ["declare_subscriber", "declare_liveliness_subscriber", "liveliness_query", "liveliness_token", "query"],
         flows: ["ingress"], permission: "allow",
         key_exprs: [
+          "robots/*/0/tf_static/*/*/@adv/**",
           "robots/*/0/avatar/state/*/*/@adv/**",
           "robots/*/0/voice/music/state/*/*/@adv/**",
           "robots/*/0/voice/music/code/*/*/@adv/**",
@@ -262,6 +265,7 @@
       { id: "site-history-answers", messages: ["declare_queryable", "liveliness_token", "put", "reply"],
         flows: ["egress"], permission: "allow",
         key_exprs: [
+          "robots/*/0/tf_static/*/*/@adv/**",
           "robots/*/0/avatar/state/*/*/@adv/**",
           "robots/*/0/voice/music/state/*/*/@adv/**",
           "robots/*/0/voice/music/code/*/*/@adv/**",
