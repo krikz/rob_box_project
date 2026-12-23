@@ -524,6 +524,16 @@ def test_palette_is_what_sclang_confirmed_in_scsynth(tmp_path):
     assert not re.search(r"\b(warn|warning)\b", infos[0], re.IGNORECASE)  # слово-признак проверки журналов выкатки
 
 
+def test_engine_synth_missing_from_the_preload_is_a_startup_warning(tmp_path):
+    """23.12: ``rhodes`` не был в прелоаде, на старте об этом сказала только сводка INFO из 134 имён, и отказ нашёлся
+    на заказе «сыграй синтвейв на синтезаторе»."""
+    preload = [name for name in _foxdot_init_preload() if name != "rhodes"]
+    runtime, warnings = _runtime_with_log(tmp_path, _sclang_log_for(preload), set(_foxdot_init_preload()))
+    runtime._log_synth_truth()
+    assert "rhodes" in rr.engine_palette() and "rhodes" not in runtime.known_synth_names()
+    assert "['rhodes']" in warnings[-1] and "unknown_synth" in warnings[-1]
+
+
 def test_unverified_fallback_when_sclang_log_is_missing(tmp_path):
     runtime, warnings = _runtime(sclang_log_path=str(tmp_path / "absent.log"))
     runtime._server_confirmed = rr.load_confirmed_synths(str(tmp_path / "absent.log"))
