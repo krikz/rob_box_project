@@ -29,16 +29,26 @@ from rob_box_perception.map_layer.model import (
 from rob_box_perception.map_layer.params import AgingParams, MapLayerParams, ViewParams
 from rob_box_perception.map_layer.visibility import GridView, expected_visible
 
-#: Кадры реже этого — о повороте между ними судить нельзя, с.
-_MAX_FRAME_GAP_SEC = 1.0
+#: Кадры реже этого — о повороте между ними судить нельзя, с. Детектор отдаёт 2 кадра/с, и один может пропасть.
+_MAX_FRAME_GAP_SEC = 1.25
 
 
 @dataclass
 class _Search:
-    """Поиск одного Предмета: сколько кадров подряд его нет и откуда был прошлый промах."""
+    """Поиск одного Предмета: сколько кадров подряд и с какого времени его нет, откуда был прошлый промах."""
 
     frames: int = 0
+    since: float = 0.0
     missed_from: Optional[Pose] = None
+
+    def look(self, hidden: bool, stamp: float) -> None:
+        """Ещё один кадр: Предмета на нём нет, а должен быть — или (``hidden``) искать его было негде."""
+        if self.frames == 0:
+            self.since = stamp
+        self.frames = 0 if hidden else self.frames + 1
+
+    def is_miss(self, stamp: float, params: AgingParams) -> bool:
+        return self.frames >= params.miss_frames and stamp - self.since >= params.miss_sec
 
 
 @dataclass(frozen=True)
@@ -117,8 +127,8 @@ class Aging:
             if search.missed_from is not None and self._has_left(search.missed_from, frame.camera):
                 search.missed_from = None
             hidden = turning or item.item_id in present or not expected_visible(item, frame, grid, self._view)
-            search.frames = 0 if hidden else search.frames + 1
-            if search.frames < self._params.miss_frames or not self._is_new_pass(item, search, frame):
+            search.look(hidden, frame.stamp)
+            if not search.is_miss(frame.stamp, self._params) or not self._is_new_pass(item, search, frame):
                 continue
             search.frames, search.missed_from = 0, frame.camera
             events.extend(self._miss(item, frame))

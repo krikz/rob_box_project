@@ -91,6 +91,20 @@ def test_short_blindness_of_the_detector_is_not_a_miss():
     assert room.state("chair") == CONFIRMED
 
 
+@pytest.mark.parametrize(
+    "frame_sec, frames, noticed",
+    [(0.2, 11, False), (0.2, 14, True), (0.5, 5, False), (0.5, 6, True), (1.0, 4, False), (1.0, 5, True)],
+)
+def test_a_miss_takes_both_frames_and_seconds(frame_sec, frames, noticed):
+    """Детектор на роботе отдаёт 2 кадра в секунду, стенд — 5, и один кадр может пропасть."""
+    room = _room("chair")
+    room.take("chair")
+    room.drive_by(NEAR, frames=1)
+    room.frame_sec = frame_sec
+    room.look(NEAR, frames=frames)
+    assert (room.state("chair") == STALE) is noticed
+
+
 def _ages(room: Room, camera=NEAR, **how) -> bool:
     """Стул убрали: заметит ли это такой проезд."""
     room.take("chair")

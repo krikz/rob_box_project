@@ -45,6 +45,7 @@ class Room:
         self.grid = grid or free_grid()
         self.things: Dict[str, Tuple[str, float, float, float]] = {}
         self.now = 0.0
+        self.frame_sec = FRAME_SEC
 
     def put(self, name: str, x: float, y: float, class_name: str = "", extent_m: float = 0.8) -> None:
         """Поставить или переставить предмет; имя — его класс, если класс не назван."""
@@ -62,7 +63,7 @@ class Room:
         for _ in range(frames):
             observations = () if blind else tuple(self._visible(camera))
             events += self.layer.ingest(MapFrame(self.now, camera, observations, blockers), self.grid)
-            self.now += FRAME_SEC
+            self.now += self.frame_sec
         return events
 
     def drive_by(self, *cameras: Pose, **how) -> List[LayerEvent]:
