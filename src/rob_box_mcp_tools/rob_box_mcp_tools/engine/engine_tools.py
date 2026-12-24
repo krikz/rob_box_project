@@ -81,7 +81,7 @@ from .recipe import LiveRecipe
 from .set_intro import begin_intro, bridge_source, opened
 from .set_look import (SetLook, asked_set, asked_sound, look_plan, order_styles, refinable, same_look,
                        set_profile)
-from .sung_order import choir_words
+from .sung_order import choir_words, song_words
 from .track_edit import TrackEditor, synth_title
 from .theme_choice import dj_set_slots
 from .theme_grounding import heard_theme, title_without_engine
@@ -974,6 +974,7 @@ class RequestMusicTool(MCPTool):
         asked = code_call(self, intent, text, mood, min_seconds)
         if asked is not None:
             return asked
+        heard_text = song_words(heard_text)  # «…и поздравь всех» говорит ход, в названии его нет (#5542)
         result = self.order(intent, text, mood, genre, turn_id, heard_text, engine=engine)
         return with_level(result, heard_text or text, self.level, self._log())  # «негромко» в заказе - код, #4136
 

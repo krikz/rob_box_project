@@ -4,6 +4,8 @@
 Слова о пении от названия отделяет :func:`rob_box_dialog.sung_piece.sung_piece`, пьесу по имени узнаёт та же грамматика,
 что у «сыграй X» (:func:`.known_piece.named_order`). Здесь — то, что знает только музыка робота: в названии бывают
 инструменты («калинку на балалайке»), вместо названия — вид песни («частушки»), а «сыграть в города» — это игра.
+Рядом с песней просят и слова («спой хором калинку и поздравь всех», #5542): их говорит ход, а не музыка
+(:func:`song_words`).
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ from __future__ import annotations
 from typing import NamedTuple, Optional, Tuple
 
 from rob_box_dialog.choir_ask import choir_asked
+from rob_box_dialog.second_ask import song_and_words
 from rob_box_dialog.sung_piece import sung_piece
 from rob_box_music.instruments import instrument_word
 
@@ -76,6 +79,15 @@ def sung_order(text: str) -> Optional[SungOrder]:
     return SungOrder(name, piece.order, piece.only_music and _is_title(name), piece.voice)
 
 
+def song_words(heard: Optional[str]) -> Optional[str]:
+    """Слова реплики ``heard`` о песне: «спой хором калинку и поздравь всех с новым годом» — без «поздравь всех …».
+
+    Поздравление говорит ход до песни (``turn.words_then_song``), а тулу приходит вся реплика: с ним поиск искал бы
+    «калинку и поздравь всех». Просьба одна («…и поздравь в ней Машу») — реплика как есть."""
+    both = song_and_words(heard or "")
+    return heard if both is None else both.song
+
+
 def choir_words(intent: str, text: str, heard: Optional[str]) -> Optional[Tuple[str, Optional[str]]]:
     """Слова просьбы для ``ChoirOrder.start`` — ``(слова модели, слова человека)``; петь не просят — ``None``.
 
@@ -105,4 +117,4 @@ def _is_title(name: str) -> bool:
     return not game and not all(word in SONG_KINDS or word.endswith(KIND_ENDS) for word in words)
 
 
-__all__ = ["SungOrder", "choir_words", "sung_order"]
+__all__ = ["SungOrder", "choir_words", "song_words", "sung_order"]
