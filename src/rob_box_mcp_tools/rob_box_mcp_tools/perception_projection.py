@@ -35,6 +35,8 @@ import json
 from typing import Any, Dict, List, Tuple
 
 from rob_box_core.battery import voltage_to_percent  # noqa: F401 (реэкспорт для потребителей модуля)
+from rob_box_dialog import knowledge as kn
+from rob_box_dialog.about_only import about_only
 
 
 # ---------------------------------------------------------------------------
@@ -203,12 +205,15 @@ def _object_key(item: Dict[str, Any], entry: Dict[str, Any]) -> Tuple[str, str]:
 
 
 def _keep_name(entry: Dict[str, Any], kept: Any) -> Dict[str, Any]:
-    """Свежая детекция того же объекта не стирает уже узнанное имя (issue #4388), id лица в базе (#5895) и приметы
-    из маркера Встречи (они едут только в его кадре)."""
+    """Свежая детекция того же объекта не стирает уже узнанное имя (issue #4388), id лица в базе (#5895), приметы и
+    кличку из маркера Встречи (они едут только в его кадре). Узнали имя - клички в записи больше нет (#3781)."""
     if kept is None or entry['kind'] != 'face':
         return entry
-    keep = {key: kept[key] for key in ('name', 'person_id', 'look') if not entry.get(key) and kept.get(key)}
-    return dict(entry, **keep) if keep else entry
+    fields = ('name', 'person_id', 'look', kn.ABOUT_ONLY_FIELD)
+    merged = dict(entry, **{key: kept[key] for key in fields if not entry.get(key) and kept.get(key)})
+    if merged['name']:
+        merged.pop(kn.ABOUT_ONLY_FIELD, None)
+    return merged
 
 
 def _track_id(item: Dict[str, Any]) -> str:
@@ -355,10 +360,14 @@ def _vision_entry(item: Dict[str, Any], now: float) -> Dict[str, Any]:
     }
     if entry['kind'] == 'face':
         entry['person_id'] = _short_person_id(item)
-        # Приметы записи лица едут в маркере Встречи (vision_face, ``look``): описать человека без имени.
-        look = _attrs(item.get('attributes_json')).get('look')
+        # Приметы и кличка записи лица едут в маркере Встречи (vision_face, ``look`` и ``epithet``): описать человека
+        # без имени. Кличка - только для рассказа о нём другим, ему самому её не говорят (ADR-0164 §4.1).
+        attrs = _attrs(item.get('attributes_json'))
+        look = attrs.get('look')
         if isinstance(look, str) and look.strip():
             entry['look'] = look.strip()
+        if not entry['name']:
+            entry.update(about_only(attrs.get('epithet')))
     return entry
 
 
@@ -447,15 +456,17 @@ def describe_view(vision_events: List[Dict[str, Any]], apriltag_ids: List[int]) 
 
 def _faces(vision_events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Лица в кадре сейчас: id в базе лиц (None - лица в базе нет), имя (None - не узнано), дистанция, возраст
-    детекции; ``look`` - приметы записи лица, если они описаны (слово владельца 18.12.2026)."""
+    детекции; ``look`` - приметы записи лица, если они описаны (слово владельца 18.12.2026); ``about_only`` - кличка
+    лица без имени: рассказать о нём другим, ему самому её не говорят (ADR-0164 §4.1)."""
     return [_face_row(e) for e in vision_events if e['kind'] == 'face' and in_view(e)]
 
 
 def _face_row(entry: Dict[str, Any]) -> Dict[str, Any]:
     row = {'id': entry.get('person_id'), 'name': entry['name'], 'distance_m': entry['distance_m'],
            'age_s': entry['age_s']}
-    if entry.get('look'):
-        row['look'] = entry['look']
+    for key in ('look', kn.ABOUT_ONLY_FIELD):
+        if entry.get(key):
+            row[key] = entry[key]
     return row
 
 

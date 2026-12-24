@@ -298,6 +298,22 @@ def test_lost_person_stops_the_robot(follow, monkeypatch):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("row, name, about", [
+    ({"name": "Маша", "epithet": "Дама в синем"}, "Маша", {}),
+    ({"name": None, "epithet": "Дама в синем"}, None, {"about_only": {"nickname": "Дама в синем"}}),
+])
+def test_the_one_followed_by_nickname_is_not_called_by_it(follow, monkeypatch, row, name, about):
+    """#3781: «потерял из виду» робот говорит вслед тому, за кем ехал: по имени - имя, по кличке - без неё."""
+    tool, _publisher, _clock = _tool(follow, _Feed([]), monkeypatch=monkeypatch)
+    tool._people = lambda op, flt, person_id, label: (True, "", {"people": [{"id": "dddd4444", **row}], "total": 1})
+    tool._sensors = _Sensors([_sighting(2.5, 0.0, class_name="face", candidate_id="dddd4444ffff")])
+    res = tool.execute(name=row["name"] or row["epithet"])
+    assert res.data[kn.NAV_OUTCOME_FIELD] == follow.follow.FOLLOW_LOST
+    assert kn.APPROACH_NAME_FIELD in res.data and res.data[kn.APPROACH_NAME_FIELD] == name
+    assert {key: value for key, value in res.data.items() if key == "about_only"} == about
+
+
+@pytest.mark.unit
 def test_hidden_person_is_looked_for_before_he_is_lost(follow, monkeypatch):
     """#7023, #7059: шёл и скрылся - цели погони идут туда, куда он успел дойти, потом робот осматривается, проезжает
     по его ходу дальше и осматривается снова."""

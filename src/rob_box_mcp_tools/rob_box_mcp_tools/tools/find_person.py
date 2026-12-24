@@ -176,7 +176,8 @@ class _Search:
     """Ход поиска: кого ищем, сколько мест знаем и объехали, сколько времени осталось."""
 
     target: str
-    person_name: Optional[str]
+    #: Поля данных о человеке (:func:`.approach.person_fields`): имя или кличка его лица.
+    who: Dict[str, Any]
     ids: List[str]
     stop_m: float
     started: float = field(default_factory=time.monotonic)
@@ -198,7 +199,7 @@ class _Search:
 
     def fields(self) -> Dict[str, Any]:
         return {
-            kn.APPROACH_NAME_FIELD: self.person_name,
+            **self.who,
             JOURNAL_FIELD: self.journal,
             "places_known": self.places_known,
             "places_checked": self.places_checked,
@@ -298,8 +299,8 @@ class FindPersonTool(approach_tools.ApproachPersonTool, MCPTool):
         named = self._ids_for(said)
         if isinstance(named, MCPToolResult):
             return named
-        person_name, ids = named
-        search = _Search(target, person_name, ids, ap.clamp_stop_distance(distance), budget_s=FIND_BUDGET_S)
+        who, ids = named
+        search = _Search(target, who, ids, ap.clamp_stop_distance(distance), budget_s=FIND_BUDGET_S)
         seen = self._glance(search, LOOK_S)
         if isinstance(seen, MCPToolResult):
             return seen
@@ -361,7 +362,7 @@ class FindPersonTool(approach_tools.ApproachPersonTool, MCPTool):
         self.log_info(f"👀 {search.target}: вижу ({found_at}, мест объехал {search.places_checked}) - подъезжаю")
         timeout = max(APPROACH_TRIP_TIMEOUT_S, min(FOUND_APPROACH_TIMEOUT_S, search.remaining()))
         result = self._approach_seen(
-            sighting, search.person_name, sightings, search.target, search.stop_m, extra, timeout=timeout,
+            sighting, search.who, sightings, search.target, search.stop_m, extra, timeout=timeout,
         )
         return found_result(result, search.target, found_at)
 
@@ -428,7 +429,8 @@ class FindPersonTool(approach_tools.ApproachPersonTool, MCPTool):
         return self._visit(search, goal, pose.frame_id)
 
     def _give_up(self, search: _Search, kind: str, rows: Sequence[Dict[str, Any]]) -> MCPToolResult:
-        fields = {**search.fields(), **fp.last_seen(rows, time.time(), approach_tools.waypoint_list(self))}
+        last = fp.last_seen(rows, time.time(), approach_tools.waypoint_list(self))
+        fields = {**search.fields(), **approach_tools.absent_fields(search.who), **last}
         self.log_info(f"🔎 {search.target}: {kind} ({search.journal}, мест объехал {search.places_checked})")
         return _find_failure(kind, search.target, fields)
 
