@@ -26,6 +26,7 @@ from typing import Any, FrozenSet, List, Optional, Tuple
 
 from rob_box_dialog.words import level_phrases, level_word
 from rob_box_music import knowledge as kn
+from rob_box_music.sound_ask import blank_sound
 from rob_box_music.theme import match_row, match_style
 from rob_box_music.universes import is_mood, universe_of, universe_spans, words_of
 from rob_box_music.works import theme_seeds
@@ -234,14 +235,14 @@ def _blank_occasion(text: str) -> str:
 
 
 def _heard_slots(text: str, service: FrozenSet[str] = frozenset()) -> Tuple[str, List[str]]:
-    """``(тема, непонятые слова)``: слоты персоны, стиля, длины и повода снимаются существующей грамматикой; тема
-    выделяется положительно (:func:`_positive_kept`), а не всеми значимыми словами остатка. ``service`` -
-    :func:`heard_theme`."""
+    """``(тема, непонятые слова)``: слоты персоны, стиля, длины и повода снимаются существующей грамматикой, темп и
+    тональность - ``sound_ask.blank_sound`` («сет 130 BPM» - не сет на тему «130 bpm»); тема выделяется положительно
+    (:func:`_positive_kept`), а не всеми значимыми словами остатка. ``service`` - :func:`heard_theme`."""
     from rob_box_music.theme import match_style_text
     from rob_box_voice.core.media_command_grammar import SET_REQUEST_WORDS, dj_persona_span
     from rob_box_voice.core.set_length_words import split_set_length, tokens
 
-    _tracks, rest = split_set_length(split_brief(text).head)
+    _tracks, rest = split_set_length(blank_sound(split_brief(text).head))
     persona = dj_persona_span(rest)
     if persona:
         rest = rest[:persona[0]] + " " * (persona[1] - persona[0]) + rest[persona[1]:]
@@ -272,14 +273,16 @@ def heard_theme(text: str, service: FrozenSet[str] = frozenset()) -> str:
 def order_theme(text: Optional[str], heard_text: Optional[str]) -> str:
     """Тема заказа генерации (#3775): слова темы просьбы «сочини … про / на тему X» реплики хода (грамматика
     ``GENERATE``, затем :func:`heard_theme` — без «ты», «сэт», предлогов); в реплике её нет, а ``text`` — не реплика
-    (тема ``generate_music(theme)``) — его значимые слова. Ничего — ``""``: заказ без темы."""
+    (тема ``generate_music(theme)``) — его значимые слова. Темп и тональность — не тема. Ничего — ``""``: заказ без
+    темы."""
     from rob_box_voice.core.media_command_grammar import MediaIntent, parse_media_command
 
     command = parse_media_command(heard_text or "")
     said = command.name if command.intent is MediaIntent.GENERATE else ""
     if not said and text and text != heard_text:
         said = text
-    return heard_theme(said) or (said if content_stems(said) else "")
+    said = blank_sound(said)
+    return heard_theme(said) or (" ".join(said.split()) if content_stems(said) else "")
 
 
 def _names_new_theme(heard_text: Optional[str]) -> bool:

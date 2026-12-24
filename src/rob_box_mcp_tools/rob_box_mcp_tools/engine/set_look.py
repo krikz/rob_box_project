@@ -7,7 +7,9 @@
 * :class:`SetLook` — темп, тональность, теги заказа и название сета;
 * :func:`set_profile`, :func:`look_plan` — синтез-сет в этом образе.
 
-Диджея не назвали, имени никто не знает, нет сети — образа нет (``None``) и сет идёт как без него.
+Темп и тональность, которые человек назвал сам (#3845: «сет 130 BPM», промт диджею), важнее решённых моделью
+(:attr:`SetLook.ask`). Диджея не назвали, имени никто не знает, нет сети — в сете один названный звук
+(:func:`sound_look`), а без него образа нет (``None``) и сет идёт как без него.
 """
 
 from __future__ import annotations
@@ -19,11 +21,13 @@ from rob_box_dialog.knowledge import WAKE_SLIP_TARGETS
 from rob_box_dialog.words import has_word, name_tokens
 from rob_box_music import knowledge as kn
 from rob_box_music.dj_line import persona_title
-from rob_box_music.set_image import Asked, SetImage, SetNames, SetSound
+from rob_box_music.set_image import DEFAULT_BPM, Asked, SetImage, SetNames, SetSound
 from rob_box_music.set_plan import SetPlan
+from rob_box_music.sound_ask import SoundAsk
 from rob_box_music.source import order_tags, synth_key
 from rob_box_music.theme import ThemeProfile, seeded_profile
 
+from .brief import Brief, split_brief
 from .set_research import QUICK_NAMES, SetStory
 from .theme_choice import SetSlots
 from .theme_grounding import continued, set_theme
@@ -39,13 +43,20 @@ IMAGE_WAIT_S = 25.0
 @dataclass(frozen=True)
 class SetLook:
     """Образ одного сета. ``draft`` — имена и звук, с которыми сет начат: темп и стили за время сета не меняются;
-    ``story`` — остальное, по мере готовности. ``topic`` — слова, по которым ищутся мелодии («» — ни по каким),
-    ``intro`` — сет начинается речью диджея."""
+    ``story`` — остальное, по мере готовности (``None`` — узнавать некого, см. :func:`sound_look`). ``topic`` — слова,
+    по которым ищутся мелодии («» — ни по каким), ``intro`` — сет начинается речью диджея, ``ask`` — темп и
+    тональность словами человека."""
 
     draft: SetNames
-    story: SetStory
+    story: Optional[SetStory]
     topic: str = ""
     intro: bool = False
+    ask: SoundAsk = SoundAsk()
+
+    @property
+    def named(self) -> bool:
+        """Узнан диджей или произведение; иначе у сета только звук словами человека."""
+        return self.draft.known
 
     @property
     def sound(self) -> SetSound:
@@ -69,28 +80,30 @@ class SetLook:
         return self.topic or self.names.work
 
     def image(self, wait_s: float) -> Optional[SetImage]:
-        return self.story.image(wait_s)
+        return None if self.story is None else self.story.image(wait_s)
 
     def sets(self, style: str) -> bool:
         """Стиль сета ``style`` (ключ ``STYLES``) — тот, в котором играет этот диджей, или его замена на синте."""
-        return style in (self.sound.styles[0], synth_key(self.sound.styles[0]))
+        return any(style in (own, synth_key(own)) for own in self.sound.styles[:1])
 
     def order(self, genre: str, wait_s: float = IMAGE_WAIT_S) -> Tuple[str, str]:
         """``(теги заказа, тема дорожки в кэше)`` для жанра ``genre``: образ ждём до ``wait_s``, не готов — звук
-        черновика. Жанр не из образа (человек назвал другой стиль) — без его звука. Имена диджея и фильма генератору
-        не уходят, они — тема дорожки: следующий такой же сет найдёт её в кэше. Черновые имена бывают неверны —
-        с ними дорожка без темы."""
+        черновика. Жанр не из образа (человек назвал другой стиль) — без его звука, только названное человеком. Имена
+        диджея и фильма генератору не уходят, они — тема дорожки: следующий такой же сет найдёт её в кэше. Черновые
+        имена бывают неверны — с ними дорожка без темы."""
         image = self.image(wait_s)
-        sound = (image or SetImage(self.draft, self.sound)).order_tags if genre in self.sound.styles else ""
+        sound = (image or SetImage(self.draft, self.sound)).order_tags if genre in self.sound.styles else self.ask.tags
         if not _whole(self.names):
             return ", ".join(tags for tags in (sound, order_tags(self.topic)) if tags), self.topic
         return sound, "" if image is None else self.names.title
 
-    def again(self) -> "SetLook":
-        """Тот же образ у следующего сета («продолжай сет», смена стиля): уточнённый и без речи начала."""
+    def again(self, ask: SoundAsk = SoundAsk(), tempo: bool = True) -> "SetLook":
+        """Тот же образ у следующего сета («продолжай сет», смена стиля): уточнённый и без речи начала. ``ask`` —
+        названное в новой просьбе, оно важнее прежнего; ``tempo=False`` — прежний темп больше не держим."""
         image = self.image(0.0)
-        return replace(self, draft=self.draft if image is None else replace(image.names, sound=image.sound),
-                       intro=False)
+        draft = self.draft if image is None else replace(image.names, sound=image.sound)
+        asked = SoundAsk(ask.bpm or (self.ask.bpm if tempo else None), ask.keys or self.ask.keys)
+        return replace(self, draft=replace(draft, sound=asked.over(draft.sound)), intro=False, ask=asked)
 
 
 def _whole(names: SetNames) -> bool:
@@ -130,37 +143,60 @@ def set_topic(dj: Any, names: SetNames, slots: SetSlots) -> str:
     return names.work if dj.quick_find(names.work).exact else ""
 
 
-def same_look(dj: Any) -> Optional[SetLook]:
-    """Образ последнего сета для его продолжения."""
+def same_look(dj: Any, ask: SoundAsk = SoundAsk(), tempo: bool = True) -> Optional[SetLook]:
+    """Образ последнего сета для его продолжения (:meth:`SetLook.again`); держать нечего — ``None``."""
     look = dj._last_look  # noqa: SLF001 — состояние тула сета
-    return look.again() if look is not None else None
+    again = None if look is None else look.again(ask, tempo)
+    return again if again is not None and (again.named or again.ask) else None
 
 
-def asked_set(dj: Any, theme: Optional[str], persona: Optional[str],
-              heard_text: Optional[str]) -> Tuple[SetSlots, Optional[SetLook]]:
+def sound_look(ask: SoundAsk, topic: str) -> Optional[SetLook]:
+    """Сет без образа диджея, но с названным звуком: темп и тональность держит, стиль и мелодии — как без образа."""
+    names = SetNames("", "", "none", (), ask.over(SetSound((), DEFAULT_BPM)))
+    return SetLook(names, None, topic, ask=ask) if ask else None
+
+
+def asked_sound(look: Optional[SetLook]) -> SoundAsk:
+    """Темп и тональность, названные человеком для сета."""
+    return SoundAsk() if look is None else look.ask
+
+
+def asked_set(dj: Any, theme: Optional[str], persona: Optional[str], heard_text: Optional[str],
+              brief: Optional[Brief] = None) -> Tuple[SetSlots, Optional[SetLook]]:
     """Слоты нового сета и его образ. Имена спрашиваются, пока идёт выбор темы: сет без названного диджея их не ждёт.
-    Назван и диджей, и произведение — тема сета их названия; один диджей — темы нет, если её не назвал человек."""
+    ``brief`` — вся реплика, если в ``heard_text`` только просьба: темп, тональность и описание звука — из неё."""
+    brief = brief or split_brief(heard_text)
     resumed = continued(heard_text, dj._last_dj) is not None  # noqa: SLF001 — состояние тула сета
     name = "" if resumed or dj.research is None else named_dj(heard_text, persona)
-    story = dj.research.begin(Asked(heard_text or "", name, theme or "")) if name else None
+    asked = Asked(heard_text or "", name, theme or "", brief.about, brief.sound)
+    story = dj.research.begin(asked) if name else None
     slots = SetSlots(*dj._set_slots(theme, persona, heard_text))  # noqa: SLF001
-    if story is None:
-        return slots, same_look(dj) if resumed else None
-    names = story.draft(QUICK_NAMES.deadline_s)
+    names = None if story is None else story.draft(QUICK_NAMES.deadline_s)
     if names is None:
-        return slots, None
-    topic = set_topic(dj, names, slots)
-    title = names.title if _whole(names) else topic
-    speaks = bool(dj._lines and dj.say is not None and dj.adapter is not None)  # noqa: SLF001
-    return (SetSlots(title, persona_title(names.artist) or slots.persona, slots.free and title == slots.theme,
-                     slots.named or bool(names.work)),
-            SetLook(names, story, topic, intro=speaks))
+        look = same_look(dj, brief.sound) if resumed else None
+        return slots, look or sound_look(brief.sound, slots.theme)
+    look = SetLook(names, story, set_topic(dj, names, slots), intro=_opens_with_talk(dj), ask=brief.sound)
+    return image_slots(look, slots), look
+
+
+def _opens_with_talk(dj: Any) -> bool:
+    """Диджею есть чем и на чём сказать речь начала."""
+    return bool(dj._lines and dj.say is not None and dj.adapter is not None)  # noqa: SLF001
+
+
+def image_slots(look: SetLook, slots: SetSlots) -> SetSlots:
+    """Слоты сета в образе ``look``. Назван и диджей, и произведение — тема сета их названия; один диджей — темы нет,
+    если её не назвал человек."""
+    names = look.draft
+    title = names.title if _whole(names) else look.topic
+    return SetSlots(title, persona_title(names.artist) or slots.persona, slots.free and title == slots.theme,
+                    slots.named or bool(names.work))
 
 
 def set_profile(dj: Any, theme: str, style: str, seed: int, look: Optional[SetLook], find: Any = None) -> ThemeProfile:
-    """Профиль синтез-сета. У образа мелодии — только найденные по его словам (:func:`set_topic`): не нашлись —
+    """Профиль синтез-сета. У образа диджея мелодии — только найденные по его словам (:func:`set_topic`): не нашлись —
     мелодию каждого трека сочиняет компоновка, а не случайный пул, и вслух об этом ни слова."""
-    if look is None:
+    if look is None or not look.named:
         return dj.theme_profile(theme, style, find, pool_seed=seed)
     dj._missing = ()  # noqa: SLF001 — чего не нашли у прошлого сета
     found = dj.theme_profile(look.topic, style, find, pool_seed=seed) if look.topic else None
@@ -184,13 +220,14 @@ def beat_form(table: kn.Style, bpm: int) -> str:
 
 def look_plan(plan: SetPlan, look: Optional[SetLook]) -> SetPlan:
     """План синтез-сета в образе: темп диджея в пределах стиля, тональность — если мелодии сочиняются, форма первого
-    трека — под речь начала. Стиль назвал человек, и он не из образа, — темп и тональность плана."""
+    трека — под речь начала. Стиль назвал человек, и он не из образа, — темп и тональность плана. Названные человеком
+    темп и тональность план уже держит (``seeded_plan(ask=…)``)."""
     if look is None:
         return plan
     if look.sets(plan.style):
         low, high = kn.STYLES[plan.style].bpm
-        plan = replace(plan, bpm=min(max(look.sound.bpm, low), high),
-                       profile=plan.profile if look.topic else _in_key(plan.profile, look.sound))
+        plan = replace(plan, bpm=plan.bpm if look.ask.bpm else min(max(look.sound.bpm, low), high),
+                       profile=(plan.profile if look.topic or look.ask.keys else _in_key(plan.profile, look.sound)))
     if look.intro:
         first, *rest = plan.tracks
         plan = replace(plan, tracks=(replace(first, template=beat_form(plan.table, plan.bpm)), *rest))
@@ -204,9 +241,9 @@ def order_styles(look: Optional[SetLook], genre: str, styles: Sequence[str]) -> 
 
 
 def refinable(look: Optional[SetLook]) -> bool:
-    """Нужен ли плану сета второй взгляд модели (``reasoner.request``): он выбирает мелодии темы, а у образа без них
-    выбирать не из чего."""
-    return look is None or bool(look.topic)
+    """Нужен ли плану сета второй взгляд модели (``reasoner.request``): он выбирает мелодии темы, а у образа диджея
+    без них выбирать не из чего."""
+    return look is None or not look.named or bool(look.topic)
 
 
 def _in_key(profile: ThemeProfile, sound: SetSound) -> ThemeProfile:
@@ -217,5 +254,6 @@ def _in_key(profile: ThemeProfile, sound: SetSound) -> ThemeProfile:
     return replace(profile, root=sound.root, mode=mode)
 
 
-__all__ = ["BEAT_AT_S", "IMAGE_WAIT_S", "NAME_STEM", "SetLook", "asked_set", "beat_form", "look_plan", "named_dj",
-           "order_styles", "refinable", "same_look", "set_profile", "set_topic"]
+__all__ = ["BEAT_AT_S", "IMAGE_WAIT_S", "NAME_STEM", "SetLook", "asked_set", "asked_sound", "beat_form",
+           "image_slots", "look_plan", "named_dj", "order_styles", "refinable", "same_look", "set_profile",
+           "set_topic", "sound_look"]

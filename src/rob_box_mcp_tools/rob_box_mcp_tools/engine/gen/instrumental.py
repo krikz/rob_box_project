@@ -39,12 +39,13 @@ def genre_key(genre: str) -> str:
     return genre if genre in kn.GEN_STYLES else kn.DEFAULT_STYLE
 
 
-def instrumental_job(genre: str, model: str, theme: str = "", named: bool = True) -> GenJob:
+def instrumental_job(genre: str, model: str, theme: str = "", named: bool = True, sound: str = "") -> GenJob:
     """Заказ: теги стиля из ``GEN_STYLES`` и тема человека (``source.order_tags``) в ``style``, тема — в названии
     (#3775: тема доходила только до ключа кэша, Suno получал обычный «RoBBox club»). ``named`` — у темы есть опора в
-    реплике; без неё это может быть огрызок распознавания: в кэш темой трека он не пишется."""
+    реплике; без неё это может быть огрызок распознавания: в кэш темой трека он не пишется. ``sound`` — темп и
+    тональность словами человека (``SoundAsk.tags``)."""
     key = genre_key(genre)
-    tags = ", ".join(t for t in (kn.GEN_STYLES[key].tags, order_tags(theme)) if t)
+    tags = ", ".join(t for t in (kn.GEN_STYLES[key].tags, sound, order_tags(theme)) if t)
     return GenJob(kind="instrumental", style_key=key, title=theme_title(theme) or f"RoBBox {key}", style_tags=tags,
                   model=model, theme=theme if named else "")
 
@@ -120,13 +121,15 @@ class InstrumentalMaker:
         return bool(self._busy and turn and turn == self._turn)
 
     # ── заказ ──
-    def make(self, genre: str, model: str, theme: str = "", named: bool = True) -> InstrumentalResult:
+    def make(self, genre: str, model: str, theme: str = "", named: bool = True,
+             sound: str = "") -> InstrumentalResult:
         """Заказ (:func:`instrumental_job`) → ожидание → кэш (оба варианта); играет первый. Ошибка — ``reason``,
         звука нет."""
         started, library = self._clock(), self._library()
         try:
             made = generate_into_cache(self._provider, library, Budget(library),
-                                       instrumental_job(genre, model, theme, named), early=True, log=self._log)
+                                       instrumental_job(genre, model, theme, named, sound), early=True,
+                                       log=self._log)
         except GenUnavailable as exc:
             if exc.reason == "provider_down":
                 self._dead_until = self._clock() + DEAD_FOR_S
@@ -145,7 +148,7 @@ class InstrumentalMaker:
                                   made.task_id, made.credits, theme=theme)
 
     def launch(self, genre: str, model: str, theme: str, turn: Optional[str],
-               done: Callable[[InstrumentalResult], None], named: bool = True) -> bool:
+               done: Callable[[InstrumentalResult], None], named: bool = True, sound: str = "") -> bool:
         """:meth:`make` в фоне, ``done`` — с итогом; ``False`` — уже пишется другой."""
         with self._lock:
             if self._busy:
@@ -154,7 +157,7 @@ class InstrumentalMaker:
 
         def run() -> None:
             try:
-                result = self.make(genre, model, theme, named)
+                result = self.make(genre, model, theme, named, sound)
             except Exception as exc:  # noqa: BLE001 — сбой не роняет ноду, но и не молчит
                 self._log().error(f"❌ [gen instr] {type(exc).__name__}: {exc}")
                 result = InstrumentalResult(reason="internal")
