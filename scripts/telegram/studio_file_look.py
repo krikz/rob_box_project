@@ -308,6 +308,9 @@ def told(result: dict) -> list:
     if result.get("speech"):
         said = "; ".join(f"{_clock(start)}–{_clock(end)} с «{text}»" for start, end, text in result["speech"])
         lines.append(f"речь (распознана автоматически, слова могут быть неверны): {_clip(said, 700)}")
+    if result.get("robot"):  # studio_robot_log.attach
+        events = "; ".join(f"{start}–{end} с {what}" for start, end, what in result["robot"])
+        lines.append(f"по журналу робота (слова и названия точные, время ±2 с): {_clip(events, 900)}")
     if result.get("loud"):
         spans = sorted(sorted(result["loud"], key=lambda span: span[0] - span[1])[:SPANS_SHOWN])
         heard = ", ".join(f"{start}–{end}" for start, end in spans)

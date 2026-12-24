@@ -46,6 +46,7 @@ import studio_jobs as jobs  # noqa: E402
 import studio_media as smedia  # noqa: E402
 import studio_progress as sp  # noqa: E402
 import studio_reply as reply  # noqa: E402
+import studio_robot_log as robot_log  # noqa: E402
 
 ENABLE_ENV = "STUDIO_AGENT"
 JOBS = Path(os.environ.get("STUDIO_AGENT_JOBS", str(Path.home() / "studio-agent" / "jobs")))
@@ -402,6 +403,8 @@ def _look(files: list, progress) -> bool:
     for number, item in enumerate(known, start=1):
         progress.note(f"Смотрю кадры и слушаю звук: {number} из {len(known)}")
         item["about"] = look.describe(Path(item["path"]), run_dir() / "media" / "look")
+    progress.note("Смотрю кадры и слушаю звук: сверяю с журналом робота")
+    robot_log.attach(known)
     return any(item["about"].get("people") for item in known)
 
 

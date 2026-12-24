@@ -434,6 +434,30 @@ def test_words_after_the_refusal_start_the_agent_without_the_files(day):
     assert "Беру в работу твои слова, файлов нет. Без этих: 0:53 — тяжелее 20 МБ, боту не скачать." in day.texts()
 
 
+def test_a_copy_is_named_even_when_there_was_no_question(day):
+    """Вдруг это другая запись той же длины: что студия её заменила, Шифу узнаёт сразу."""
+    day.video(99, size=HEAVY)
+    light = day.video(100, after=3)
+    day.say("Собери ролик", after=2)
+    day.play()
+    assert given(day.last_task()) == named(light)
+    assert "Беру в работу 1 файл. 1:40 посчитал копией того, что не скачалось." in day.texts()
+
+
+def test_a_refusal_for_weight_is_not_asked_twice(day, monkeypatch):
+    """Размера в сообщении нет, о тяжести говорит сам Telegram: повтор ничего не даст."""
+    asked = []
+
+    def too_big(file_id):
+        asked.append(file_id)
+        return {"ok": False, "description": "Bad Request: file is too big"}
+
+    monkeypatch.setattr(day.chat, "get_file", too_big)
+    day.video(53, size=0)
+    day.play()
+    assert asked == ["file_1"] and "Тяжелее 20 МБ боту не скачать: 0:53" in day.texts()[0]
+
+
 def test_a_network_failure_is_retried_and_only_then_named(day):
     day.chat.failures = {"file_1": 1, "file_2": 2}
     first, second = day.video(30), day.video(64, after=1)
@@ -461,6 +485,16 @@ def test_the_new_post_button_is_about_a_new_post(day):
     assert given(task) == named(*videos) and f"«{pack.NEW_POST}»" in task
     assert "Черновики на обсуждении" not in task.split("## Задача", 1)[1]
     assert "Беру в работу 2 файла." in day.texts() and not day.chat.buttons()
+
+
+def test_after_the_button_nothing_is_waited_for(day):
+    """Кнопка — ответ на вопрос: минута тишины «вдруг пришлёт ещё» уже не нужна."""
+    started, asked_at = [], day.now + pack.ASK_AFTER
+    day.plans = [lambda: started.append(day.now) or POST]
+    day.video(30)
+    day.press(pack.NEW_POST, after=pack.ASK_AFTER + 1)
+    day.play()
+    assert started == [asked_at + 1 + agent.SETTLE]
 
 
 def test_the_words_may_be_about_the_draft_shown_just_now(day):
@@ -527,6 +561,14 @@ def test_a_refusal_drops_the_pack(day):
     day.say("Не надо, передумал", after=40)
     day.play()
     assert day.tasks == [] and day.texts()[-1] == pack.CANCELLED and not day.state().get(pack.KEY)
+
+
+def test_a_refusal_in_reply_to_a_draft_is_not_about_the_files(day):
+    number = day.draft()
+    day.video(30)
+    day.say("Не надо", after=pack.DRAFT_FIRST + 60, reply_to=number)
+    day.play()
+    assert pack.CANCELLED not in day.texts() and len(day.state()[pack.KEY]["files"]) == 1
 
 
 @pytest.mark.parametrize("words", ["Опубликуй", "Пришли пост"])
@@ -656,6 +698,36 @@ def test_files_sent_while_the_agent_works_are_the_next_pack(day):
     assert len(day.tasks) == 2 and given(day.last_task()) == named(first, *late), "пост не вышел — его файл не потерян"
 
 
+def test_words_said_later_follow_the_ones_that_failed(day):
+    """Пока агент работал и упал, Шифу прислал ещё файл со словами: в новой задаче всё по порядку разговора."""
+    late = []
+
+    def meanwhile():
+        late.append(day.video(64))
+        day.say("И этот туда же", after=5)
+        day.sleep(10)
+        return None
+
+    day.plans = [meanwhile]
+    first = day.video(30)
+    day.say("Собери ролик про хор", after=2)
+    day.play()
+    assert len(day.tasks) == 2 and given(day.last_task()) == named(first, *late)
+    assert "«Собери ролик про хор»\n«И этот туда же»" in day.last_task()
+
+
+def test_a_request_put_off_by_the_window_is_not_about_the_next_file(day):
+    """Окно модели занято, просьба отложена, и Шифу об этом сказано — присланное потом видео её не забирает."""
+    day.window = BUSY
+    day.say("Напиши пост про новый лидар")
+    day.play()
+    day.video(30, after=1)
+    day.play()
+    (task,) = day.state()[agent.QUEUE]
+    assert task["notes"] == ["Напиши пост про новый лидар"] and not task["files"] and task["after"]
+    assert not day.state()[pack.KEY]["notes"] and day.chat.buttons(), "о видео — свой вопрос"
+
+
 def test_a_busy_model_window_keeps_the_files(day):
     day.window = BUSY
     video = day.video(30, caption="Собери ролик")
@@ -705,14 +777,20 @@ def test_the_agent_reads_what_is_seen_and_heard(day, monkeypatch):
     about = {"what": "видео", "bytes": 1, "errors": [], "seconds": 77.0, "size": [480, 852], "sound": True,
              "loud": [[0, 4], [10, 77]], "peak": [26, 36], "speech": [[0.0, 3.5, "спой Нирвану хором"]],
              "seen": "Светятся глаза и рот робота.", "people": True, "screen_text": ""}  # fmt: skip
+    robot = [[0, 4, "говорят роботу «робот спой нирвану хором»"], [10, 77, "поёт хор «Come As You Are»"]]
     monkeypatch.setenv("STUDIO_FILE_LOOK", "1")
-    monkeypatch.setattr(look, "describe", lambda path, out_dir: about)
+    monkeypatch.setattr(look, "describe", lambda path, out_dir: dict(about))
+    monkeypatch.setattr(agent.robot_log, "attach", lambda files: [item["about"].update(robot=robot) for item in files])
     video = day.video(77, caption="Собери ролик")
     day.play()
     task = day.last_task()
     first = task.index(named(video)[0])
     assert task.index("  видео 77 с, 480×852, со звуком") > first
     assert "  речь (распознана автоматически, слова могут быть неверны): 0–3.5 с «спой Нирвану хором»" in task
+    assert (
+        "  по журналу робота (слова и названия точные, время ±2 с): 0–4 с говорят роботу «робот спой нирвану хором»; "
+        "10–77 с поёт хор «Come As You Are»\n"
+    ) in task
     assert "  звучит: 0–4, 10–77 с; громче всего 26–36 с" in task
     progress = [text for text in day.chat.shown.values() if text.startswith("<b>Студия:")][-1]
     assert "Готово: черновик выше, кнопки на нём. Модель видит в кадре людей — проверь до публикации" in progress
@@ -722,6 +800,7 @@ def test_the_brief_tells_how_to_make_one_reel_with_the_native_sound():
     brief = agent.BRIEF.read_text(encoding="utf-8")
     assert "Пачка файлов от Шифу" in brief and "--own-sound" in brief
     assert engine_pins.pinned_pr() >= 47, "--own-sound есть в движке с PR #47"
+    assert "«по журналу робота»" in brief, "теми же словами, что в задаче (studio_file_look.told)"
 
 
 def test_a_file_of_shifu_can_be_the_media_as_is(env):  # noqa: F811
