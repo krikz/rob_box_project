@@ -17,7 +17,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-import pytest
+from tests.unit.pinned_source import pinned_bytes
 
 REPO = Path(__file__).resolve().parents[3]
 NAV2_DIR = REPO / "docker" / "main" / "nav2"
@@ -48,16 +48,6 @@ PINNED_FILES = {
 
 def _added(text: str) -> str:
     return "\n".join(line[1:] for line in text.splitlines() if line.startswith("+") and not line.startswith("+++"))
-
-
-def _fetch(url: str) -> bytes:
-    import urllib.request
-
-    try:
-        with urllib.request.urlopen(url, timeout=30) as resp:
-            return resp.read()
-    except Exception as exc:  # noqa: BLE001 — честный отказ, если апстрим недоступен
-        pytest.fail(f"could not fetch pinned Nav2 source: {exc}")
 
 
 def test_stale_copy_skips_the_tick_instead_of_aborting():
@@ -130,7 +120,7 @@ def test_patch_applies_on_pinned_behaviors(tmp_path: Path):
     for rel, url in PINNED_FILES.items():
         dest = src / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(_fetch(url))
+        dest.write_bytes(pinned_bytes(url))
     result = subprocess.run(
         ["patch", "-p1", "--forward", "--batch"],
         cwd=src,

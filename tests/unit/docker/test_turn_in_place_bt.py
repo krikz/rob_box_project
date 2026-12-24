@@ -20,6 +20,8 @@ from pathlib import Path
 
 import yaml
 
+from tests.unit.pinned_source import pinned_text
+
 REPO = Path(__file__).resolve().parents[3]
 TREE = REPO / "docker" / "main" / "config" / "nav2" / "behavior_trees" / "navigate_to_pose_w_replanning.xml"
 PARAMS = REPO / "docker" / "main" / "config" / "nav2" / "nav2_params.yaml"
@@ -58,14 +60,11 @@ def test_stock_spin_reads_the_angle_on_every_start():
     он читал угол в конструкторе, и угол с доски до него не доходил (HIL 08.12). Сверка с закреплённым 1.5.4 — сеть."""
     code = _code(PLUGIN.read_text(encoding="utf-8"))
     assert "class TurnSpin" not in code and "TurnSpin>" not in code
-    import urllib.request
-
     url = (
         "https://raw.githubusercontent.com/ros-navigation/navigation2/c98a7dbad3e9b5f196cdc8b6384b3355d311150d/"
         "nav2_behavior_tree/plugins/action/spin_action.cpp"
     )
-    with urllib.request.urlopen(url, timeout=30) as response:
-        spin = response.read().decode("utf-8")
+    spin = pinned_text(url)
     initialize = spin[spin.index("void SpinAction::initialize()") : spin.index("void SpinAction::on_tick()")]
     assert 'getInput("spin_dist", dist);' in initialize and "goal_.target_yaw = dist;" in initialize
     on_tick = spin[spin.index("void SpinAction::on_tick()") : spin.index("BT::NodeStatus SpinAction::on_success()")]

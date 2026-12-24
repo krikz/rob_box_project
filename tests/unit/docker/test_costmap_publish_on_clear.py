@@ -13,7 +13,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-import pytest
+from tests.unit.pinned_source import pinned_bytes
 
 REPO = Path(__file__).resolve().parents[3]
 NAV2_DIR = REPO / "docker" / "main" / "nav2"
@@ -21,16 +21,6 @@ PATCH = NAV2_DIR / "costmap_publish_on_clear.patch"
 DOCKERFILE = NAV2_DIR / "Dockerfile"
 PINNED_COMMIT = "c98a7dbad3e9b5f196cdc8b6384b3355d311150d"  # Nav2 1.5.4, Lyrical (#6302)
 UPSTREAM = f"https://raw.githubusercontent.com/ros-navigation/navigation2/{PINNED_COMMIT}/nav2_costmap_2d"
-
-
-def _fetch(url: str) -> bytes:
-    import urllib.request
-
-    try:
-        with urllib.request.urlopen(url, timeout=30) as resp:
-            return resp.read()
-    except Exception as exc:  # noqa: BLE001 — честный отказ, если апстрим недоступен
-        pytest.fail(f"could not fetch pinned Nav2 source: {exc}")
 
 
 def test_dockerfile_builds_costmap_and_applies_clear_patch():
@@ -67,7 +57,7 @@ def test_patch_applies_on_pinned_costmap(tmp_path: Path):
     for rel, url in files.items():
         dest = src / "nav2_costmap_2d" / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(_fetch(url))
+        dest.write_bytes(pinned_bytes(url))
     result = subprocess.run(
         ["patch", "-p1", "--forward", "--batch"],
         cwd=src,

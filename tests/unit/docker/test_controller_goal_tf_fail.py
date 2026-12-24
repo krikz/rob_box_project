@@ -16,10 +16,11 @@ This module does NOT build controller_server and does NOT run a live route.
 from __future__ import annotations
 
 import math
-import urllib.request
 from pathlib import Path
 
 import pytest
+
+from tests.unit.pinned_source import pinned_text
 
 REPO = Path(__file__).resolve().parents[3]
 NAV2_DIR = REPO / "docker" / "main" / "nav2"
@@ -103,17 +104,9 @@ def test_dockerfile_builds_pinned_controller():
     assert "nav2_controller" in select
 
 
-def _fetch(url: str) -> str:
-    try:
-        with urllib.request.urlopen(url, timeout=30) as resp:
-            return resp.read().decode("utf-8")
-    except Exception as exc:  # noqa: BLE001 — honest fail if upstream unreachable
-        pytest.fail(f"could not fetch pinned Nav2 source: {exc}")
-
-
 def test_pinned_upstream_fails_closed_on_goal_tf():
     """Nav2 1.5.4: failed goal transform throws before the goal check (needs network)."""
-    source = _fetch(UPSTREAM_URL)
+    source = pinned_text(UPSTREAM_URL)
     start = source.index("void ControllerServer::transformedPlanAndGoal()")
     transform = source[start : source.index("\n}\n", start)]
     assert "if (!nav2_util::transformPoseInTargetFrame(" in transform
