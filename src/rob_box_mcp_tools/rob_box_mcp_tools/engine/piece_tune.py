@@ -96,23 +96,37 @@ def _judged(ref: WorkRef, score: WorkCandidate, judges: Sequence[WorkCandidate],
     return whole and len(ref.title) > 1 and not _plain(ref, score)
 
 
-def piece_tune(ref: WorkRef, candidates: Sequence[WorkCandidate], records: Mapping[str, Tuple[Dict[str, Any], str]],
-               materials: Mapping[str, Any]) -> PieceTune:
-    """Эталоны — рингтоны, в названии которых слов заказа больше всего (пустая запись, как «Menuet» и «Swan Lake»
-    архива, не судит). Слов заказа нет ни в одном: автор назван — это другие его пьесы («Ode To Joy» на «лунную сонату
-    Бетховена»), судить некому; не назван — поиск нашёл рингтоны иначе (связь реестра, звучание), они и есть заказ."""
-    tunes = {c.id: str(records[c.id][0].get("rtttl") or "") for c in candidates if c.kind == RTTTL}
+def _bar(ref: WorkRef, score: WorkCandidate, judges: Sequence[WorkCandidate]) -> float:
+    """Какая доля эталона нужна партитуре: зовётся ровно как заказ или автор тот же, что у рингтона, — обычная; чужой —
+    почти весь эталон."""
+    known = _plain(ref, score) or any(one_author(ref, (judge, score)) for judge in judges)
+    return CLASSIC_REF_MATCH_MIN if known else STRANGER_MATCH_MIN
+
+
+def _judges(ref: WorkRef, candidates: Sequence[WorkCandidate],
+            tunes: Mapping[str, str]) -> Tuple[Tuple[WorkCandidate, ...], bool]:
+    """Рингтоны-эталоны и стоит ли в их названиях весь заказ. Эталоны — те, в чьём названии слов заказа больше всего
+    (пустая запись, как «Menuet» и «Swan Lake» архива, не судит). Слов заказа нет ни в одном: автор назван — это другие
+    его пьесы («Ode To Joy» на «лунную сонату Бетховена»), судить некому; не назван — поиск нашёл рингтоны иначе (связь
+    реестра, звучание), они и есть заказ."""
     ringtones = [c for c in candidates if c.id in tunes and reference_contours((tunes[c.id],))]
-    scores = [c for c in candidates if c.kind == SCORE]
     said = {c.id: sum(word.named_in(title_head(c.title)) for word in ref.title) for c in ringtones if c.title_match}
     most = max(said.values(), default=0)
-    judges = [c for c in ringtones if said.get(c.id) == most and (most or not ref.composer)]
+    judges = tuple(c for c in ringtones if said.get(c.id) == most and (most or not ref.composer))
+    return judges, most in (0, len(ref.title))
+
+
+def piece_tune(ref: WorkRef, candidates: Sequence[WorkCandidate], records: Mapping[str, Tuple[Dict[str, Any], str]],
+               materials: Mapping[str, Any]) -> PieceTune:
+    """Мелодия заказа по находкам поиска: эталоны выбирает :func:`_judges`, ``materials`` читаются, только когда
+    понадобятся."""
+    tunes = {c.id: str(records[c.id][0].get("rtttl") or "") for c in candidates if c.kind == RTTTL}
+    scores = [c for c in candidates if c.kind == SCORE]
+    judges, whole = _judges(ref, candidates, tunes)
     named = frozenset(c.id for c in candidates if _plain(ref, c))
-    known = {c.id for c in scores if c.id in named or any(one_author(ref, (judge, c)) for judge in judges)}
-    whole = most in (0, len(ref.title))
     return PieceTune(refs=tuple(tunes[c.id] for c in judges),
                      exact=tuple(tunes[c.id] for c in judges if c.id in named), named=named,
-                     bars={c.id: CLASSIC_REF_MATCH_MIN if c.id in known else STRANGER_MATCH_MIN for c in scores},
+                     bars={c.id: _bar(ref, c, judges) for c in scores},
                      free=frozenset(c.id for c in scores if not _judged(ref, c, judges, whole)),
                      tunes=tunes, materials=materials)
 
