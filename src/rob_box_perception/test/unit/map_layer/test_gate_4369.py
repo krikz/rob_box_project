@@ -8,6 +8,7 @@ from typing import Optional
 import pytest
 
 from rob_box_perception.map_layer import LayerFeed, LocalizationGate, MapFrame, MapLayer, Pose
+from rob_box_perception.map_layer.portraits import YES, Answer
 from rob_box_perception.rtabmap_mode import LOCALIZATION, MAPPING, UNKNOWN
 
 from .scene import pose, seen
@@ -219,6 +220,18 @@ def test_frame_waits_for_a_link_by_a_later_scan():
     robot.drive(0.25, link=ODOM)
     feed.feed(layer, None, robot.now)
     assert len(layer.items()) == 1
+
+
+def test_link_by_a_scan_of_the_same_moment_is_enough():
+    """Кадр и скан сняты в один миг — поза у них одна: и кадр, и ответ модели о нём годятся."""
+    robot, layer = Robot().start(), MapLayer()
+    feed = LayerFeed(robot.gate)
+    feed.put(_frame(robot), robot.now)
+    feed.put_answer(Answer("a1", robot.now, YES))
+    robot.gate.on_update(pose(robot.x, 0.0), ODOM, robot.path_m, robot.now)
+    feed.feed(layer, None, robot.now)
+    assert len(layer.items()) == 1
+    assert feed.answers() == [Answer("a1", robot.now, YES)]
 
 
 @pytest.mark.parametrize("stood_sec, reached", [(29.0, 1), (31.0, 0)])

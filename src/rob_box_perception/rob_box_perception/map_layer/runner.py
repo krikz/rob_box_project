@@ -2,6 +2,9 @@
 
 Без ROS: время, кадры, сетку и активную карту приносит нода. Поэтому вся дорога от кадра до файла проверяется записью
 мастерской (``test_runner_4369.py``). Формат темы — ``rob_box_nav_common.map_layer_status``.
+
+Приметы и кличка (ADR-0169 §3): тема говорит, о каких Предметах пора спросить, Vision Pi спрашивает облачную модель,
+ответ приходит в ``on_portrait`` и ждёт в воротах, пока подтвердится поза того кадра.
 """
 
 from __future__ import annotations
@@ -14,9 +17,9 @@ from typing import Callable, List, NamedTuple, Optional, Tuple
 
 from rob_box_nav_common import localization_guard_status, map_layer_status
 from rob_box_nav_common.rtabmap_stats import MapUpdate, Planar
-from rob_box_perception import camera_frame
+from rob_box_perception import camera_frame, people_names_topic
 from rob_box_perception.active_map import MapId, map_name_for
-from rob_box_perception.map_layer import store
+from rob_box_perception.map_layer import portraits, store
 from rob_box_perception.map_layer.gate import LayerFeed, LocalizationGate
 from rob_box_perception.map_layer.layer import MapLayer
 from rob_box_perception.map_layer.model import (
@@ -24,10 +27,12 @@ from rob_box_perception.map_layer.model import (
     CONFIRMED,
     GONE,
     MERGED,
+    NAMED,
     RETURNED,
     STALE,
     SUSPICION,
     TRUSTED,
+    UNNAMED,
     LayerEvent,
     MapItem,
     Pose,
@@ -51,6 +56,8 @@ _EVENT_WORDS = {
     MERGED: "два предмета оказались одним",
     SUSPICION: "похоже, неверна поза робота",
     TRUSTED: "позе робота снова верим",
+    NAMED: "кличка",
+    UNNAMED: "пока без клички",
 }
 
 
@@ -60,6 +67,15 @@ class _Status(NamedTuple):
     map: str
     collecting: bool
     why: str = ""
+
+
+class _Shown(NamedTuple):
+    """Последнее сообщение темы."""
+
+    status: Optional[_Status] = None
+    items: Tuple[MapItem, ...] = ()
+    #: О ком просим спросить облачную модель.
+    wanted: Tuple[str, ...] = ()
 
 
 class MapLayerRunner:
@@ -86,7 +102,9 @@ class MapLayerRunner:
         self._frame_at = -math.inf
         self._frame_trouble = ""
         self._camera_at = -math.inf
-        self._shown: Tuple[Optional[_Status], Tuple[MapItem, ...]] = (None, ())
+        #: Имена и клички знакомых: Предмету такую не даём.
+        self._people: Tuple[str, ...] = ()
+        self._shown = _Shown()
         self._shown_at = -math.inf
         self._saved: Tuple[MapItem, ...] = ()
 
@@ -123,10 +141,23 @@ class MapLayerRunner:
             self._camera_at = now
             self._feed.put(map_frame(frame, self._view), now)
 
+    def on_portrait(self, text: str) -> None:
+        """Сообщение ``/map_layer/portraits``: что модель сказала о Предмете."""
+        answer = portraits.parse(text)
+        if answer is None:
+            self._log("warning", "ответ модели о предмете чужого формата")
+        else:
+            self._feed.put_answer(answer)
+
+    def on_people(self, text: str) -> None:
+        """Сообщение ``/perception/people/names``."""
+        self._people = people_names_topic.parse(text)
+
     def tick(self, now: float) -> None:
-        """Проверить карту, отдать слою дождавшиеся кадры и показать, что вышло."""
+        """Проверить карту, отдать слою дождавшиеся кадры и ответы модели и показать, что вышло."""
         self._follow_map(now)
         events = self._feed.feed(self._layer, self._grid, now)
+        events.extend(self._take_answers(now))
         for event in events:
             self._log("info", _event_line(event))
         self._show(events, now)
@@ -134,6 +165,19 @@ class MapLayerRunner:
     def stop(self) -> None:
         """Нода останавливается: дописать слой."""
         self._save()
+
+    def _take_answers(self, now: float) -> List[LayerEvent]:
+        """Ответы модели — слою. Пока позе робота не верим, ждут: на снимке мог быть не тот предмет."""
+        events: List[LayerEvent] = []
+        for answer in () if self._layer.suspected else self._feed.answers():
+            event = self._layer.answered(answer, self._people, now)
+            if event is None:
+                self._log(
+                    "info", f"ответ модели о {answer.item_id[:8]} не пригодился: предмет пропал или уже с кличкой"
+                )
+            else:
+                events.append(event)
+        return events
 
     def _follow_map(self, now: float) -> None:
         """Сменилась активная карта — сменить и слой. Базу не прочесть — пока верим, что карта прежняя."""
@@ -179,16 +223,17 @@ class MapLayerRunner:
     def _show(self, events: List[LayerEvent], now: float) -> None:
         """Опубликовать и записать слой: перемены — сразу, уточнённые места — раз в минуту."""
         status = self._status(now)
-        news = status != self._shown[0]
+        news = status != self._shown.status
         if news:
             self._log("info", _status_line(status))
         if not events and not news and now < self._shown_at + _REFINED_SEC:
             return
         self._shown_at = now
-        items = self._items()
-        if (status, items) != self._shown:
-            self._shown = (status, items)
-            self._publish(map_layer_status.payload(now, *status, (asdict(item) for item in items)))
+        shown = _Shown(status, self._items(), self._layer.wanted(now) if status.collecting else ())
+        if shown != self._shown:
+            self._shown = shown
+            items = (asdict(item) for item in shown.items)
+            self._publish(map_layer_status.payload(now, *status, items, shown.wanted))
         self._save()
 
     def _save(self) -> None:
@@ -229,4 +274,6 @@ def _event_line(event: LayerEvent) -> str:
         return f"{words}: {event.detail}"
     item = event.item
     line = f"{words}: {item.class_name} {item.item_id[:8]} в ({item.x:.2f}, {item.y:.2f}), ширина {item.extent_m:.2f} м"
-    return f"{line}; второй был {event.other_id[:8]}" if event.other_id else line
+    if event.other_id:
+        line = f"{line}; второй был {event.other_id[:8]}"
+    return f"{line}; {event.detail}" if event.detail else line

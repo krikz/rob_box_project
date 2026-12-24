@@ -27,8 +27,6 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from std_msgs.msg import String
 
-from rob_box_core import persona
-
 from . import observe_runner as orun
 from . import vision_llm
 from .ros_exit import shutdown_rclpy
@@ -70,14 +68,6 @@ def near_stamp(items: List[Dict[str, Any]], stamp: float, window_s: float = NEAR
     return [item for item in items if item.get("source") == FRONT_SOURCE and abs(item["stamp"] - stamp) <= window_s]
 
 
-def budget_per_hour(env: Dict[str, str]) -> int:
-    raw = (env.get(ENV_MAX_PER_HOUR) or "").strip()
-    try:
-        return max(0, int(raw)) if raw else DEFAULT_MAX_PER_HOUR
-    except ValueError:
-        return DEFAULT_MAX_PER_HOUR
-
-
 class ObserveNode(Node):
     """Наблюдение по запросу: одно за раз, своим потоком; итог - в тему результата."""
 
@@ -85,7 +75,7 @@ class ObserveNode(Node):
         super().__init__("observe_node")
         env = dict(os.environ)
         self._describe, why = vision_llm.describer_from_env(env, on_usage=self.get_logger().info)
-        self._budget = persona.CallBudget(per_window=budget_per_hour(env))
+        self._budget = vision_llm.budget_from_env(env, ENV_MAX_PER_HOUR, DEFAULT_MAX_PER_HOUR)
         self._privacy = (env.get("FACE_PRIVACY_MODE") or "").strip().lower()
         self._root = orun.observations_root(env)
         self._busy = threading.Lock()
@@ -94,7 +84,7 @@ class ObserveNode(Node):
         self._clip_srv = self._serve_clips()
         self.create_subscription(String, REQUEST_TOPIC, self._on_request, 10)
         self.get_logger().info(
-            f"#6158 наблюдение: {REQUEST_TOPIC} → {RESULT_TOPIC}; {why}; потолок {budget_per_hour(env)}/ч; "
+            f"#6158 наблюдение: {REQUEST_TOPIC} → {RESULT_TOPIC}; {why}; потолок {self._budget.per_window}/ч; "
             f"архив {self._root} (неделя, ≤500 МБ)"
         )
 

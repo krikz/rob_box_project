@@ -499,8 +499,28 @@ def test_weak_detection_is_told_to_nobody(msgs):
 
 def test_layer_gets_no_frames_from_a_stub(msgs):
     node = _bare_node(loader=_FakeLoader([_event()]), frame=_frame(), real=False)
+    node._portraits = types.SimpleNamespace(look=None)
     node._tick()
     assert node._frame_pub.published == []
+
+
+def test_portraits_are_chosen_from_the_whole_frame(msgs):
+    """Описанию Предметов нужны наблюдения, место камеры и все люди - неуверенные рамки тоже (ADR-0169 §3)."""
+    chair = _event(event_type='object', class_name='chair', class_id=56)
+    frame = _frame(depth_mm=2000)
+    node = _bare_node(loader=_FakeLoader([chair, _event(confidence=0.2)]), frame=frame)
+    node._frames = frames_mod.FrameResolver(lambda *a: _ON_MAP)
+    shown = []
+    node._portraits = types.SimpleNamespace(look=lambda *told: shown.append(told))
+    node._tick()
+
+    [(shot, observations, raw_events, camera)] = shown
+    assert shot is frame
+    [seen] = observations
+    assert (seen['class_name'], seen['distance_m']) == ('chair', pytest.approx(2.0))
+    assert seen['position_map'][:2] == pytest.approx((3.0, 3.0))
+    assert [event['class_name'] for event in raw_events] == ['chair', 'person']
+    assert camera == _FACING_Y
 
 
 PULL_TF = 'rob_box_perception.utils.pull_tf'

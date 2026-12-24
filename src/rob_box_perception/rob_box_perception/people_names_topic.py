@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Any, Callable, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 TOPIC = "/perception/people/names"
 VERSION = 1
@@ -47,6 +47,17 @@ def names(people: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
 def payload(entries: List[Dict[str, Any]], stamp: float) -> str:
     """JSON сообщения темы."""
     return json.dumps({"version": VERSION, "stamp": round(float(stamp), 3), "people": entries}, ensure_ascii=False)
+
+
+def parse(text: Any) -> Tuple[str, ...]:
+    """Имена и клички из сообщения темы одним списком. Чужой формат - пусто."""
+    try:
+        body = json.loads(text)
+        if body["version"] != VERSION:
+            return ()
+        return tuple(name for row in body["people"] for name in (row["name"], *row["aliases"]))
+    except (KeyError, TypeError, ValueError):
+        return ()
 
 
 class PeopleNamesTopic:

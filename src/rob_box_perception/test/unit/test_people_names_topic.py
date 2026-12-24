@@ -36,6 +36,23 @@ def test_payload_matches_the_contract():
     assert pn.TOPIC == "/perception/people/names"
 
 
+@pytest.mark.unit
+def test_reader_gets_names_and_epithets_in_one_list():
+    """Слою карты нужно только «так уже кого-то зовут» (#4369)."""
+    people = [_row("Маша", "Рыжая"), _row("Пётр Сергеевич", None, person_id="bbbb2222")]
+    assert pn.parse(pn.payload(pn.names(people), 1.0)) == ("Маша", "Рыжая", "Пётр Сергеевич")
+    assert pn.parse(pn.payload([], 1.0)) == ()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "text",
+    [None, "не json", "[1]", "{}", '{"version": 2, "people": []}', '{"version": 1, "people": [{"name": "Маша"}]}'],
+)
+def test_foreign_message_names_nobody(text):
+    assert pn.parse(text) == ()
+
+
 class _Clock:
     def __init__(self):
         self.t = 1000.0

@@ -1,16 +1,19 @@
 """Слой карты на шине (#4369, ADR-0169 §2.1): тема, формат, разбор.
 
 Издатель — нода ``map_layer`` на Main (``rob_box_perception.map_layer.runner``). Читают тулы на Sound Pi: ``map_items``
-говорит, что где стоит, ``go_to_map_item`` подъезжает.
+говорит, что где стоит, ``go_to_map_item`` подъезжает, — и нода детектора на Vision Pi: она рассматривает предметы из
+``wanted`` и описывает их (``rob_box_perception.item_portrait``).
 
 Тема защёлкнута (transient_local, глубина 1): поздний подписчик сразу получает последнее сообщение. Сообщение —
 ``std_msgs/String`` с JSON::
 
-    {"v": 1, "t": 1797957123.5, "map": "place-a", "collecting": false, "why": "идёт съёмка карты", "items": […]}
+    {"v": 1, "t": 1797957123.5, "map": "place-a", "collecting": false, "why": "идёт съёмка карты", "items": […],
+     "wanted": []}
 
-``map`` — файл базы rtabmap от ``/maps/`` без ``.db``; пусто — какая карта активна, неизвестно. ``collecting`` — отмечает
-ли слой предметы сейчас, ``why`` — что ему мешает. ``items`` — Предметы карты, у каждого поля ``MapItem``
-(``rob_box_perception.map_layer.model``); кандидатов здесь нет, пропавшие (``gone``) есть.
+``map`` — файл базы rtabmap от ``/maps/`` без ``.db``; пусто — какая карта активна, неизвестно. ``collecting`` —
+отмечает ли слой предметы сейчас, ``why`` — что ему мешает. ``items`` — Предметы карты, у каждого поля ``MapItem``
+(``rob_box_perception.map_layer.model``); кандидатов здесь нет, пропавшие (``gone``) есть. ``wanted`` — номера
+Предметов, которым нужны описание и кличка; писавшие тему до них этого поля не слали.
 
 Время — часы ноды слоя: в HIL это время сима.
 """
@@ -28,7 +31,14 @@ STALE = "stale"
 GONE = "gone"
 
 
-def payload(sent_at: float, map_name: str, collecting: bool, why: str, items: Iterable[Dict[str, Any]]) -> str:
+def payload(
+    sent_at: float,
+    map_name: str,
+    collecting: bool,
+    why: str,
+    items: Iterable[Dict[str, Any]],
+    wanted: Iterable[str] = (),
+) -> str:
     """Текст сообщения темы."""
     body = {
         "v": VERSION,
@@ -37,6 +47,7 @@ def payload(sent_at: float, map_name: str, collecting: bool, why: str, items: It
         "collecting": collecting,
         "why": why,
         "items": list(items),
+        "wanted": list(wanted),
     }
     return json.dumps(body, ensure_ascii=False)
 

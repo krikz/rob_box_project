@@ -13,6 +13,7 @@ Executable Format) модели на NPU, публикует результат 
                                      --> /vision/hailo/events
                                      --> /perception/observations (ADR-0138)
                                      --> /perception/frames (ADR-0169 §2.1)
+                                     --> /map_layer/portraits (ADR-0169 §3)
                                                        |
                                                        v
                                           [context_aggregator_node]
@@ -58,14 +59,14 @@ import math
 import os
 import sys
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from std_msgs.msg import String
 
-from rob_box_perception import camera_frame
+from rob_box_perception import camera_frame, item_portrait
 from rob_box_perception.gaze import (
     DEFAULT_DEPTH_SYNC_TOLERANCE_SEC,
     GazeSourceUnavailable,
@@ -381,6 +382,8 @@ class VisionHailoNode(Node):
         self._frame_pub = (
             self.create_publisher(String, self.FRAMES_TOPIC, 10) if self.FRAMES_TOPIC else None
         )
+        #: Кто рассматривает Предметы карты и просит у модели приметы и клички (ADR-0169 §3).
+        self._portraits = item_portrait.attach(self, os.environ) if self.FRAMES_TOPIC else None
 
         # ============ base_link / map для наблюдений ============
         self._frames = self._make_frame_resolver()
@@ -603,7 +606,10 @@ class VisionHailoNode(Node):
             observation = self._publish_event(event_dict, frame, stamp)
             if observation is not None:
                 observations.append(observation)
-        self._publish_frame(frame, observations)
+        camera = self._publish_frame(frame, observations)
+        portraits = getattr(self, '_portraits', None)
+        if frame is not None and portraits is not None:
+            portraits.look(frame, observations, raw_events, camera)
 
     def _exit_if_inference_is_lost(self, exc: BaseException) -> None:
         """Инференс работал и не возвращается — выйти из процесса (issue #5365).
@@ -664,11 +670,14 @@ class VisionHailoNode(Node):
 
     def _publish_frame(
         self, frame: Optional[Any], observations: List[Dict[str, Any]],
-    ) -> None:
-        """Кадр целиком, и пустой тоже, — слою карты (``FRAMES_TOPIC``)."""
+    ) -> Optional[Tuple[float, float, float]]:
+        """Кадр целиком, и пустой тоже, — слою карты (``FRAMES_TOPIC``).
+
+        Возвращает место камеры на карте: x, y, курс. None — неизвестно.
+        """
         pub = getattr(self, '_frame_pub', None)
         if frame is None or pub is None:
-            return
+            return None
         camera, camera_status = self._frames.camera_in_map(frame.frame_id, frame.stamp)
         msg = String()
         msg.data = camera_frame.payload(camera_frame.CameraFrame(
@@ -679,6 +688,7 @@ class VisionHailoNode(Node):
             detections=tuple(map(camera_frame.detection, observations)),
         ))
         pub.publish(msg)
+        return camera
 
     # ----------------------------------------------------------------
     # Helpers
