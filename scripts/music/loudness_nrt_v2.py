@@ -16,6 +16,8 @@ dB RMS и доли энергии < 150 / 150–2000 / > 2000 Гц (``knowledge.
   ``amp``), полосы. Новые строки ``LAYER_MEASURED_DB``/``LAYER_BANDS`` — в той же шкале, что старые.
 * ``--track SEED`` — трек v2 (``arrange.compose.club_track``) → ``render`` → каждый слой отдельно: dB RMS по
   секциям, где роль звучит, против ``Part.level_db`` модели, и полосы. Слои ``loop()`` (DJ_Dave) пропускаются.
+* ``--files [РОЛЬ|ИМЯ …]`` — бочки, удары и брейк-лупы, которые стили играют файлами: каждый в рамке своей роли,
+  dB при ``amp`` 1, наклон и полосы. Строки — для ``data/file_loudness.json`` ядра (#3550).
 
 Это НЕ замер на роботе: ReSpeaker/ALSA, ``Clock.latency`` и джиттер не моделируются. Где запускать —
 ``scripts/music/loudness_nrt_v2.md`` (katana, одноразовый контейнер образа ``voice-assistant``).
@@ -67,6 +69,12 @@ SAMPLES_SERVER = "https://collections.renardo.org/samples/0_foxdot_default"
 SYMBOL_DIRS = {"-": "hyphen", "*": "asterix", "~": "tilde", "+": "plus", "=": "equals", "&": "ampersand",
                "@": "at", ":": "colon", "#": "hash", "%": "percent", "!": "exclamation", "/": "forwardslash"}
 
+#: Замер файла (``--files``): уровни ``amp`` (по первому — dB при ``amp`` 1, по обоим — наклон), длина рендера ударов
+#: в тактах и кусок лупа в долях — восьмая, как нарезка ``arrange.samples``.
+FILE_AMPS = (0.3, 0.85)
+FILE_BARS = 8
+FILE_SLICE_BEATS = 0.5
+
 Message = Tuple[Any, ...]
 Bundle = Tuple[float, List[Message]]
 
@@ -97,10 +105,16 @@ def _synth_args(ev: NoteEvent) -> Dict[str, float]:
 def note_messages(ev: NoteEvent, k: int, node: int, beat_dur: float,
                   buffers: Mapping[str, Tuple[int, int]]) -> List[Message]:
     """Бандл одной ноты (``ServerManager.get_bundle``): группа, ``startSound`` (``rate`` = частота синта или
-    скорость сэмпла), синт, эффекты, ``makeSound``. ``sus`` синта — секунды, ``startSound`` держит ``sus·8``."""
+    скорость сэмпла), синт, эффекты, ``makeSound``. ``sus`` синта — секунды, ``startSound`` держит ``sus·8``.
+    ``loop()`` играет файл на его скорости (темп программы = темп файла), края огибающей — как у рендера."""
     bus, group, sus = BUS_BASE + k % BUS_POOL, node, ev.sus_beats * beat_dur
     values: Dict[str, Any]
-    if ev.sample is not None:
+    if ev.synth == "loop":
+        atk, rel = kn.SAMPLE_EDGE_S
+        rate, synth = 1.0, "loop"
+        values = {"buf": buffers[ev.sample][0], "pos": float(ev.pos or 0.0) * beat_dur, "rate": rate,
+                  "atk": atk, "rel": rel}
+    elif ev.sample is not None:
         buf, channels = buffers[ev.sample]
         rate, synth, values = 1.0, "play2" if channels == 2 else "play1", {"buf": buf}
     else:
@@ -353,6 +367,11 @@ def sample_file(samples: Path, key: str) -> Path:
     return folder / files[int(key[1:] or 0) % len(files)]
 
 
+def loop_file(samples: Path, argument: str) -> Path:
+    """Файл ``loop()``: Renardo ищет аргумент от ``_loop_`` дефолтного пака (``SampleInfo.loop_arg``)."""
+    return Path(os.path.normpath(samples / "_loop_" / argument))
+
+
 def sample_dir(samples: Path, symbol: str) -> Path:
     if symbol.isalpha():
         return samples / symbol.lower() / ("upper" if symbol.isupper() else "lower")
@@ -386,8 +405,9 @@ def wav_channels(path: Path) -> int:
 
 def render_wav(rig: Rig, events: Sequence[NoteEvent], bpm: float, tag: str, duration: float) -> Path:
     """События → партитура → ``scsynth -N`` (16 кГц, float, стерео) → WAV."""
-    keys = sorted({e.sample for e in events if e.sample is not None})
-    files = {key: sample_file(rig.samples, key) for key in keys}
+    files = {e.sample: (loop_file if e.synth == "loop" else sample_file)(rig.samples, e.sample)
+             for e in events if e.sample is not None}
+    keys = sorted(files)
     buffers = {key: (i + 1, wav_channels(files[key])) for i, key in enumerate(keys)}
     paths = {key: str(files[key]).replace("\\", "/") for key in keys}
     def_dir = str(rig.def_dir).replace("\\", "/")
@@ -406,10 +426,10 @@ def measure(rig: Rig, code: str, tag: str, form_beats: Optional[float] = None,
     """Программа → рендер → dB RMS и полосы по окнам (доли; по умолчанию вся форма)."""
     import numpy as np
 
-    program, events = program_events(code, form_beats)
+    program, events = program_events(code, form_beats, loops=True)
     form = float(form_beats or program.form_beats)
     beat_dur = 60.0 / program.bpm
-    compile_defs(rig, {e.synth for e in events if e.sample is None})
+    compile_defs(rig, {e.synth for e in events} - {kn.PLAY_SYNTH})
     signal = read_wav(render_wav(rig, events, program.bpm, tag, form * beat_dur + TAIL_S))
     spans = windows or [(0.0, form)]
     body = np.concatenate([signal[int(a * beat_dur * SAMPLE_RATE):int(b * beat_dur * SAMPLE_RATE)] for a, b in spans])
@@ -511,6 +531,70 @@ def track_layers(rig: Rig, seed: int) -> Dict[str, Any]:
         rows.append(dict(got, role=role, synth=part.synth_or_sample, model_db=part.level_db,
                          delta_db=round(got["db"] - part.level_db, 2)))
     return {"seed": seed, "track_id": track.track_id, "bpm": track.bpm, "rows": rows}
+
+
+def style_files() -> List[Tuple[str, str]]:
+    """(роль, имя) всего, что стили играют файлами: бочки ``KICK_SOUNDS``, удары ``Style.drum_files`` и брейк-лупы
+    ``Style.loop_names``."""
+    found = {("kick", name) for name in kn.KICK_SOUNDS}
+    for style in kn.STYLES.values():
+        found |= {(role, name) for role, names in style.drum_files.items() for name in names}
+        found |= {("loop", name) for name in style.loop_names}
+    return sorted(found)
+
+
+def file_code(role: str, name: str, amp: float) -> Tuple[str, float]:
+    """(программа, длина в долях) файла соло — строкой, какой его пишет рендер (``render.renardo``).
+
+    Луп — один проход восьмыми на своём темпе. Удар — рисунок рамки роли (``knowledge.PACK_DRUM_FRAME``: ударов на
+    такт, шаг) на темпе рамки, ``FILE_BARS`` тактов; бочка дефолтного пака — ``play()`` своим символом."""
+    kick = kn.KICK_SOUNDS[name] if role == "kick" else None
+    if kick is not None and not kick.pack:
+        code = f'd1 >> play("{kick.symbol}...", dur=1/4, sample={kick.sample}, amp={amp:g})'
+        return f"Clock.bpm = {kn.LOUDNESS_FRAME_BPM:g}\n{code}\n", FILE_BARS * 4.0
+    info = kn.SAMPLE_CATALOG[kick.pack if kick is not None else name]
+    atk, rel = kn.SAMPLE_EDGE_S
+    if role == "loop":
+        bpm, beats = float(info.bpm), float(info.beats)
+        places = ", ".join(f"{k * FILE_SLICE_BEATS:g}" for k in range(int(round(beats / FILE_SLICE_BEATS))))
+        timing = f"[{places}], dur={FILE_SLICE_BEATS:g}, sus={FILE_SLICE_BEATS:g}, tempo={bpm:g}"
+    else:
+        bpm, beats = kn.LOUDNESS_FRAME_BPM, FILE_BARS * 4.0
+        hits, gap = kn.PACK_DRUM_FRAME[role]
+        durs = [gap] * (hits - 1) + [4.0 - gap * (hits - 1)]
+        sus = min(info.seconds * bpm / 60.0, gap)
+        timing = f"dur=[{', '.join(f'{d:g}' for d in durs)}], sus={sus:.4f}"
+    code = f"d1 >> loop({info.loop_arg!r}, {timing}, atk={atk:g}, rel={rel:g}, amp={amp:g})"
+    return f"Clock.bpm = {bpm:g}\n{code}\n", beats
+
+
+def file_level(rig: Rig, role: str, name: str) -> Dict[str, Any]:
+    """dB файла при ``amp`` 1 (по первому уровню :data:`FILE_AMPS`), наклон по второму (1.0 — громкость идёт за
+    ``amp``) и полосы."""
+    kick = kn.KICK_SOUNDS[name] if role == "kick" else None
+    if kick is not None and not kick.pack:
+        got = sample_file(rig.samples, f"{kick.symbol}{kick.sample}").name
+        if got != kick.file:  # Renardo берёт номер по остатку от числа файлов: в неполной папке это другой звук
+            raise SystemExit(f"{name}: вместо {kick.file} играл бы {got} — папка {kick.symbol} неполная")
+    rows = []
+    for amp in FILE_AMPS:
+        code, beats = file_code(role, name, amp)
+        rows.append(measure(rig, code, f"file_{role}_{name}_{int(round(amp * 100))}", beats))
+    first, second = (20.0 * math.log10(amp) for amp in FILE_AMPS)
+    return {"role": role, "name": name, "db": round(rows[0]["db"] - first, 2),
+            "exponent": round((rows[1]["db"] - rows[0]["db"]) / (second - first), 2), "bands": rows[0]["bands"]}
+
+
+def files(rig: Rig, only: Sequence[str]) -> Dict[str, Any]:
+    """Уровни файлов стилей (``only`` — роли и имена, пусто — все): строки и таблица ``{роль: {имя: dB}}``."""
+    chosen = [(role, name) for role, name in style_files() if not only or role in only or name in only]
+    if not chosen:
+        raise SystemExit(f"таких файлов у стилей нет: {', '.join(only)}")
+    rows = [file_level(rig, role, name) for role, name in chosen]
+    table: Dict[str, Dict[str, float]] = {}
+    for row in rows:
+        table.setdefault(row["role"], {})[row["name"]] = row["db"]
+    return {"files": rows, "table": table}
 
 
 #: Рамка читаемости: темп клуба, тема «В пещере горного короля» (Григ, начало, ля минор, восьмые; длинные — четверти)
@@ -637,6 +721,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     mode.add_argument("--sweep", nargs="+", metavar=("ROLE", "SYNTH"), help="роль и синты: dB, наклон, полосы")
     mode.add_argument("--track", type=int, metavar="SEED", help="трек v2: слои против модели")
     mode.add_argument("--clarity", nargs="+", metavar="SYNTH", help="читаемость темы лидами (pad:СИНТ — яркость пэда)")
+    mode.add_argument("--files", nargs="*", metavar="NAME", help="файлы стилей: dB, наклон, полосы (роль, имя; пусто — все)")
     parser.add_argument("--renardo", help="каталог пакета renardo_lib; по умолчанию — установленный в этом Python")
     parser.add_argument("--samples", required=True, help="каталог 0_foxdot_default (недостающее скачивается)")
     parser.add_argument("--out", default="nrt_out")
@@ -646,7 +731,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--timeout", type=float, default=900.0)
     args = parser.parse_args(argv)
     rig = _rig(args)
-    fetch_samples(rig.samples, ["X", "-", "*"] if args.track is not None else ["X"])
+    symbols = ["X", "-", "*"] if args.track is not None else ["X"]
+    if args.files is not None:
+        symbols = [kick.symbol for kick in kn.KICK_SOUNDS.values() if not kick.pack]
+    fetch_samples(rig.samples, symbols)
     if args.regress:
         result = regress(rig, args.roots)
     elif args.sweep:
@@ -655,6 +743,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     elif args.clarity:
         result = clarity(rig, [s for s in args.clarity if not s.startswith("pad:")],
                          [s[4:] for s in args.clarity if s.startswith("pad:")])
+    elif args.files is not None:
+        result = files(rig, args.files)
     else:
         result = track_layers(rig, args.track)
     print(json.dumps(result, ensure_ascii=False))
