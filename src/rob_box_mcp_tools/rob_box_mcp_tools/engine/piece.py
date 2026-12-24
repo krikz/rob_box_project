@@ -31,7 +31,7 @@ from ..core.rtttl_library import spoken_title
 from ..core.translit_ru import transliterate_ru
 from .classic import ClassicPick, PieceMemory, pick_piece, pick_record, pick_score
 from .piece_tune import PieceTune, first_question, piece_tune
-from .same_piece import exactly_named
+from .same_piece import exactly_named, names_whole
 from .score_library import PlanMaterials
 from .search import Term, ThemeHits, part_query, short_words
 
@@ -75,15 +75,26 @@ def same_composer(composer: List[WorkWord], title: List[WorkWord], by_scores: Li
     return [w for w in composer if w not in dropped], title + dropped
 
 
+def signed_by(word: WorkWord, others: Sequence[WorkWord], records: Mapping[str, Mapping[str, Any]]) -> bool:
+    """Слово — имя автора записей RTTTL: стоит в ``artist``, и остальные слова заказа есть у тех же записей. Есть они
+    только у чужих — это слово названия («братья марио»: «Da Brat» о Марио не пела, #3609)."""
+    signed = [r for r in records.values() if word.named_in(r.get("artist"))]
+
+    def fits(rows: Iterable[Mapping[str, Any]]) -> bool:
+        return any(other.named_in(f"{r.get('title') or ''} {r.get('artist') or ''}") for r in rows for other in others)
+
+    return bool(signed) and (fits(signed) or not fits(records.values()))
+
+
 def work_ref(terms: Sequence[Term], key: str, scores: Any, records: Mapping[str, Mapping[str, Any]]) -> WorkRef:
     """Слова заказа → ``WorkRef``: композитор — по индексу партитур (``composer_role``), индекс не знает слова —
-    по ``artist`` записей RTTTL (слово — имя автора хотя бы одной находки)."""
+    по ``artist`` записей RTTTL (:func:`signed_by`)."""
     composer, title, by_scores = [], [], []
-    for term in terms:
-        word = work_word(term)
+    said = [work_word(term) for term in terms]
+    for word in said:
         role = scores.composer_role(word)
         if role is None:
-            role = any(word.named_in(r.get("artist")) for r in records.values())
+            role = signed_by(word, [other for other in said if other is not word], records)
         elif role:
             by_scores.append(word)
         (composer if role else title).append(word)
@@ -109,17 +120,23 @@ def tunes(records: Mapping[str, Tuple[Dict[str, Any], str]]) -> Dict[str, Any]:
     return {i: k for i, k in keys.items() if k is not None}
 
 
+def only_it(ref: WorkRef, candidates: Sequence[WorkCandidate], confirmed: bool) -> bool:
+    """Каталог подтвердил названное произведение, и ноты его есть: не собрались — похожее вместо него не играет (#3609:
+    «в лесу родилась ёлочка» кончилась «A Little Respect»). Назван и автор — остаются его пьесы (#3604)."""
+    return confirmed and ref.named and not ref.composer and any(c.title_match >= TITLE_EXACT for c in candidates)
+
+
 def levels(ref: WorkRef, candidates: Sequence[WorkCandidate], confirmed: bool = False) -> List[List[WorkCandidate]]:
     """Уровни перебора: названо произведение — его партитуры, его RTTTL, остальное; назван только автор — один.
     ``confirmed`` — произведение подтверждено каталогом (слот ``work``, #3609): «своё» — только полное совпадение
     названия, частичное («Wedding March» Вагнера на «полёт валькирий Вагнера») уходит в «остальное» — свежесть
-    названное произведение не вытесняет (решение Шифу 13.10)."""
+    названное произведение не вытесняет (решение Шифу 13.10); автор не назван — «остального» нет (:func:`only_it`)."""
     if not ref.named:
         return [list(candidates)]
     floor = TITLE_EXACT if confirmed and any(c.title_match >= TITLE_EXACT for c in candidates) else TITLE_PARTIAL
     own = [c for c in candidates if c.title_match >= floor]
-    return [[c for c in own if c.kind == SCORE], [c for c in own if c.kind == RTTTL],
-            [c for c in candidates if c not in own]]
+    rest = [] if only_it(ref, candidates, confirmed) else [c for c in candidates if c not in own]
+    return [[c for c in own if c.kind == SCORE], [c for c in own if c.kind == RTTTL], rest]
 
 
 def composer_only(ref: WorkRef, candidates: Sequence[WorkCandidate]) -> List[WorkCandidate]:
@@ -128,10 +145,11 @@ def composer_only(ref: WorkRef, candidates: Sequence[WorkCandidate]) -> List[Wor
 
 
 def whole_name(classic: Callable[..., ClassicPick], ref: WorkRef, work: str, seed: int,
-               lead: Optional[LeadChoice]) -> ClassicPick:
-    """Поиск по названию целиком; композитора он не знает — при названном композиторе не запускается (#3604)."""
-    if ref.composer:
-        return ClassicPick(work, False, "композитор назван: поиск по названию целиком его не знает")
+               lead: Optional[LeadChoice], closed: bool = False) -> ClassicPick:
+    """Поиск по названию целиком; композитора он не знает — при названном композиторе не запускается (#3604), как и
+    когда похожее не нужно (``closed``, :func:`only_it`)."""
+    if ref.composer or closed:
+        return ClassicPick(work, False, "композитор или пьеса названы точно: поиск по названию целиком их не знает")
     return classic(work, seed=seed, **({"lead": lead} if lead else {}))
 
 
@@ -151,14 +169,18 @@ def chosen_of(pick: Optional[ClassicPick], candidates: Sequence[WorkCandidate]) 
 def named_pick(ref: WorkRef, chosen: Optional[WorkCandidate], confirmed: bool = False, whole: bool = False) -> bool:
     """Пьесу назвал человек (#4015, ``played["named"]``): каталог подтвердил произведение заказа (``confirmed`` —
     ``RequestSlots.work_confirmed``: LLM или кэш её разборов, #3609; находка на слух — нет, её «названо» ставит
-    ``engine_tools.classic_outcome``, #4016), слово названия заказа, которое архив знает, стоит в названии выбранной
-    (``WorkWord.named_in``), или она нашлась поиском по названию целиком (``whole``).
+    ``engine_tools.classic_outcome``, #4016) и выбрано оно, а не другая пьеса автора; слово названия заказа, которое
+    архив знает, стоит в названии выбранной (``WorkWord.named_in``), или она нашлась поиском по названию целиком
+    (``whole``).
     ``title_match`` для этого не годится: слово без написания в архиве ``WorkRef.rtttl`` засчитывает найденным (запись
     нашёл поиск). Пьеса, подобранная по жанру, автору или «ближайшему» («спой что-нибудь классическое»), — не
     названная; просьбу сочинить песню («спой о море») решает грамматика (``engine_tools.song_asked``)."""
     if whole:
         return ref.named or confirmed
-    return chosen is not None and (confirmed or any(word.named_in(chosen.title) for word in ref.title))
+    if chosen is None:
+        return False
+    itself = confirmed and (not ref.named or chosen.title_match >= TITLE_EXACT)
+    return itself or any(word.named_in(chosen.title) for word in ref.title)
 
 
 def played_facts(work: str, pick: ClassicPick, failed: Sequence[Tuple[WorkCandidate, str]], named: bool,
@@ -251,17 +273,19 @@ class PieceChain:
         только то, что недавно не играло (``music_history``): кандидаты из истории отбрасываются, поиск по названию
         целиком и «ближайшее» не подставляются; ничего нового не сложилось, а сыгранное есть — ``played["repeats"]``
         (названия сыгранного, свежие первыми) вместо песни. ``confirmed`` — произведение подтверждено каталогом
-        (слот ``work``, #3609): первым перебирается оно само (:func:`levels`)."""
+        (слот ``work``, #3609): первым перебирается оно само (:func:`levels`), а есть его ноты и автор не назван —
+        только оно (:func:`only_it`)."""
         if fresh:
             return self._play_fresh(work, key, seed, lead, confirmed)
         pick, failed, count, ref, chosen = self._work_pick(work, key, seed, lead, confirmed)
+        closed = only_it(ref, self.candidates(work, key)[1], confirmed)
         replacement = work if pick is not None and ref.named and chosen and not chosen.title_match else None
         named = named_pick(ref, chosen, confirmed)
         if pick is None:
-            old = whole_name(self._classic, ref, work, seed, lead)
+            old = whole_name(self._classic, ref, work, seed, lead, closed)
             pick, count = (old, count + 1) if old.found else (None, count)
             named = named_pick(ref, None, confirmed, old.found)  # не нашлось и здесь — «ближайшее» не названо
-        if pick is None:
+        if pick is None and not closed:
             near, more, extra = self._near_pick(work, key, seed, lead, [c.id for c, _why in failed])
             pick, failed, count, replacement = near, failed + more, count + extra, work if near else None
         reasons = [why for _c, why in failed]
@@ -427,4 +451,12 @@ class PieceChain:
             + (f"; без мелодии заказа: {', '.join(f'{c.id} «{c.title}»' for c in mute)}" if mute else ""))
 
 
-__all__ = ["COMPOSER_MISSING", "PieceChain", "RecordLookup", "levels", "query_terms", "tunes", "work_ref", "work_word"]
+def whole_title(pieces: PieceChain, work: str) -> bool:
+    """Заказ ``work`` назвал пьесу каталога целиком (:func:`.same_piece.names_whole`). Следом её играют — второй раз
+    каталог не ищет (:func:`keep_last`)."""
+    ref, candidates, _records = pieces.candidates(work)
+    return names_whole(ref, candidates, work)
+
+
+__all__ = ["COMPOSER_MISSING", "PieceChain", "RecordLookup", "levels", "query_terms", "tunes", "whole_title",
+           "work_ref", "work_word"]

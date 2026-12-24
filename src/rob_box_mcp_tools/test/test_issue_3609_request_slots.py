@@ -42,7 +42,7 @@ class FakeLLM:
     def __init__(self, answers=ANSWERS, delay=0.0, outcome="ok"):
         self.answers, self.delay, self.outcome, self.calls = answers, delay, outcome, []
 
-    def __call__(self, system, user, tool, deadline_s, max_tokens):
+    def __call__(self, system, user, tool, deadline_s, max_tokens, think=True):
         text = user.split("«", 1)[1].split("»", 1)[0]
         self.calls.append(text)
         time.sleep(self.delay)
@@ -221,7 +221,7 @@ class FakeHarness:
     def __init__(self, answer=None, delay=0.0, error=None):
         self.answer, self.delay, self.error, self.seen = answer, delay, error, []
 
-    async def complete_json(self, system, user, schema):
+    async def complete_json(self, system, user, schema, *, think=True):
         import asyncio
 
         self.seen.append(schema)

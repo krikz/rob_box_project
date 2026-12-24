@@ -573,6 +573,8 @@ def _strip_lead_in(words: Sequence[str]) -> List[str]:
 
 #: Ввод названия: «трек под названием калинка».
 _TITLE_LEAD: List[str] = ["под", "названием"]
+#: Название, которое начинается с родового слова: «новый год к нам мчится» — не «год к нам мчится» (#3609).
+_NEW_YEAR: List[str] = ["новый", "год"]
 #: Слова «тема» в заказе: «давай тему X», «включи сет на тему X» (#3410).
 _THEME_WORDS: FrozenSet[str] = frozenset({"тему", "тема", "темы"})
 
@@ -588,7 +590,7 @@ def _split_theme_marker(tail: Sequence[str]) -> Tuple[Sequence[str], bool]:
 def _title_words(tail: Sequence[str]) -> List[str]:
     """Хвост после глагола без служебных слов по краям, ведущих родовых и ввода «под названием»."""
     out = list(tail)
-    while out and (out[0] in _PLAY_NAMED_FILLER or out[0] in _GENERIC_WORDS):
+    while out and out[:2] != _NEW_YEAR and (out[0] in _PLAY_NAMED_FILLER or out[0] in _GENERIC_WORDS):
         out.pop(0)
     if out[:2] == _TITLE_LEAD:
         out = out[2:]

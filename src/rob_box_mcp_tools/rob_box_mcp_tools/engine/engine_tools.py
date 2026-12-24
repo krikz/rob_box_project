@@ -64,7 +64,7 @@ from .classic import ClassicPick, classic_picker
 from .gen.song import SongStudio
 from .song_order import SongOrder
 from .dj_lines import TransitionLines, Titles, latin_fold, library_titles
-from .piece import COMPOSER_MISSING, PieceChain, RecordLookup
+from .piece import COMPOSER_MISSING, PieceChain, RecordLookup, whole_title
 from .piece_cover import PieceCover, cover_work, theme_covers
 from .reasoner import SetPlanBox, SetReasoner
 from .renardo_adapter import ENGINE_BOOTING, ENGINE_BOOTING_TEXT
@@ -114,6 +114,9 @@ NO_MORE = "no_more"
 #: Поле отказа ``request_music`` (``reason=not_found``): слова названия, как услышаны, когда код не понял, что названо
 #: (#4016, ``RequestSlots.doubt``); фраза — ``request_slots.doubt_text``, ни пьеса, ни песня по обрывку не ставятся.
 DOUBT = "doubt"
+#: Фраза отказа, когда ноты названной пьесы есть, а в трек не собрались (все на 3/4 или 6/8, ADR-0154 §3.6): общее
+#: «не получилось включить музыку» звучит поломкой, хотя повтор заказа не поможет (#3609).
+UNBUILT_TEXT = "Ноты «{title}» есть, но сыграть их у меня не выходит. Назови другую пьесу."
 #: Код отказа ``dj_set(start)``: в реплике хода нет слова сета/диджея/вечеринки и стиля — человек просил одну пьесу
 #: (ADR-0157 §2.1, прогон 09.10: «сыграй баха на трамбоне» → LLM ``dj_set``). Решает код по ``heard_text``.
 NOT_A_SET_REQUEST = "not_a_set_request"
@@ -903,7 +906,7 @@ class RequestMusicTool(MCPTool):
         # судить слова нечем, разбора нет (название как от грамматики), если разборщик не передан явно
         self._slots = slots or (None if words is not None else RequestSlotParser(
             lambda text: terms(library(), text), Catalog(library, getattr(dj, "_scores", None)), ask=slots_ask,
-            log=self._log))
+            named=lambda work: whole_title(self._pieces, work), log=self._log))
 
     def warm(self) -> threading.Thread:
         """Прогреть путь одиночной пьесы в фоне (#3577: первый заказ после рестарта — 4.6 с при бюджете 2.5 с):
@@ -1131,17 +1134,40 @@ class RequestMusicTool(MCPTool):
         slots, slot_lead = self._request_slots(text, work, command, lead)
         if slots.doubt:  # непонятых слов больше понятых, на слух не нашлось (#4016): не играть по обрывку «хилл»
             return _doubt_refusal(slots.doubt)
-        work, lead = slots.query, lead or slot_lead
-        seed = self._seed()
+        readings = order_readings(self._slots, slots, (text, work, command), more)
         try:
-            pick, played, reasons, count = self._pieces.play(work, key, seed, lead, fresh=more,
-                                                             confirmed=slots.work_confirmed)
+            slots, chosen = first_played(self._pieces, readings, self._log(), key=key, seed=self._seed(),
+                                         lead=lead or slot_lead, fresh=more)
         except Exception as exc:  # noqa: BLE001 — отказ громкий (I25), звука нет
-            return self._owner.reject(f"classic:{work}", "compose_error", f"{type(exc).__name__}: {exc}")
-        self._log().info(f"🎼 [classic] «{work}» тональность={key or '—'}: кандидатов {count}, недавние "
-                         f"{self._pieces.memory.recent()} → {_piece_line(pick, played)}; "
-                         f"отказы: {'; '.join(reasons) or '—'}")
-        return classic_outcome(self._owner, work, (pick, played, reasons, count), slot_lead, slots.by_sound)
+            return self._owner.reject(f"classic:{slots.query}", "compose_error", f"{type(exc).__name__}: {exc}")
+        return classic_outcome(self._owner, slots.query, chosen, slot_lead, slots.by_sound,
+                               named=work if slots.work_confirmed else "")
+
+
+def order_readings(parser: Optional[RequestSlotParser], slots: RequestSlots, order: Tuple[str, str, Any],
+                   more: bool) -> Iterable[RequestSlots]:
+    """Прочтения заказа ``order`` (``text, work, command``) по очереди: разбор ``slots`` и, если ноты названного не
+    соберутся, следующие (:meth:`RequestSlotParser.readings`). «Ещё» (``more``) названия не меняет."""
+    return (slots,) if parser is None or more else parser.readings(slots, *order)
+
+
+def first_played(pieces: PieceChain, readings: Iterable[RequestSlots], log: Any, *, key: str,
+                 **order: Any) -> Tuple[RequestSlots, Tuple[Any, Dict[str, Any], List[str], int]]:
+    """Первое прочтение заказа, чья пьеса собралась, и выбор ``PieceChain.play`` (#3609: «щедрик» на 3/4 синту не по
+    силам, «Carol of the Bells» — та же песня). Замена вместо подтверждённого названия («леонтович щедрик» → другая
+    пьеса Леонтовича) — ещё не ответ: играет, только если следующие прочтения не собрались. Не собралось ничего — исход
+    первого."""
+    first: Any = None
+    for slots in readings:
+        chosen = pieces.play(slots.query, key, confirmed=slots.work_confirmed, **order)
+        pick, played, reasons, count = chosen
+        log.info(f"🎼 [classic] «{slots.query}» тональность={key or '—'}: кандидатов {count}, недавние "
+                 f"{pieces.memory.recent()} → {_piece_line(pick, played)}; отказы: {'; '.join(reasons) or '—'}")
+        if pick is not None and not (slots.work_confirmed and played.get("replacement_for")):
+            return slots, chosen
+        if first is None or (pick is not None and first[1][0] is None):
+            first = slots, chosen
+    return first
 
 
 def warm_order(pieces: PieceChain, slots: Optional[RequestSlotParser]) -> None:
@@ -1180,11 +1206,12 @@ def early_answer(tool: RequestMusicTool, set_id: Optional[str], intent: str, tex
 
 
 def classic_outcome(owner: Any, work: str, chosen: Tuple[Any, Dict[str, Any], List[str], int],
-                    slot_lead: Optional[LeadChoice], heard: bool = False) -> Dict[str, Any]:
+                    slot_lead: Optional[LeadChoice], heard: bool = False, named: str = "") -> Dict[str, Any]:
     """Исход заказа пьесы по выбору ``PieceChain.play`` (``chosen`` — ``(pick, played, reasons, count)``): собранная
     пьеса или отказ с фразой кода (вынесено из ``RequestMusicTool._stage_classic``: бюджет класса, ADR-0145).
     ``heard`` — название узнано на слух (``RequestSlots.by_sound``): пьесу назвал человек (``played["named"]``), хотя
-    каталог её не подтвердил («спой раннинг ап дэд хилл» — чужая песня по названию, #4015)."""
+    каталог её не подтвердил («спой раннинг ап дэд хилл» — чужая песня по названию, #4015). ``named`` — слова человека,
+    когда каталог название подтвердил: ни одни ноты не собрались — голос так и скажет (:data:`UNBUILT_TEXT`)."""
     pick, played, reasons, count = chosen
     if pick is None and played.get("repeats"):  # просили «ещё», а всё подходящее уже играло
         from rob_box_dialog_host.media_phrases import no_more_text
@@ -1198,7 +1225,8 @@ def classic_outcome(owner: Any, work: str, chosen: Tuple[Any, Dict[str, Any], Li
     if pick is None and not count:
         return {"ok": False, "found": False, "reason": NOT_FOUND, "detail": "; ".join(reasons), "query": work}
     if pick is None:
-        return owner.reject(f"classic:{work}", "compose_error", "; ".join(reasons))
+        refused = owner.reject(f"classic:{work}", "compose_error", "; ".join(reasons))
+        return {**refused, "message": UNBUILT_TEXT.format(title=named)} if named else refused
     return {"program": pick.program, "once": True, "found": True, "title": pick.title, "melody_id": pick.melody_id,
             "bpm": pick.bpm, "key": pick.key, "played": {**played, "named": bool(played.get("named")) or heard},
             "history": dict(pick.history), "track": pick.track, "work": pick.work, **lead_data(slot_lead)}

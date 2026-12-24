@@ -186,10 +186,13 @@ def test_song_about_a_theme_is_not_a_named_song_even_if_a_piece_matched(tmp_path
 
 def test_catalog_confirmed_work_counts_as_named():
     """``work_confirmed`` (LLM или кэш подтвердили произведение каталогом) — человек назвал пьесу, даже если слова
-    заказа в её названии не стоят (русское название, переведённое LLM); пьесы нет — не названа."""
+    заказа в её названии не стоят (русское название, переведённое LLM). Другая пьеса вместо неё — не названа (#3609),
+    пьесы нет — тоже."""
     ref = WorkRef(title=(WorkWord(alts=("polet",)),))
-    chosen = WorkCandidate("flightof", RTTTL, "Flight Of The Bumblebee", "Rimsky-Korsakov", 0.0)
-    assert not named_pick(ref, chosen) and named_pick(ref, chosen, confirmed=True)
+    itself = WorkCandidate("flightof", RTTTL, "Flight Of The Bumblebee", "Rimsky-Korsakov", 1.0)
+    other = WorkCandidate("sadko", RTTTL, "Song Of India", "Rimsky-Korsakov", 0.0)
+    assert not named_pick(ref, itself) and named_pick(ref, itself, confirmed=True)
+    assert not named_pick(ref, other, confirmed=True)
     assert not named_pick(ref, None, confirmed=True) and named_pick(ref, None, whole=True)
 
 

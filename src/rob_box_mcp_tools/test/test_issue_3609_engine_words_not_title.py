@@ -72,7 +72,7 @@ def test_unknown_title_words_still_go_to_llm_but_not_the_engine_word(archive):
     llm = FakeLLM()
     parser, _log = _parser(archive, llm)
     slots = _slots(parser, "сыграй танец маленьких утят на синтезаторе")
-    assert len(llm.calls) == 1
+    assert len(llm.calls) == 2  # ответ пустой — тот же вопрос второй раз, с рассуждением
     assert set(slots.unknown) == {"танец", "маленьких", "утят"}
 
 
