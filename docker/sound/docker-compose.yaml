@@ -224,28 +224,17 @@ services:
       # override через .env.secrets или env_file.
       - TZ=${ROBOT_TIMEZONE:-Europe/Moscow}
       - ROBOT_TIMEZONE=${ROBOT_TIMEZONE:-Europe/Moscow}
-      # Agent skills feature flag (set to false to revert to flat tool mode)
-      - USE_SKILLS=true
       # OpenAI SDK logging (set to debug for HTTP traffic dump, info for request-level, off for silent)
       - OPENAI_LOG=info
       # Executor spin diagnostics (mcp_server): logs wakeups + ready-entity distribution every ~10s.
       # 1 = on (diagnosing idle CPU spin); 0 = off.
       - MCP_SPIN_DIAG=${MCP_SPIN_DIAG:-0}
-      # Renardo paths (MusicSkill uses these to load reference docs and search samples)
-      - RENARDO_REF_PATH=/renardo_ref/RENARDO_REFERENCE.md
-      - RENARDO_SAMPLES_PATH=/root/.config/renardo/samples
       # /mcp/execute sender authentication (see rob_box_mcp_tools/mcp_auth.py).
       # dialogue_node and mcp_server run in THIS container, so they share the
       # secret through a file on the /data volume — created automatically on
       # first start, unreadable from other hosts. Set ROB_BOX_MCP_TOKEN here
       # instead if the nodes are ever split across containers.
       - ROB_BOX_MCP_TOKEN_FILE=/data/.mcp_token
-      # Timezone для системного вывода времени (issue #1763).
-      # - TZ — для всех C-библиотек и os.environ процессов (date, strftime, glibc-функции).
-      # - ROBOT_TIMEZONE — для Python zoneinfo в GetCurrentTimeTool.execute().
-      # По умолчанию Europe/Moscow, т.к. робот обслуживает русскоязычного оператора.
-      - TZ=${ROBOT_TIMEZONE:-Europe/Moscow}
-      - ROBOT_TIMEZONE=${ROBOT_TIMEZONE:-Europe/Moscow}
       # issue #2184 — стек мониторинга поднят на build-машине katana, не в
       # этой compose-сети: docker-DNS сюда не достаёт, и дефолты вида
       # http://prometheus:9090 с робота не резолвились (из-за чего молча не
@@ -302,8 +291,6 @@ services:
       # Shared synthdefs — sclang/Renardo компилирует SynthDefs сюда, scsynth в контейнере
       # supercollider читает их по тому же пути (issue 986)
       - sc_synthdefs:/root/.local/share/SuperCollider/synthdefs
-      # Renardo/FoxDot reference documentation for MusicSkill LLM context
-      - ./config/RENARDO_REFERENCE.md:/renardo_ref/RENARDO_REFERENCE.md:ro
     mem_limit: 5g  # Voice Assistant + Animations
     memswap_limit: 6g  # RAM 5 GB + swap до 1 GB (issue #2676, ADR-0122)
     # 5 GiB (↑ с 4 GiB после #2676) потому что при cold-start всех 9 нод
