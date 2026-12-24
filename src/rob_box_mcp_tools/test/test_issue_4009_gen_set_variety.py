@@ -19,6 +19,7 @@ from rob_box_mcp_tools.engine.gen.cover import CoverResult
 from rob_box_mcp_tools.engine.source_route import cache_tracks
 from rob_box_music import knowledge as kn
 from rob_box_music.source import CacheTrack, CoverWork, SourceAsk, cover_slot
+from rob_box_music.works import norm
 
 from .test_adr0158_pr8_gen_set import Kie, _lib, fake_ffmpeg
 
@@ -117,10 +118,10 @@ class Maker:
 
 
 def test_two_pieces_six_slots_repeat_only_after_variants_other_slots_and_reserve(tmp_path, caplog):
-    """2 произведения на 6 слотов, второе не сгенерировалось: сет играет свой вариант, запас библиотеки (кавер того же
-    произведения в другом стиле, инструментал стиля сета) и вариант-близнец — но близнец не сразу за своей парой, а
-    после трека другой задачи (ревью #4119); только потом повтор; фраза провала и одна фраза повтора на серию (не на
-    каждый трек); в строке ``[gen set]`` — ``repeat`` только у последних треков."""
+    """2 произведения на 6 слотов, второе не сгенерировалось: сет играет свой вариант, запас библиотеки (сначала
+    инструментал стиля сета, а кавер того же произведения в другом стиле — когда другого нет) и вариант-близнец — но
+    близнец не сразу за своей парой, а после трека другой задачи (ревью #4119); только потом повтор; фраза провала и
+    одна фраза повтора на серию (не на каждый трек); в строке ``[gen set]`` — ``repeat`` только у последних треков."""
     lib, said = _lib(tmp_path), []
     old_cover = _cover(lib, A, "jazz", "OLD1", 0)
     old_club = _instrumental(lib, "club", "OLD2")
@@ -137,7 +138,7 @@ def test_two_pieces_six_slots_repeat_only_after_variants_other_slots_and_reserve
         tracks = [gen.next_track(no, "AB"[(no - 1) % 2]) for no in range(1, 7)]
     hows, ids = _hows(gen, tracks), _ids(gen, tracks)
     assert hows == ["ok", "reserve", "ok", "reserve", "repeat", "repeat"]
-    assert len(set(ids[:4])) == 4 and [ids[1], ids[3]] == [old_cover, old_club]  # до повтора — всё разное
+    assert len(set(ids[:4])) == 4 and [ids[1], ids[3]] == [old_club, old_cover]  # до повтора — всё разное
     assert set(ids[4:]) <= set(ids[:4]) and gen.gen_reason == "provider_down"
     first = gen._items[tracks[4].track_id][0]  # noqa: SLF001
     assert said == [gs.failed_text(keys[1], "provider_down"),
@@ -200,6 +201,49 @@ def test_without_reserve_repeat_is_still_the_last_step_and_names_its_reason():
     assert pool.take(b0, "repeat", "pending") is True  # начало серии — фраза
     assert pool.spare("x") == (a0, "repeat") and pool.take(a0, "repeat", "pending") is False  # та же серия
     assert pool.take(a1, "repeat", "no_credits") is True  # причина сменилась — фраза
+
+
+# ── одна мелодия соседом не идёт (живой сет gen21351: «Марио» и сразу «Марио», Шифу 23.12) ───────────────────────
+def _item(item_id, piece, title="", genre="club"):
+    """Кавер произведения ``piece``, каждый — своей задачи."""
+    return gs.SetItem(item_id, f"task {item_id}", title or item_id, genre=genre, hook=piece, piece=norm(piece))
+
+
+def _played(pool, count, genre="club"):
+    """``count`` треков сета по лестнице пула: ``(id, как выбран)``."""
+    out = []
+    for _ in range(count):
+        own = pool.own(genre)
+        item, how = own if own[1] == "ok" else pool.spare(genre, own)
+        pool.take(item, how)
+        out.append((item.id, how))
+    return out
+
+
+def test_every_piece_plays_once_before_any_plays_twice():
+    pool = gs.SetPool([_item("mario 1", "Super Mario Bros"), _item("mario 2", "Super Mario Bros"),
+                       _item("shrine 1", "Inside Shrine"), _item("shrine 2", "Inside Shrine"),
+                       _item("carnival", "Carnival")])
+    assert _played(pool, 5) == [("mario 1", "ok"), ("shrine 1", "ok"), ("carnival", "ok"), ("mario 2", "ok"),
+                                ("shrine 2", "ok")]
+
+
+@pytest.mark.parametrize("twin", [
+    _item("twin", "Super Mario Bros"),
+    _item("twin", "Mario Overworld Theme", title="Марио (кавер)"),  # в каталоге иначе, вслух — та же «Марио»
+])
+def test_a_twin_follows_its_melody_only_when_nothing_else_is_left(twin):
+    mario = _item("mario", "Super Mario Bros", title="Марио (кавер)")
+    other_slot, spare = _item("carnival", "Carnival", genre="rock"), gs.SetItem("club", "C", "Club", genre="club")
+    assert _played(gs.SetPool([mario, twin, other_slot]), 3) == [("mario", "ok"), ("carnival", "other"), ("twin", "ok")]
+    assert _played(gs.SetPool([mario, twin], [spare]), 3) == [("mario", "ok"), ("club", "reserve"), ("twin", "ok")]
+    assert _played(gs.SetPool([mario, twin]), 2) == [("mario", "ok"), ("twin", "sibling")]
+
+
+def test_a_repeat_is_not_the_melody_that_has_just_played():
+    pool = gs.SetPool([_item("mario 1", "Super Mario Bros"), _item("carnival", "Carnival"),
+                       _item("mario 2", "Super Mario Bros")])
+    assert _played(pool, 4)[2:] == [("mario 2", "ok"), ("carnival", "repeat")]
 
 
 @pytest.mark.parametrize("gen_reason, inflight, ordered, why", [

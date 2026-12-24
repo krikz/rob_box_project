@@ -110,7 +110,7 @@ class SpeakTextTool(MCPTool):
 
         # ADR-0150 PR-3 (#3688): речь — одним клиентом (SpeechRequest), итог
         # чанка — событием владельца речи (SpeechEvent), а не JSON-эхом.
-        speech_client.prepare(node, "request")
+        speech_client.prepare(node, "request", "cancel")
         # Анимацию лица тул больше не публикует: эмоцию аргумента ``animation`` видит диалог (стадия executing
         # хода) и красит ею рефлексы speaking/done через ExpressionRequest (ADR-0150 PR-3b, #3690).
         self.speech_event_sub = node.create_subscription(
@@ -142,6 +142,17 @@ class SpeakTextTool(MCPTool):
             error=None if status == "done" else f"{status}:{ev.reason}",
             known=True,
         )
+
+    def unfinished(self, speech_ids) -> List[str]:
+        """Чанки (``data["speech_ids"]`` исхода), которые ещё не договорены: играют или ждут очереди."""
+        with self.pending_speeches_lock:
+            return [speech_id for speech_id in speech_ids if speech_id in self.pending_speeches]
+
+    def hush(self, speech_ids) -> None:
+        """Оборвать недоговорённые чанки сейчас: говорить их больше незачем (сет диджея сняли на речи начала)."""
+        for speech_id in self.unfinished(speech_ids):
+            speech_client.cancel(self.node, agent="personality", speech_id=speech_id, reason="set_stopped",
+                                 boundary="now")
 
     def _log_chunk_outcome(
         self,

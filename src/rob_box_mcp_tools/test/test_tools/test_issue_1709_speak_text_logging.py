@@ -169,6 +169,34 @@ class TestFullTextLogging:
         assert mock_node.get_logger().warning_messages == []
 
 
+# ── Речь начала сета (#3609): что ещё не договорено и как это оборвать ──
+
+
+@pytest.mark.unit
+class TestUnfinishedSpeech:
+    def _said(self, mock_node):
+        tool = SpeakTextTool(mock_node)
+        text = "Добрый вечер, это начало большого и длинного сета. " * 6
+        speech_ids = tool.execute(text=text, animation="idle").data["speech_ids"]
+        assert len(speech_ids) >= 2, "precondition: нужен многочанковый батч"
+        return tool, list(speech_ids)
+
+    @pytest.mark.parametrize("success", [True, False], ids=["договорён", "оборван"])
+    def test_a_chunk_is_unfinished_until_its_final_event(self, mock_node, success):
+        tool, speech_ids = self._said(mock_node)
+        assert tool.unfinished(speech_ids) == speech_ids
+        tool._on_speech_event(_make_finished_msg(speech_ids[0], success=success))
+        assert tool.unfinished(speech_ids) == speech_ids[1:]
+
+    def test_hush_cuts_what_is_left_right_now(self, mock_node):
+        tool, speech_ids = self._said(mock_node)
+        tool._on_speech_event(_make_finished_msg(speech_ids[0]))
+        tool.hush(speech_ids)
+        cancelled = mock_node.get_publisher("/voice/speech/cancel").published_messages
+        assert [(m.speech_id, m.agent, m.boundary) for m in cancelled] == [
+            (speech_id, "personality", 1) for speech_id in speech_ids[1:]]
+
+
 # ── AC2/AC3: Unicode guard ────────────────────────────────────────────
 
 

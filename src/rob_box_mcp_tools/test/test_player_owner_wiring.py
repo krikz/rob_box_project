@@ -89,6 +89,26 @@ def test_v2_owner_is_the_only_state_writer(monkeypatch):
     assert node._dj_set_tool.publish_code is not None  # код живого сета — на /voice/music/code (#6949 Ж4)
 
 
+def test_the_speech_of_a_set_start_is_spoken_by_speak_text_and_can_be_cut(monkeypatch):
+    """#3609: начало сета говорит тем же ``speak_text``; сет видит, договорена ли речь, и может её оборвать."""
+    module = _load_mcp_server_module(monkeypatch)
+    node, asked, left, hushed = _Node(), [], ["a", "b"], []
+    result = SimpleNamespace(data={"speech_ids": ["a", "b"]})
+    tool = SimpleNamespace(unfinished=lambda ids: [i for i in ids if i in left], hush=hushed.append)
+    node.registry.execute = lambda name, **kw: asked.append((name, kw)) or result
+    node.registry.get_tool = {"speak_text": tool}.get
+    module._attach_player_owner(node, _manager())
+    dj_set = node._dj_set_tool
+    assert dj_set.research is not None  # образ диджея есть у кого спросить
+    spoken = dj_set.say("Добрый вечер")
+    assert asked == [("speak_text", {"text": "Добрый вечер"})] and spoken.talking()
+    spoken.hush()
+    left.clear()
+    assert hushed == [["a", "b"]] and not spoken.talking()
+    result.data = None  # речь не принята - ждать нечего, бит входит сразу
+    assert dj_set.say("Добрый вечер") is None
+
+
 def _load(name):
     (config_dir,) = CONFIG_DIRS
     return yaml.safe_load((config_dir / name).read_text(encoding="utf-8"))
