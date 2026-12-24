@@ -88,7 +88,8 @@ def ends(floor: Floor, wall: Wall) -> Sequence[complex]:
 def alone(box: Box) -> bool:
     """Стоит посреди комнаты: до стен больше 40 см."""
     return not any(
-        abs(box.cx - wall.cx) < (box.sx + wall.sx) / 2.0 + 0.4 and abs(box.cy - wall.cy) < (box.sy + wall.sy) / 2.0 + 0.4
+        abs(box.cx - wall.cx) < (box.sx + wall.sx) / 2.0 + 0.4
+        and abs(box.cy - wall.cy) < (box.sy + wall.sy) / 2.0 + 0.4
         for wall in WALLS
     )
 

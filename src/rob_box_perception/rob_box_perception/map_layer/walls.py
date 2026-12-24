@@ -226,8 +226,7 @@ class _Strip:
 
     def _joined(self, last: int, first: int, door: float, hidden: float) -> bool:
         return (
-            self._free[first] - self._free[last + 1] <= door
-            and self._hidden[first] - self._hidden[last + 1] <= hidden
+            self._free[first] - self._free[last + 1] <= door and self._hidden[first] - self._hidden[last + 1] <= hidden
         )
 
     def _piece(self, first: int, last: int, seen: int) -> _Piece:
