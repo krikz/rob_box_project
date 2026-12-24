@@ -67,7 +67,7 @@ from .dj_lines import TransitionLines, Titles, latin_fold, library_titles
 from .full_names import whole_order
 from .piece import COMPOSER_MISSING, PieceChain, RecordLookup, whole_title
 from .piece_cover import PieceCover, cover_work, theme_covers
-from .play_time import asked_time, play_length
+from .play_time import asked_time, play_length, record_time
 from .reasoner import SetPlanBox, SetReasoner
 from .renardo_adapter import ENGINE_BOOTING, ENGINE_BOOTING_TEXT
 from .request_slots import Catalog, RequestSlotParser, doubt_text
@@ -1008,7 +1008,7 @@ class RequestMusicTool(MCPTool):
         route = self._source.route(ask, piece=classic, work=work, gen_failed=gen_failed)
         bridge = is_bridge(route, self._cover)
         if route.kind != SYNTH and not bridge:
-            return self._off_synth(route, what, ask, said, gen_failed == "pending")
+            return self._off_synth(route, what, ask, said, gen_failed == "pending", seconds)
         staged = self._stage(route, piece, text, mood, heard_text, bridge_find(self._dj, gen_failed))
         if "program" not in staged:  # не нашлось / не собралось: идущий сет играет дальше
             return tool_result(staged, what)
@@ -1022,7 +1022,7 @@ class RequestMusicTool(MCPTool):
         if result.get("ok"):
             self._started(row, model, live)
             if bridge:  # мост звучит — кавер в фоне встанет вместо него кроссфейдом
-                self._cover.start(route, model, hold)
+                self._cover.start(route, model, hold, seconds)
         return tool_result(result, what)
 
     def _started(self, row: Mapping[str, Any], model: Any, live: Optional[Tuple[str, Any]] = None) -> None:
@@ -1064,15 +1064,16 @@ class RequestMusicTool(MCPTool):
         return staged
 
     def _off_synth(self, route: Route, what: str, ask: SourceAsk, args: Tuple[Any, ...],
-                   held: bool = False) -> MCPToolResult:
+                   held: bool = False, seconds: Optional[float] = None) -> MCPToolResult:
         """Путь не синтез: песня голосом робота (PR-7), трек кэша (есть шов проигрывания; ``held`` — мост ожидания
-        песни) или честный отказ с фразой кода — без тихой подмены."""
+        песни) или честный отказ с фразой кода — без тихой подмены. ``seconds`` — сколько звучать треку кэша; песня и
+        инструментал берут срок из слов заказа ``args``."""
         if self._instrumental is not None and self._instrumental.handles(route):
             return self._instrumental.start(route, ask, args, self.order, tool_result)
         if self._song_order.handles(route):
             return self._song_order.start(ask, args, self.order, tool_result)
         if route.kind == CACHE and route.track is not None and self._play_cached is not None:
-            return play_cache(self._play_cached, route, what, hold_start(self) if held else None)
+            return play_cache(self._play_cached, route, what, hold_start(self) if held else None, seconds)
         # путь live:* (#4079: петь вживую назвали словами) — тоже сюда: поёт сам робот (perform диалога v2, форма хода
         # закрывает этот тул), агенту без формы пения (чат, v1) — фраза кода ``decline_text``, не генерация
         return tool_result({"ok": False, "reason": SOURCE_DECLINED, "route": route.id,
@@ -1489,13 +1490,14 @@ def hold_start(req: RequestMusicTool) -> Callable[[Any, Any, Mapping[str, Any]],
 
 
 def play_cache(play: Callable[..., MCPToolResult], route: Route, what: str,
-               hold: Optional[Callable[..., Dict[str, Any]]] = None) -> MCPToolResult:
+               hold: Optional[Callable[..., Dict[str, Any]]] = None,
+               seconds: Optional[float] = None) -> MCPToolResult:
     """Трек кэша — ``play_library_track`` на деке владельца (ADR-0158 PR-2): сет закрывает и деку заменяет он
     сам, ``ok`` — только по ``started`` запуска; ``track_id`` результата — id запуска на деке. ``hold``
     (:func:`hold_start`) — трек кэша мостом ожидания песни: петля с кроссфейдом, пока песня пишется, а не один
-    проход и тишина."""
+    проход и тишина. ``seconds`` — срок человека: у моста его нет, срок отзвучит то, что он ждёт."""
     track = route.track
-    result = play(track.id, hold=hold) if hold is not None else play(track.id)
+    result = play(track.id, hold=hold) if hold is not None else play(track.id, **record_time(seconds))
     data = dict(result.data or {})
     if not result.success:
         return tool_result({"ok": False, "reason": "cache_play_failed", "route": route.id,

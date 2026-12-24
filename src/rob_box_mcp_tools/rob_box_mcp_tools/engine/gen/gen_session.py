@@ -54,7 +54,7 @@ from rob_box_music.works import norm
 
 from ..renardo_adapter import ALIGN_LEAD_BEATS
 from ..session import NEARLY_LEAD_BEATS
-from .audio import AudioUnavailable, audio_track, repeated
+from .audio import AudioUnavailable, audio_track, play_seconds, repeated
 from .budget import Budget
 from .cover import RTTTL_SOURCE
 from .library_play import content_fact
@@ -763,6 +763,7 @@ class BridgeHold:
         self._facts, self._log, self.on_live, self._run, self._wait = dict(facts or {}), logger, on_live, run, wait_s
         self._result: Optional[Tuple[str, str]] = None  # (id трека кэша, название)
         self._seconds: Optional[float] = None  # сколько звучать результату; нет — один раз
+        self.sounds_s = 0.0  # сколько результат прозвучит на деле: проходы файла, ближайшие к сроку
         self._event = threading.Event()
         self.bridge_id = program.track_id
         self.live_id = ""
@@ -847,6 +848,7 @@ class BridgeHold:
                 track = replace(audio_track(self._library().get_track_info(self._result[0]), track_id, run=self._run),
                                 bpm_nominal=int(self._program.bpm))
                 track = repeated(track, self._seconds)
+                self.sounds_s = play_seconds(track)
             except (AudioUnavailable, KeyError) as exc:  # файл не звучит — финал моста, а не вечный мост
                 self._log.warning(f"⚠️ [bridge] {self.bridge_id}: результат {self._result[0]} не звучит: {exc}")
                 self._result = None

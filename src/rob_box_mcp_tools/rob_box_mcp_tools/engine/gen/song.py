@@ -33,6 +33,7 @@ from typing import Any, Callable, List, Mapping, Optional, Tuple
 from rob_box_music import knowledge as kn
 
 from ...base import MCPToolResult
+from ..play_time import record_time
 from .budget import Budget
 from .pipeline import generate_into_cache
 from .provider import GenJob, GenUnavailable
@@ -59,6 +60,9 @@ DEFAULT_GENRE = "rock"
 LYRICS_DEADLINE_S = 15.0
 #: Ждать ``started`` песни на деке, секунд (граница формы ≤ длины песни; мост играет до неё).
 STARTED_WAIT_S = 120.0
+#: Срок длиннее стольких песен — она точно прозвучит ещё раз. Повторов — срок, делённый на проход деки, с округлением
+#: (``audio.repeated``), а проход длиннее песни на паузу до такта: у самой половины обещать повтор рано.
+SURE_REPEAT = 1.6
 #: Провайдер ``provider_down`` — столько не заказываем снова (ADR-0158 §3.5).
 DEAD_FOR_S = 600.0
 
@@ -104,6 +108,8 @@ class SongRequest:
     # слова человека, которых мало для песни («спой с этими словами: зима и снег»): текст пишет LLM, но с ними —
     # слово владельца 19.12 16:40Z: «иногда интересно, чтобы он сочинил, используя слова, если там пара слов всего»
     words: str = ""
+    # сколько звучать, секунд («спой песню на пять минут», #3609): песня повторяется; не назвал — один раз
+    seconds: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -226,10 +232,14 @@ def wait_text(provider: str, voice: str, bridge: bool) -> str:
     return f"Пишу песню, пою {sung_by(provider, voice)} — минуты полторы.{tail}"
 
 
-def done_text(result: SongResult) -> str:
+def done_text(result: SongResult, seconds: Optional[float] = None) -> str:
+    """Фраза готовности — до первой ноты песни. Длина — самой песни; срок человека ``seconds`` длиннее
+    (:data:`SURE_REPEAT`) — сказано и то, что песня повторится."""
     from rob_box_dialog_host.media_phrases import duration_text
 
-    return (f"Песня «{result.title}» готова, {duration_text(result.duration_s)}. "
+    again = 0 < SURE_REPEAT * result.duration_s < (seconds or 0)
+    more = f" — повторю её, чтобы хватило на {duration_text(seconds, accusative=True)}" if again else ""
+    return (f"Песня «{result.title}» готова, {duration_text(result.duration_s)}{more}. "
             f"Пою {sung_by(result.provider, result.voice)}.")
 
 
@@ -441,11 +451,11 @@ class SongStudio:
     """Песня заказом: ``make`` — блокирующий конвейер, ``launch`` — то же в фоне с озвучкой итога.
 
     ``library`` — ленивый доступ к ``GeneratedMusicLibrary``; ``voice`` — ``() -> (провайдер, голос)``; ``play`` —
-    ``track_id -> MCPToolResult`` (``play_library_track``); ``speak`` — реплика роботом (тот же ``speak_text``);
-    ``stop`` — снять мост перед песней; ``sing`` — вокал в файл (подменяется в тестах)."""
+    ``(track_id, seconds=срок, если назван) -> MCPToolResult`` (``play_library_track``); ``speak`` — реплика роботом
+    (тот же ``speak_text``); ``stop`` — снять мост перед песней; ``sing`` — вокал в файл (подменяется в тестах)."""
 
     def __init__(self, provider: Any, library: Callable[[], Any], lyrics: LyricsAsk, voice: Callable[[], Tuple[str, str]],
-                 play: Callable[[str], Any], speak: Callable[[str], None], *,
+                 play: Callable[..., Any], speak: Callable[[str], None], *,
                  started: Callable[[str], Any] = lambda track_id: None,
                  sing: Callable[..., Any] = _sing, rules: Callable[[], str] = rules_text,
                  clock: Callable[[], float] = time.monotonic, log: Callable[[], Any] = lambda: _LOG) -> None:
@@ -535,7 +545,7 @@ class SongStudio:
 
     # ── фон ──
     def launch(self, request: SongRequest, on_failed: Callable[[str], str], turn: Optional[str] = None,
-               play: Optional[Callable[[str], Any]] = None) -> bool:
+               play: Optional[Callable[..., Any]] = None) -> bool:
         """Запустить ``make`` в фоне; ``False`` — уже пишется другая песня. Итог говорит голос: ``done_text`` или
         ``on_failed(причина)``; песня играет с деки сразу после готовности — ``play`` (мост ожидания
         ``BridgeHold``: входит кроссфейдом, ADR-0158 PR-8), иначе ``play_library_track``."""
@@ -547,15 +557,15 @@ class SongStudio:
                          daemon=True).start()
         return True
 
-    def _run(self, request: SongRequest, on_failed: Callable[[str], str], play: Callable[[str], Any]) -> None:
+    def _run(self, request: SongRequest, on_failed: Callable[[str], str], play: Callable[..., Any]) -> None:
         try:
             result = self.make(request)
-            played = play(result.track_id)
+            played = play(result.track_id, **record_time(request.seconds))
             if self._late_start(played):
                 self._log().info(f"🎤 [song] «{result.title}» ждёт границы формы на деке — мост играет до неё")
                 played = MCPToolResult(success=True)
             if getattr(played, "success", False):
-                self._say(done_text(result))
+                self._say(done_text(result, request.seconds))
             else:
                 self._log().warning(f"🎤 [song] не заиграла: {getattr(played, 'error', '')}")
                 self._say(on_failed("play_failed"))

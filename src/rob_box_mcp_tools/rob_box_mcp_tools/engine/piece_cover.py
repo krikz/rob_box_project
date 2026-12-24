@@ -126,19 +126,20 @@ class PieceCover:
         self._speak = speak
         self._log = log
 
-    def start(self, route: Route, track: Any, hold: Any) -> Any:
-        """Заказать кавер в фоне; ``hold`` — мост на деке (``BridgeHold``), держит звук до результата."""
+    def start(self, route: Route, track: Any, hold: Any, seconds: Optional[float] = None) -> Any:
+        """Заказать кавер в фоне; ``hold`` — мост на деке (``BridgeHold``), держит звук до результата; ``seconds`` —
+        сколько каверу звучать (нет — один раз)."""
         work: CoverWork = route.work  # type: ignore[assignment] — кавер без произведения не заказывается
         hold.on_live = lambda: self._say(cover_ready_text(work, route.ask))
-        return self.maker.start(track, work, route.ask, lambda result: self.done(route, hold, result))
+        return self.maker.start(track, work, route.ask, lambda result: self.done(route, hold, result, seconds))
 
-    def done(self, route: Route, hold: Any, result: CoverResult) -> None:
+    def done(self, route: Route, hold: Any, result: CoverResult, seconds: Optional[float] = None) -> None:
         work: CoverWork = route.work  # type: ignore[assignment]
         if result.reason:
             if hold.fail():
                 self._say(cover_failed_text(work, result.reason))
             return
-        if hold.deliver(result.track_id, work.spoken or work.title):
+        if hold.deliver(result.track_id, work.spoken or work.title, seconds):
             self._log().info(f"🎼 [cover] «{work.title}» готов ({result.track_id}) — войдёт вместо моста "
                              f"{hold.bridge_id} кроссфейдом")
         else:
