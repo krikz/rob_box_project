@@ -13,6 +13,7 @@ import functools
 import json
 import os
 import sys
+import threading
 import time
 import types
 from pathlib import Path
@@ -34,7 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from rob_box_core import epithets, persona  # noqa: E402
 from rob_box_voice import speaker_id_node as sid_node  # noqa: E402
-from rob_box_voice.core import echo_window  # noqa: E402
+from rob_box_voice.core import echo_window, epithet_exchange  # noqa: E402
 from rob_box_voice.core import voice_epithet as ve  # noqa: E402
 from rob_box_voice.utils import speaker_persona  # noqa: E402
 from rob_box_voice.utils.speaker_embeddings import SpeakerDatabase, SpeakerMatch  # noqa: E402
@@ -49,6 +50,11 @@ SPEECH = "Паяет платы, жалеет жало паяльника"
 
 def proposal(epithet: str, speech: str = SPEECH) -> str:
     return json.dumps({"appearance": "", "speech": speech, "epithet": epithet}, ensure_ascii=False)
+
+
+def face(epithet: str, speaker_id: Optional[str] = None) -> str:
+    """Сообщение галереи об одном лице: кличка и связанный с ним голос."""
+    return json.dumps({"version": 1, "people": [{"epithet": epithet, "speaker_id": speaker_id}]}, ensure_ascii=False)
 
 
 class _Log:
@@ -75,6 +81,7 @@ class Stand:
         self.answer: Any = proposal("Повелитель паяльника")
         self.facts: List[str] = []
         self.asked: List[str] = []
+        self.faces = epithet_exchange.FaceEpithets()
         self.spawn: Callable[[Callable[[], None]], None] = lambda run: run()
         self.submit: Callable[[Callable[[], Any]], Any] = lambda run: run()
         self._phrases = 0
@@ -89,6 +96,7 @@ class Stand:
             ask=self._ask,
             facts=lambda speaker_id: list(self.facts),
             budget=persona.CallBudget(per_window=per_hour),
+            faces=self.faces,
             e2e=lambda: self.e2e,
             clock=lambda: self.t,
             wall=self.wall,
@@ -394,6 +402,52 @@ def test_e2e_run_does_not_touch_the_profiles(db, stand):
     assert stand.asked == [] and speaker_persona.note_heard(db, voice, stand.wall(), ve.VISIT_GAP_S).number == 1
 
 
+# --- лица (этап 9) ---------------------------------------------------------------------------------------------------
+
+
+def test_voice_of_a_known_face_is_described_but_not_renamed(db, stand):
+    """Кличку пары даёт лицо; от пересмотра нужно описание: из него лицо узнаёт, что человек говорит."""
+    voice = _voice(db)
+    stand.faces.feed(face("Бородач", voice))
+    stand.says(voice, *SOLDER)
+    stand.silence()
+    assert len(stand.asked) == 1 and stand.history(voice) == [("Барон", epithets.REASON_FIRST_SEEN)]
+    assert speaker_persona.load_persona(db, voice)["speech"] == SPEECH
+    assert voice[:8] in stand.log.lines[-1] and "кличку пары даёт лицо" in stand.log.lines[-1]
+
+
+def test_epithet_of_a_stranger_face_is_refused(db, stand):
+    voice = _voice(db)
+    stand.faces.feed(face("Повелитель паяльника"))
+    stand.says(voice, *SOLDER)
+    stand.silence()
+    assert db.get_epithet(voice) == "Барон"
+
+
+def test_settled_epithet_is_released_when_a_stranger_face_has_it(db, stand):
+    """Лицо связали с другим голосом, кличка ушла с лицом: двоих одинаково не зовём, как бы она ни «остыла»."""
+    voice = _voice(db)
+    for label in ("Повелитель паяльника", "Хранитель канифоли", "Укротитель плат", "Рыцарь жала"):
+        stand.answer = proposal(label)
+        stand.says(voice, *SOLDER)
+        stand.silence()
+        stand.t += ve.VISIT_GAP_S + 1
+    assert db.get_epithet(voice) == "Укротитель плат"
+
+    stand.faces.feed(face("укротитель плат", "другой голос"))
+    stand.says(voice, *SOLDER)
+    stand.silence()
+    assert db.get_epithet(voice) == "Рыцарь жала"
+
+
+def test_epithet_given_by_a_person_is_kept_even_if_a_face_has_it(db, stand):
+    voice = _voice(db, "Шеф", reason=epithets.REASON_USER_OVERRIDE)
+    stand.faces.feed(face("Шеф"))
+    stand.says(voice, *SOLDER)
+    stand.silence()
+    assert len(stand.asked) == 1 and db.get_epithet(voice) == "Шеф"
+
+
 # --- обвязка узла ----------------------------------------------------------------------------------------------------
 
 
@@ -401,11 +455,12 @@ def test_e2e_run_does_not_touch_the_profiles(db, stand):
 def node(db):
     """SpeakerIdNode без ROS (``object.__new__``, как в тестах #1787 и #6122)."""
     instance = object.__new__(sid_node.SpeakerIdNode)
-    instance._db = db
+    instance._db, instance._db_lock = db, threading.Lock()
     instance._e2e_mode_active = False
     instance._result_pub = MagicMock()
     log = MagicMock()
     instance.get_logger = lambda: log
+    instance.create_publisher = MagicMock()
     instance.create_subscription = MagicMock()
     instance.create_timer = MagicMock()
     return instance
@@ -435,14 +490,27 @@ def test_result_without_the_review_is_published_as_before(node):
     assert node._result_pub.publish.call_count == 1
 
 
-def test_switched_off_review_listens_to_nothing(node):
+def test_switched_off_review_leaves_only_the_exchange_with_faces(node):
+    """Кличка пары общая и без пересмотра; рассказ о человеке при этом никуда не уходит."""
     _parameters(node, epithet_review_enabled=False)
+    voice = _voice(node._db)
+    speaker_persona.save_persona(node._db, voice, {"speech": SPEECH})
     assert ve.install(node, submit=lambda run: run()) is None
-    node.create_subscription.assert_not_called()
-    node.create_timer.assert_not_called()
+    assert node.create_timer.call_count == 1 and not hasattr(node, "_voice_epithets")
+
+    [subscription] = node.create_subscription.call_args_list
+    assert subscription.args[1] == epithet_exchange.FACES_TOPIC
+    subscription.args[2](types.SimpleNamespace(data=face("Бородач", voice)))
+    assert node._db.get_epithet(voice) == "Бородач"
+    sent = [call.args[0].data for call in node.create_publisher.return_value.publish.call_args_list]
+    assert len(sent) == 2 and not any(SPEECH in text for text in sent)
 
 
-def test_installed_review_listens_to_phrases(node, monkeypatch):
+@pytest.mark.parametrize("face_epithet, expected", [
+    ("Бородач", "Повелитель паяльника"),
+    ("Повелитель паяльника", "Барон"),
+])
+def test_installed_review_listens_to_phrases_and_faces(node, monkeypatch, face_epithet, expected):
     _parameters(node, epithet_review_enabled=True, epithet_calls_per_hour=6, voice_facts_db_path="/tmp/tools.db")
     asked: List[str] = []
     monkeypatch.setattr(ve, "ask_minimax", lambda prompt: asked.append(prompt) or proposal("Повелитель паяльника"))
@@ -450,8 +518,9 @@ def test_installed_review_listens_to_phrases(node, monkeypatch):
     monkeypatch.setattr(ve, "QUIET_S", 0.0)
     voice = _voice(node._db)
     done: List[Callable[[], Any]] = []
-    epithets_of_node = ve.install(node, submit=lambda run: run())
-    epithets_of_node._spawn = done.append
+    reviews = ve.install(node, submit=lambda run: run())
+    reviews._spawn = done.append
+    node.create_subscription.call_args_list[0].args[2](types.SimpleNamespace(data=face(face_epithet)))
 
     _msg_type, topic, on_message, _depth = node.create_subscription.call_args.args
     assert topic == echo_window.UTTERANCE_TOPIC
@@ -462,7 +531,7 @@ def test_installed_review_listens_to_phrases(node, monkeypatch):
     assert period == ve.TICK_S
     tick()
     done.pop()()
-    assert "факт из /tmp/tools.db" in asked[0] and node._db.get_epithet(voice) == "Повелитель паяльника"
+    assert "факт из /tmp/tools.db" in asked[0] and node._db.get_epithet(voice) == expected
 
 
 # --- вопрос модели ---------------------------------------------------------------------------------------------------

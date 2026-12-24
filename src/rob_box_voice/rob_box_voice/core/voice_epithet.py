@@ -10,6 +10,7 @@
 2. Материал, запрос, проверка ответа и «отжиг» — ``rob_box_core.persona``, одни на лицо и голос: модель предлагает
    описание и кличку, код проверяет, решает и пишет (ADR-0148).
 3. Состояние и БД — только на потоке биометрии (``submit``); вопрос модели — в своём потоке.
+4. У голоса, связанного с лицом, пересматривается только описание: кличку пары даёт лицо (``epithet_exchange``).
 
 Облако не ответило или ответ негодный — кличка прежняя, причина в журнале, следующая попытка через :data:`PAUSE_S`.
 Пока активна БД e2e-прогона, боевые профили не трогаются.
@@ -27,8 +28,8 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Callable, Deque, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
-from rob_box_core import persona
-from rob_box_voice.core import echo_window
+from rob_box_core import epithets, persona
+from rob_box_voice.core import echo_window, epithet_exchange
 from rob_box_voice.utils import speaker_persona
 
 #: Голос молчал дольше — следующая фраза открывает новую встречу.
@@ -64,6 +65,28 @@ def _session_id(visit: int) -> str:
 
 def _daemon(run: Callable[[], None]) -> None:
     threading.Thread(target=run, name="voice-epithet", daemon=True).start()
+
+
+def _rename(
+    db: Any,
+    profile: Mapping[str, Any],
+    material: persona.PersonaMaterial,
+    verdict: persona.ProposalVerdict,
+    taken: List[str],
+) -> str:
+    """Решить о кличке голоса и записать её; возвращает решение строкой журнала.
+
+    Нынешняя кличка, которую носит и другой голос или чужое лицо, прежней не считается: её «отжиг» не держит. Данную
+    человеком не оспариваем."""
+    speaker_id, current, history = profile["speaker_id"], profile["epithet"], profile["epithet_history"]
+    reason = history[-1].get("reason") if history else None
+    shared = current and epithets.normalize_epithet(current) in map(epithets.normalize_epithet, taken)
+    if shared and reason != epithets.REASON_USER_OVERRIDE:
+        current = None
+    decision = persona.decide(material, verdict, current=current, taken=taken, anneal=True, current_reason=reason)
+    if decision.changed:
+        db.set_epithet(speaker_id, decision.epithet, decision.reason)
+    return persona.decision_log_line(f"голоса {speaker_id[:8]}", decision)
 
 
 @dataclass
@@ -113,6 +136,7 @@ class VoiceEpithets:
         ask: Callable[[str], str],
         facts: Callable[[str], List[str]],
         budget: persona.CallBudget,
+        faces: Optional[epithet_exchange.FaceEpithets] = None,
         e2e: Callable[[], bool] = lambda: False,
         clock: Callable[[], float] = time.monotonic,
         wall: Callable[[], float] = time.time,
@@ -120,6 +144,7 @@ class VoiceEpithets:
     ) -> None:
         self._db, self._submit, self._log = db, submit, log
         self._ask, self._facts, self._budget = ask, facts, budget
+        self._faces = faces or epithet_exchange.FaceEpithets()
         self._e2e, self._spawn = e2e, spawn
         self._clock, self._wall = clock, wall  # сроки внутри процесса и отметки в БД
         self._lock = threading.Lock()
@@ -255,24 +280,16 @@ class VoiceEpithets:
         profile = db.get_speaker_profile(review.speaker_id)
         if profile is None:
             return ""
-        taken = db.taken_epithets(exclude_speaker_id=review.speaker_id)
+        taken = epithet_exchange.taken(db, self._faces, review.speaker_id)
         names = [speaker["name"] for speaker in db.list_speakers() if speaker["name"]]
         verdict = persona.check_proposal(answer.raw, answer.material, taken=taken, names=names, now=self._wall())
         if verdict.description is None:
             return f"ответ негодный: {verdict.reject_reason} {verdict.detail}".rstrip()
-        history = profile["epithet_history"]
-        decision = persona.decide(
-            answer.material,
-            verdict,
-            current=profile["epithet"],
-            taken=taken,
-            anneal=True,
-            current_reason=history[-1].get("reason") if history else None,
-        )
-        if decision.changed:
-            db.set_epithet(review.speaker_id, decision.epithet, decision.reason)
+        if review.speaker_id in self._faces.linked():
+            outcome = f"описание голоса {review.speaker_id[:8]} обновлено, кличку пары даёт лицо"
+        else:
+            outcome = _rename(db, profile, answer.material, verdict, taken)
         speaker_persona.save_persona(db, review.speaker_id, verdict.description.to_meta())
-        outcome = persona.decision_log_line(f"голоса {review.speaker_id[:8]}", decision)
         self._log.info(
             f"🔤 [голос] {outcome}; встреча {review.visit}, фраз {len(answer.material.utterances)}, "
             f"фактов {len(answer.material.facts)}"
@@ -314,40 +331,45 @@ def voice_facts(db_path: str, speaker_id: str) -> List[str]:
 
 
 def install(node: Any, *, submit: Callable[[Callable[[], Any]], Any]) -> Optional[VoiceEpithets]:
-    """Пересмотр кличек для ``speaker_id_node``: подписка на реплики фраз и таймер. Выключен параметром
-    ``epithet_review_enabled`` — кличка остаётся словарной, модель не спрашивается."""
+    """Клички для ``speaker_id_node``: обмен с лицом и пересмотр по речи (подписка на реплики фраз и таймер).
+
+    Пересмотр выключен параметром ``epithet_review_enabled`` — кличка словарная или общая с лицом, модель не
+    спрашивается."""
     from rob_box_core.tools_db import tools_db_path
     from rob_box_dialog_msgs.msg import Utterance
 
     log = node.get_logger()
-    if not node.get_parameter("epithet_review_enabled").value:
+    enabled = bool(node.get_parameter("epithet_review_enabled").value)
+    faces = epithet_exchange.install(node, submit=submit, with_speech=enabled)
+    if not enabled:
         log.info("🔤 [голос] клички по речи не пересматриваются (epithet_review_enabled=false)")
         return None
     per_hour = int(node.get_parameter("epithet_calls_per_hour").value)
     facts_db = str(node.get_parameter("voice_facts_db_path").value or tools_db_path())
-    epithets = VoiceEpithets(
+    reviews = VoiceEpithets(
         lambda: node._db,
         submit=submit,
         log=log,
         ask=ask_minimax,
         facts=functools.partial(voice_facts, facts_db),
         budget=persona.CallBudget(per_window=per_hour),
+        faces=faces,
         e2e=lambda: node._e2e_mode_active,
     )
-    node._voice_epithets = epithets
+    node._voice_epithets = reviews
     node.create_subscription(
         Utterance,
         echo_window.UTTERANCE_TOPIC,
-        lambda msg: epithets.on_utterance(msg.utterance_id or "", msg.text or ""),
+        lambda msg: reviews.on_utterance(msg.utterance_id or "", msg.text or ""),
         10,
     )
-    node.create_timer(TICK_S, lambda: submit(epithets.review_due))
+    node.create_timer(TICK_S, lambda: submit(reviews.review_due))
     log.info(f"🔤 [голос] клички пересматриваются по речи: раз за встречу, не больше {per_hour} вызовов модели в час")
-    return epithets
+    return reviews
 
 
 def heard(node: Any, result: Mapping[str, Any]) -> None:
     """Результат биометрии (``/voice/speaker/result``): голос узнан без сомнений — фраза с этим id его."""
-    epithets: Optional[VoiceEpithets] = getattr(node, "_voice_epithets", None)
-    if epithets is not None and not result.get("tentative_kind"):
-        epithets.on_speaker(result.get("utterance_id") or "", result.get("speaker_id") or "")
+    reviews: Optional[VoiceEpithets] = getattr(node, "_voice_epithets", None)
+    if reviews is not None and not result.get("tentative_kind"):
+        reviews.on_speaker(result.get("utterance_id") or "", result.get("speaker_id") or "")

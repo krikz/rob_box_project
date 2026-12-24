@@ -4,12 +4,13 @@
 пересмотра клички (``rob_box_core.persona.PersonaDescription.to_meta``), ``visits`` — сколько раз человек приходил,
 ``last_heard_at`` — когда его голос слышали последний раз. Функции, а не методы ``SpeakerDatabase`` (ADR-0145: класс БД
 не растёт). «Забудь меня» и склейка профилей удаляют строку целиком — описание уходит вместе с ней.
+:func:`epithet_rows` — профили для обмена кличками с лицом (``core.epithet_exchange``, этап 9).
 """
 
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, Mapping, NamedTuple, Optional
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional
 
 #: Внутри встречи отметка «слышали» пишется не чаще: фраза раз в несколько секунд — не повод писать на карту памяти.
 HEARD_WRITE_GAP_S = 60.0
@@ -20,6 +21,14 @@ class Visit(NamedTuple):
 
     number: int
     started: bool
+
+
+class EpithetRow(NamedTuple):
+    """Профиль глазами клички: чей голос, как прозван и что этот человек говорит (раздел описания)."""
+
+    speaker_id: str
+    epithet: Optional[str]
+    speech: str
 
 
 def note_heard(db: Any, speaker_id: str, now: float, gap_s: float) -> Optional[Visit]:
@@ -53,14 +62,38 @@ def save_persona(db: Any, speaker_id: str, description: Mapping[str, Any]) -> bo
     return cursor.rowcount > 0
 
 
-def load_persona(db: Any, speaker_id: str) -> Optional[Dict[str, Any]]:
-    """Описание профиля как записано; нет профиля, описания или JSON битый — ``None``."""
-    row = db._conn.execute("SELECT persona FROM speakers WHERE speaker_id=?", (speaker_id,)).fetchone()
+def _description(raw: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Колонка ``persona``; пусто или JSON битый — ``None``."""
     try:
-        description = json.loads(row[0]) if row and row[0] else None
+        description = json.loads(raw) if raw else None
     except ValueError:
         return None
     return description if isinstance(description, dict) else None
 
 
-__all__ = ["HEARD_WRITE_GAP_S", "Visit", "load_persona", "note_heard", "save_persona"]
+def load_persona(db: Any, speaker_id: str) -> Optional[Dict[str, Any]]:
+    """Описание профиля как записано; нет профиля, описания или JSON битый — ``None``."""
+    row = db._conn.execute("SELECT persona FROM speakers WHERE speaker_id=?", (speaker_id,)).fetchone()
+    return _description(row[0]) if row else None
+
+
+def epithet_rows(db: Any) -> List[EpithetRow]:
+    """Клички и речь всех профилей, старые первыми."""
+    rows = db._conn.execute(
+        "SELECT speaker_id, epithet, persona FROM speakers ORDER BY created_at, speaker_id"
+    ).fetchall()
+    return [
+        EpithetRow(speaker_id, epithet or None, str((_description(raw) or {}).get("speech") or ""))
+        for speaker_id, epithet, raw in rows
+    ]
+
+
+__all__ = [
+    "HEARD_WRITE_GAP_S",
+    "EpithetRow",
+    "Visit",
+    "epithet_rows",
+    "load_persona",
+    "note_heard",
+    "save_persona",
+]

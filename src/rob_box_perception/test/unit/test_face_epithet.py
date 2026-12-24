@@ -262,7 +262,8 @@ def test_made_up_speech_is_rejected(tmp_path):
 
 def test_voice_epithets_count_as_taken(tmp_path):
     store = _store(tmp_path)
-    namer, log = _namer(store, Describer(), foreign_taken=lambda: ['тёмный бородач'])
+    namer, log = _namer(store, Describer())
+    namer.voices.feed(json.dumps({'version': 1, 'speakers': [{'speaker_id': 'v', 'epithet': 'тёмный бородач'}]}))
     pid, label = _new_face(store, namer)
     assert _ep(store, pid) == label
     assert 'taken' in log.text()
