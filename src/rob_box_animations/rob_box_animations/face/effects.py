@@ -197,17 +197,25 @@ def features(f: Frame, t: float, slots: Optional[Mapping[str, str]]) -> None:
 
 
 def layers(f: Frame, t: float, slots: Optional[Mapping[str, str]], *,
-           beats: Optional[float] = None, level: Optional[float] = None, gain: Optional[float] = None) -> Frame:
+           beats: Optional[float] = None, level: Optional[float] = None, gain: Optional[float] = None,
+           music: bool = False) -> Frame:
     """Slots ``bg`` and ``fx`` over a finished (tinted) frame: background under (at ``gain`` of its level), then
     the pulse."""
     slots = slots or {}
     name = slots.get('bg')
+    bg = None
     if name == 'heartbeat':
-        f = under(f, _sky.heartbeat(t, beats), gain)
+        bg = _sky.heartbeat(t, beats)
     elif name == 'equalizer':
-        f = under(f, _sky.equalizer(t, beats, level), gain)
+        bg = _sky.equalizer(t, beats, level)
     elif name in BACKGROUNDS:
-        f = under(f, BACKGROUNDS[name](t), gain)
+        bg = BACKGROUNDS[name](t)
+    if bg is not None:
+        if music:
+            # На музыке волна красит черты, оставляя зрачки и просветы эквалайзера чёрными.
+            for panel in ('eye_l', 'eye_r', 'mouth'):
+                getattr(bg, panel)[~getattr(f, panel).any(axis=2)] = 0
+        f = under(f, bg, gain)
     fx = PULSES.get(slots.get('fx') or '')
     return f if fx is None else fx(t - PULSE_LEAD_S, f)
 

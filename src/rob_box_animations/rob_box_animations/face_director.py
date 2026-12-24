@@ -30,7 +30,7 @@ import numpy as np
 from rob_box_core.speech_client import ANY_AGENT, SpeakingWatch, event_outcome
 from rob_box_dialog import expression as _expression
 from rob_box_dialog.knowledge import (FACE_SCENE_MAX_S, FACE_SHOW_DEFAULT_S, MUSIC_DEFAULT_BPM,
-                                      MUSIC_SCENE_BPM, MUSIC_SCENE_MIN_S, SOCIAL_SLEEP_AFTER_S,
+                                      MUSIC_SCENE_BPM, MUSIC_SCENE_HOLD_S, MUSIC_SCENE_MIN_S, SOCIAL_SLEEP_AFTER_S,
                                       VIBE_HINT_STRENGTH)
 from rob_box_dialog.vibe import NEUTRAL, VibeBall
 
@@ -40,8 +40,8 @@ from .face.dsl import DSL_KEY, DSL_SPEC, REAR_OF_SLOT
 from .face.face import Frame, tint_of
 from .face.scene import FaceContext, Scene
 from .face.sides import sides_frame
-from .face.states import SCENES, resolve
-from .face_events import EntryPulses, dressed
+from .face.states import LISTENING_PERK_S, SCENES, resolve
+from .face_events import EntryPulses, dressed, entry_duration
 from .face_theme import ALONE_AFTER_S, ThemeTrack, wave
 from .face_vibe import ACCESSORY, ASK, VIBE_SLOT, accessory_of, animation_of, held_animation, slots_of, worn
 from .outside import BatteryWatch, DriveTracker, calendar_rear, calendar_scene, local_datetime
@@ -138,7 +138,9 @@ class MusicTrack:
         self.bpm: Optional[float] = None
         self.started_at: Optional[float] = None
         self.stops_at: Optional[float] = None
+        self._expected_end: Optional[float] = None
         self.track_id: Optional[str] = None
+        self._choir: Optional[Tuple[float, str]] = None
         self.track_no = 0
         self._seen_at: Optional[float] = None
         self._scene: Optional[Tuple[str, float]] = None   # (scene, since) shown now
@@ -153,8 +155,39 @@ class MusicTrack:
         dj = snap.get('dj') if isinstance(snap.get('dj'), dict) else {}
         self.playing = snap.get('state') == 'playing'
         self.bpm, self.started_at, self.stops_at = _num(dj.get('bpm')), _num(dj.get('started_at')), _num(snap.get('stops_at'))
+        # A finite form's length predicts the last frames, but only the owner stops the track.
+        self._expected_end = self.stops_at
+        length = _num(dj.get('length_s')) or 0.0
+        if self._expected_end is None and self.started_at is not None and length > 0:
+            self._expected_end = self.started_at + length
+        self._choir = self._choir_envelope(dj) if self.playing else None
         self._follow_track((snap.get('track_id') or '') if self.playing else None, now)
         return True
+
+    @staticmethod
+    def _choir_envelope(dj: dict) -> Optional[Tuple[float, str]]:
+        at, levels = _num(dj.get('choir_at')), dj.get('choir_levels')
+        if at is None or not math.isfinite(at) or at <= 0:
+            return None
+        if not isinstance(levels, str) or not levels.isascii() or not levels.isdigit():
+            return None
+        return at, levels
+
+    def choir_pose(self, now: float) -> Optional[Tuple[float, float]]:
+        """Раскрытие рта и прищур по часам хора. Вне огибающей рот закрыт, без неё играет обычная музыка."""
+        if self._choir is None:
+            return None
+        at, levels = self._choir
+        if now < at:
+            return 0.0, 0.0
+        # Шаг снимка 40 мс. Разность двух epoch на границе кадра может терять долю микросекунды.
+        index = round((now - at) * 1_000_000) // 40_000
+        level = int(levels[index]) / 9.0 if index < len(levels) else 0.0
+        # Форте от 320 мс. Среднее за 200 мс плавно поднимает и отпускает веки даже при пропуске кадров.
+        hold, fade = 8, 5
+        ends = range(max(hold, index - fade + 1), min(index, len(levels)) + 1)
+        squint = sum(min(levels[i - hold:i]) >= '7' for i in ends) / fade
+        return level, squint
 
     def _follow_track(self, track_id: Optional[str], now: Optional[float]) -> None:
         """A new track id while the music plays is the next track (the circle steps); silence forgets the set."""
@@ -169,16 +202,27 @@ class MusicTrack:
         if not self.playing or (self.stops_at is not None and now > self.stops_at + 1.0):
             return None
         bpm = self.bpm if self.bpm and self.bpm > 0 else MUSIC_DEFAULT_BPM
-        began = self.started_at if self.started_at is not None else self._seen_at
-        wanted = _expression.music_scene(self.bpm, self.track_no, now - began if began is not None else 0.0)
         beats = (now - self.started_at) * bpm / 60.0 if self.started_at is not None else None
-        return self._held(wanted, now), bpm, beats
+        if self._choir is not None:
+            # Следующий трек наследует выдержку певца с начала хора, без скрытой ротации сцен.
+            self._scene = ('music_groove', self._seen_at if self._seen_at is not None else self._choir[0])
+            return self._scene[0], bpm, beats
+        began = self.started_at if self.started_at is not None else self._seen_at
+        elapsed = now - began if began is not None else 0.0
+        wanted = _expression.music_scene(self.bpm, self.track_no, elapsed)
+        return self._held(wanted, now, elapsed), bpm, beats
 
-    def _held(self, wanted: str, now: float) -> str:
-        """The scene the face shows: a change waits until the current scene has played ``MUSIC_SCENE_MIN_S``."""
-        if self._scene is None or (wanted != self._scene[0] and now - self._scene[1] >= MUSIC_SCENE_MIN_S):
-            self._scene = (wanted, now)
-        return self._scene[0]
+    def _held(self, wanted: str, now: float, elapsed: float) -> str:
+        """Hold the scene for its minimum and skip a rotation too late for its entry pulse."""
+        if self._scene is not None:
+            current, since = self._scene
+            if wanted == current or now - since < MUSIC_SCENE_MIN_S:
+                return current
+            if (elapsed >= MUSIC_SCENE_HOLD_S and self._expected_end is not None
+                    and now + entry_duration(wanted) > self._expected_end):
+                return current
+        self._scene = (wanted, now)
+        return wanted
 
 
 def _num(v) -> Optional[float]:
@@ -270,6 +314,7 @@ class FaceDirector:
         self._someone_at = now          # a face in frame or an utterance; the 10 min count from here
         self._wake_until = now + SCENES['wakeup'].period
         self._request: Optional[Tuple[str, float]] = None
+        self._perk_until = -math.inf
         self._overlay: Optional[Tuple[Mapping[str, str], float]] = None
         self._replay = False
         self._silenced = False
@@ -424,6 +469,7 @@ class FaceDirector:
         if silenced:
             self.clear_face()
             self._request = None
+            self._perk_until = -math.inf
         return True
 
     def request(self, name: str, seconds: Optional[float], now: float) -> Optional[str]:
@@ -433,6 +479,13 @@ class FaceDirector:
             return None
         dur = REQUEST_DEFAULT_S if not seconds or seconds <= 0 else min(float(seconds), REQUEST_MAX_S)
         self._request = (scene, now + dur)
+        # «Думаю» может прийти до первого кадра «слушаю». Только оно даёт векам закончить подъём.
+        if scene == 'listening':
+            self._perk_until = now + min(dur, LISTENING_PERK_S)
+        elif SCENES[scene].group == 'thinking':
+            self._perk_until = min(self._perk_until, now + dur)
+        else:
+            self._perk_until = -math.inf
         return scene
 
     # -- choice ---------------------------------------------------------------
@@ -469,14 +522,17 @@ class FaceDirector:
         if self._overlay and now >= self._overlay[1]:
             self._overlay = None
         if self._overlay:
+            self._perk_until = -math.inf
             return DSL_KEY, self._dsl_context(self._overlay[0], gaze, rear, now)
         req = self._request[0] if self._request and now < self._request[1] else None
         if self.speaking(now):
+            self._perk_until = -math.inf
             level, vowel = self.mouth.level(now)
             return f'talk_{self.mouth_design}', FaceContext(
                 gaze_deg=gaze, mouth_level=level, vowel=vowel, mood=MOOD_OF.get(req, 'neutral'), rear_theme=rear)
         if req:
-            return req, FaceContext(gaze_deg=gaze, rear_theme=rear)
+            scene = 'listening' if now < self._perk_until else req
+            return scene, FaceContext(gaze_deg=gaze, rear_theme=rear)
         outside = self.drive.scene(now) or calendar_scene(now, self.tz_offset_h) or self.battery.scene(now)
         if outside:
             return outside, base
@@ -489,6 +545,12 @@ class FaceDirector:
         music = self.music.scene(now)
         if music:
             name, bpm, beats = music
+            choir = self.music.choir_pose(now)
+            if choir is not None:
+                # Палитра на передних матрицах скрывает артикуляцию.
+                level, squint = choir
+                return name, FaceContext(bpm=bpm, beat_phase=beats, mouth_level=level,
+                                         choir_squint=squint, rear_theme=rear)
             ctx = FaceContext(bpm=bpm, beat_phase=beats, rear_theme=rear)
         else:
             accessory = self._vibe_accessory(gaze, rear, now) or self._vibe_animation(gaze, rear, now)

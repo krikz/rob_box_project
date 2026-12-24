@@ -68,6 +68,66 @@ def test_music_scene_starts_with_a_wave_and_a_quick_return_does_not_repeat_it():
     assert key in MUSIC_SCENES and slots["fx"] == "shockwave"
 
 
+def test_final_frames_of_a_song_do_not_spend_the_next_songs_wave():
+    """24.12: 119 мс между ротацией «Ёлочки» и idle, волна пропадала и на входе Jingle Bells."""
+    director, now = awake()
+    dj = {"bpm": 100, "started_at": now, "length_s": 60.0}
+    director.on_music_state(json.dumps({"state": "playing", "track_id": "tree", "dj": dj}), now)
+    assert show(director, now + 4.831)[0] == "music_groove"
+    assert show(director, now + 30.032)[0] == "music_shades"
+    assert show(director, now + 60.032)[0] == "music_shades"
+    director.on_music_state('{"state":"idle"}', now + 60.115)
+    assert show(director, now + 60.151)[0] == "idle_stare"
+
+    start = now + 63.246
+    dj = {"bpm": 104, "started_at": start, "length_s": 64.6}
+    director.on_music_state(json.dumps({"state": "playing", "track_id": "bells", "dj": dj}), start)
+    key, slots, _ = show(director, now + 66.997)
+    assert key == "music_groove" and slots["fx"] == "shockwave"
+    assert show(director, start + 30.026)[0] == "music_shades"
+    assert show(director, start + 60.026)[0] == "music_vibe"
+
+
+@pytest.mark.parametrize("remaining,expected", [(0.01, "music_groove"), (1.0, "music_shades")])
+def test_music_rotation_needs_time_for_the_whole_pulse_but_keeps_the_beat(remaining, expected):
+    director, now = awake()
+    snap = {"state": "playing", "dj": {"bpm": 100, "started_at": now}, "stops_at": now + 30 + remaining}
+    director.on_music_state(json.dumps(snap), now)
+    assert show(director, now)[0] == "music_groove"
+    assert director.music.scene(now + 30) == (expected, 100, 50)
+    assert director.music.scene(snap["stops_at"] + 1.1) is None
+
+
+def test_music_first_scene_and_looping_tracks_are_not_trimmed_at_form_end():
+    director, now = awake()
+    snap = {"state": "playing", "dj": {"bpm": 100, "started_at": now, "length_s": 0.5}}
+    director.on_music_state(json.dumps(snap), now)
+    assert show(director, now)[0] == "music_groove"
+    del snap["dj"]["length_s"]
+    snap["form_ends_at"] = now + 30.1
+    director.on_music_state(json.dumps(snap), now)
+    assert show(director, now + 30)[0] == "music_shades"
+
+
+def test_short_new_track_can_change_the_scene_without_an_idle_gap():
+    director, now = awake()
+    play_music(director, now)
+    assert show(director, now)[0] == "music_groove"
+    dj = {"bpm": 120, "started_at": now + 20, "length_s": 0.5}
+    director.on_music_state(json.dumps({"state": "playing", "track_id": "t2", "dj": dj}), now + 20)
+    assert show(director, now + 20)[0] == "music_shades"
+
+
+def test_new_track_that_keeps_the_same_scene_still_skips_a_last_frame_rotation():
+    director, now = awake()
+    play_music(director, now, bpm=130)
+    assert show(director, now)[0] == "music_shades"
+    dj = {"bpm": 120, "started_at": now + 20, "length_s": 30.1}
+    director.on_music_state(json.dumps({"state": "playing", "track_id": "t2", "dj": dj}), now + 20)
+    assert show(director, now + 20)[0] == "music_shades"
+    assert show(director, now + 50)[0] == "music_shades"
+
+
 def test_the_gap_is_counted_for_every_pulse_apart():
     pulses = EntryPulses()
     assert pulses.enter("happy", T0) == "sparkle"

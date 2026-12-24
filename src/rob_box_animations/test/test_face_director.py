@@ -294,6 +294,62 @@ def test_4083_request_without_seconds_holds_the_dialogue_show_default():
     assert d.choose(T0 + 8 + FACE_SHOW_DEFAULT_S + 0.1)[0] != 'sad'
 
 
+@pytest.mark.parametrize('delay,design', [(0.0117, 'thinking_teeth'), (0.0128, 'thinking_orbit')])
+def test_listening_perk_survives_thinking_between_two_frames(delay, design):
+    """24.12: в обоих заказах хора «думаю» пришло до первого кадра «слушаю» (25 к/с)."""
+    d = awake(thinking_design=design)
+    now = T0 + 8
+    d.tick(now - 0.01)
+    d.request('listening', 8.0, now)
+    d.request('thinking', 60.0, now + delay)
+    keys = []
+    for i in range(1, 15):
+        d.tick(now + i / 25)
+        keys.append(d.key)
+    assert keys == ['listening'] * 8 + [design] * 6
+    d.request('happy', 3.0, now + 0.58)
+    assert d.choose(now + 0.60)[0] == 'happy'
+
+
+@pytest.mark.parametrize('scene', ['happy', 'error', 'wink'])
+def test_listening_perk_never_holds_other_requests_or_returns_after_them(scene):
+    d = awake()
+    now = T0 + 8
+    d.request('listening', 8.0, now)
+    d.request('thinking', 60.0, now + 0.012)
+    d.request(scene, 3.0, now + 0.05)
+    assert d.choose(now + 0.08)[0] == scene
+    d.request('thinking', 60.0, now + 0.1)
+    assert d.choose(now + 0.12)[0] == 'thinking_teeth'
+
+
+def test_listening_perk_keeps_both_request_deadlines():
+    d = awake()
+    now = T0 + 8
+    d.request('listening', 0.1, now)
+    d.request('thinking', 0.2, now + 0.012)
+    assert d.choose(now + 0.08)[0] == 'listening'
+    assert d.choose(now + 0.12)[0] == 'thinking_teeth'
+    assert d.choose(now + 0.22)[0] == 'idle_stare'
+
+
+def test_listening_perk_yields_to_speech_and_silence():
+    d = awake()
+    now = T0 + 8
+    d.request('listening', 8.0, now)
+    d.request('thinking', 60.0, now + 0.012)
+    speech(d, STARTED, now + 0.04)
+    assert d.choose(now + 0.08)[0] == 'talk_jaw'
+    speech(d, CANCELLED, now + 0.10)
+    assert d.choose(now + 0.12)[0] == 'thinking_teeth'
+    d.request('listening', 8.0, now + 0.16)
+    d.set_silenced(True)
+    assert d.choose(now + 0.20)[0] == 'taped_mouth'
+    d.set_silenced(False)
+    d.request('thinking', 60.0, now + 0.24)
+    assert d.choose(now + 0.28)[0] == 'thinking_teeth'
+
+
 def test_requested_emotion_while_speaking_becomes_the_tone():
     d = awake()
     d.request('happy', 5.0, T0 + 8)
@@ -413,6 +469,102 @@ def test_speech_wins_over_music():
     d.on_music_state(_snap(dj={'bpm': 118}), T0 + 8)
     speech(d, STARTED, T0 + 8)
     assert d.choose(T0 + 8.1)[0] == 'talk_jaw'
+
+
+def test_choir_uses_the_audible_clock_across_snapshots_and_after_the_last_sample():
+    d = awake()
+    start = T0 + 9
+    snap = _snap(dj={'started_at': T0, 'bpm': 130, 'choir_at': start, 'choir_levels': '309'})
+    d.on_music_state(snap, start - 1)
+    assert d.choose(start - 0.01)[1].mouth_level == 0
+    assert d.choose(start)[1].mouth_level == pytest.approx(3 / 9)
+    assert d.choose(start + 0.04)[1].mouth_level == 0
+    d.on_music_state(snap, start + 0.07)
+    assert d.choose(start + 0.08)[1].mouth_level == 1
+    assert d.choose(start + 0.12)[1].mouth_level == 0
+
+
+@pytest.mark.parametrize('levels,at', [
+    ('', T0), ('1x3', T0), ('９', T0), ([9], T0), (None, T0), ('9', None), ('9', True), ('9', math.nan),
+])
+def test_invalid_choir_data_on_the_next_track_restores_ordinary_music(levels, at):
+    d = awake()
+    d.on_music_state(_snap(dj={'choir_levels': '99', 'choir_at': T0 + 8}), T0 + 8)
+    assert d.choose(T0 + 8)[1].mouth_level == 1
+    d.on_music_state(_snap(track_id='next', dj={'choir_levels': levels, 'choir_at': at}), T0 + 8.01)
+    assert d.choose(T0 + 8.02)[1].mouth_level is None
+
+
+@pytest.mark.parametrize('seconds,expected', [(1, 'music_groove'), (91, 'music_vibe')])
+def test_next_track_without_idle_holds_only_the_scene_actually_shown_during_choir(seconds, expected):
+    d = awake(voice_timeout_s=200)
+    start = T0 + 8
+    dj = {'bpm': 130, 'started_at': start, 'choir_at': start, 'choir_levels': '7' * (seconds * 25)}
+    d.on_music_state(_snap(track_id='choir', dj=dj), start)
+    for offset in range(seconds):
+        assert d.choose(start + offset)[0] == 'music_groove'
+    now = start + seconds
+    d.on_music_state(_snap(track_id='next', dj={'bpm': 130, 'started_at': now}), now)
+    name, ctx = d.choose(now)
+    assert name == expected
+    assert ctx.mouth_level is None
+
+
+def test_choir_keeps_its_face_across_rotation_but_yields_to_speech_and_explicit_faces():
+    d = awake(voice_timeout_s=100)
+    start = T0 + 8
+    d.on_music_state(_snap(dj={'bpm': 130, 'choir_at': start, 'choir_levels': '9' * 1800}), start)
+    for offset in (0, 31, 61):
+        key, ctx = d.choose(start + offset)
+        assert key == 'music_groove' and ctx.mouth_level == 1
+        assert ctx.face is None and ctx.tint is None
+    d.apply_face({'eyes': 'wide'}, 1.0, start + 62)
+    key, ctx = d.choose(start + 62)
+    assert key == 'face_dsl' and ctx.mouth_level is None
+    speech(d, STARTED, start + 63)
+    assert d.choose(start + 63.1)[0] == 'talk_jaw'
+    speech(d, FINISHED, start + 64)
+    assert d.choose(start + 65)[1].mouth_level == 1
+    d.on_music_state(_snap(state='idle'), start + 66)
+    assert d.choose(start + 66)[0] == 'idle_stare'
+
+
+def test_choir_smiles_between_notes_and_opens_a_dark_centre_while_singing():
+    d = awake()
+    start = T0 + 8
+    d.on_music_state(_snap(dj={'choir_at': start, 'choir_levels': '0369'}), start - 1)
+    d.tick(start - 1)  # входная волна уже прошла к первым нотам
+    frames = [d.tick(start + i * 0.04) for i in range(4)]
+    smile = frames[0].mouth.any(axis=2)
+    assert np.where(smile[:, :6])[0].min() < np.where(smile[:, 12])[0].min()
+    assert [int(f.mouth[:, 12].any(axis=1).sum()) for f in frames] == [1, 2, 2, 2]
+    assert [int(np.ptp(np.where(f.mouth[:, 12].any(axis=1))[0])) for f in frames] == [0, 2, 3, 4]
+    assert all(f.rear_l.any() and f.rear_r.any() for f in frames)
+    for eye in (frames[0].eye_l, frames[0].eye_r):
+        assert not eye[3:5, 3:5].any()
+        assert eye.max() > 0
+
+
+def test_only_sustained_forte_raises_the_lower_lids_then_eases_them_down():
+    from rob_box_animations.face.scene import Scene
+    from rob_box_animations.face.states import SCENES
+
+    start = T0 + 8
+    d = awake()
+    levels = '9' * 7 + '6' + '78' * 10 + '0' * 8
+    snap = _snap(dj={'choir_at': start, 'choir_levels': levels})
+    d.on_music_state(snap, start)
+    scene = Scene(SCENES['music_groove'])
+    lids = []
+    for i in range(len(levels)):
+        ctx = d.choose(start + i * 0.04)[1]
+        # Одинаковая фаза моргания и взгляда. Меняется только огибающая.
+        eye = scene.frame(0.3, ctx).eye_l
+        lids.append(eye[4:].sum())
+    assert len(set(lids[:16])) == 1
+    assert lids[15] > lids[18] > lids[22]
+    assert lids[22] == lids[27]
+    assert lids[27] < lids[30] < lids[-1] == lids[0]
 
 
 def test_gaze_follows_doa_only_while_someone_speaks():

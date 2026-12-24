@@ -20,6 +20,8 @@ from typing import Any, Callable, Dict, Mapping, Optional
 
 from ...base import MCPToolResult
 from .audio import AudioUnavailable, audio_track
+from .choir import KIND as CHOIR_KIND
+from .choir_levels import choir_levels
 
 #: Запуск трека кэша мостом ожидания: ``(AudioTrack, Program петли, факты снимка) -> результат play``.
 HoldStart = Callable[[Any, Any, Mapping[str, Any]], Dict[str, Any]]
@@ -59,10 +61,16 @@ def play_library_track(node: Any, library: Any, track_id: str, clock: Callable[[
     title = str(info.get("title") or "")
     facts = {"enabled": False, "title": title, "source": "generated", "library_id": track_id,
              "bpm": info.get("bpm_nominal") or None, **description_facts(info)}
+    levels = choir_levels(track.path) if hold is None and info.get("kind") == CHOIR_KIND else ""
     dj_set = getattr(node, "_dj_set_tool", None)
     if dj_set is not None:
         dj_set.close_set("music_library")
-    started = hold(track, program, facts) if hold else owner.play(program, dj=facts, once=True)
+    if hold:
+        started = hold(track, program, facts)
+    elif levels:
+        started = owner.play(program, dj=facts, once=True, choir_levels=levels)
+    else:
+        started = owner.play(program, dj=facts, once=True)
     result = confirmed(started, getattr(node, "_music_confirm", None))
     data = {**result, "library_id": track_id, "title": title, "duration_s": round(track.duration_s, 1)}
     if not result.get("ok"):
