@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import pytest
 
 from rob_box_perception.active_map import MapId
 from rob_box_perception.map_layer import GONE, MapItem
+from rob_box_perception.map_layer.model import HUMAN, Portrait
 from rob_box_perception.map_layer.store import layer_path, load, save
 
 from .scene import pose
@@ -42,6 +44,25 @@ def log(journal):
 def test_layer_survives_a_restart(tmp_path, log, journal):
     path = tmp_path / "place-a.1.json"
     save(path, [SOFA])
+    assert load(path, log) == (SOFA,)
+    assert journal == []
+
+
+def test_nickname_survives_a_restart(tmp_path, log):
+    path = tmp_path / "place-a.1.json"
+    portrait = Portrait(("рыжая обивка", "клетчатый плед"), "Барсик", HUMAN, rejections=1, tries=2, asked_at=1797958000.0)
+    named = replace(SOFA, portrait=portrait)
+    save(path, [named])
+    assert load(path, log) == (named,)
+
+
+def test_file_written_before_nicknames_is_read(tmp_path, log, journal):
+    path = tmp_path / "place-a.1.json"
+    save(path, [SOFA])
+    body = json.loads(path.read_text(encoding="utf-8"))
+    for item in body["items"]:
+        del item["portrait"]
+    path.write_text(json.dumps(body), encoding="utf-8")
     assert load(path, log) == (SOFA,)
     assert journal == []
 
