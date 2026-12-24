@@ -14,6 +14,7 @@ from typing import Dict, Mapping
 from rob_box_dialog.knowledge import MUSIC_SCENE_MIN_S, MUSIC_SCENES
 
 from .face.dsl import DSL_KEY
+from .face.effects import PULSE_LEAD_S, PULSE_S
 from .face.scene import FaceContext
 from .face.states import SCENES
 
@@ -32,6 +33,11 @@ PULSE_GAP_S = MUSIC_SCENE_MIN_S
 LONG_THINKING_S = 4.0
 #: Слоты долгого раздумья. Фон — только при обычной теме фонарей: своя тема держит свои огни.
 LONG_THINKING: Mapping[str, str] = {"feat": "loading_eyes", "bg": "matrix"}
+
+
+def entry_duration(scene: str) -> float:
+    """Время от смены сцены до конца её входного импульса."""
+    return PULSE_LEAD_S + PULSE_S[ENTRY_FX[scene]] if scene in ENTRY_FX else 0.0
 
 
 class EntryPulses:

@@ -27,7 +27,7 @@ class FaceContext:
 
     #: speaker direction, degrees off the robot's nose, + = robot's left (DOA)
     gaze_deg: Optional[float] = None
-    #: mouth openness 0..1 from the TTS envelope; None = the scene's own syllables
+    #: mouth openness 0..1 from the speech or choir envelope; None = the scene's own animation
     mouth_level: Optional[float] = None
     #: vowel hint of the envelope window: 'A' | 'O' | 'E'
     vowel: str = 'A'
@@ -48,6 +48,8 @@ class FaceContext:
     face: Optional[Mapping[str, str]] = None
     #: доля уровня фона 0..1 — волна темы вайба (#6099, шаг 3); None — фон в полную силу
     bg_gain: Optional[float] = None
+    #: подъём нижних век на протяжной ноте хора, 0..1
+    choir_squint: float = 0.0
 
 
 IDLE = FaceContext()
@@ -85,7 +87,7 @@ class SceneSpec:
         return self.fn(ticks, **kw)
 
 
-def finish(f: Frame, t: float, ctx: FaceContext) -> Frame:
+def finish(f: Frame, t: float, ctx: FaceContext, *, music: bool = False) -> Frame:
     """Rear lights for scenes that do not draw them, the LLM scene's ``feat``, the tint, then ``bg`` and ``fx``."""
     if not (f.rear_l.any() or f.rear_r.any()) and (not E.has_bg(ctx.face) or ctx.face.get('rear')):
         theme = R.THEMES.get(ctx.rear_theme, R.THEMES['default'])
@@ -97,7 +99,7 @@ def finish(f: Frame, t: float, ctx: FaceContext) -> Frame:
     beats = ctx.beat_phase
     if beats is None and ctx.bpm:
         beats = t * ctx.bpm / 60.0
-    return E.layers(f, t, ctx.face, beats=beats, level=ctx.mouth_level, gain=ctx.bg_gain)
+    return E.layers(f, t, ctx.face, beats=beats, level=ctx.mouth_level, gain=ctx.bg_gain, music=music)
 
 
 class Scene:
@@ -123,7 +125,7 @@ class Scene:
         return next(self._gen)
 
     def frame(self, t: float, ctx: FaceContext = IDLE) -> Frame:
-        return finish(self.raw(t, ctx), t, ctx)
+        return finish(self.raw(t, ctx), t, ctx, music=self.spec.group == 'music')
 
 
 def clip(spec: SceneSpec, T: Optional[float] = None) -> List[Frame]:
