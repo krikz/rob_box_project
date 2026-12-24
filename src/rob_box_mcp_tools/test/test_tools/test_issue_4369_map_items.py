@@ -8,6 +8,8 @@
   5. Пропавший предмет не называется, но спросили про него по кличке — сказано, что пропал. Тот, что потом не нашёлся,
      — с оговоркой.
   6. Слой молчит — отказ, а не «ничего нет».
+
+Здесь же — какому предмету дают кличку (``pointed``): «этот» — тому, что перед роботом, остальное — как в вопросе.
 """
 
 from __future__ import annotations
@@ -46,7 +48,7 @@ HALL = {"name": "холл", "x": 0.0, "y": -1.0}
 HOME = {"name": "дом", "db_path": "/maps/home.db"}
 
 
-def an_item(class_name, x, y, nickname="", features=(), state=map_layer_status.CONFIRMED, minutes_ago=10):
+def an_item(class_name, x, y, nickname="", features=(), state=map_layer_status.CONFIRMED, minutes_ago=10, former=()):
     """Предмет слоя — только поля, которые читает тул."""
     return {
         "item_id": f"{class_name}@{x},{y}",
@@ -55,13 +57,18 @@ def an_item(class_name, x, y, nickname="", features=(), state=map_layer_status.C
         "x": x,
         "y": y,
         "last_seen": NOW - 60.0 * minutes_ago,
-        "portrait": {"nickname": nickname, "features": list(features)},
+        "portrait": {"nickname": nickname, "features": list(features), "former": list(former)},
     }
 
 
+def heard(items, why=""):
+    """Сообщение слоя карты ``home`` — тем же путём, что на роботе. ``why`` — слой сейчас не отмечает."""
+    return map_layer_status.parse(map_layer_status.payload(NOW, "home", not why, why, items))
+
+
 def ask(items, target="", near="", pose=HERE, active=HOME, points=(KITCHEN, HALL), why=""):
-    """Ответ тула: сообщение слоя карты ``home`` идёт тем же путём, что на роботе. ``why`` — слой сейчас не отмечает."""
-    layer = map_layer_status.parse(map_layer_status.payload(NOW, "home", not why, why, items))
+    """Ответ тула."""
+    layer = heard(items, why)
     place = map_items.place_of(layer["map"], active, points)
     return map_items.answer(layer, place, lambda: pose, NOW, target, near)
 
@@ -251,6 +258,19 @@ def test_nickname_names_one_item_and_the_class_names_all_of_them(said, places):
     assert [item["x"] for item in ask(items, target=said)[1]["items"]] == places
 
 
+def test_item_answers_to_its_former_nickname_until_another_takes_it():
+    """Переименовали вчера, а говорят ещё по-старому. Кличка перешла к другому — теперь зовут его."""
+    couch = an_item("couch", 6.0, 0.0, "Барсик", ["рыжая обивка"], former=["Рыжик"])
+    message, data = ask([couch, an_item("couch", 2.0, 0.0)], target="к Рыжику", points=())
+    assert message == (
+        "На карте «дом»: диван Барсик (рыжая обивка; раньше — Рыжик) — от меня 6.0 м впереди, видел 10 минут назад"
+    )
+    assert data["items"][0]["former"] == ["Рыжик"]
+    assert "раньше" not in told([couch])
+    _, data = ask([couch, an_item("chair", 2.0, 0.0, "Рыжик")], target="Рыжик")
+    assert [item["name"] for item in data["items"]] == ["стул"]
+
+
 def test_unknown_nickname_is_answered_with_the_ones_the_robot_knows():
     items = [an_item("couch", 6.0, 0.0, "Барсик"), an_item("sink", 1.0, 0.0), an_item("chair", 2.0, 0.0, "Огонёк")]
     message = told(items, target="Мурзик")
@@ -332,6 +352,72 @@ def test_points_serve_when_the_registry_does_not_contradict_the_layer(active):
 
 def test_map_the_registry_does_not_know_is_called_by_its_file():
     assert told([an_item("couch", 2.0, 0.0)], active=None).startswith("На карте «home»: диван")
+
+
+# --- Кому дают кличку ------------------------------------------------------------------------------------------------
+
+BARSIK = an_item("couch", 6.0, 0.0, "Барсик", former=["Рыжик"])
+STOOL = an_item("chair", 1.0, 0.0)
+LOST_SINK = an_item("sink", 2.0, 0.0, "Мойдодыр", state=map_layer_status.GONE)
+
+
+def pointed(target, near=""):
+    """Диванов на карте два, стул один, раковина Мойдодыр с неё пропала."""
+    layer = heard([BARSIK, an_item("couch", -6.0, 0.0), STOOL, LOST_SINK])
+    place = map_items.place_of(layer["map"], HOME, (KITCHEN, HALL))
+    return map_items.pointed(layer, place, lambda: HERE, NOW, target, near)
+
+
+@pytest.mark.parametrize(
+    "target, class_name",
+    [
+        ("", ""),
+        ("это", ""),
+        ("вот этот", ""),
+        ("этот диван", "couch"),
+        ("вон тому стулу", "chair"),  # на карте стул один, но показали рукой: вдруг это другой
+        ("холодильник", "refrigerator"),  # на карту его робот ещё не занёс
+        ("раковина", "sink"),  # прежняя пропала — перед роботом другая
+    ],
+)
+def test_item_shown_by_hand_or_new_to_the_map_is_left_to_the_camera(target, class_name):
+    assert pointed(target) == map_items.Pointed(class_name=class_name)
+
+
+@pytest.mark.parametrize(
+    "target, near, item",
+    [
+        ("стул", "", STOOL),
+        ("Барсик", "", BARSIK),
+        ("этому Барсику", "", BARSIK),
+        ("диван Рыжик", "", BARSIK),
+        ("диван", "кухни", BARSIK),
+    ],
+)
+def test_item_named_by_words_is_the_one_on_the_map(target, near, item):
+    assert pointed(target, near) == map_items.Pointed(item_id=item["item_id"])
+
+
+def test_several_items_of_the_kind_are_listed_to_choose_from():
+    couches = pointed("диван")
+    assert couches.trouble.startswith("На карте «дом» несколько: диван Барсик — 1.0 м от точки «кухня»")
+    assert [option.get("nickname") for option in couches.options] == ["Барсик", None]
+    assert (couches.item_id, couches.class_name) == ("", "")
+
+
+@pytest.mark.parametrize(
+    "target, near, trouble",
+    [
+        ("пылесос", "", "«пылесос» на карте не отмечаю"),
+        ("Мойдодыр", "", "На карте «дом» больше нет: раковина Мойдодыр"),
+        ("кровать", "кухни", "На карте «дом» не отмечено: кровать"),  # место назвали — значит, не перед роботом
+        ("стул", "спальни", "Места «спальни» не знаю"),
+    ],
+)
+def test_item_that_is_not_on_the_map_gets_no_nickname(target, near, trouble):
+    refused = pointed(target, near)
+    assert refused.trouble.startswith(trouble)
+    assert (refused.item_id, refused.options) == ("", ())
 
 
 # --- Тул -------------------------------------------------------------------------------------------------------------

@@ -84,6 +84,18 @@ def test_layer_and_laps_run_one_code_of_the_checkout():
     }
 
 
+def test_image_carries_the_messages_the_node_talks_with():
+    """Код узла приходит из чекаута, а типы сообщений - из образа: без них узел упал бы на старте проезда."""
+    module = OVERLAY["map-layer"]["command"][OVERLAY["map-layer"]["command"].index("-m") + 1]
+    node = REPO_ROOT / "src" / "rob_box_perception" / f"{module.replace('.', '/')}.py"
+    needed = set(re.findall(r"from (rob_box_\w+_msgs)\.\w+ import", node.read_text(encoding="utf-8")))
+    assert needed == {"rob_box_perception_msgs"}
+    image = (SIM / "Dockerfile").read_text(encoding="utf-8").replace("\\\n", " ")
+    for package in needed:
+        assert f"COPY src/{package} /ws/src/{package}\n" in image
+        assert re.search(rf"colcon build --packages-select[a-z_ ]* {package}\b", image)
+
+
 # ── Скрипт ───────────────────────────────────────────────────────────────────
 
 FAKE_DOCKER = r"""#!/usr/bin/env bash

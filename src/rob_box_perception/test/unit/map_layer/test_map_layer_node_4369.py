@@ -1,6 +1,7 @@
 """Нода слоя карты на живом rclpy: сетка из сообщения и дорога от тем до файла (ADR-0169, #4369).
 
-Нужен ROS 2 с ``rtabmap_msgs``, а с ``rmw_zenoh_cpp`` — ещё и запущенный роутер.
+Нужен ROS 2 с ``rtabmap_msgs`` и собранным ``rob_box_perception_msgs``, а с ``rmw_zenoh_cpp`` — ещё и запущенный
+роутер.
 """
 
 from __future__ import annotations
@@ -26,9 +27,10 @@ from rclpy.time import Time  # noqa: E402
 from rosgraph_msgs.msg import Clock  # noqa: E402
 from std_msgs.msg import String  # noqa: E402
 
-from rob_box_nav_common import localization_guard_status  # noqa: E402
+from rob_box_nav_common import localization_guard_status, map_layer_status  # noqa: E402
 from rob_box_perception.camera_frame import CameraFrame, Detection, Place, payload  # noqa: E402
 from rob_box_perception.map_layer_node import grid_view  # noqa: E402
+from rob_box_perception_msgs.srv import RenameMapItem  # noqa: E402
 
 COUCH = Detection("couch", center_px=640.0, width_px=400.0, place=Place(2.0, 0.0, distance_m=2.0, depth_m=2.0))
 LATCHED = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -67,6 +69,7 @@ class World:
         self.node.create_subscription(
             String, "/map_layer/items", lambda message: self.heard.append(json.loads(message.data)), LATCHED
         )
+        self.rename = self.node.create_client(RenameMapItem, map_layer_status.RENAME_SERVICE)
         alive = localization_guard_status.payload(False, "", 0.0, 0.0)
         self.say(localization_guard_status.TOPIC, String(data=alive), LATCHED)
         self.say("/rtabmap/map", _grid(80, 80, 0.1, (-4.0, -4.0), [0] * 6400), LATCHED)
@@ -140,6 +143,13 @@ def test_couch_goes_from_the_topics_to_the_file(world, map_layer, tmp_path):
     assert (told["map"], told["collecting"], told["why"]) == ("home", True, "")
     (couch,) = told["items"]
     assert (couch["class_name"], couch["x"], couch["y"]) == ("couch", 2.0, 0.0)
+
+    assert world.rename.wait_for_service(PATIENCE_SEC)
+    answer = world.rename.call_async(RenameMapItem.Request(class_name="couch", nickname="Барсик"))
+    wait_until(lambda _message: answer.done())
+    assert (answer.result().ok, answer.result().item_id) == (True, couch["item_id"]), answer.result().message
+    told = wait_until(lambda message: message["items"][0]["portrait"]["nickname"])
+    assert told["items"][0]["portrait"]["nickname"] == "Барсик"
 
     world.say("/rtabmap/initialpose", PoseWithCovarianceStamped())
     told = wait_until(lambda message: not message["collecting"])

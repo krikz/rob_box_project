@@ -4,22 +4,25 @@
 мастерской (``test_runner_4369.py``). Формат темы — ``rob_box_nav_common.map_layer_status``.
 
 Приметы и кличка (ADR-0169 §3): тема говорит, о каких Предметах пора спросить, Vision Pi спрашивает облачную модель,
-ответ приходит в ``on_portrait`` и ждёт в воротах, пока подтвердится поза того кадра.
+ответ приходит в ``on_portrait`` и ждёт в воротах, пока подтвердится поза того кадра. Человек называет Предмет сам —
+``rename``.
 """
 
 from __future__ import annotations
 
 import math
 import sqlite3
+from collections import deque
 from dataclasses import asdict
 from pathlib import Path
-from typing import Callable, List, NamedTuple, Optional, Tuple
+from typing import Callable, Deque, List, NamedTuple, Optional, Tuple
 
 from rob_box_nav_common import localization_guard_status, map_layer_status
+from rob_box_nav_common.map_item_words import item_word
 from rob_box_nav_common.rtabmap_stats import MapUpdate, Planar
 from rob_box_perception import camera_frame, people_names_topic
 from rob_box_perception.active_map import MapId, map_name_for
-from rob_box_perception.map_layer import portraits, store
+from rob_box_perception.map_layer import pointing, portraits, store
 from rob_box_perception.map_layer.gate import LayerFeed, LocalizationGate
 from rob_box_perception.map_layer.layer import MapLayer
 from rob_box_perception.map_layer.model import (
@@ -34,6 +37,7 @@ from rob_box_perception.map_layer.model import (
     TRUSTED,
     UNNAMED,
     LayerEvent,
+    MapFrame,
     MapItem,
     Pose,
 )
@@ -47,6 +51,10 @@ _NO_CAMERA_SEC = 5.0
 _MAX_FRAME_LAG_SEC = 2.0
 #: Место и счётчики Предметов уточняет каждый кадр: если больше ничего не случилось, публикуем и пишем не чаще, с.
 _REFINED_SEC = 60.0
+#: «Этот диван» — тот, что в кадрах за столько, с. Одного кадра мало: детектор пропускает предмет до 1,2 с подряд.
+_JUST_SEEN_SEC = 3.0
+#: И помним их столько: детектор на роботе отдаёт 2 кадра/с, запись мастерской — 5.
+_SEEN_FRAMES = 15
 
 _EVENT_WORDS = {
     CONFIRMED: "новый предмет",
@@ -57,7 +65,7 @@ _EVENT_WORDS = {
     SUSPICION: "похоже, неверна поза робота",
     TRUSTED: "позе робота снова верим",
     NAMED: "кличка",
-    UNNAMED: "пока без клички",
+    UNNAMED: "пока не описан",
 }
 
 
@@ -76,6 +84,17 @@ class _Shown(NamedTuple):
     items: Tuple[MapItem, ...] = ()
     #: О ком просим спросить облачную модель.
     wanted: Tuple[str, ...] = ()
+
+
+class Renamed(NamedTuple):
+    """Чем кончилось переименование — поля ответа ``RenameMapItem.srv``."""
+
+    ok: bool
+    #: Готовая фраза человеку.
+    message: str
+    item_id: str = ""
+    class_name: str = ""
+    nickname: str = ""
 
 
 class MapLayerRunner:
@@ -102,6 +121,8 @@ class MapLayerRunner:
         self._frame_at = -math.inf
         self._frame_trouble = ""
         self._camera_at = -math.inf
+        #: Последние кадры, свежие первыми: по ним узнаём, что перед камерой.
+        self._seen: Deque[MapFrame] = deque(maxlen=_SEEN_FRAMES)
         #: Имена и клички знакомых: Предмету такую не даём.
         self._people: Tuple[str, ...] = ()
         self._shown = _Shown()
@@ -139,7 +160,9 @@ class MapLayerRunner:
         self._frame_trouble = _trouble_with(frame, now)
         if not self._frame_trouble:
             self._camera_at = now
-            self._feed.put(map_frame(frame, self._view), now)
+            seen = map_frame(frame, self._view)
+            self._seen.appendleft(seen)
+            self._feed.put(seen, now)
 
     def on_portrait(self, text: str) -> None:
         """Сообщение ``/map_layer/portraits``: что модель сказала о Предмете."""
@@ -152,6 +175,19 @@ class MapLayerRunner:
     def on_people(self, text: str) -> None:
         """Сообщение ``/perception/people/names``."""
         self._people = people_names_topic.parse(text)
+
+    def rename(self, item_id: str, class_name: str, nickname: str, now: float) -> Renamed:
+        """Человек назвал Предмет. ``item_id`` пуст — тот, что перед камерой; ``class_name`` — какой, если сказал."""
+        if not item_id:
+            item_id, trouble = self._in_front(class_name, now)
+            if trouble:
+                return Renamed(False, trouble)
+        event, problem = self._layer.rename(item_id, nickname, self._people)
+        if event is None:
+            return Renamed(False, f"Не переименовал: {problem}")
+        self._log("info", _event_line(event))
+        self._show([event], now)
+        return _named(event.item)
 
     def tick(self, now: float) -> None:
         """Проверить карту, отдать слою дождавшиеся кадры и ответы модели и показать, что вышло."""
@@ -172,12 +208,22 @@ class MapLayerRunner:
         for answer in () if self._layer.suspected else self._feed.answers():
             event = self._layer.answered(answer, self._people, now)
             if event is None:
-                self._log(
-                    "info", f"ответ модели о {answer.item_id[:8]} не пригодился: предмет пропал или уже с кличкой"
-                )
+                self._log("info", f"ответ модели о {answer.item_id[:8]} не пригодился: предмет пропал или уже описан")
             else:
                 events.append(event)
         return events
+
+    def _in_front(self, class_name: str, now: float) -> Tuple[str, str]:
+        """Id Предмета перед камерой и пусто — либо пусто и почему его не назвать."""
+        status = self._status(now)
+        doubt = "" if status.collecting else status.why
+        if not doubt and self._layer.suspected:
+            doubt = "мебель не на своих местах — похоже, ошибаюсь, где стою"
+        if doubt:
+            return "", f"Какой предмет передо мной, не скажу: {doubt}"
+        frames = [frame for frame in self._seen if now - frame.stamp <= _JUST_SEEN_SEC]
+        item, trouble = pointing.item_in_front(frames, self._layer.items(), class_name, self._layer.params)
+        return "" if item is None else item.item_id, trouble
 
     def _follow_map(self, now: float) -> None:
         """Сменилась активная карта — сменить и слой. Базу не прочесть — пока верим, что карта прежняя."""
@@ -261,6 +307,15 @@ def _trouble_with(frame: Optional[camera_frame.CameraFrame], now: float) -> str:
 def _pose(planar: Planar) -> Pose:
     x, y, yaw_deg = planar
     return Pose(x, y, math.radians(yaw_deg))
+
+
+def _named(item: MapItem) -> Renamed:
+    """«Теперь диван — Барсик, раньше — Рыжик»."""
+    portrait = item.portrait
+    message = f"Теперь {item_word(item.class_name)} — {portrait.nickname}"
+    if portrait.former:
+        message = f"{message}, раньше — {portrait.former[-1]}"
+    return Renamed(True, message, item.item_id, item.class_name, portrait.nickname)
 
 
 def _status_line(status: _Status) -> str:

@@ -2,7 +2,7 @@
 
 Копит наблюдения названных классов профиля. Без ROS и без хранилища. Верить ли позе кадра, решают ворота (``gate``):
 сюда доходят только кадры, за которые они поручились (решение Шифу В1 — по готовой карте при уверенной локализации).
-Приметы и клички Предметам даёт ``naming`` по ответам облачной модели.
+Приметы и клички Предметам дают ``Nicknames`` — по ответам облачной модели и по слову человека.
 """
 
 from __future__ import annotations
@@ -18,10 +18,8 @@ from rob_box_perception.map_layer.model import (
     CANDIDATE,
     CONFIRMED,
     GONE,
-    HUMAN,
     MERGED,
     RETURNED,
-    ROBOT,
     STALE,
     SUSPICION,
     LayerEvent,
@@ -29,6 +27,7 @@ from rob_box_perception.map_layer.model import (
     MapItem,
     MapObservation,
 )
+from rob_box_perception.map_layer.nicknames import Nicknames
 from rob_box_perception.map_layer.params import AgingParams, MapLayerParams, PortraitParams, ViewParams
 from rob_box_perception.map_layer.portraits import Answer
 from rob_box_perception.map_layer.visibility import GridView
@@ -36,8 +35,6 @@ from rob_box_perception.tracking.assignment import assign
 
 #: Кто из двух слившихся остаётся: известнее, потом старше.
 _RANK = {CONFIRMED: 0, STALE: 1, CANDIDATE: 2}
-#: И чья кличка: сначала данная человеком, потом придуманная роботом.
-_NICKNAME_RANK = {HUMAN: 0, ROBOT: 1, "": 2}
 
 
 class MapLayer:
@@ -53,6 +50,7 @@ class MapLayer:
         self.params = params or MapLayerParams()
         self._portraits = PortraitParams()
         self._items: Dict[str, MapItem] = {item.item_id: item for item in items}
+        self._nicknames = Nicknames(self._items, self._portraits)
         self._aging = Aging(self._items, self.params, view or ViewParams(), aging or AgingParams())
 
     def items(self) -> Tuple[MapItem, ...]:
@@ -66,22 +64,18 @@ class MapLayer:
 
     def wanted(self, now: float) -> Tuple[str, ...]:
         """Id Предметов, о которых пора спросить облачную модель."""
-        if self.suspected:
-            return ()
-        return tuple(item.item_id for item in self.items() if naming.needs_portrait(item, now, self._portraits))
+        return () if self.suspected else self._nicknames.wanted(now)
 
     def answered(self, answer: Answer, people: Iterable[str], now: float) -> Optional[LayerEvent]:
-        """Модель рассмотрела Предмет; ``people`` — как зовут людей. Предмета уже нет или кличка есть — ``None``."""
-        item = self._items.get(answer.item_id)
-        if item is None or item.state not in (CONFIRMED, STALE) or item.portrait.nickname:
-            return None
-        busy = {other.portrait.nickname: f"это {other.class_name}" for other in self._items.values()}
-        busy.update((name, "так зовут человека") for name in people)
-        event = naming.after_answer(item, answer, busy, now, self._portraits)
-        self._items[item.item_id] = event.item
-        if event.kind == GONE:
-            self._aging.forget_item(item.item_id)
+        """Модель рассмотрела Предмет, см. ``Nicknames.answered``."""
+        event = self._nicknames.answered(answer, people, now)
+        if event is not None and event.kind == GONE:
+            self._aging.forget_item(event.item.item_id)
         return event
+
+    def rename(self, item_id: str, told: str, people: Iterable[str]) -> Tuple[Optional[LayerEvent], str]:
+        """Человек назвал Предмет ``told``, см. ``Nicknames.rename``."""
+        return self._nicknames.rename(item_id, told, people)
 
     def localization_restored(self) -> None:
         """Ворота открылись заново: робот нашёл себя на карте."""
@@ -161,10 +155,8 @@ class MapLayer:
             others = [other for other in self._live() if other.item_id != item_id]
             twins = [other for other in others if matching.is_twin(item, other, self.params)]
             keep, *extra = sorted([item, *twins], key=lambda one: (_RANK[one.state], one.first_seen))
-            named = min((keep, *extra), key=lambda one: _NICKNAME_RANK[one.portrait.nickname_source])
-            if named is not keep:
-                keep = replace(keep, portrait=named.portrait)
-                self._items[keep.item_id] = keep
+            keep = replace(keep, portrait=naming.one_portrait((keep, *extra)))
+            self._items[keep.item_id] = keep
             self._drop([other.item_id for other in extra])
             events.extend(LayerEvent(MERGED, keep, other.item_id) for other in extra if other.state != CANDIDATE)
         return events

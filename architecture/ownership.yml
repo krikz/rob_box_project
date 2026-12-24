@@ -144,6 +144,14 @@ services:
     # единственный писатель лиц (list/photo/set_name над FaceStore); клиент - тулы people_list, person_photo, name_person
     # в mcp_server (Sound Pi, срез telegram): они только зовут и переводят ответ в фразу кода
     clients_allowed: [mcp_server]
+  /map_layer/rename:
+    owner: map_layer_node
+    type: rob_box_perception_msgs/srv/RenameMapItem
+    status: live
+    introduced_by: "#4369"
+    # единственный писатель кличек предметов карты - слой (ADR-0169): файл слоя меняет только он; клиент - тул
+    # rename_map_item в mcp_server: понял, о каком предмете речь, и передал имя, которое сказал человек
+    clients_allowed: [mcp_server]
 
 topics:
   # -- Вход речи и собеседник (PR-2: оба топика типизированы) ------------------
