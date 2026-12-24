@@ -188,24 +188,26 @@ def describer_from_env(
     preset = PROVIDER_PRESETS.get(provider)
     if preset is None:
         return None, (f'vision-LLM не настроена: неизвестный {ENV_PROVIDER}={provider!r} '
-                      f'(есть: {", ".join(sorted(PROVIDER_PRESETS))}) — только словарные клички')
+                      f'(есть: {", ".join(sorted(PROVIDER_PRESETS))})')
     key = (env.get(ENV_API_KEY) or env.get(preset.key_env) or '').strip()
     base = (env.get(ENV_BASE_URL) or '').strip() or preset.base_url
     model = (env.get(ENV_MODEL) or '').strip() or preset.model
     if not key:
         return None, (f'vision-LLM не настроена (провайдер {provider}: нет ключа, '
-                      f'пусто {ENV_API_KEY} и {preset.key_env}) — только словарные клички')
+                      f'пусто {ENV_API_KEY} и {preset.key_env})')
     describer = make_describer(base, key, model, opener=opener, on_usage=on_usage)
     return describer, f'vision-LLM: {provider} {model} @ {base}'
 
 
-def budget_from_env(env: Mapping[str, str]) -> persona.CallBudget:
-    """Потолок вызовов в час из окружения; пусто или мусор — значение по умолчанию из ``persona``."""
-    raw = (env.get(ENV_MAX_PER_HOUR) or '').strip()
+def budget_from_env(
+    env: Mapping[str, str], name: str = ENV_MAX_PER_HOUR, default: int = persona.VISION_CALLS_PER_HOUR,
+) -> persona.CallBudget:
+    """Потолок вызовов в час из переменной ``name``; пусто или мусор — ``default``."""
+    raw = (env.get(name) or '').strip()
     try:
-        per_hour = int(raw) if raw else persona.VISION_CALLS_PER_HOUR
+        per_hour = int(raw) if raw else default
     except ValueError:
-        per_hour = persona.VISION_CALLS_PER_HOUR
+        per_hour = default
     return persona.CallBudget(per_window=max(0, per_hour))
 
 

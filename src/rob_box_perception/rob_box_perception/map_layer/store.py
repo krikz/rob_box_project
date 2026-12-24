@@ -9,10 +9,10 @@ from __future__ import annotations
 import json
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, Tuple
+from typing import Callable, Iterable, Tuple
 
 from rob_box_perception.active_map import MapId, map_name_for
-from rob_box_perception.map_layer.model import MapItem, Pose
+from rob_box_perception.map_layer.model import MapItem, item_from
 from rob_box_perception.utils.atomic_file import write_atomically
 
 VERSION = 1
@@ -39,13 +39,9 @@ def load(path: Path, log: Callable[[str, str], None]) -> Tuple[MapItem, ...]:
         body = json.loads(data)
         if body["v"] != VERSION:
             raise ValueError(f"версия {body['v']}, а нужна {VERSION}")
-        return tuple(map(_item, body["items"]))
-    except (KeyError, TypeError, ValueError) as error:
+        return tuple(map(item_from, body["items"]))
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
         broken = path.with_suffix(".broken")
         path.replace(broken)
         log("error", f"слой карты {path.name} не разобран ({error!r}): отложен в {broken.name}, начинаю пустой")
         return ()
-
-
-def _item(body: Dict[str, Any]) -> MapItem:
-    return MapItem(**{**body, "seen_from": tuple(Pose(**pose) for pose in body["seen_from"])})

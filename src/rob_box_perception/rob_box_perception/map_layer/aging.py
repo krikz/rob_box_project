@@ -27,10 +27,7 @@ from rob_box_perception.map_layer.model import (
     Pose,
 )
 from rob_box_perception.map_layer.params import AgingParams, MapLayerParams, ViewParams
-from rob_box_perception.map_layer.visibility import GridView, expected_visible
-
-#: Кадры реже этого — о повороте между ними судить нельзя, с. Детектор отдаёт 2 кадра/с, и один может пропасть.
-_MAX_FRAME_GAP_SEC = 1.25
+from rob_box_perception.map_layer.visibility import GridView, expected_visible, is_turning
 
 
 @dataclass
@@ -99,9 +96,10 @@ class Aging:
         self._suspected_at = None
 
     def forget_item(self, item_id: str) -> None:
-        """Предмета больше нет (забыт или поглощён другим)."""
+        """Предмета больше нет (забыт, поглощён другим или забракован моделью)."""
         self._searches.pop(item_id, None)
         self._window = [miss for miss in self._window if miss.before.item_id != item_id]
+        self._withheld = [miss for miss in self._withheld if miss.before.item_id != item_id]
 
     def saw(self, item: MapItem) -> List[LayerEvent]:
         """Известный Предмет стоит там, где он на карте: поза робота верна."""
@@ -113,7 +111,7 @@ class Aging:
 
     def look(self, frame: MapFrame, present: AbstractSet[str], grid: GridView) -> List[LayerEvent]:
         """Искать на кадре известные Предметы; ``present`` — id тех, кто на нём есть, хотя бы краем."""
-        turning = self._is_turning(frame)
+        turning = is_turning(self._last_frame, frame, self._view)
         self._last_frame = frame
         events: List[LayerEvent] = []
         if self._suspected_at is not None:
@@ -135,14 +133,6 @@ class Aging:
             if self.suspected:
                 break
         return events
-
-    def _is_turning(self, frame: MapFrame) -> bool:
-        """Кадр смазан поворотом; соседнего кадра нет — судить не по чему, считаем, что смазан."""
-        last = self._last_frame
-        gap = frame.stamp - last.stamp if last is not None else 0.0
-        if last is None or not 0.0 < gap <= _MAX_FRAME_GAP_SEC:
-            return True
-        return last.camera.turn_to(frame.camera) / gap > self._view.max_turn_rate
 
     def _has_left(self, missed_from: Pose, camera: Pose) -> bool:
         return missed_from.distance_to(camera.x, camera.y) >= self._params.left_m
@@ -173,14 +163,21 @@ class Aging:
         names = ", ".join(sorted(self._items[item_id].class_name for item_id in heavy))
         events = [LayerEvent(SUSPICION, detail=f"не вижу на месте: {names}")]
         for miss in reversed(self._window):
-            if self._items[miss.before.item_id].state != miss.before.state:
-                events.append(LayerEvent(RETURNED, miss.before))
-            self._items[miss.before.item_id] = miss.before
+            state = self._items[miss.before.item_id].state
+            back = self._put_back(miss.before)
+            if back.state != state:
+                events.append(LayerEvent(RETURNED, back))
         self._withheld, self._window = self._window, []
         self._searches.clear()
         self._suspects = heavy
         self._suspected_at = stamp
         return events
+
+    def _put_back(self, was: MapItem) -> MapItem:
+        """Вернуть Предмету вид, запомненный с промахом; приметы и кличка — нынешние."""
+        back = replace(was, portrait=self._items[was.item_id].portrait)
+        self._items[back.item_id] = back
+        return back
 
     def _give_back(self, present: AbstractSet[str]) -> List[LayerEvent]:
         """Подозрение снял знакомый предмет: откаченные промахи — настоящие. Кто нашёлся на этом кадре, не в счёт."""
@@ -189,10 +186,10 @@ class Aging:
             item = self._items.get(miss.after.item_id)
             if item is None or item.item_id in present:
                 continue
-            self._items[item.item_id] = miss.after
+            back = self._put_back(miss.after)
             self._searches[item.item_id] = _Search(missed_from=miss.camera)
-            if miss.after.state != item.state:
-                events.append(LayerEvent(miss.after.state, miss.after))
+            if back.state != item.state:
+                events.append(LayerEvent(back.state, back))
         self._withheld = []
         return events
 

@@ -51,6 +51,10 @@ class MapLayerParams:
         _require(0 < self.min_distance_m < self.max_distance_m, "0 < min_distance_m < max_distance_m")
         _require(self.place_memory_hits >= 1, "place_memory_hits >= 1")
 
+    def gate(self, extent_m: float) -> float:
+        """Дальше этого от Предмета такой ширины увиденное — уже не он, м."""
+        return max(self.match_min_m, extent_m / 2.0 + self.match_extent_extra_m)
+
     def is_new_view(self, before: Pose, now: Pose) -> bool:
         """Камера смотрит с другого места или под другим углом: ошибка прошлого ракурса не повторится."""
         return before.distance_to(now.x, now.y) >= self.view_min_move_m or before.turn_to(now) >= self.view_min_yaw_rad
@@ -112,6 +116,31 @@ class AgingParams:
         _require(self.left_m > 0, "left_m > 0")
         _require(self.suspicion_window_sec > 0, "suspicion_window_sec > 0")
         _require(self.suspicion_timeout_sec > 0, "suspicion_timeout_sec > 0")
+
+
+@dataclass(frozen=True)
+class PortraitParams:
+    """Описание и кличка Предмета (ADR-0169 §3): какой кадр показать облачной модели и сколько раз спросить."""
+
+    #: Рамка предмета меньше — примет не разглядеть, пикселей по каждой стороне.
+    min_side_px: float = 64.0
+    #: Дальность, м: ближе предмет не помещается в кадр, дальше он мелок.
+    min_distance_m: float = 0.8
+    max_distance_m: float = 4.0
+    #: Лицо, замеченное не дальше этого по времени от кадра, могло попасть в вырезку, с.
+    face_slack_sec: float = 1.0
+    #: Столько ответов на один Предмет и не чаще раза в столько, с.
+    max_tries: int = 3
+    pause_sec: float = 3600.0
+    #: Столько ответов «это другая вещь» подряд — и Предмета нет: ошибся детектор.
+    rejections_to_drop: int = 2
+
+    def __post_init__(self) -> None:
+        _require(self.min_side_px > 0, "min_side_px > 0")
+        _require(0 < self.min_distance_m < self.max_distance_m, "0 < min_distance_m < max_distance_m")
+        _require(self.face_slack_sec >= 0, "face_slack_sec >= 0")
+        _require(self.pause_sec > 0, "pause_sec > 0")
+        _require(1 <= self.rejections_to_drop <= self.max_tries, "1 <= rejections_to_drop <= max_tries")
 
 
 @dataclass(frozen=True)

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import List, Sequence
+from typing import List, Optional, Sequence
 
 from rob_box_perception.camera_frame import CameraFrame, Detection
 from rob_box_perception.map_layer.model import Blocker, MapFrame, MapItem, MapObservation, Pose, wrap
@@ -16,6 +16,8 @@ from rob_box_perception.map_layer.params import ViewParams
 
 #: Людей в слое нет: они его заслоняют.
 _PERSON = "person"
+#: Кадры реже этого — о повороте между ними судить нельзя, с. Детектор отдаёт 2 кадра/с, и один может пропасть.
+_MAX_FRAME_GAP_SEC = 1.25
 
 
 @dataclass(frozen=True)
@@ -54,13 +56,21 @@ def map_frame(frame: CameraFrame, params: ViewParams) -> MapFrame:
                     y=one.place.y,
                     distance_m=one.place.distance_m,
                     extent_m=one.width_px * one.place.depth_m / focal,
-                    cut_off=_is_cut_off(one, frame.image_width, params),
+                    cut_off=is_cut_off(one, frame.image_width, params),
                 )
             )
     return MapFrame(frame.stamp, Pose(*frame.camera), tuple(observations), tuple(blockers))
 
 
-def _is_cut_off(one: Detection, image_width: float, params: ViewParams) -> bool:
+def is_turning(before: Optional[MapFrame], frame: MapFrame, params: ViewParams) -> bool:
+    """Кадр смазан поворотом; соседнего кадра нет — судить не по чему, считаем, что смазан."""
+    gap = frame.stamp - before.stamp if before is not None else 0.0
+    if before is None or not 0.0 < gap <= _MAX_FRAME_GAP_SEC:
+        return True
+    return before.camera.turn_to(frame.camera) / gap > params.max_turn_rate
+
+
+def is_cut_off(one: Detection, image_width: float, params: ViewParams) -> bool:
     """Рамка упёрлась в бок кадра или занимает его почти весь: предмет виден не целиком."""
     margin = params.cut_edge_share * image_width
     left, right = one.center_px - one.width_px / 2.0, one.center_px + one.width_px / 2.0
