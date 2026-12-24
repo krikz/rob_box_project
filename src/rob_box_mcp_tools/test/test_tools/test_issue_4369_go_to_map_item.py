@@ -66,9 +66,9 @@ CHAIR = an_item("chair", 0.0, 3.0)
 FAR_CHAIR = an_item("chair", 0.0, -5.0)
 
 
-def the_layer(*items, map_name="place-home"):
+def the_layer(*items, map_name="place-home", walls=()):
     """Последнее слово слоя карты - тем же путём, что на роботе."""
-    return map_layer_status.parse(map_layer_status.payload(NOW, map_name, True, "", items))
+    return map_layer_status.parse(map_layer_status.payload(NOW, map_name, True, "", items, walls=walls))
 
 
 class Future:
@@ -374,9 +374,9 @@ def test_several_items_are_named_and_the_robot_stays(robot):
     assert result.data["summary"] == result.message
 
 
-@pytest.mark.parametrize("said, y", [({"near": "кухни"}, -5.0), ({"nearest": True}, 3.0)])
+@pytest.mark.parametrize("said, y", [({"near": "кухни"}, -5.0), ({"near": "стены"}, 3.0), ({"nearest": True}, 3.0)])
 def test_the_place_or_the_nearest_settles_which_one(robot, said, y):
-    tool = robot(the_layer(CHAIR, FAR_CHAIR))
+    tool = robot(the_layer(CHAIR, FAR_CHAIR, walls=[{"x1": -2.0, "y1": 3.5, "x2": 2.0, "y2": 3.5}]))
     result = tool.execute(target="стулу", **said)
     assert result.success is True
     assert result.data["item"]["y"] == y

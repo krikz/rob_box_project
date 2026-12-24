@@ -26,7 +26,7 @@ _MISSES = 100
 
 
 class Wall(NamedTuple):
-    """Стена: концы отрезка в кадре ``map``, м."""
+    """Стена: концы отрезка в кадре ``map``, м, с точностью до сантиметра."""
 
     x1: float
     y1: float
@@ -122,6 +122,8 @@ class _Sheet:
         #: Половина ширины полосы, в которой лежит стена, и поле неизвестности вокруг сетки, клеток.
         self._half = round(params.on_line_m / grid.resolution)
         self._margin = self._half + 2
+        #: Дальше этого от прямой ни одной клетки полосы нет, клеток.
+        self._reach = self._half + _CORNER
         cells = np.asarray(grid.cells, dtype=np.int16).reshape(grid.height, grid.width)
         cells = np.pad(cells, self._margin, constant_values=-1)
         occupied, unknown = cells >= params.occupied_from, cells < 0
@@ -145,7 +147,7 @@ class _Sheet:
 
     def take(self, line: _Line, piece: _Piece) -> np.ndarray:
         """Забрать клетки стены: дальше они — пустое место, второй стены на них не будет."""
-        mine = self._near(line, piece, self._params.same_wall_m / self._grid.resolution)
+        mine = self._near(line, piece, max(self._params.same_wall_m / self._grid.resolution, self._reach))
         taken = self.points[mine]
         self.points = self.points[~mine]
         column, row = np.floor(taken).astype(np.int64).T
@@ -154,7 +156,8 @@ class _Sheet:
 
     def wall(self, line: _Line, piece: _Piece) -> Wall:
         ends = line.point + np.outer([piece.first, piece.last + 1], line.along) - self._margin
-        begin, end = sorted((ends * self._grid.resolution + [self._grid.origin_x, self._grid.origin_y]).tolist())
+        ends = ends * self._grid.resolution + [self._grid.origin_x, self._grid.origin_y]
+        begin, end = sorted(np.round(ends, 2).tolist())
         return Wall(*begin, *end)
 
     def _is_wall(self, piece: _Piece) -> bool:
@@ -168,7 +171,7 @@ class _Sheet:
 
     def _refit(self, line: _Line, piece: _Piece) -> _Line:
         """Прямая по клеткам куска: через их середину вдоль наибольшего разброса."""
-        points = self.points[self._near(line, piece, self._half + _CORNER)]
+        points = self.points[self._near(line, piece, self._reach)]
         middle = points.mean(axis=0)
         _, axes = np.linalg.eigh((points - middle).T @ (points - middle))
         return _Line(middle, axes[:, 1])
@@ -244,7 +247,7 @@ def _furniture(solid: np.ndarray, cell: float, params: WallParams) -> np.ndarray
     outside[areas[0, 0]] = True
     outside[areas[_squares(solid, round(params.room_m / cell))]] = True
     islands = solid & ~outside[areas]
-    side = round(params.thick_m / cell)
+    side = max(round(params.thick_m / cell), 2)
     thick = _squares(islands, side)
     for _ in range(side + side // 2):
         thick = islands & _around(thick, 1)
@@ -252,15 +255,15 @@ def _furniture(solid: np.ndarray, cell: float, params: WallParams) -> np.ndarray
 
 
 def _areas(mask: np.ndarray) -> np.ndarray:
-    """Номер связной области каждой клетки маски (восемь соседей); клетка не из маски — 0."""
+    """Номер связной области каждой клетки маски; клетка не из маски — 0. Касание углом клетки — ещё не связь."""
     span = mask.shape[1] + 2
     edges = np.diff(np.pad(mask, ((0, 0), (1, 1))).astype(np.int8), axis=1)
     row, begin = np.nonzero(edges == 1)
     end = np.nonzero(edges == -1)[1]
     begins, ends = row * span + begin, row * span + end
     #: Отрезки следующей строки, которых касается этот: номера от первого до последнего.
-    first = np.searchsorted(ends, begins + span, side="left").tolist()
-    last = np.searchsorted(begins, ends + span, side="right").tolist()
+    first = np.searchsorted(ends, begins + span, side="right").tolist()
+    last = np.searchsorted(begins, ends + span, side="left").tolist()
     parent = list(range(len(begins)))
 
     def root(one: int) -> int:

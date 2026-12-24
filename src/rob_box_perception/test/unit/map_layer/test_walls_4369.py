@@ -1,0 +1,177 @@
+"""Стены по сетке карты (ADR-0169 §2.6, #4369). Целый этаж — ``tests/unit/sim/test_sim_map_walls.py``."""
+
+from __future__ import annotations
+
+import math
+from array import array
+from typing import List, Tuple
+
+import numpy as np
+import pytest
+
+from rob_box_perception.map_layer import GridView, WallParams, find_walls, walls
+
+UNKNOWN, FREE, WALL = -1, 0, 100
+CELL_M = 0.05
+
+#: Пол, на нём одна стена в две клетки, а что за ней — лидар не видел.
+FLOOR = (-3.5, -3.5, 3.5, 2.0, FREE)
+ONE_WALL = (-3.0, 2.0, 3.0, 2.1, WALL)
+
+
+def plan(*marks: Tuple[float, ...], turn_deg: float = 0.0, cell: float = CELL_M, side_m: float = 10.0) -> GridView:
+    """Сетка плана, повёрнутого вокруг нуля. ``marks`` — прямоугольники (x1, y1, x2, y2, значение), поздний — поверх."""
+    side = round(side_m / cell)
+    at = (np.arange(side) + 0.5) * cell - side_m / 2.0
+    x, y = np.meshgrid(at, at)
+    turn = math.radians(turn_deg)
+    along, across = x * math.cos(turn) + y * math.sin(turn), y * math.cos(turn) - x * math.sin(turn)
+    cells = np.full((side, side), UNKNOWN)
+    for x1, y1, x2, y2, value in marks:
+        cells[(along > x1) & (along < x2) & (across > y1) & (across < y2)] = value
+    return GridView(cell, -side_m / 2.0, -side_m / 2.0, side, side, array("b", cells.ravel().tolist()))
+
+
+def thing(x1: float, y1: float, x2: float, y2: float) -> List[Tuple[float, ...]]:
+    """Предмет глазами лидара: край занят, что внутри — неизвестно."""
+    return [(x1, y1, x2, y2, WALL), (x1 + CELL_M, y1 + CELL_M, x2 - CELL_M, y2 - CELL_M, UNKNOWN)]
+
+
+def pieces(*marks: Tuple[float, ...]) -> List[Tuple[float, float]]:
+    """Какие куски ``ONE_WALL`` нашлись: от какого x до какого. Других стен быть не должно."""
+    found = find_walls(plan(FLOOR, ONE_WALL, *marks))
+    assert all((wall.y1, wall.y2) == pytest.approx((2.05, 2.05), abs=0.03) for wall in found)
+    return sorted((wall.x1, wall.x2) for wall in found)
+
+
+def near(*ends: float):
+    return pytest.approx(ends, abs=0.05)
+
+
+@pytest.mark.parametrize("turn_deg", [0.0, 17.0, 45.0, 73.0])
+def test_room_has_four_walls(turn_deg):
+    """Комната стоит на карте как угодно: стен четыре, каждая на своём месте и от угла до угла."""
+    found = find_walls(plan((-3.1, -2.1, 3.1, 2.1, WALL), (-3.0, -2.0, 3.0, 2.0, FREE), turn_deg=turn_deg))
+    turn = math.radians(turn_deg)
+    corners = [
+        (x * math.cos(turn) - y * math.sin(turn), x * math.sin(turn) + y * math.cos(turn))
+        for x, y in ((-3.05, -2.05), (3.05, -2.05), (3.05, 2.05), (-3.05, 2.05))
+    ]
+    assert len(found) == 4
+    for begin, end in map(sorted, zip(corners, corners[1:] + corners[:1])):
+        assert [wall for wall in found if wall == pytest.approx((*begin, *end), abs=0.25)]
+
+
+@pytest.mark.parametrize(
+    "grid",
+    [
+        GridView(CELL_M, 0.0, 0.0, 0, 0, ()),
+        plan(),
+        plan(FLOOR),
+        plan(FLOOR, (0.0, 0.0, 0.05, 0.05, WALL)),
+        plan(FLOOR, (-0.4, 2.0, 0.4, 2.1, WALL)),
+    ],
+    ids=["карты нет", "ничего не видели", "чистый пол", "одна клетка", "короче метра"],
+)
+def test_no_walls(grid):
+    assert find_walls(grid) == ()
+
+
+def test_long_ones_come_first_and_to_a_centimetre():
+    """Точнее сантиметра незачем: клетка — пять, а лишние цифры едут по радио."""
+    found = find_walls(plan(FLOOR, (-1.0, -1.0, 1.0, -0.9, WALL), (-2.0, 0.5, 2.0, 0.6, WALL), ONE_WALL, turn_deg=17.0))
+    assert [round(wall.length_m) for wall in found] == [6, 4, 2]
+    assert all(round(end, 2) == end for wall in found for end in wall)
+
+
+def test_door_cuts_the_wall():
+    assert pieces((0.0, 2.0, 0.8, 2.1, FREE)) == [near(-3.0, 0.0), near(0.8, 3.0)]
+
+
+def test_niche_does_not_cut_the_wall():
+    assert pieces((0.0, 2.0, 0.4, 2.1, FREE)) == [near(-3.0, 3.0)]
+
+
+def test_wall_goes_on_behind_a_couch():
+    """Дивана не видно насквозь: стена за ним есть. Сам он вплотную к ней, и его лицо для лидара — тоже стена."""
+    couch = [(-1.0, 1.1, 1.0, 1.15, WALL), (-1.0, 1.15, 1.0, 2.1, UNKNOWN)]
+    long, short = find_walls(plan(FLOOR, ONE_WALL, *couch))
+    assert (long.x1, long.x2) == near(-3.0, 3.0)
+    assert (short.x1, short.y1, short.x2, short.y2) == near(-1.0, 1.125, 1.0, 1.125)
+
+
+@pytest.mark.parametrize(
+    "hidden, seen",
+    [((-2.0, 2.0), [near(-3.0, -2.0), near(2.0, 3.0)]), ((0.8, 2.8), [near(-3.0, 0.8)])],
+    ids=["четыре метра за шкафами", "по ту сторону — клочок"],
+)
+def test_wall_is_not_made_up(hidden, seen):
+    assert pieces((hidden[0], 2.0, hidden[1], 2.1, UNKNOWN)) == seen
+
+
+@pytest.mark.parametrize(
+    "furniture",
+    [
+        thing(-1.0, -0.5, 1.0, 0.5),
+        [(-1.0, -0.5, 1.0, 0.5, WALL)],
+        thing(-1.2, 0.0, 1.2, 0.4),
+        [(-2.0 + 0.4 * leg, 0.0, -1.9 + 0.4 * leg, 0.1, WALL) for leg in range(10)],
+    ],
+    ids=["стол", "сундук", "стеллаж", "ряд ножек"],
+)
+def test_furniture_in_the_room_is_not_a_wall(furniture):
+    assert pieces(*furniture) == [near(-3.0, 3.0)]
+
+
+def test_table_by_the_corner_of_a_partition_is_furniture():
+    """Углом клетки стол касается перегородки: на карте, снятой наискось, так сходится и щель между ними."""
+    (wall,) = find_walls(plan(FLOOR, (-3.5, 0.0, 0.0, 0.1, WALL), *thing(0.0, -1.5, 1.5, 0.0)))
+    assert tuple(wall) == pytest.approx((-3.5, 0.05, 0.0, 0.05), abs=0.15)
+
+
+@pytest.mark.parametrize("piece_m", [1.2, 5.0], ids=["простенок между дверями", "перегородка"])
+def test_thin_wall_stands_alone(piece_m):
+    """Ни с чем не соединена, но тонкая: мебель такой не бывает."""
+    (wall,) = find_walls(plan(FLOOR, (-piece_m / 2.0, 0.0, piece_m / 2.0, 0.1, WALL)))
+    assert tuple(wall) == near(-piece_m / 2.0, 0.05, piece_m / 2.0, 0.05)
+
+
+def test_ragged_wall_is_one_wall():
+    """Каждой третьей клетки лидар недосчитался."""
+    assert pieces(*((x / 100.0, 2.0, x / 100.0 + CELL_M, 2.1, FREE) for x in range(-290, 300, 15))) == [near(-3.0, 3.0)]
+
+
+@pytest.mark.parametrize("turn_deg", [0.0, 20.0, 45.0])
+@pytest.mark.parametrize("inside", [WALL, UNKNOWN], ids=["сплошная", "два края"])
+def test_thick_wall_is_told_once(turn_deg, inside):
+    """Стену в 20 см лидар видел с обеих сторон."""
+    marks = (FLOOR, (-3.0, 2.0, 3.0, 2.2, WALL), (-3.0, 2.05, 3.0, 2.15, inside))
+    assert [round(wall.length_m) for wall in find_walls(plan(*marks, turn_deg=turn_deg))] == [6]
+
+
+def test_wall_on_the_edge_of_the_map():
+    """Дальше стены карты нет: крайняя строка сетки — она и есть."""
+    (wall,) = find_walls(plan((-5.0, -5.0, 5.0, 4.95, FREE), (-5.0, 4.95, 5.0, 5.0, WALL)))
+    assert tuple(wall) == near(-5.0, 4.975, 5.0, 4.975)
+
+
+@pytest.mark.parametrize("turn_deg", [0.0, 30.0, 45.0])
+def test_coarse_map(turn_deg):
+    """Клетка крупнее толщины стены: стена находится и здесь, и один раз."""
+    grid = plan((-6.0, -6.0, 6.0, 2.0, FREE), (-6.0, 2.0, 6.0, 2.5, WALL), cell=0.5, side_m=20.0, turn_deg=turn_deg)
+    assert [wall.length_m for wall in find_walls(grid)] == [pytest.approx(12.0, abs=1.0)]
+
+
+def test_speckles_do_not_keep_the_node_busy(monkeypatch):
+    """В мелких пятнах прямых тысячи, а стен нет. Без предела промахов счёт на карте этажа шёл минуту."""
+    tried = []
+    reject = walls._Votes.reject
+    monkeypatch.setattr(walls._Votes, "reject", lambda votes: tried.append(reject(votes)))
+    speckles = np.where(np.random.default_rng(0).random(200 * 200) < 0.1, WALL, FREE).tolist()
+    assert find_walls(GridView(CELL_M, 0.0, 0.0, 200, 200, speckles)) == ()
+    assert len(tried) == 100
+
+
+def test_wrong_params_are_refused():
+    with pytest.raises(ValueError, match="door_m"):
+        WallParams(door_m=1.0)

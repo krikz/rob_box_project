@@ -190,7 +190,7 @@ def test_says_what_it_waits_for(node):
         "",
     ]
     assert [message["collecting"] for message in node.said] == [False] * 12 + [True] * 2
-    assert node.told("info")[-2:] == [
+    assert [line for line in node.told("info") if line.startswith("карта ")][-2:] == [
         "карта home: коплю предметы, но не старим: нет сетки карты",
         "карта home: коплю предметы",
     ]
@@ -563,3 +563,53 @@ def test_refusal_says_what_is_wrong_with_the_nickname(node):
         "Не переименовал: кличка «Марина» занята: так зовут человека",
     ]
     assert len(node.said) == said
+
+
+# --- стены (ADR-0169 §2.6) ---
+
+WALL = [(-1.95 + 0.1 * step, 2.05, 100) for step in range(40)]
+
+
+def searches(node) -> int:
+    """Сколько раз искали стены."""
+    return len([line for line in node.told("info") if line.startswith("стен на карте: ")])
+
+
+def test_walls_are_told_as_soon_as_the_grid_comes(node, tmp_path):
+    """Сетка приходит один раз — и считаем один раз. В файл слоя стены не идут: их даёт сама карта."""
+    node.localize()
+    assert node.said[-1]["walls"] == []
+    node.runner.on_grid(free_grid(WALL))
+    node.wait()
+    assert node.said[-1]["walls"] == [{"x1": -2.0, "y1": 2.05, "x2": 2.0, "y2": 2.05}]
+    assert node.told("info")[-1] == "стен на карте: 1, всего 4 м"
+    node.look_away(200.0)
+    assert searches(node) == 2
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_walls_of_another_map_are_forgotten_at_once(node):
+    """Карту сменили, а её сетка ещё в пути: стен прежней в теме уже нет."""
+    node.localize()
+    node.runner.on_grid(free_grid(WALL))
+    node.wait()
+    node.map = DACHA
+    for _ in range(3):
+        node.wait(1.0)
+        assert (node.said[-1]["map"], node.said[-1]["walls"]) == ("dacha", [])
+    node.runner.on_grid(free_grid(WALL[:20]))
+    node.wait()
+    assert [wall["x2"] for wall in node.said[-1]["walls"]] == [0.0]
+
+
+def test_walls_wait_until_the_map_is_drawn(node):
+    """Пока карту снимают, сетка растёт с каждым узлом: стены — по готовой."""
+    node.localize()
+    node.runner.on_mode(MAPPING, node.now)
+    for drawn in (20, 30, 40):
+        node.runner.on_grid(free_grid(WALL[:drawn]))
+        node.wait(1.0)
+    assert (node.said[-1]["walls"], searches(node)) == ([], 1)
+    node.runner.on_mode(LOCALIZATION, node.now)
+    node.wait()
+    assert ([wall["x2"] for wall in node.said[-1]["walls"]], searches(node)) == ([2.0], 2)

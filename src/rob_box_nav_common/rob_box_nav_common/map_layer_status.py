@@ -8,12 +8,14 @@
 ``std_msgs/String`` с JSON::
 
     {"v": 1, "t": 1797957123.5, "map": "place-a", "collecting": false, "why": "идёт съёмка карты", "items": […],
-     "wanted": []}
+     "wanted": [], "walls": []}
 
 ``map`` — файл базы rtabmap от ``/maps/`` без ``.db``; пусто — какая карта активна, неизвестно. ``collecting`` —
 отмечает ли слой предметы сейчас, ``why`` — что ему мешает. ``items`` — Предметы карты, у каждого поля ``MapItem``
 (``rob_box_perception.map_layer.model``); кандидатов здесь нет, пропавшие (``gone``) есть. ``wanted`` — номера
-Предметов, которым нужны описание и кличка; писавшие тему до них этого поля не слали.
+Предметов, которым нужны описание и кличка. ``walls`` — стены карты, у каждой концы отрезка ``x1``, ``y1``, ``x2``,
+``y2`` в кадре ``map``, м; пока новую карту снимают, их нет. Писавшие тему до ``wanted`` и ``walls`` этих полей не
+слали.
 
 Кличку от человека записывает сервис ``RENAME_SERVICE`` (``rob_box_perception_msgs/RenameMapItem``) той же ноды: править
 предметы больше некому.
@@ -42,6 +44,7 @@ def payload(
     why: str,
     items: Iterable[Dict[str, Any]],
     wanted: Iterable[str] = (),
+    walls: Iterable[Dict[str, float]] = (),
 ) -> str:
     """Текст сообщения темы."""
     body = {
@@ -52,6 +55,7 @@ def payload(
         "why": why,
         "items": list(items),
         "wanted": list(wanted),
+        "walls": list(walls),
     }
     return json.dumps(body, ensure_ascii=False)
 

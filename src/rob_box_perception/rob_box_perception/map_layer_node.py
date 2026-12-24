@@ -5,7 +5,7 @@
 Вход:
   ``/perception/frames``               std_msgs/String: где камера на карте и что она видит (``camera_frame``);
   ``/rtabmap/info``                    rtabmap_msgs/Info: поза, поправка карты и пройденный путь (``rtabmap_stats``);
-  ``/rtabmap/map``                     nav_msgs/OccupancyGrid, защёлкнутая: не заслоняет ли Предмет стена;
+  ``/rtabmap/map``                     nav_msgs/OccupancyGrid, защёлкнутая: где стены и не заслоняют ли они Предмет;
   ``/rtabmap/initialpose``             позу роботу задали со стороны;
   ``/navigation/localization_guard``   std_msgs/String, защёлкнутая: живы ли одометрия и поза;
   ``/map_layer/portraits``             std_msgs/String: что облачная модель сказала о Предмете (``portraits``);
