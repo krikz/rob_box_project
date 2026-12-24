@@ -46,7 +46,8 @@ def test_reader_gets_names_and_epithets_in_one_list():
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    "text", [None, "не json", "[1]", "{}", '{"version": 2, "people": []}', '{"version": 1, "people": [{"name": "Маша"}]}']
+    "text",
+    [None, "не json", "[1]", "{}", '{"version": 2, "people": []}', '{"version": 1, "people": [{"name": "Маша"}]}'],
 )
 def test_foreign_message_names_nobody(text):
     assert pn.parse(text) == ()

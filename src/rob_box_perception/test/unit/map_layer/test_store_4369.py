@@ -50,7 +50,9 @@ def test_layer_survives_a_restart(tmp_path, log, journal):
 
 def test_nickname_survives_a_restart(tmp_path, log):
     path = tmp_path / "place-a.1.json"
-    portrait = Portrait(("рыжая обивка", "клетчатый плед"), "Барсик", HUMAN, rejections=1, tries=2, asked_at=1797958000.0)
+    portrait = Portrait(
+        ("рыжая обивка", "клетчатый плед"), "Барсик", HUMAN, rejections=1, tries=2, asked_at=1797958000.0
+    )
     named = replace(SOFA, portrait=portrait)
     save(path, [named])
     assert load(path, log) == (named,)

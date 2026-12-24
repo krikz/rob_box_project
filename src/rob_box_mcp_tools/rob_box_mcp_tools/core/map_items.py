@@ -83,7 +83,7 @@ class Choice(NamedTuple):
 
 
 def class_of(said: str) -> Optional[str]:
-    """Класс предмета по слову человека в любом падеже: «дивана», «красный диван». Такого слой не отмечает — ``None``."""
+    """Класс предмета по слову человека в любом падеже: «дивана», «красный диван». Слой таких не знает — ``None``."""
     for phrase in (said, *waypoint_names.tokens(said)):
         word = waypoint_names.resolve(phrase, _CLASS_BY_WORD).name
         if word is not None:
@@ -152,7 +152,7 @@ def choose(
     near: str = "",
     nearest: bool = False,
 ) -> Choice:
-    """К какому предмету ехать: ``target`` рядом с ``near``, а подошли несколько — ``nearest`` к роботу или переспрос."""
+    """К какому предмету ехать: ``target`` рядом с ``near``; подошли несколько — ``nearest`` к роботу или переспрос."""
     if not target:
         return Choice(trouble="К чему ехать, не сказано")
     question = _question(layer, place, target, near, now)

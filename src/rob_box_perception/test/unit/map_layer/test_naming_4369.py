@@ -79,6 +79,11 @@ def test_declined_name_is_the_same_name():
     assert nickname_from("Рыжик", {"Рыжику Старому": "это chair"})[0] == ""
 
 
+def test_nickname_with_yo_is_the_same_as_without_it():
+    """Модель пишет «ё» через раз."""
+    assert nickname_from("Звездочка", {"Звёздочка": "это chair"})[0] == ""
+
+
 # --- приметы ---
 
 

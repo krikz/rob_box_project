@@ -57,10 +57,9 @@ class LocalizationGate:
         """Сколько раз позе переставали верить. Кадры до и после сомнения — о разных позах."""
         return self._doubts
 
-    @property
-    def linked_at(self) -> float:
-        """Когда робот последний раз привязался к карте."""
-        return self._linked_at
+    def linked_since(self, stamp: float) -> bool:
+        """Была ли привязка по скану не старше ``stamp``: по ней ясно, верна ли поза, с которой снят кадр."""
+        return stamp <= self._linked_at
 
     def closed_because(self, now: float) -> str:
         """Почему позе верить нельзя; пусто — ворота открыты."""
@@ -198,7 +197,7 @@ class LayerFeed:
         for answer, doubts in self._answers:
             if doubts != self._gate.doubts:
                 ready.append(replace(answer, trouble="поза кадра не подтвердилась"))
-            elif answer.stamp <= self._gate.linked_at:
+            elif self._gate.linked_since(answer.stamp):
                 ready.append(answer)
             else:
                 waiting.append((answer, doubts))
@@ -210,7 +209,7 @@ class LayerFeed:
         events: List[LayerEvent] = []
         while self._waiting:
             frame, doubts = self._waiting[0]
-            proven = frame.stamp <= self._gate.linked_at
+            proven = self._gate.linked_since(frame.stamp)
             if not proven and now < frame.stamp + self._gate.params.hold_sec:
                 break
             self._waiting.popleft()

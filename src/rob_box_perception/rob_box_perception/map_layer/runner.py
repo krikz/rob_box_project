@@ -223,17 +223,17 @@ class MapLayerRunner:
     def _show(self, events: List[LayerEvent], now: float) -> None:
         """Опубликовать и записать слой: перемены — сразу, уточнённые места — раз в минуту."""
         status = self._status(now)
-        if status != self._shown.status:
+        news = status != self._shown.status
+        if news:
             self._log("info", _status_line(status))
-        wanted = self._layer.wanted(now) if status.collecting else ()
-        news = (status, wanted) != (self._shown.status, self._shown.wanted)
         if not events and not news and now < self._shown_at + _REFINED_SEC:
             return
         self._shown_at = now
-        shown = _Shown(status, self._items(), wanted)
+        shown = _Shown(status, self._items(), self._layer.wanted(now) if status.collecting else ())
         if shown != self._shown:
             self._shown = shown
-            self._publish(map_layer_status.payload(now, *status, (asdict(item) for item in shown.items), wanted))
+            items = (asdict(item) for item in shown.items)
+            self._publish(map_layer_status.payload(now, *status, items, shown.wanted))
         self._save()
 
     def _save(self) -> None:

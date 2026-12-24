@@ -235,6 +235,13 @@ def test_biggest_of_the_wanted_is_shown_first():
     assert ["«стул»" in question for _, question in eye.asked] == [True]
 
 
+def test_view_belongs_to_the_nearest_of_two_couches():
+    other = replace(COUCH, item_id="c3d4e5f6-a7", y=0.4)
+    eye = Eye().told(other, COUCH).stare(_seen())
+    assert eye.answers[0].item_id == COUCH.item_id
+    assert Eye().told(other, COUCH, wanted=[other]).stare(_seen()).asked == []
+
+
 def test_only_wanted_items_that_are_there_are_shown():
     assert Eye().told(COUCH, wanted=()).stare(_seen()).asked == []
     assert Eye().told(replace(COUCH, state=GONE)).stare(_seen()).asked == []
@@ -344,9 +351,7 @@ def test_attached_to_a_live_node(monkeypatch):
     try:
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         items = layer.create_publisher(String, map_layer_status.TOPIC, latched)
-        items.publish(
-            String(data=map_layer_status.payload(1.0, "home", True, "", [asdict(COUCH)], [COUCH.item_id]))
-        )
+        items.publish(String(data=map_layer_status.payload(1.0, "home", True, "", [asdict(COUCH)], [COUCH.item_id])))
         faces = layer.create_publisher(messages.Observation, item_portrait.OBSERVATIONS_TOPIC, 10)
         heard = []
         layer.create_subscription(String, portraits.TOPIC, heard.append, 10)

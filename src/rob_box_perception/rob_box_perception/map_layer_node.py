@@ -8,7 +8,7 @@
   ``/rtabmap/map``                     nav_msgs/OccupancyGrid, защёлкнутая: не заслоняет ли Предмет стена;
   ``/rtabmap/initialpose``             позу роботу задали со стороны;
   ``/navigation/localization_guard``   std_msgs/String, защёлкнутая: живы ли одометрия и поза;
-  ``/map_layer/portraits``             std_msgs/String: что облачная модель сказала о Предмете (``map_layer.portraits``);
+  ``/map_layer/portraits``             std_msgs/String: что облачная модель сказала о Предмете (``portraits``);
   ``/perception/people/names``         std_msgs/String, защёлкнутая: имена людей — Предмету такой клички не даём;
   ``/rtabmap/rtabmap/get_parameters``  режим rtabmap: слой копит только при локализации;
   ``/maps/.active_db`` и сама база     какая карта активна (только чтение).
