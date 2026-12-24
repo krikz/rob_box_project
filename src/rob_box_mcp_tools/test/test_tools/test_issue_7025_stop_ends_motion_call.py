@@ -555,6 +555,9 @@ class _Walk:
     def robot_pose(self):
         return _here()
 
+    def pose_at(self, stamp):
+        return _here()
+
     def close(self):
         """Подписок у фейка нет."""
 

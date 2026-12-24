@@ -198,7 +198,13 @@ class _Feed:
     def scan(self):
         return self.lidar
 
+    def scan_at(self, stamp):
+        return self.scan()
+
     def robot_pose(self):
+        return self.pose
+
+    def pose_at(self, stamp):
         return self.pose
 
     def static(self, source):
@@ -352,7 +358,7 @@ def test_no_way_to_the_person_is_said_and_not_waited_out(follow, monkeypatch):
 def test_an_old_scan_is_no_scan(follow, monkeypatch):
     """Лидар замолчал: по старому скану робот поехал бы в то, чего на нём ещё нет."""
     feed = follow.follow.FollowFeed.__new__(follow.follow.FollowFeed)
-    feed._lock, feed._scan, feed._scan_at = threading.Lock(), _scan((2.0, 0.0)), 50.0
+    feed._lock, feed._scans, feed._scan_came = threading.Lock(), [_scan((2.0, 0.0))], 50.0
     for now, fresh in ((50.0 + follow.follow.SCAN_MAX_AGE_S, True), (50.1 + follow.follow.SCAN_MAX_AGE_S, False)):
         monkeypatch.setattr(follow.follow, "time", types.SimpleNamespace(monotonic=lambda: now))
         assert (feed.scan() is not None) is fresh
