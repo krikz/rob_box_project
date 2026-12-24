@@ -12,12 +12,14 @@ from __future__ import annotations
 
 import math
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import yaml
 
 REPO = Path(__file__).resolve().parents[3]
 PARAMS = REPO / "docker" / "main" / "config" / "nav2" / "nav2_params.yaml"
+TREES = PARAMS.parent / "behavior_trees"
 sys.path.insert(0, str(REPO / "src" / "rob_box_sim"))
 
 from rob_box_sim import building_floor as floor  # noqa: E402
@@ -117,6 +119,24 @@ def test_navfn_runs_dijkstra_and_outwaits_a_cleared_costmap():
     overlay = REPO / "src" / "rob_box_sim" / "config" / "nav2" / "planner_navfn.yaml"
     sim_grid = yaml.safe_load(overlay.read_text(encoding="utf-8"))["planner_server"]["ros__parameters"]["GridBased"]
     assert "use_astar" not in sim_grid
+
+
+def test_planner_warns_about_a_late_plan_and_not_about_every_plan():
+    """``expected_planner_frequency`` — порог предупреждения в журнале, и он обязан что-то отличать.
+
+    С 20 Гц порогом были 50 мс, а план по этажу считается 100: за ночь езды 23.12 — 2156 предупреждений
+    «Planner loop missed its desired rate», среди них 31 о плане дольше 200 мс.
+    """
+    planner = yaml.safe_load(PARAMS.read_text(encoding="utf-8"))["planner_server"]["ros__parameters"]
+    late_after_s = 1.0 / planner["expected_planner_frequency"]
+    # HIL 23.12, карта этажа, 537 пар «старт — цель»: 90 % планов Дейкстры уложились в 0,14 с.
+    assert late_after_s > 0.14
+    # Опоздавший к следующему запросу дерева слышен заранее — уже с половины самого частого периода.
+    asked_hz = [
+        float(node.attrib["hz"]) for tree in TREES.glob("*.xml") for node in ET.parse(tree).iter("RateController")
+    ]
+    assert asked_hz, "в деревьях нет RateController — частоту запросов брать неоткуда"
+    assert late_after_s <= 0.5 / max(asked_hz), asked_hz
 
 
 def test_scan_ray_without_return_clears_old_marks_in_both_costmaps():
