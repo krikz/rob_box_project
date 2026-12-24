@@ -128,6 +128,7 @@ def test_a_dropped_short_word_belongs_to_the_title(parser_of, pieces):
     """Поиск бросает «три» за краткость, но «кристмас три» — «Christmas Tree»: с ним название стоит в каталоге."""
     model = Model({"сыграй кристмас три": {"work": "Forrest Gump"}})
     parser = parser_of(model)
+    assert _parse(parser, "сыграй кристмас три").work_confirmed
     assert _title(_order(parser, pieces, "сыграй кристмас три")) == "Rockin' Around the Christmas Tree"
     assert model.calls == []
 
@@ -172,6 +173,18 @@ def test_the_model_thinks_only_when_the_quick_answer_is_empty(parser_of, pieces)
     assert model.calls == [(text, False), (text, True)]
     assert _title(_order(parser, pieces, text)) == "Carol Of The Bells"
     assert model.calls == [(text, False), (text, True)]
+
+
+def test_a_silent_model_is_not_asked_again(parser_of):
+    """Модель не ответила — рассуждать она тоже не успеет: второго вопроса нет, остаётся разбор кодом."""
+    calls = []
+
+    def ask(*_question, think=True):
+        calls.append(think)
+        return "error", None, "timeout"
+
+    assert _parse(parser_of(ask), "сыграй карлу зэ бэлс").source == "code"
+    assert calls == [False]
 
 
 def test_one_question_when_thinking_is_not_allowed(parser_of):
@@ -223,6 +236,15 @@ def test_another_piece_of_the_author_is_called_a_replacement(parser_of, pieces):
     result = _order(parser_of(Model(answer, answer)), pieces, text)
     assert _title(result) == "Carol of the Bells"
     assert result.data["played"]["replacement_for"] == "леонтович щедрик"
+
+
+def test_a_replacement_waits_for_the_other_reading(parser_of, pieces):
+    """Другая пьеса автора — не ответ, пока модель с рассуждением не назвала саму песню иначе."""
+    text = "сыграй леонтович щедрик"
+    model = Model({text: {"work": "Shchedryk", "composer": "Leontovych"}}, {text: {"work": "Carol of the Bells"}})
+    result = _order(parser_of(model), pieces, text)
+    assert _title(result) == "Carol Of The Bells"
+    assert result.data["played"].get("replacement_for") is None
 
 
 @pytest.mark.parametrize(("text", "name", "model"), [
