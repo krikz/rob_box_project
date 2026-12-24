@@ -62,6 +62,16 @@ def minimax_provider(timeout_s: float = DEADLINE_S) -> ProviderFactory:
     return build
 
 
+def deepseek_provider(timeout_s: float) -> ProviderFactory:
+    """Быстрая модель голосового стека: вопросы, ответа на которые ждёт звук (``engine.set_research``)."""
+    def build() -> Any:
+        from rob_box_harness.providers import build_deepseek_provider
+        from rob_box_harness.providers.retry import RetryPolicy
+
+        return build_deepseek_provider(timeout=timeout_s, retry=RetryPolicy(max_attempts=1))
+    return build
+
+
 def payload_of(response: Any) -> Any:
     """Аргументы ``submit_set_profile``; без вызова — весь текст ответа как JSON (без вырезания кусков)."""
     if getattr(response, "truncated_tool_args", False):
@@ -78,12 +88,13 @@ def payload_of(response: Any) -> Any:
 class SetReasoner:
     """Один вызов LLM на сет, в фоне. Живёт дольше сетов: breaker и метрики общие для всех сетов."""
 
-    def __init__(self, provider: Optional[ProviderFactory] = None, *, enabled: bool = True,
+    def __init__(self, provider: Optional[ProviderFactory] = None, *, name: str = PROVIDER, enabled: bool = True,
                  deadline_s: float = DEADLINE_S, logger: Any = None,
                  breaker: Optional[CircuitBreaker] = None, clock: Callable[[], float] = time.monotonic,
                  spawn: Callable[[Callable[[], None]], None] = lambda fn: threading.Thread(
                      target=fn, name="rbx-set-reasoner", daemon=True).start()) -> None:
         self.enabled = enabled
+        self._name = name  # чей провайдер: в метрики и причину пропуска
         self._provider = provider or minimax_provider(deadline_s)
         self._deadline = float(deadline_s)
         self._log = logger or _LOG
@@ -102,7 +113,7 @@ class SetReasoner:
         if not self.enabled:
             return self._outcome(set_id, "disabled", 0.0, "reasoner выключен параметром")
         if not self._breaker.allow():
-            return self._outcome(set_id, "circuit_open", 0.0, f"{PROVIDER} пропускается после ошибок подряд")
+            return self._outcome(set_id, "circuit_open", 0.0, f"{self._name} пропускается после ошибок подряд")
         self._spawn(lambda: self._run(set_id, theme, plan, on_ok))
         return "started"
 
@@ -158,18 +169,18 @@ class SetReasoner:
             return "late", None, f"нет ответа за {deadline_s:g} с"
         return "ok", response, ""
 
-    def ask(self, system: str, user: str, tool: Dict[str, Any], deadline_s: float,
-            max_tokens: int = 256) -> Tuple[str, Any, str]:
+    def ask(self, system: str, user: str, tool: Dict[str, Any], deadline_s: float, max_tokens: int = 256,
+            model: Optional[str] = None, extra: Mapping[str, Any] = NO_EXTRA) -> Tuple[str, Any, str]:
         """Синхронный вызов из фонового потока (реплика перехода, ``engine.dj_lines``): тот же провайдер, клиент,
         дедлайн-механика и circuit breaker, что у плана сета. Исключения наружу не выходят."""
         if not self.enabled:
             return "disabled", None, "reasoner выключен параметром"
         if not self._breaker.allow():
-            return "circuit_open", None, f"{PROVIDER} пропускается после ошибок подряд"
+            return "circuit_open", None, f"{self._name} пропускается после ошибок подряд"
         start = self._clock()
         try:
             outcome, response, detail = asyncio.run_coroutine_threadsafe(
-                self._complete(system, user, tool, deadline_s, max_tokens), self._event_loop()).result()
+                self._complete(system, user, tool, deadline_s, max_tokens, model, extra), self._event_loop()).result()
         except Exception as exc:  # noqa: BLE001 — реплика не роняет процесс плеера
             outcome, response, detail = "error", None, f"{type(exc).__name__}: {exc}"
         self._judge_provider(outcome, self._clock() - start)
@@ -181,12 +192,12 @@ class SetReasoner:
             self._breaker.record_failure()
         else:
             self._breaker.record_success()
-            self.metrics.observe_latency(PROVIDER, latency_s * 1000.0)
+            self.metrics.observe_latency(self._name, latency_s * 1000.0)
 
     def _outcome(self, set_id: str, outcome: str, latency_s: float, detail: str) -> str:
         self.metrics.count(f"plan_outcome_{outcome}")
-        lat = self.metrics.latency(PROVIDER)
-        line = (f"🧠 [reasoner] {set_id} plan_outcome={outcome} provider={PROVIDER} model={PLAN_MODEL}"
+        lat = self.metrics.latency(self._name)
+        line = (f"🧠 [reasoner] {set_id} plan_outcome={outcome} provider={self._name} model={PLAN_MODEL}"
                 f" latency_ms={latency_s * 1000:.0f}"
                 f" p50_ms={_ms(lat.p50_ms)} p95_ms={_ms(lat.p95_ms)} n={lat.count} {detail}".rstrip())
         if outcome in ("ok", "disabled"):  # rclpy: severity привязана к месту вызова
@@ -264,4 +275,4 @@ class SetPlanBox:
 
 __all__ = ["BREAKER_FAILURES", "BREAKER_RESET_S", "DEADLINE_S", "PLAN_EXTRA", "PLAN_MODEL", "PROVIDER",
            "ProviderFactory", "SetPlanBox",
-           "SetReasoner", "minimax_provider", "payload_of"]
+           "SetReasoner", "deepseek_provider", "minimax_provider", "payload_of"]

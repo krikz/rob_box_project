@@ -152,6 +152,19 @@ def test_not_theme_part_is_dropped_from_missing(library):
     assert hits.missing == () and set(hits.names) <= {"swanlake", "swanlake_2"} and hits.names
 
 
+@pytest.mark.parametrize("stored", [False, True], ids=["от LLM", "из хранилища"])
+def test_not_theme_part_plays_nothing_even_with_queries(library, stored):
+    """23.12, «вечеринка меч рыба»: LLM сочла слово поводом, но строки к нему дала - и сет играл Carnival."""
+    llm = FakeLLM({"вечеринка": ("not_theme", ["Chicken Dance", "Swan Lake"])})
+    if stored:
+        with closing(sqlite3.connect(library.db_path)) as conn:
+            link = ThemeLink("вечеринка", "not_theme", "llm", "not_theme", ("chicken dance",))
+            put_theme_link(conn, link, datetime.now())
+    hits = _expand(_links(llm), library, "вечеринка")
+    assert hits.names == () and hits.missing == ()
+    assert len(llm.calls) == (0 if stored else 1)
+
+
 def test_exception_added_as_data_changes_the_search_without_code(library):
     assert _expand(_links(), library, "танец утят").names == ()
     with closing(sqlite3.connect(library.db_path)) as conn:
