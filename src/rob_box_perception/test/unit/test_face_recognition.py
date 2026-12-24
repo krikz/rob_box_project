@@ -65,6 +65,7 @@ if str(_PKG_ROOT) not in sys.path:
 face_recognition_mod = importlib.import_module('rob_box_perception.face_recognition')
 face_tracker_mod = importlib.import_module('rob_box_perception.face_tracker')
 face_store_mod = importlib.import_module('rob_box_perception.face_store')
+binding_mod = importlib.import_module('rob_box_perception.face_voice_binding')
 
 FaceRecognizer = face_recognition_mod.FaceRecognizer
 FaceTracker = face_tracker_mod.FaceTracker
@@ -745,19 +746,6 @@ def test_voice_merge_stale_frame_no_merge():
     assert store.attach_name_calls == []
 
 
-def test_voice_merge_empty_name_no_merge():
-    tracker = FaceTracker(min_track_sec=1000.0)
-    store = FakeStore()
-    rec = FaceRecognizer(embedder=FakeEmbedder(), store=store, tracker=tracker)
-
-    _prime_last_frame(rec, store, ['p1'], now=10.0)
-
-    result = rec.note_voice_identification(speaker_id='spk-1', name='', now=11.0)
-
-    assert result is None
-    assert store.attach_name_calls == []
-
-
 def test_voice_merge_empty_speaker_id_no_merge():
     tracker = FaceTracker(min_track_sec=1000.0)
     store = FakeStore()
@@ -786,6 +774,165 @@ def test_voice_merge_speaker_bound_to_different_person_no_merge_and_warns():
     assert result is None
     assert store.attach_name_calls == []
     assert log.has('warn')
+
+
+# ============================================================================
+# 8a. Голос без имени (ADR-0164 §4.2, #3781): то же доказательство, лицу - только связь
+# ============================================================================
+
+
+class GalleryStore(face_store_mod.FaceStore):
+    """Настоящая галерея: связь с голосом без имени ложится в саму запись. Лишнее - только то, что ведёт
+    ``_speak_window``."""
+
+    def __init__(self, root: Path) -> None:
+        super().__init__(root=str(root), mode='workshop')
+        self.identify_calls: List[Any] = []
+        self.seen_person_ids: set = set()
+
+    def meet(self, face: int) -> str:
+        embedding = np.zeros(8, dtype=np.float32)
+        embedding[face] = 1.0
+        return self.record_encounter(embedding).person_id
+
+    def record(self, person_id: str) -> Dict[str, Any]:
+        return next(p for p in self.people() if p['person_id'] == person_id)
+
+
+def _namer_knowing(*speaker_ids: str) -> Any:
+    """Неймер, которому голос прислал список своих профилей; остальные голоса - удалены."""
+    namer = type(face_recognition_mod.NO_NAMER)()
+    namer.voices = type(namer.voices)()
+    speakers = [{'speaker_id': speaker_id, 'epithet': None} for speaker_id in speaker_ids]
+    assert namer.voices.feed(json.dumps({'version': 1, 'speakers': speakers})) == ''
+    return namer
+
+
+def _say(rec: FaceRecognizer, store: Any, person_id: str, phrases: int, *, t0: float, speaker_id: str = 'spk-1',
+         name: str = '', mouth=SPEAKING_MOUTH) -> List[Optional[str]]:
+    """``phrases`` фраз голоса ``speaker_id`` подряд, в кадре одно лицо; ответ распознавателя на каждую."""
+    out = []
+    for i in range(phrases):
+        end = _speak_window(rec, store, person_id, t0 + 10.0 * i, mouth=mouth)
+        out.append(rec.note_voice_identification(speaker_id=speaker_id, name=name, now=end))
+    return out
+
+
+def test_unnamed_voice_links_after_three_phrases_and_the_face_stays_unnamed(tmp_path):
+    store, log = GalleryStore(tmp_path), RecordingLog()
+    face = store.meet(0)
+    rec = _register_rec(store, log_fn=log)
+
+    assert _say(rec, store, face, 3, t0=10.0) == [None, None, face]
+
+    record = store.record(face)
+    assert (record['name'], record['speaker_id'], record['unnamed_voice']) == (None, None, 'spk-1')
+    assert log.has('info', f'🔗 Лицо {face[:8]} и голос spk-1 без имени — один человек')
+    assert log.has('info', f'голос spk-1 без имени и лицо {face[:8]}: ждём ещё фраз')
+
+    assert _say(rec, store, face, 3, t0=100.0) == [None, None, None], 'связь уже есть - второй раз не пишем'
+    assert rec.stats()['voice_merges_total'] == 1
+
+
+def test_unnamed_voice_does_not_link_to_a_silent_face(tmp_path):
+    store, log = GalleryStore(tmp_path), RecordingLog()
+    photo = store.meet(0)
+    rec = _register_rec(store, log_fn=log)
+
+    assert _say(rec, store, photo, 5, t0=10.0, mouth=PHOTO_MOUTH) == [None] * 5
+
+    assert store.record(photo)['unnamed_voice'] is None
+    assert log.has('info', 'лицо не говорило')
+
+
+def test_name_given_later_makes_the_link_full(tmp_path):
+    """Человек представился: имя пришло тем же голосом, связь с безымянным становится полной."""
+    store = GalleryStore(tmp_path)
+    face = store.meet(0)
+    rec = _register_rec(store)
+    _say(rec, store, face, 3, t0=10.0)
+
+    assert _say(rec, store, face, 3, t0=100.0, name='Иван')[-1] == face
+
+    record = store.record(face)
+    assert (record['name'], record['speaker_id'], record['unnamed_voice']) == ('Иван', 'spk-1', None)
+
+
+def test_unnamed_voice_follows_the_last_proof(tmp_path):
+    store = GalleryStore(tmp_path)
+    first, second = store.meet(0), store.meet(1)
+    rec = _register_rec(store)
+    _say(rec, store, first, 3, t0=10.0)
+
+    assert _say(rec, store, second, 3, t0=100.0)[-1] == second
+
+    assert store.record(first)['unnamed_voice'] is None and store.record(second)['unnamed_voice'] == 'spk-1'
+
+
+def test_unnamed_voice_does_not_push_out_a_living_voice(tmp_path):
+    store, log = GalleryStore(tmp_path), RecordingLog()
+    face = store.meet(0)
+    store.attach_name(face, 'Иван', speaker_id='spk-ivan')
+    rec = _register_rec(store, log_fn=log, namer=_namer_knowing('spk-ivan', 'spk-1'))
+
+    assert _say(rec, store, face, 3, t0=10.0) == [None] * 3
+
+    assert store.record(face)['unnamed_voice'] is None
+    assert rec.stats()['voice_merge_skip_named_other'] == 1
+    assert log.has('warn', 'голос spk-1 без имени не связываю')
+
+
+def test_deleted_voice_does_not_hold_the_face(tmp_path):
+    """Профиль «Иван» удалён («забудь меня»), человек говорит снова: лицо связывается с его новым голосом."""
+    store = GalleryStore(tmp_path)
+    face = store.meet(0)
+    store.attach_name(face, 'Иван', speaker_id='spk-ivan')
+    rec = _register_rec(store, namer=_namer_knowing('spk-1'))
+
+    assert _say(rec, store, face, 3, t0=10.0)[-1] == face
+    assert store.record(face)['unnamed_voice'] == 'spk-1'
+    assert _say(rec, store, face, 3, t0=100.0, name='Иван')[-1] == face
+
+    record = store.record(face)
+    assert (record['name'], record['speaker_id'], record['unnamed_voice']) == ('Иван', 'spk-1', None)
+
+
+@pytest.mark.parametrize('name, face, deleted, refused', [
+    # Голос с именем.
+    ('Иван', {}, (), False),
+    ('Иван', {'name': 'иван', 'speaker_id': 'spk-1'}, (), False),
+    ('Иван', {'name': 'Литвин'}, (), True),
+    ('Иван', {'name': 'Литвин', 'speaker_id': 'spk-2'}, ('spk-2',), True),
+    ('Иван', {'name': 'Иван', 'speaker_id': 'spk-2'}, (), True),
+    ('Иван', {'name': 'Иван', 'speaker_id': 'spk-2'}, ('spk-2',), False),
+    ('Иван', {'unnamed_voice': 'spk-2'}, (), False),
+    # Голос без имени.
+    ('', {}, (), False),
+    ('', {'name': 'Литвин'}, (), False),
+    ('', {'name': 'Иван', 'speaker_id': 'spk-1'}, (), False),
+    ('', {'name': 'Иван', 'speaker_id': 'spk-2'}, (), True),
+    ('', {'name': 'Иван', 'speaker_id': 'spk-2'}, ('spk-2',), False),
+    ('', {'unnamed_voice': 'spk-1'}, (), False),
+    ('', {'unnamed_voice': 'spk-2'}, (), True),
+    ('', {'unnamed_voice': 'spk-2'}, ('spk-2',), False),
+])
+def test_whose_voice_the_face_already_has(name, face, deleted, refused):
+    store = FakeStore()
+    store.people = lambda: [{'person_id': 'p1', **face}]  # type: ignore[method-assign]
+
+    veto = binding_mod.store_veto(store, 'p1', 'spk-1', name, gone=lambda voice: voice in deleted)
+
+    assert (veto is not None) == refused
+    assert veto is None or veto[0] == binding_mod.NAMED_OTHER
+
+
+@pytest.mark.parametrize('name', ['Иван', ''])
+def test_voice_of_another_face_and_a_missing_record_are_refused(name):
+    store = FakeStore()
+    alive = {'gone': lambda voice: False}
+    assert binding_mod.store_veto(store, 'p1', 'spk-1', name, **alive)[0] == binding_mod.NAMED_OTHER, 'записи нет'
+    store.find_by_speaker_map = {'spk-1': 'p2'}
+    assert binding_mod.store_veto(store, 'p1', 'spk-1', name, **alive)[0] == binding_mod.CONFLICT
 
 
 # ============================================================================

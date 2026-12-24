@@ -113,7 +113,7 @@ from rob_box_perception.face_quality import CropSamples, Limits, judge
 from rob_box_perception import face_voice_binding as fvb
 from rob_box_perception.face_epithet import NO_NAMER
 from rob_box_perception.face_frontality import encounter_gate, estimate_pose, frame_identity
-from rob_box_perception.face_store import look_fields_of
+from rob_box_perception.face_store import link_voice, look_fields_of
 from rob_box_perception.face_refine import TrackRefiner, refine_for, resnap_for
 from rob_box_perception.face_tracker import FaceObservation, FaceTracker
 
@@ -876,31 +876,33 @@ class FaceRecognizer:
         now: Optional[float] = None,
         self_introduced: bool = False,
     ) -> Optional[str]:
-        """Привязать имя к лицу, когда голос опознал человека И доказано, что говорит это лицо.
+        """Связать голос с лицом, когда голос узнан И доказано, что говорит это лицо; с голосом лицо получает имя.
 
         Одно лицо в кадре — не доказательство (issue #4357: фото на кресле получило имя Дэнчика, говорившего вне
         кадра). Вердикт строит :class:`~rob_box_perception.face_voice_binding.VoiceFaceBinding`: одно лицо всё
         окно фразы, рот этого лица менялся, пара «голос — лицо» подтверждена несколькими фразами (одной — если
         ``self_introduced``: фраза регистрации, человек сам назвал имя, issue #4538). Два и больше
         лиц — слияния нет (ADR-0105 §3 п.4). Имя, которое у записи уже есть и отличается от голосового, голос не
-        перетирает: его поставил человек (ручное переименование) или прошлое доказанное слияние.
+        перетирает: его поставил человек (ручное переименование) или прошлое доказанное слияние. У голоса без
+        имени лицо имени не получает, только связь (ADR-0164 §4.2, #3781).
 
         Каждый отказ — свой счётчик ``voice_merge_skip_*`` в :meth:`stats` (issue #2748):
         сводка ноды говорит не «слияний=0», а ПОЧЕМУ.
 
         Args:
             speaker_id: стабильный биометрический id голоса.
-            name: имя из голосового профиля.
+            name: имя из голосового профиля; пусто — человек ещё не представился.
             now: время для тестов.
             self_introduced: имя названо самим человеком (``SpeakerResult.source == "register"``) — хватает одного
                 подтверждения; остальные условия вердикта и запрет перетирать чужое имя те же.
 
         Returns:
-            ``person_id`` лицевой записи, если имя привязано; иначе ``None``.
+            ``person_id`` лицевой записи, если связь записана; иначе ``None`` (и когда голос без имени с этим
+            лицом уже связан).
         """
         ts = time.monotonic() if now is None else float(now)
 
-        if not name or not speaker_id:
+        if not speaker_id:
             # Голос не опознан (is_known=false) — сюда такой payload не доходит
             # (vision_face_node фильтрует по is_known): ошибка вызывающего.
             return None
@@ -912,10 +914,10 @@ class FaceRecognizer:
             return None
         person_id = verdict.person_id
         try:
-            veto = fvb.store_veto(self._store, person_id, speaker_id, name)
-            ok = veto is None and self._store.attach_name(person_id, name, speaker_id=speaker_id)
+            veto = fvb.store_veto(self._store, person_id, speaker_id, name, gone=self._namer.voices.gone)
+            ok = veto is None and link_voice(self._store, person_id, speaker_id, name)
         except Exception as exc:  # noqa: BLE001
-            self._log('error', f'FaceStore.attach_name failed: {exc!r}')
+            self._log('error', f'связь голоса с лицом не записана: {exc!r}')
             return None
         if veto is not None:
             self._binding.count(veto[0])
@@ -924,11 +926,7 @@ class FaceRecognizer:
         if not ok:
             return None
         self._voice_merges_total += 1
-        self._log(
-            'info',
-            f'🔗 Лицо {person_id[:8]} = «{name}» (по голосу {speaker_id[:8]}: одно лицо всё окно, '
-            f'рот двигался, {verdict.detail}).',
-        )
+        self._log('info', fvb.bound_note(verdict, speaker_id, name))
         return person_id
 
     # ------------------------------------------------------------------
