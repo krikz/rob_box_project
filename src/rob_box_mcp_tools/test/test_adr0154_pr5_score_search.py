@@ -22,7 +22,8 @@ from rob_box_music.model import Key, PitchEvent
 from rob_box_music.set_plan import plan_materials, seeded_plan
 from rob_box_music.theme import seeded_profile
 
-from rob_box_mcp_tools.engine.score_library import DEFAULT_DIR, ENV, INDEX_FILE, ScoreIndex, ScoreLibrary, library_dir
+from rob_box_mcp_tools.engine.score_library import (DEFAULT_DIR, ENV, INDEX_FILE, KEPT_SCORES, ScoreIndex, ScoreLibrary,
+                                                    library_dir)
 from rob_box_mcp_tools.engine.search import ThemeHits, ThemeQuery, part_query
 from rob_box_mcp_tools.engine.engine_tools import DjSetTool
 
@@ -122,6 +123,17 @@ def test_library_loads_index_and_validated_materials_and_skips_broken_json(tmp_p
     (tmp_path / "lib" / "pdmx_t1.json").write_text("{битый", encoding="utf-8")
     found, skipped = lib.load(["pdmx:t1"])
     assert found == {} and "MaterialError" in skipped[0]
+
+
+def test_library_remembers_only_the_last_materials(tmp_path):
+    """Заказ пьесы читает до восьми партитур (#3609): без предела память росла бы с каждым заказом."""
+    ids = [f"pdmx:n{n}" for n in range(KEPT_SCORES + 1)]
+    lib = make_library(tmp_path / "lib", [synthetic(mid, f"Song {mid}") for mid in ids])
+    lib.load(ids)
+    for path in (tmp_path / "lib").glob("*.json"):
+        path.unlink()
+    assert set(lib.load(ids[1:])[0]) == set(ids[1:])  # помнятся, файлов уже нет
+    assert lib.load(ids[:1])[0] == {}  # самая старая забыта
 
 
 # ── план: материал №1 — трек 1, свежесть как у хуков (#3495) ────────────────────────────────────────────────

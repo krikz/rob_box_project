@@ -28,6 +28,7 @@ import sqlite3
 import threading
 import time
 from collections import Counter
+from functools import lru_cache
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from rob_box_music import knowledge as kn
@@ -47,6 +48,8 @@ ENV = "ROB_BOX_SCORE_LIBRARY"
 #: Ресурсный пак на хосте (В7 «б»), рядом с ``/opt/rob_box/samples`` и ``/opt/rob_box/models``.
 DEFAULT_DIR = "/opt/rob_box/scores"
 INDEX_FILE = "score_index.db"
+#: Столько партитур помнит библиотека: одна занимает ~0,3 МБ (замер на Pi 24.12), заказ пьесы читает до восьми.
+KEPT_SCORES = 64
 _COLUMNS = ("material_id", "title", "composer", "genres", "rating", "n_ratings", "n_views", "bars", "meter", "file")
 #: Поля словарного индекса: слова названия и слова композитора — раздельно.
 TITLE, COMPOSER = "title", "composer"
@@ -255,7 +258,8 @@ def library_dir() -> str:
 
 
 class ScoreLibrary:
-    """Индекс партитур читается один раз (при первой теме), материалы — по запросу, с кэшем."""
+    """Индекс партитур читается один раз (при первой теме), материалы — по запросу; последние
+    :data:`KEPT_SCORES` остаются в памяти."""
 
     def __init__(self, path: Optional[str] = None) -> None:
         self.path = pathlib.Path(path or library_dir())
@@ -264,7 +268,7 @@ class ScoreLibrary:
         self._by_id: Dict[str, Dict[str, Any]] = {}
         self._index: Optional[ScoreIndex] = None
         self.index_ms = 0.0  # сколько строился индекс поиска (лог старта: M7 считает запрос, не постройку)
-        self._cache: Dict[str, ScoreMaterial] = {}
+        self._material = lru_cache(maxsize=KEPT_SCORES)(self._read_material)
         self._lock = threading.Lock()
 
     def rows(self) -> Tuple[Dict[str, Any], ...]:
@@ -335,25 +339,23 @@ class ScoreLibrary:
         return self.path / str(row["file"]), str(row.get("genres") or "")
 
     def load(self, ids: Sequence[str]) -> Tuple[Dict[str, ScoreMaterial], List[str]]:
-        """``({material_id: материал}, [причины пропуска])``: JSON по колонке ``file``, валидатор ``material.py``."""
+        """``({material_id: материал}, [причины пропуска])``."""
         self.rows()
-        files = {mid: self._by_id[mid]["file"] for mid in ids if mid in self._by_id}
         out: Dict[str, ScoreMaterial] = {}
         skipped: List[str] = []
         for mid in ids:
-            if mid in self._cache:
-                out[mid] = self._cache[mid]
-                continue
             try:
-                material = from_json((self.path / str(files[mid])).read_text(encoding="utf-8"))
+                out[mid] = self._material(mid)
             except (KeyError, OSError, ValueError, MaterialError) as exc:
                 skipped.append(f"{mid}: {type(exc).__name__}: {exc}")
-                continue
-            if material.material_id != mid:
-                skipped.append(f"{mid}: в файле {material.material_id}")
-                continue
-            out[mid] = self._cache[mid] = material
         return out, skipped
+
+    def _read_material(self, material_id: str) -> ScoreMaterial:
+        """JSON партитуры по колонке ``file``, валидатор ``material.py``."""
+        material = from_json((self.path / str(self._by_id[material_id]["file"])).read_text(encoding="utf-8"))
+        if material.material_id != material_id:
+            raise MaterialError(f"в файле {material.material_id}")
+        return material
 
 
 class PlanMaterials(Mapping[str, ScoreMaterial]):
