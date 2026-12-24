@@ -1484,8 +1484,8 @@ class STTNode(Node):
             return {}
         return {
             # Предел сторожа попытки (#4135, ревью PR #4140) - худший случай вызова по СВОИМ таймаутам провайдера
-            # (``call_limit_s``) + запас: MiniMax ограничен HTTP-стадиями, Yandex делает две фазы (REAL_TIME и
-            # FULL_DATA) по дедлайну ``yandex_timeout_s`` каждая, Vosk - один проход в ``timeout_s``.
+            # (``call_limit_s``) + запас: MiniMax ограничен HTTP-стадиями, Yandex делает до двух
+            # проходов по дедлайну ``yandex_timeout_s`` каждый, Vosk - один проход в ``timeout_s``.
             "minimax": ProviderPolicy(
                 timeout_s=self.minimax_stt_timeout_s,
                 max_retries=self.minimax_stt_max_retries,
@@ -1635,12 +1635,9 @@ class STTNode(Node):
     def _recognize_yandex(self, audio_bytes: bytes) -> Optional[str]:
         """
         Распознавание через Yandex Cloud STT gRPC v3 (Streaming API).
-        Двухфазный прогон (issue #1477):
-          1. PRIMARY: REAL_TIME + speech_analysis (speaker_tag для issue #1077).
-          2. FALLBACK (если фаза 1 дала empty): FULL_DATA без speech_analysis.
-             FULL_DATA обрабатывает весь чанк за один проход — устойчив к
-             EOU race и проблемам «REAL_TIME + speech_analysis» на коротких
-             фразах с pre-roll/эхо TTS.
+        До двух проходов по ``yandex_phase_order`` (#6702), второй — только если первый дал empty (#1477):
+          - FULL_DATA разбирает всю запись сразу: на роботе идёт первым, ответ за 0,4–0,8 с;
+          - REAL_TIME + speech_analysis (speaker_tag, #1077) разбирает её как живой поток.
         Возвращает распознанный текст или None.
         """
 
@@ -1684,9 +1681,8 @@ class STTNode(Node):
                 "непроверенная гипотеза, усиление НЕ применяется"
             )
 
-        # Проходы по ``yandex_phase_order`` (#6702), второй — только при пустом первом (#1477). REAL_TIME — со
-        # speech_analysis (speaker_tag, partial для перебивания); FULL_DATA разбирает всю фразу одним проходом, без
-        # streaming EOU — устойчив к гонкам EOU на коротких фразах с pre-roll и в 3–5 раз быстрее на готовой фразе.
+        # speech_analysis — только у REAL_TIME: с FULL_DATA он несовместим. Перебиванию partial не нужен: готовый текст
+        # FULL_DATA publish_result отдаёт в ``_offer_interrupt``, обычно раньше первого partial (#6702).
         text, phase = yandex_phases.first_text(
             self.yandex_phase_order,
             lambda name: self._recognize_yandex_phase(
@@ -1712,10 +1708,8 @@ class STTNode(Node):
     ) -> Optional[str]:
         """Один проход Yandex STT gRPC v3 с заданным audio_processing_type.
 
-        Фазы:
-        - REAL_TIME + speech_analysis=True: production. speaker_tag, partials.
-        - FULL_DATA + speech_analysis=False: fallback (issue #1477). Устойчив
-          к EOU race, но без speaker_tag и partials.
+        - FULL_DATA + speech_analysis=False: устойчив к EOU race (#1477), без speaker_tag и partials.
+        - REAL_TIME + speech_analysis=True: speaker_tag, partials; ответ растёт с длиной фразы.
 
         Дедлайн прохода растёт с длиной фразы (#6691): та же формула, что у срока цепочки
         (``ProviderPolicy.for_audio`` политики ``yandex``) — мягкий срок, сторож и дедлайн gRPC не расходятся.
