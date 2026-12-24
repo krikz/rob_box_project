@@ -1,5 +1,5 @@
 [Unit]
-Description=Смотритель логов робота: счётчики и кейсы за сутки из Loki, вхолостую (#4033)
+Description=Смотритель логов робота: кейсы за сутки из Loki и карточка GitHub с повторами (#4033)
 After=network-online.target
 
 [Service]

@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Смотритель логов, режим «вхолостую» (#4033, первый шаг; Refs #4512).
+"""Смотритель логов (#4033; Refs #4512): читает журнал робота и считает сбои.
 
 Раз в сутки читает из Loki строки ``voice-assistant`` (только чтение, ``query_range``), гонит их через детекторы
-``scripts/dialog/turn_failures.py`` («робот глух», «ход без речи») и считает вердикты по видам и причинам. Ничего не
-включает на роботе, в Telegram не пишет, пока не дан ``--send-tg``. Тексты реплик в сводку не попадают: адаптер строк
-берёт из лога только вид события, время и id, а в сводке — счётчики и коды причин.
+``scripts/dialog/turn_failures.py`` («робот глух», «ход без речи») и считает вердикты по видам и причинам. С ``--cases``
+собирает кейсы (``log_cases.py``), из их журнала ``log_card.py`` ведёт карточку на GitHub. Ничего не включает на
+роботе, в Telegram не пишет, пока не дан ``--send-tg``. Тексты реплик в сводку не попадают: адаптер строк берёт из
+лога только вид события, время и id, а в сводке — счётчики и коды причин.
 
 Честность пустого окна: нет событий в Loki (стек молчит или Loki недоступен) — это «событий нет», а не «0 сбоев».
 
     python -X utf8 scripts/observability/log_watch.py                       # окно 24 ч, сводка текстом
     python -X utf8 scripts/observability/log_watch.py --json out.json       # + JSON со счётчиками
     python -X utf8 scripts/observability/log_watch.py --lines-file x.log    # без Loki, из файла
-    python -X utf8 scripts/observability/log_watch.py --cases               # кейсы вместо счётчиков (#4033 шаг 2а)
+    python -X utf8 scripts/observability/log_watch.py --cases               # кейсы вместо счётчиков
     python -X utf8 scripts/observability/log_watch.py --send-tg             # + в Telegram (только по команде)
 """
 
@@ -42,7 +43,7 @@ CONTAINER = "voice-assistant"
 #: Фильтр строк под события детекторов. Без эмодзи в начале: Loki с ним отдаёт 0 строк (ресёрч #4512, README).
 LINE_FILTER = (
     r"stt_attempt|\[echo\] фраза|accumulated reason=no_wake|turn_id=|turn=|tier1 kind=|\[execute\] событие"
-    r"|выступление старт|addressed=False|SpeechEvent|tool_not_available|\[e2e\]"
+    r"|выступление старт|addressed=False|SpeechEvent|tool_not_available|\[e2e\]|TTS: speech_id=|LLM RESPONSE"
 )
 CHUNK_S = 6 * 3600  # окна по 6 ч: за сутки одним запросом Loki отвечает 429
 PAGE_LIMIT = 1000
@@ -147,7 +148,7 @@ def _breakdown(items: Dict[str, int]) -> str:
 def render_text(summary: Dict[str, Any]) -> str:
     """Короткая сводка для Telegram. Пустое окно — прямо «событий нет»."""
     win = summary["window"]
-    head = f"Смотритель логов (вхолостую), {win['start_utc']} - {win['end_utc']} UTC"
+    head = f"Смотритель логов, {win['start_utc']} - {win['end_utc']} UTC"
     if summary["status"] == "no_events":
         return f"{head}\nСобытий голосового стека в Loki за окно нет: проверить, жив ли стек и Loki. Сбоев не считаю."
     ev, vd = summary["events"], summary["verdicts"]

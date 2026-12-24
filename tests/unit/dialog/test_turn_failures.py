@@ -308,6 +308,14 @@ _TTS = "[tts_node-4] [INFO] [1793743448.500000000] [tts_node]: "
             E(1793743448.5, tf.STT_REJECTED, value=tf.STT_FAILED),
         ),
         (
+            _STT + "minimax:dead(0ms)->yandex:empty(9ms)->vosk:empty(1ms) -> rejected",
+            E(1793743448.5, tf.STT_REJECTED),
+        ),
+        (
+            _STT + "yandex:dead(0ms)->minimax:timeout(9ms)->vosk:empty(1ms) -> rejected",
+            E(1793743448.5, tf.STT_REJECTED, value=tf.STT_FAILED),
+        ),
+        (
             _STT + "yandex:ok(1ms '<t>') -> accepted '<t>'",
             None,
         ),
@@ -323,6 +331,10 @@ _TTS = "[tts_node-4] [INFO] [1793743448.500000000] [tts_node]: "
         (
             _P + "📨 [execute] событие stop_music 0123456789ab/0 done - ход_ждёт=True",
             E(1793743448.5, tf.EXECUTED, "0123456789ab", "stop_music", "done"),
+        ),
+        (
+            _P + "📨 [execute] событие navigate_to_waypoint 0123456789ab/c1/0 done - ход_ждёт=True",
+            E(1793743448.5, tf.EXECUTED, "0123456789ab", "navigate_to_waypoint", "done"),
         ),
         (
             _P + "🧭 [turn-v2] выступление старт kind=tale backing=none → {} turn=0123456789ab",
