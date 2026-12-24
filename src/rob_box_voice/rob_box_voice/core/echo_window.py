@@ -465,7 +465,7 @@ def echo_before_wake(
     return WakeCut(" ".join(tokens[at:]), before, line.speech_id)
 
 
-def _remember(table: Dict[str, Any], key: str, value: Any, size: int) -> None:
+def remember(table: Dict[str, Any], key: str, value: Any, size: int) -> None:
     """Записать ``key`` последним; старейшие записи сверх ``size`` забыть."""
     table.pop(key, None)
     table[key] = value
@@ -496,7 +496,7 @@ class SpeechJournal:
     def on_request(self, msg: Any) -> None:
         """``SpeechRequest``: запомнить текст реплики (прогрев кэша ``commit=false`` — не речь)."""
         if getattr(msg, "commit", True):
-            _remember(
+            remember(
                 self._texts,
                 str(msg.speech_id or ""),
                 self._plain(str(msg.text or "")),
@@ -507,7 +507,7 @@ class SpeechJournal:
         """``SpeechEvent``: отметить начало/конец звучания реплики; вернуть фронт «звучит» (``None`` — фронта нет)."""
         sid, now = str(getattr(event, "speech_id", "") or ""), self._clock()
         if int(getattr(event, "kind", -1)) == speech_client.KIND_STARTED:
-            _remember(self._spans, sid, (now, float("inf")), self._size)
+            remember(self._spans, sid, (now, float("inf")), self._size)
         elif speech_client.is_speech_end(event) and sid in self._spans:
             self._spans[sid] = (self._spans[sid][0], now)
         return self._speaking.on_event(event)
@@ -663,7 +663,7 @@ class EchoWindow:
         utterance_id = str(getattr(msg, "utterance_id", "") or "")
         named = bool(getattr(msg, "is_known", False)) and bool(str(getattr(msg, "name", "") or ""))
         if named and utterance_id and int(getattr(msg, "event", 0) or 0) == _EVENT_MATCH:
-            _remember(self._voices, utterance_id, True, VOICES_KEPT)
+            remember(self._voices, utterance_id, True, VOICES_KEPT)
 
     def human_voice(self, utterance_id: str) -> bool:
         """Голос фразы биометрия узнала по имени (опознание пришло до вердикта); иначе голос ничего не решает."""
@@ -956,7 +956,7 @@ class EchoVerdicts:
         if utterance_id and self.journal.sounded(seconds + VERDICT_SLACK_S):
             with self._lock:
                 held = _Held(self._clock() + self.timeout_s)
-                _remember(self._held, utterance_id, held, VERDICTS_KEPT)
+                remember(self._held, utterance_id, held, VERDICTS_KEPT)
 
     def waits(self, utterance_id: str) -> bool:
         """Изменения профилей по фразе ждут вердикта ``stt_node`` (фраза звучала рядом с речью робота)."""

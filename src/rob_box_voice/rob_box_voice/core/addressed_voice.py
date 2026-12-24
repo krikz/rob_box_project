@@ -57,13 +57,6 @@ def _call(run: Callable[[], Any]) -> None:
     run()
 
 
-def _remember(table: Dict[str, Any], key: str, value: Any) -> None:
-    table.pop(key, None)
-    table[key] = value
-    while len(table) > KEPT:
-        table.pop(next(iter(table)))
-
-
 class AddressedVoices:
     """Отложенные профили без имени: :meth:`hold` — с потока биометрии, :meth:`on_utterance` — из ROS-колбэка."""
 
@@ -84,7 +77,7 @@ class AddressedVoices:
         with self._lock:
             verdict = self._early.pop(utterance_id, None)
             if verdict is None:
-                _remember(self._held, utterance_id, (self._clock() + self.timeout_s, enroll))
+                echo_window.remember(self._held, utterance_id, (self._clock() + self.timeout_s, enroll), KEPT)
                 return True
         self._finish(utterance_id, verdict, enroll, _call)
         return True
@@ -97,7 +90,7 @@ class AddressedVoices:
         with self._lock:
             held = self._held.pop(utterance_id, None)
             if held is None:
-                _remember(self._early, utterance_id, verdict)
+                echo_window.remember(self._early, utterance_id, verdict, KEPT)
                 return
         self._finish(utterance_id, verdict, held[1], self._submit)
 

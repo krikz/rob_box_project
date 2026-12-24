@@ -14,7 +14,9 @@ Subscribes:
                                          фразе рядом с речью робота (#4145,
                                          core/echo_window.listen): опознание
                                          уходит сразу; человек — профили как
-                                         раньше, эхо или нет вердикта — не трогать
+                                         раньше, эхо или нет вердикта — не трогать;
+                                         текст фразы — ещё и материал клички голоса
+                                         (#3781, core/voice_epithet.py)
 
 Publishes:
     /voice/speaker/result (rob_box_dialog_msgs/SpeakerResult) — результат
@@ -76,6 +78,9 @@ Parameters:
     voice_facts_db_path         (str)   — БД инструментов, второй писатель
                                         фактов (issue #2751)
                                         [rob_box_core.tools_db.tools_db_path(), #4082]
+    epithet_review_enabled     (bool)  — кличка голоса пересматривается по его
+                                        речи, вопросом к модели (#3781) [true]
+    epithet_calls_per_hour     (int)   — потолок таких вопросов в час [6]
     sample_rate                (int)   — PCM sample rate         [16000]
     enabled                    (bool)  — enable/disable node     [true]
 """
@@ -120,7 +125,7 @@ from rob_box_voice.observability import (
     start_metrics_server,
 )
 
-from .core import addressed_voice, echo_window, unnamed_voice
+from .core import addressed_voice, echo_window, unnamed_voice, voice_epithet
 from .core.utterance_id import compute_utterance_id
 from .utils import speaker_embeddings as _se_mod
 from .utils.speaker_embeddings import SpeakerDatabase, SpeakerMatch
@@ -1124,6 +1129,11 @@ class SpeakerIdNode(Node):
         # #6122 (вариант Б) — профиль без имени только голосу, который звал робота: решение ждёт текста фразы
         # (core/addressed_voice.py). false — любому незнакомому голосу, как раньше.
         self.declare_parameter("unnamed_profiles_addressed_only", True)
+        # #3781 (ADR-0164 этап 8) — кличка голоса меняется по тому, что человек говорит: раз за встречу вопрос к
+        # модели, не больше epithet_calls_per_hour в час (core/voice_epithet.py). Речь уходит в облако — это режим
+        # мастерской; false — клички остаются словарными.
+        self.declare_parameter("epithet_review_enabled", True)
+        self.declare_parameter("epithet_calls_per_hour", 6)
         self.declare_parameter("sample_rate", 16000)
         self.declare_parameter("enabled", True)
         # Issue #1160 — Prometheus metrics endpoint. 9112 — speaker_id_node.
@@ -1407,6 +1417,7 @@ class SpeakerIdNode(Node):
         addressed_voice.install(
             self, enabled=bool(self.get_parameter("unnamed_profiles_addressed_only").value), submit=self._submit
         )
+        voice_epithet.install(self, submit=self._submit)
         self.get_logger().info("🎙️ speaker_id_node ready")
 
     # ── Callbacks ─────────────────────────────────────────────────────────────
@@ -2679,6 +2690,7 @@ class SpeakerIdNode(Node):
             )
         self.get_logger().info(line)
         _publish_speaker_result(self._result_pub, payload)
+        voice_epithet.heard(self, payload)
 
     # ── Lifecycle ─────────────────────────────────────────────────────────────
 
