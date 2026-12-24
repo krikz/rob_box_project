@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 
 from rob_box_voice.core.media_command_grammar import MediaIntent, parse_media_command
-from rob_box_voice.core.set_length_words import split_play_time
+from rob_box_voice.core.set_length_words import play_time_span, split_play_time, tokens
 
 
 @pytest.mark.parametrize("text,seconds,rest", [
@@ -69,6 +69,15 @@ def test_rest_of_the_phrase_stays_as_said(text, rest):
 ])
 def test_number_that_is_not_a_time_stays_in_the_title(text):
     assert split_play_time(text) == (None, text)
+
+
+@pytest.mark.parametrize("text,span", [
+    ("сыграй чардаш на пять минут", (300, 2, 5)),
+    ("сыграй чардаш примерно на пять минут и погромче", (300, 2, 6)),  # оговорка — тоже слова срока
+    ("сыграй пять минут", (0, 0, 0)),
+])
+def test_place_of_the_time_in_the_phrase(text, span):
+    assert play_time_span([word for word, _start, _end in tokens(text)]) == span
 
 
 def test_song_named_after_minutes_can_have_a_time_of_its_own():
