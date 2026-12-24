@@ -237,6 +237,119 @@ def test_beatbox_turn_from_the_robot_log_is_not_a_failure():
     assert tf.detect(tf.events_from_log(lines)) == []
 
 
+# --- остановка маршрута: книжка вместо слов ---
+
+
+def arrived(turn_id="t1", ts=10.0):
+    return E(ts, tf.STOP_TURN, turn_id)
+
+
+def note(turn_id="t1", status="done", ts=10.5):
+    return E(ts, tf.EXECUTED, turn_id, tf.kn.MEMORY_SAVE_TOOL, status)
+
+
+def test_arrival_turn_that_only_wrote_a_note_is_silent_by_right():
+    """Приехал, никого нет, записал это в книжку маршрута: говорить некому, а код о таких записях вслух не говорит
+    (``turn.unsaid_notes``). Чтение своих записей рядом ничего не меняет."""
+    assert tf.detect(turn(10.0, extra=[arrived(), note()])) == []
+    read = E(10.3, tf.EXECUTED, "t1", "memory_search", "done")
+    assert tf.detect(turn(10.0, extra=[arrived(), read, note()])) == []
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        [note()],  # не по приезде: на «запомни» и на ответ у остановки робот отвечает словами
+        [arrived(), note(status="rejected")],  # запись не удалась
+        [arrived(), note(), E(10.7, tf.EXECUTED, "t1", "navigate_to_waypoint", "done")],
+    ],
+)
+def test_silence_beyond_an_arrival_note_is_still_a_failure(extra):
+    assert kinds(tf.detect(turn(10.0, extra=extra))) == [(tf.NO_SPEECH, "actions_only")]
+
+
+def test_reading_notes_on_arrival_without_words_is_still_a_failure():
+    read = E(10.3, tf.EXECUTED, "t1", "memory_search", "done")
+    assert kinds(tf.detect(turn(10.0, extra=[arrived(), read]))) == [(tf.NO_SPEECH, "query_only")]
+
+
+def test_person_who_answered_at_a_stop_is_owed_words():
+    """Строки стенда 23.12.2026 без реплик: человек на остановке ответил, робот записал это и промолчал — пять раз за
+    день. Правило ``stop`` промпта велит ответить коротко, а «сказано не мне» — это ``passed``."""
+    head = "[dialog_node-3] [INFO] [%s] [dialog_node]: "
+    arrival = [
+        head % "1798059000.100000000" + "🧭 [turn-v2] вереница: ход остановки navigate_to_waypoint «поручение» "
+        "turn=1111aaaa2222 вереница=0c0c0c0c0c0c",
+        head % "1798059003.000000000" + "🗣️ [turn-v2] speech_id=aa11 turn=1111aaaa2222",
+        "[tts_node-4] [INFO] [1798059003.100000000] [tts_node]: 🗣️ SpeechEvent queued speech_id=aa11 agent=personality",
+        head % "1798059003.200000000" + "📊 [turn] turn_id=1111aaaa2222 epoch=4 agent=personality stage=done "
+        "status=finished latency_ms=3100 llm_calls=1 llm_provider=deepseek tokens=9000 reason=-",
+        head % "1798059009.000000000" + "🧭 [turn-v2] вереница: на остановке жду ответа 6 с (+3 с на распознавание) "
+        "turn=0c0c0c0c0c0c",
+        head % "1798059014.000000000" + "🧭 [turn-v2] форма команды: закрыты=[] пение=- turn=3333bbbb4444",
+    ]
+    noted = head % "1798059016.000000000" + "📨 [execute] событие memory_save 3333bbbb4444/0 done - ход_ждёт=True"
+    passed = head % "1798059016.000000000" + "🧭 [turn-v2] passed=not_addressed addressed=False"
+    end = (
+        head % "1798059016.100000000" + "📊 [turn] turn_id=3333bbbb4444 epoch=4 agent=personality stage=done "
+        "status=finished latency_ms=2100 llm_calls=1 llm_provider=deepseek tokens=9100 reason=-"
+    )
+    silent = tf.detect(tf.events_from_log([*arrival, noted, end]))
+    assert [(v.turn_id, v.reason) for v in silent] == [("3333bbbb4444", "actions_only")]
+    assert tf.detect(tf.events_from_log([*arrival, passed, end])) == []
+
+
+# --- музыка по просьбе: она и есть ответ ---
+
+
+def music_on(ts):
+    return E(ts, tf.MUSIC, value=tf.MUSIC_ON)
+
+
+@pytest.mark.parametrize("tool", tf.kn.MUSIC_STARTING_TOOLS)
+@pytest.mark.parametrize("status", tf.SOUNDED_STATUSES)
+def test_requested_music_that_started_is_the_answer(tool, status):
+    events = turn(10.0, extra=[music_on(10.4), E(10.5, tf.EXECUTED, "t1", tool, status)])
+    assert tf.detect(events) == []
+    late = [*turn(10.0, extra=[E(10.5, tf.EXECUTED, "t1", tool, status)]), music_on(11.0 + tf.SPEECH_GRACE_S - 1.0)]
+    assert tf.detect(late) == []
+
+
+@pytest.mark.parametrize(
+    "before, extra",
+    [
+        ([music_on(5.0)], [E(10.5, tf.EXECUTED, "t1", "request_music", "done")]),  # играла раньше, новая не началась
+        ([], [E(10.5, tf.EXECUTED, "t1", "request_music", "pending")]),  # ещё готовится, а человек ничего не слышит
+        ([], [music_on(10.4), E(10.5, tf.EXECUTED, "t1", "request_music", "rejected")]),
+        ([], [music_on(10.4), E(10.5, tf.EXECUTED, "t1", "navigate_to_waypoint", "done")]),
+    ],
+)
+def test_music_that_did_not_answer_leaves_the_turn_silent(before, extra):
+    assert kinds(tf.detect([*before, *turn(10.0, extra=extra)])) == [(tf.NO_SPEECH, "actions_only")]
+
+
+def test_choir_over_a_show_from_the_robot_log_is_not_a_failure():
+    """Строки робота 24.12.2026 12:53Z: хор запел по просьбе посреди выступления, реплики у хода нет."""
+    head = "[dialog_node-3] [INFO] [%s] [dialog_node]: "
+    lines = [
+        head % "1798116796.527803665" + "🧭 [turn-v2] форма команды: закрыты=[] пение=- turn=80b42c70c6b6",
+        "[mcp_server-9] [INFO] [1798116797.290369732] [mcp_server]: 🎵 [music] started track_id=x clock_beat=1",
+        head % "1798116797.312278214" + "📨 [execute] событие request_music 80b42c70c6b6/0 done - ход_ждёт=True "
+        "запрос=True",
+        head % "1798116797.314501767" + "📊 [turn] turn_id=80b42c70c6b6 epoch=3 agent=personality stage=done "
+        "status=finished latency_ms=796 llm_calls=0 llm_provider=- tokens=0 reason=code_order",
+    ]
+    assert tf.detect(tf.events_from_log(lines)) == []
+    without_music = [line for line in lines if "[music]" not in line]
+    assert kinds(tf.detect(tf.events_from_log(without_music))) == [(tf.NO_SPEECH, "actions_only")]
+
+
+def test_tools_of_silent_answers_are_known_tools():
+    """Имена тулов — из ядра: переименуют там — тест красный, а не правило, которое тихо перестало срабатывать."""
+    assert {tf.kn.MEMORY_SAVE_TOOL} <= set(tf.kn.PERSON_SCOPED_TOOLS) <= set(tf.kn.TOOL_CLASSES)
+    assert tf.kn.MUSIC_STARTING_TOOLS and set(tf.kn.MUSIC_STARTING_TOOLS) <= set(tf.kn.TOOL_CLASSES)
+
+
 def test_sound_after_reading_data_owes_words():
     """М11 n109: прочитал список звуков и только пискнул (``turn.sound_owed``)."""
     events = turn(
@@ -339,6 +452,11 @@ _TTS = "[tts_node-4] [INFO] [1793743448.500000000] [tts_node]: "
         (
             _P + "🧭 [turn-v2] выступление старт kind=tale backing=none → {} turn=0123456789ab",
             E(1793743448.5, tf.PERFORM, "0123456789ab"),
+        ),
+        (
+            _P + "🧭 [turn-v2] вереница: ход остановки navigate_to_waypoint «поручение» turn=0123456789ab "
+            "вереница=ba9876543210",
+            E(1793743448.5, tf.STOP_TURN, "0123456789ab"),
         ),
         (_P + "🧭 [turn-v2] passed=unclear addressed=False", E(1793743448.5, tf.PASSED)),
         (_P + "🧭 [turn-v2] passed=unclear addressed=True", None),
