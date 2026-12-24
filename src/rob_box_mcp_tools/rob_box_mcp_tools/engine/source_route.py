@@ -25,7 +25,7 @@ from dataclasses import replace
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from rob_box_music import knowledge as kn
-from rob_box_music.choice import Choice, Chooser, ChoiceQuestion
+from rob_box_music.choice import Choice, Chooser, ChoiceQuestion, DeterministicChooser
 from rob_box_music.source import (CACHE, GENERATE, CacheTrack, CoverWork, Route, SourceAsk, SourceContext,
                                   choose_route, choose_with_fallback, cover_slot, gen_block, gen_kind, route_seconds,
                                   set_cache, set_candidates, source_candidates, theme_cache, theme_fit)
@@ -95,15 +95,28 @@ def _named(work: Optional[CoverWork]) -> str:
     return f" {'work' if work.named else 'piece'}=«{work.title}»" if work is not None else ""
 
 
-class AskedOnce:
-    """Чойсер на один сет: тот же вопрос — тот же ответ. Сет без кэша спрашивал путь каждого из десяти треков
-    одинаковым вопросом, 3,8 с подряд (заход 23.12, #3609)."""
+class SetChooser:
+    """Чойсер пути треков одного сета: без вопроса там, где решать нечего (#3609).
+
+    * Лучший по очкам и все, кто к нему ближе ``CHOOSER_CLEAR_GAP``, — готовые треки: отвечает код, при равных
+      очках — первый в перечне (``theme_cache``/``set_cache``: ближе к теме, давно не игранные). Модель выбирала
+      из них по названию на каждый трек, и сет, у которого всё готово, начинался через 10,5 с (заход 24.12).
+    * Тот же вопрос — тот же ответ: сет без кэша спрашивал о каждом из десяти треков одинаково, 3,8 с подряд
+      (заход 23.12)."""
 
     def __init__(self, chooser: Chooser) -> None:
         self._chooser = chooser
+        self._code = DeterministicChooser()
         self._answers: List[Tuple[ChoiceQuestion, Choice]] = []
 
+    def _only_ready_tracks(self, question: ChoiceQuestion) -> bool:
+        ranked = self._code.rank(question)
+        return all(option.id.startswith(f"{CACHE}:") for points, option in ranked
+                   if ranked[0][0] - points < kn.CHOOSER_CLEAR_GAP)
+
     def choose(self, question: ChoiceQuestion, *, deadline_ms: int = kn.CHOOSER_DEADLINE_MS) -> Choice:
+        if self._only_ready_tracks(question):
+            return self._code.choose(question)
         for asked, answer in self._answers:
             if asked == question:
                 return answer
@@ -200,7 +213,7 @@ class SourceRouter:
         ничего — заказ темы; не назвал (догадка кода/модели, тема LLM без опоры) — сначала кэш стиля (:class:`SetLedger`)."""
         base = self.context(asks[0] if asks else None, for_set=True)
         ledger = SetLedger(base.without_generate(gen_failed) if gen_failed else base, theme_tags, works, theme_named)
-        chooser = AskedOnce(self._chooser)
+        chooser = SetChooser(self._chooser)
         out = []
         body = end = 0.0  # секунды сета: треки до этого (без кроссфейда) и конец, если этот трек последний
         for no, ask in enumerate(asks, 1):
@@ -328,5 +341,5 @@ class SetLedger:
             self._spare[key] = self._spare.get(key, 0) + 1
 
 
-__all__ = ["CACHE_LIMIT", "STYLE_CACHE", "THEME_CACHE", "AskedOnce", "SetLedger", "SourceRouter", "cache_track",
+__all__ = ["CACHE_LIMIT", "STYLE_CACHE", "THEME_CACHE", "SetChooser", "SetLedger", "SourceRouter", "cache_track",
            "cache_tracks", "day_left"]

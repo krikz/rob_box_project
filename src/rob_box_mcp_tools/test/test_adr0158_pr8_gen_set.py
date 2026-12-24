@@ -17,7 +17,7 @@ from rob_box_mcp_tools.engine.gen import gen_session as gs
 from rob_box_mcp_tools.engine.gen.budget import BudgetPolicy
 from rob_box_mcp_tools.engine.gen.library import GeneratedMusicLibrary
 from rob_box_mcp_tools.engine.gen.provider import GenStatus, GenTicket, GenTrack, GenUnavailable
-from rob_box_mcp_tools.engine.session import NEARLY_LEAD_BEATS, deck_program
+from rob_box_mcp_tools.engine.session import NEARLY_LEAD_BEATS, compose_source, deck_program
 from rob_box_mcp_tools.engine.source_route import cache_tracks
 from rob_box_mcp_tools.engine.engine_tools import SOURCE_DECLINED, DjSetTool
 from rob_box_music import knowledge as kn
@@ -26,7 +26,7 @@ from rob_box_music.model import AudioTrack
 from rob_box_music.render.audio import render_audio
 from rob_box_music.source import SourceAsk, SourceContext, set_cache, source_ask
 
-from .test_engine_session import BPM, _rig
+from .test_engine_session import BPM, PLAN, _master, _rig, _tap_master
 
 pytestmark = pytest.mark.unit
 
@@ -223,6 +223,18 @@ def test_set_session_crossfades_files_on_two_decks(tmp_path, monkeypatch):
     # Renardo ставит плеер на долю, кратную сумме dur: каждая доля стыка кратна dur своей программы
     assert all(e["start_beat"] % 4 == 0 for e in started[1:])
     assert "dur=4," in deck_program(AudioTrack("x", "/abs/x.wav", 60.0, bpm_nominal=BPM), "B", last=False).code
+
+
+def test_synth_intro_of_a_file_set_plays_at_the_level_of_the_files(tmp_path):
+    """Заход 24.12 (#3609): вступление синтом шло на 6 дБ ниже своего уровня — ``trim`` энергии первого трека, — а
+    файл за ним без ``trim``, и второй трек был громче вступления на 10 LU. Дуга секций остаётся."""
+    gen = _set(_lib(tmp_path, cached=1, seconds=60.0), Kie(), tracks=1, bpm=BPM,
+               bridge=lambda deck: compose_source(PLAN)(1, deck))
+    rig = _rig()
+    _tap_master(rig)
+    assert gs._gen_session(rig.owner, gen, None, rig.log).start()["ok"]
+    rig.clock.run_until(rig.clock.beat + 2)
+    assert PLAN.track(1).energy < 5 and _master(rig)[-1][1]["trim"] == kn.SECTION_TRIM_DB["intro"][0]
 
 
 def test_song_bridge_takes_theme_without_llm(tmp_path):
