@@ -17,11 +17,12 @@ import time
 import pytest
 
 from rob_box_mcp_tools.engine.gen import gen_session as gs
+from rob_box_mcp_tools.engine.source_route import cache_tracks
 from rob_box_mcp_tools.engine.theme_choice import (KNOWN_PREFIX, LLM_ID, NEW_PREFIX, NONE_ID, choose_theme,
                                                    open_question, theme_question, valid_theme)
 from rob_box_music import knowledge as kn
 from rob_box_music.choice import Choice, DeterministicChooser
-from rob_box_music.known_themes import CACHE, KNOWLEDGE, UNIVERSE, KnownTheme, cache_theme, known_themes
+from rob_box_music.known_themes import CACHE, KNOWLEDGE, UNIVERSE, KnownTheme, known_themes
 from rob_box_music.source import CacheTrack, theme_tags
 from rob_box_music.theme import match_row
 from rob_box_music.universes import universe_of
@@ -54,12 +55,12 @@ class FakeModel:
 
 
 def _save(lib, n, style, theme="", title="t"):
-    """``n`` инструменталов кэша стиля ``style`` с меткой темы ``theme`` в ``prompt`` (как ``GenSet._job``), каждый —
-    своя задача (соседями ставятся свободно)."""
-    tags = ", ".join(t for t in (kn.GEN_STYLES[style].tags, theme) if t)
+    """``n`` инструменталов кэша стиля ``style`` темы ``theme`` (как ``GenSet._job``), каждый — своя задача (соседями
+    ставятся свободно)."""
     for i in range(n):
-        lib.save_track(b"MP3:150.0", prompt=tags, title=f"{title} {i}", is_instrumental=True, kind="instrumental",
-                       style_key=style, genre=style, task_id=f"{style}-{theme}-{i}", variant=0, duration_ms=150000)
+        lib.save_track(b"MP3:150.0", prompt=kn.GEN_STYLES[style].tags, theme=theme, title=f"{title} {i}",
+                       is_instrumental=True, kind="instrumental", style_key=style, genre=style,
+                       task_id=f"{style}-{theme}-{i}", variant=0, duration_ms=150000)
 
 
 def _dj(lib, kie, model=None):
@@ -84,30 +85,6 @@ def test_every_knowledge_theme_has_support_in_tables():
     for universe in kn.UNIVERSES.values():
         assert themes[universe.theme].source == UNIVERSE and universe_of(universe.theme)
     assert {t.source for t in themes.values()} == {UNIVERSE, KNOWLEDGE}
-
-
-def test_cache_theme_is_the_order_label_after_style_tags():
-    rock = kn.GEN_STYLES["rock"].tags
-    assert cache_theme(CacheTrack("a", "x", style_key="rock", prompt=f"{rock}, stranger things")) == "stranger things"
-    assert cache_theme(CacheTrack("b", "RoBBox rock set", style_key="rock", prompt=rock)) == ""  # заказ без темы
-    assert cache_theme(CacheTrack("c", "x", kind="cover", style_key="rock", prompt=f"{rock}, x")) == ""
-    assert cache_theme(CacheTrack("d", "x", style_key="rock", prompt="grunge")) == ""  # чужой формат
-
-
-def test_cache_themes_join_the_list_and_table_tags_count_for_the_knowledge_theme():
-    club = kn.GEN_STYLES["club"].tags
-    cache = ([CacheTrack(f"s{i}", "x", style_key="club", prompt=f"{club}, stranger things") for i in range(3)]
-             + [CacheTrack("c", "x", style_key="club", prompt=f"{club}, {theme_tags('космос')}")])
-    themes = {t.name: t for t in known_themes(cache)}
-    assert themes["stranger things"] == KnownTheme("stranger things", "stranger things", CACHE, 3)
-    assert themes["космос"].source == KNOWLEDGE and themes["космос"].tracks == 1
-
-
-def test_cache_themes_are_capped(monkeypatch):
-    monkeypatch.setattr(kn, "KNOWN_THEMES_CACHE_MAX", 2)
-    club = kn.GEN_STYLES["club"].tags
-    cache = [CacheTrack(f"{i}", "x", style_key="club", prompt=f"{club}, тема{i}") for i in range(5)]
-    assert sum(t.source == CACHE for t in known_themes(cache)) == 2
 
 
 # ── Вопрос чойсера: закрытый перечень, текст варианта строит код ──────────────────────────────────────────────────
@@ -162,8 +139,7 @@ def test_rock_junk_without_a_model_is_no_theme(llm_theme):
 def test_open_question_goes_to_the_model_even_when_code_is_sure():
     """«сет на тему очень странные дела»: код видит новую тему (3 очка против 0.5), но перефраз Stranger Things сверяет
     только модель — вопрос открытый, модель выбрала известную тему кэша."""
-    club = kn.GEN_STYLES["club"].tags
-    known = known_themes([CacheTrack("s", "x", style_key="club", prompt=f"{club}, stranger things")])
+    known = known_themes([CacheTrack("s", "x", style_key="club", theme="stranger things")])
     question, _themes = theme_question("сет на тему очень странные дела", None, known)
     assert open_question(question)
     model = FakeModel(lambda q: "known:stranger things")
@@ -319,6 +295,22 @@ def test_new_theme_without_any_cache_orders_generation_as_before(tmp_path, monke
         time.sleep(0.01)
     assert kie.jobs, "новая тема без кэша перестала заказывать генерацию"
     assert all(job.style_tags.endswith("динозавров") for job in kie.jobs)
+
+
+@pytest.mark.parametrize("heard, llm_theme, kept", [
+    ("поставь клубный сет про динозавров", None, ["динозавров"]),  # назвал человек
+    ("поставь сет на 3 трека", "динозавры", []),                    # тема только у LLM
+])
+def test_only_a_theme_named_by_the_human_joins_the_known_themes(tmp_path, monkeypatch, heard, llm_theme, kept):
+    """Заказ уходит с темой в тегах в обоих случаях, но темой трека в кэше становится только названная вслух:
+    угаданная бывает огрызком распознавания."""
+    monkeypatch.setattr("rob_box_mcp_tools.engine.gen.gen_session.audio_track", _fake_audio_track)
+    monkeypatch.setitem(gs.GenSet.__init__.__kwdefaults__, "spawn", lambda fn: fn())
+    lib, kie = _lib(tmp_path), Kie()
+    out = _dj(lib, kie).execute(action="start", theme=llm_theme, style="club", tracks=3, heard_text=heard)
+    assert out.success, out.error
+    assert kie.jobs and all("динозавр" in job.style_tags for job in kie.jobs)
+    assert [known.name for known in known_themes(cache_tracks(lib)) if known.source == CACHE] == kept
 
 
 def test_continue_set_keeps_the_last_theme_without_the_chooser(tmp_path, monkeypatch, caplog):

@@ -55,7 +55,7 @@ class _Maker:
     def ordered_in(self, turn):
         return False
 
-    def launch(self, genre, model, theme, turn, done):
+    def launch(self, genre, model, theme, turn, done, named=True):
         self.orders.append((genre, model, theme, turn))
         return True
 

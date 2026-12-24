@@ -18,6 +18,7 @@ from rob_box_mcp_tools.engine.gen.instrumental import InstrumentalMaker
 from rob_box_mcp_tools.engine.gen.library_play import play_library_track
 from rob_box_mcp_tools.engine.gen.provider import GenUnavailable
 from rob_box_mcp_tools.engine.search import ThemeHits
+from rob_box_mcp_tools.engine.source_route import cache_tracks
 from rob_box_mcp_tools.engine.engine_tools import SOURCE_DECLINED, DjSetTool, GenerateMusicTool, RequestMusicTool
 
 from .test_adr0158_pr7_song import FakeStudio
@@ -86,6 +87,20 @@ def test_rock_without_cache_bridges_with_the_nearest_strong_synth_style(tmp_path
     assert result.success and result.data["pending"] == "instrumental" and result.data["style"] == "breaks"
     assert result.data["source_message"].endswith("Пока играет своё — брейкбит.")
     assert t.req.hold is not None and result.data["track_id"] == t.req.hold.bridge_id and len(t.jobs) == 1
+
+
+@pytest.mark.parametrize("text, heard, tags, theme", [
+    ("сочини трек про океан", "сочини трек про океан", "океан", "океан"),
+    ("спокойная музыка для сна", "сочини что-нибудь чтобы уснуть", "спокойная", ""),  # тема — догадка модели
+])
+def test_the_track_keeps_the_theme_only_when_the_human_named_it(tmp_path, monkeypatch, text, heard, tags, theme):
+    """Тему из слов модели генератор получает, но темой трека в кэше она не становится (в марафонах так копились
+    «темы» из огрызков распознавания)."""
+    t = _request(tmp_path, monkeypatch, cached=0)
+    assert t.req.execute(intent="track", text=text, heard_text=heard).data["pending"] == "instrumental"
+    t.jobs[0]()
+    assert t.kie.jobs[0].style_tags.endswith(f", {tags}")
+    assert {track.theme for track in cache_tracks(t.lib)} == {theme}
 
 
 def test_generation_failure_keeps_the_bridge_and_names_the_reason(tmp_path, monkeypatch):

@@ -21,7 +21,7 @@ from rob_box_music import knowledge as kn
 from rob_box_music.dj_line import persona_title
 from rob_box_music.set_image import Asked, SetImage, SetNames, SetSound
 from rob_box_music.set_plan import SetPlan
-from rob_box_music.source import synth_key, theme_tags
+from rob_box_music.source import order_tags, synth_key
 from rob_box_music.theme import ThemeProfile, seeded_profile
 
 from .set_research import QUICK_NAMES, SetStory
@@ -76,14 +76,15 @@ class SetLook:
         return style in (self.sound.styles[0], synth_key(self.sound.styles[0]))
 
     def order(self, genre: str, wait_s: float = IMAGE_WAIT_S) -> Tuple[str, str]:
-        """``(теги заказа, пометка дорожки в кэше)`` для жанра ``genre``: образ ждём до ``wait_s``, не готов — звук
-        черновика. Жанр не из образа (человек назвал другой стиль) — без его звука. Имена генератору не уходят: ими
-        помечается дорожка — следующий такой же сет найдёт её в кэше; черновые имена не помечают, они бывают неверны."""
+        """``(теги заказа, тема дорожки в кэше)`` для жанра ``genre``: образ ждём до ``wait_s``, не готов — звук
+        черновика. Жанр не из образа (человек назвал другой стиль) — без его звука. Имена диджея и фильма генератору
+        не уходят, они — тема дорожки: следующий такой же сет найдёт её в кэше. Черновые имена бывают неверны —
+        с ними дорожка без темы."""
         image = self.image(wait_s)
         sound = (image or SetImage(self.draft, self.sound)).order_tags if genre in self.sound.styles else ""
-        if self.topic and not _whole(self.names):
-            return ", ".join(tags for tags in (sound, theme_tags(self.topic)) if tags), ""
-        return sound, "" if image is None else theme_tags(self.names.title)
+        if not _whole(self.names):
+            return ", ".join(tags for tags in (sound, order_tags(self.topic)) if tags), self.topic
+        return sound, "" if image is None else self.names.title
 
     def again(self) -> "SetLook":
         """Тот же образ у следующего сета («продолжай сет», смена стиля): уточнённый и без речи начала."""
