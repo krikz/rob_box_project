@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """test_epithet_storage.py — хранение клички спикера в ``speakers.db`` (issue #1787).
 
-Проверяет ``utils/speaker_embeddings.py``: миграция схемы и хранение эпитета. Чистая логика клички
+Проверяет ``utils/speaker_embeddings.py``: миграция схемы и хранение эпитета, и ``utils/speaker_persona.py``:
+счёт встреч и описание, из которого кличка пересматривается (#3781). Чистая логика клички
 (``rob_box_core.epithets``) — в ``rob_box_core/test/test_epithets.py`` (ADR-0164 этап 4).
 
 ``speaker_embeddings`` грузится по пути файла, минуя ``utils/__init__.py`` (он тянет
@@ -39,6 +40,10 @@ _se = _load(
     _PKG_ROOT / "utils" / "speaker_embeddings.py",
 )
 SpeakerDatabase = _se.SpeakerDatabase
+sp = _load(
+    "rob_box_voice.utils.speaker_persona",
+    _PKG_ROOT / "utils" / "speaker_persona.py",
+)
 
 
 def _random_embedding(seed: int = 0, dim: int = 256) -> np.ndarray:
@@ -81,6 +86,7 @@ def test_migration_adds_columns_to_legacy_db(tmp_path):
             for row in database._conn.execute("PRAGMA table_info(speakers)")
         }
         assert {"epithet", "epithet_history", "tags", "sentiment_score"} <= columns
+        assert {"persona", "visits", "last_heard_at"} <= columns  # #3781
         profile = database.get_speaker_profile("old-1")
         assert profile["name"] == "Денчик"
         assert profile["epithet"] is None  # backfill не нужен (research §5.5)
@@ -211,3 +217,75 @@ def test_end_to_end_two_namesakes_stay_distinguishable(db):
     assert db.identify(emb_b).epithet == cand_b.label
     # Имена при этом совпадают — то самое, из-за чего заводился эпитет.
     assert db.identify(emb_a).name == db.identify(emb_b).name == "Денис"
+
+
+# ── Встречи и описание (#3781) ───────────────────────────────────────────────
+
+GAP = 1800.0
+
+
+def _created_at(db, sid):
+    return db._conn.execute("SELECT created_at FROM speakers WHERE speaker_id=?", (sid,)).fetchone()[0]
+
+
+def test_visit_is_new_after_a_long_silence(db):
+    sid = db.register("Петя", _random_embedding(11))
+    start = _created_at(db, sid)
+    assert sp.note_heard(db, sid, start + 1, GAP) == sp.Visit(1, True)
+    assert sp.note_heard(db, sid, start + 1000, GAP) == sp.Visit(1, False)
+    # Молчание считается от последней фразы, а не от начала встречи.
+    assert sp.note_heard(db, sid, start + 2500, GAP) == sp.Visit(1, False)
+    assert sp.note_heard(db, sid, start + 2500 + GAP + 1, GAP) == sp.Visit(2, True)
+
+
+def test_old_acquaintance_is_not_met_for_the_first_time(db):
+    """Профиль заведён до счёта встреч: одна встреча у него уже была."""
+    sid = db.register("Денчик", _random_embedding(12))
+    assert sp.note_heard(db, sid, _created_at(db, sid) + 86400, GAP) == sp.Visit(2, True)
+
+
+def test_clock_jump_back_opens_a_new_visit(db):
+    """Отметка из будущего (часы платы ушли вперёд и вернулись) не держит встречу до тех часов."""
+    sid = db.register("Петя", _random_embedding(13))
+    start = _created_at(db, sid)
+    sp.note_heard(db, sid, start + 1, GAP)
+    sp.note_heard(db, sid, start + 1e6, GAP)
+    assert sp.note_heard(db, sid, start + 100, GAP) == sp.Visit(3, True)
+    assert sp.note_heard(db, sid, start + 110, GAP) == sp.Visit(3, False)
+
+
+def test_every_phrase_is_not_a_write(db):
+    """Фразы идут раз в несколько секунд — на карту памяти уходит не каждая."""
+    sid = db.register("Петя", _random_embedding(14))
+    start = _created_at(db, sid)
+    sp.note_heard(db, sid, start, GAP)
+    before = db._conn.total_changes
+    for second in range(1, int(sp.HEARD_WRITE_GAP_S)):
+        sp.note_heard(db, sid, start + second, GAP)
+    assert db._conn.total_changes == before
+    sp.note_heard(db, sid, start + sp.HEARD_WRITE_GAP_S, GAP)
+    assert db._conn.total_changes == before + 1
+
+
+def test_persona_is_kept_with_the_profile(db):
+    sid = db.register("Петя", _random_embedding(15))
+    assert sp.load_persona(db, sid) is None
+    assert sp.save_persona(db, sid, {"session_id": "voice-visit-1", "speech": "паяет платы"}) is True
+    assert sp.load_persona(db, sid) == {"session_id": "voice-visit-1", "speech": "паяет платы"}
+
+
+def test_forgotten_profile_leaves_no_persona(db):
+    """«Забудь меня»: описание уходит вместе с профилем, запись после этого невозможна."""
+    sid = db.register("Петя", _random_embedding(16))
+    sp.save_persona(db, sid, {"speech": "паяет платы"})
+    db.delete_speaker(sid)
+    assert sp.load_persona(db, sid) is None
+    assert sp.note_heard(db, sid, 1.0, GAP) is None
+    assert sp.save_persona(db, sid, {"speech": "паяет платы"}) is False
+
+
+@pytest.mark.parametrize("stored", ["{не json", "[]", '"строка"'])
+def test_broken_persona_reads_as_no_persona(db, stored):
+    sid = db.register("Петя", _random_embedding(17))
+    db._conn.execute("UPDATE speakers SET persona=? WHERE speaker_id=?", (stored, sid))
+    assert sp.load_persona(db, sid) is None

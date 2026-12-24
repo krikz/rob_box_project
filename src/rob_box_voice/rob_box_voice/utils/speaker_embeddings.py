@@ -266,6 +266,10 @@ _EPITHET_COLUMNS: Tuple[Tuple[str, str], ...] = (
     ("tags", "TEXT"),                 # CSV кластеров: «шахматы,техно»
     ("sentiment_score", "REAL"),      # лексическая валентность [-1, 1]
     ("last_epithet_review", "REAL"),  # unix ts последнего пересмотра
+    # #3781 (ADR-0164 этап 8): описание из речи и встречи — чтение и запись в utils/speaker_persona.py
+    ("persona", "TEXT"),              # JSON: описание последнего пересмотра (persona.PersonaDescription)
+    ("visits", "INTEGER"),            # сколько раз человек приходил (встреча — после долгого молчания)
+    ("last_heard_at", "REAL"),        # unix ts: когда этот голос слышали последний раз
 )
 
 
