@@ -35,7 +35,7 @@ from rob_box_music.source import engine_words
 from rob_box_music.theme import style_marks
 
 from .occasion_words import OCCASION_LEADS, is_attribute, occasion_mood, occasion_span
-from .set_length_words import LENGTH_WORDS, split_set_length
+from .set_length_words import LENGTH_WORDS, split_play_time, split_set_length
 
 
 class MediaIntent(str, Enum):
@@ -962,6 +962,13 @@ def _without_engine(text: str) -> str:
     return " ".join(out.split())
 
 
+#: Заказы музыки, где «на пять минут» — сколько звучать, а не слова названия (#3609). Срок у остального («выключи
+#: музыку на пять минут», «сыграй что-нибудь на пять минут») читает LLM.
+_TIMED_ORDERS: FrozenSet[MediaIntent] = frozenset({
+    MediaIntent.PLAY_NAMED, MediaIntent.REQUEST_MUSIC, MediaIntent.GENERATE,
+})
+
+
 def parse_media_command(user_input: str) -> MediaCommand:
     """Разобрать реплику юзера (после wake-word) в медиакоманду. Слова движка («вживую», «на синтезаторе», «на
     Ренардо» — ``rob_box_music.source.blank_engine``) — путь, а не название и не тема: «включи клубняк вживую» —
@@ -973,7 +980,12 @@ def parse_media_command(user_input: str) -> MediaCommand:
     command = (_listed_set(rest) or _parse_text(rest)) if tracks else NO_COMMAND
     if command.intent is MediaIntent.DJ:
         return replace(command, tracks=tracks)
-    return _listed_set(text) or _parse_text(text)
+    seconds, order = split_play_time(text)  # «сыграй чардаш на пять минут»: срок слушает тул, название — без него
+    timed = _parse_text(order) if seconds else NO_COMMAND
+    if timed.intent in _TIMED_ORDERS:
+        return timed
+    command = _listed_set(text) or _parse_text(text)
+    return NO_COMMAND if seconds and command.intent in _TIMED_ORDERS else command
 
 
 def _listed_set(text: str) -> Optional[MediaCommand]:
