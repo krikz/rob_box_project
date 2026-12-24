@@ -4,13 +4,17 @@
 ``/voice/tts/provider_state`` (3 голоса двух провайдеров), пресет пения идёт в TTS и в Suno.
 """
 
+import asyncio
+import json
 import threading
 from dataclasses import replace
+from functools import partial
 
 import pytest
 
 from rob_box_dialog_host.tts_voice_registry import sing_preset_for
 from rob_box_mcp_tools.base import MCPToolResult
+from rob_box_mcp_tools.engine import chooser_model
 from rob_box_mcp_tools.engine.engine_tools import SOURCE_DECLINED, DjSetTool, RequestMusicTool
 from rob_box_mcp_tools.engine.gen import song as sg
 from rob_box_mcp_tools.engine.gen.library import GeneratedMusicLibrary
@@ -74,6 +78,67 @@ def test_second_try_may_succeed_and_llm_errors_are_not_retried():
     with pytest.raises(sg.SongFailed) as err:
         sg.write_lyrics(boom, sg.SongRequest("тема"), "ru", "{language}")
     assert err.value.reason == "lyrics" and len(calls) == 1
+
+
+# ── кто и как пишет слова ─────────────────────────────────────────────────────
+
+
+class Lines:
+    """Журнал ноды: запоминает предупреждения."""
+
+    def __init__(self):
+        self.warnings = []
+
+    def warning(self, text):
+        self.warnings.append(text)
+
+
+def _wired_ask(monkeypatch, reply, env=None):
+    """Настоящий ``llm_harness`` над подменённой сетью: ``reply(тело запроса) -> слова``."""
+    httpx = pytest.importorskip("httpx")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "k")
+
+    async def handler(request):
+        words = await reply(json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(words)}}]})
+
+    def client(timeout_s):
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=timeout_s)
+
+    monkeypatch.setattr(chooser_model, "build_provider", partial(chooser_model.build_provider, client_factory=client))
+    return sg.harness_lyrics_ask({"DEEPSEEK_API_KEY": "k", **(env or {})})
+
+
+@pytest.mark.parametrize("env, model", [({}, "deepseek-v4-pro"), ({"LLM_HARNESS_MODEL": "m-1"}, "m-1")])
+def test_words_are_asked_from_the_senior_model_without_thinking(monkeypatch, env, model):
+    """Рассуждая, модель писала слова 27–39 с, и «минуты полторы» из фразы ожидания выходили двумя."""
+    sent = []
+
+    async def reply(body):
+        sent.append(body)
+        return GOOD
+
+    ask = _wired_ask(monkeypatch, reply, env)
+    assert sg.write_lyrics(ask, sg.SongRequest("тема"), "ru", sg.rules_text()) == sg.Song("Я робот", LYRICS)
+    assert [(body["model"], body["thinking"]) for body in sent] == [(model, {"type": "disabled"})]
+
+
+def test_words_that_do_not_come_in_time_are_a_refusal(monkeypatch):
+    async def reply(body):
+        await asyncio.sleep(5.0)
+        return GOOD
+
+    monkeypatch.setattr(sg, "LYRICS_DEADLINE_S", 0.05)
+    ask = _wired_ask(monkeypatch, reply)
+    with pytest.raises(sg.SongFailed) as err:
+        sg.write_lyrics(ask, sg.SongRequest("тема"), "ru", sg.rules_text())
+    assert err.value.reason == "lyrics" and "Timeout" in err.value.detail
+
+
+def test_without_the_key_there_is_nobody_to_write_the_words():
+    lines = Lines()
+    assert sg.harness_lyrics_ask({}, lambda: lines) is None
+    assert len(lines.warnings) == 1 and "петь не умею" in lines.warnings[0]
 
 
 def test_suno_tags_come_from_the_table_not_from_the_llm():
