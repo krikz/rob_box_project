@@ -31,7 +31,7 @@ from rob_box_music.render.chimera import VoiceJob, plan_jobs
 from ...chimera_host.invoke import FAST, ChimeraHost
 from .choir_mix import RATE, mix_choir
 
-SECONDS = 45.0  # длина песни хора: слушают целиком, счёт — около полминуты
+SECONDS = 45.0  # длина песни хора: слушают целиком, счёт — около 20 с
 THREADS = 3  # одно ядро Pi остаётся звуку и речи
 NICE = 19
 JOB_TIMEOUT_S = 90.0  # одна партия поётся за секунды; дольше — движок завис
