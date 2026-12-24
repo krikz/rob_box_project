@@ -37,12 +37,25 @@ _GROUPS: Dict[str, int] = {
 _TRACK_WORDS = frozenset({
     "трек", "трека", "треков", "треки", "трэк", "трэка", "трэков", "песен", "песни", "композиций", "композиции",
 })
-_MINUTE_WORDS = frozenset({"минут", "минуты", "минуту", "минутка", "минутку", "минуток"})
+_MINUTE_WORDS = frozenset({"минут", "минуты", "минуту", "минутка", "минутку", "минуток", "мин"})
 _HOUR_WORDS = frozenset({"час", "часа", "часов", "часик"})
+_SECOND_WORDS = frozenset({"секунд", "секунды", "секунду", "секундочку", "сек"})
 #: Слова единиц длины сета («треков», «минут», «час») — не тема сета (``media_command_grammar.SET_REQUEST_WORDS``).
 LENGTH_WORDS = _TRACK_WORDS | _MINUTE_WORDS | _HOUR_WORDS
 #: Слова перед длиной: «на 3 трека», «из десяти треков» — вырезаются вместе с ней.
 _LEADS = frozenset({"на", "из", "в"})
+#: Половина единицы одним словом: «на полчаса», «на полминуты» — секунды.
+_HALVES: Dict[str, float] = {
+    "полчаса": 1800.0, "полчасика": 1800.0, "получаса": 1800.0, "полминуты": 30.0, "полминутки": 30.0,
+}
+#: Единица перед числом — «минут пять», «часа на два»: приблизительный счёт, а не «на минуту три песни».
+_ROUGH_UNITS = frozenset({"минут", "минуты", "минуток", "часов", "часа", "секунд", "секунды"})
+#: Слова перед сроком звучания: «на пять минут», «в течение получаса».
+_TIME_LEADS = (("в", "течение"), ("в", "течении"), ("на", "протяжении"), ("на",))
+#: Оговорки перед временем — «примерно на пять минут», «где-то минут десять»: уходят вместе с ним.
+_HEDGES: Tuple[Tuple[str, ...], ...] = (
+    ("примерно",), ("приблизительно",), ("ровно",), ("минимум",), ("хотя", "бы"), ("где", "то"),
+)
 
 #: Слово реплики: (нижний регистр, начало, конец) в исходном тексте.
 Token = Tuple[str, int, int]
@@ -152,5 +165,80 @@ def heard_set_length(text: str) -> Optional[int]:
     return tracks if tracks else None
 
 
-__all__ = ["LENGTH_WORDS", "Token", "find_set_length", "heard_set_length", "heard_set_seconds", "split_set_length",
-           "tokens", "tracks_for"]
+def _unit_seconds(word: str) -> float:
+    """Секунд в единице времени: «минут» — 60, «часа» — 3600, «секунд» — 1; не время — 0."""
+    return 60.0 if word in _MINUTE_WORDS else 3600.0 if word in _HOUR_WORDS else 1.0 if word in _SECOND_WORDS else 0.0
+
+
+def _count(words: Sequence[str], i: int) -> Tuple[float, int]:
+    """``(число, конец)`` со слова ``i``: «пять», «пол», «три с половиной», «десять — пятнадцать» (больший край);
+    числа нет — ``(0, i)``."""
+    if words[i:i + 1] == ["пол"]:
+        return 0.5, i + 1
+    value, end = 0.0, i
+    while end < len(words) and _number(words, end)[0] is not None:
+        number, end = _number(words, end)
+        value = number or 0.0
+    return (value + 0.5, end + 2) if value and words[end:end + 2] == ["с", "половиной"] else (value, end)
+
+
+def _counted_time(words: Sequence[str], i: int) -> Tuple[float, int]:
+    """``(секунды, конец)`` счёта со слова ``i``: «пять минут», «три с половиной минуты»; нет — ``(0, i)``."""
+    value, end = _count(words, i)
+    unit = _unit_seconds(words[end]) if value and end < len(words) else 0.0
+    return (value * unit, end + 1) if unit else (0.0, i)
+
+
+def _direct_time(words: Sequence[str], i: int) -> Tuple[float, int]:
+    """``(секунды, конец)`` времени сразу за «на»: «полчаса», «минуту», «три минуты тридцать секунд»; нет — ``(0, i)``."""
+    word = words[i] if i < len(words) else ""
+    bare = _HALVES.get(word, 0.0) or _unit_seconds(word)
+    seconds, end = (bare, i + 1) if bare else _counted_time(words, i)
+    if not seconds:
+        return 0.0, i
+    more, after = _counted_time(words, end + 1 if words[end:end + 1] == ["и"] else end)
+    return (seconds + more, after) if more else (seconds, end)
+
+
+def _rough_time(words: Sequence[str], i: int) -> Tuple[float, int]:
+    """``(секунды, конец)`` приблизительного счёта со слова ``i``: «минут пять», «минут на десять», «часа на два».
+    Перед единицей уже стоит число («пять минут на три голоса») — счёт прямой; нет времени — ``(0, i)``."""
+    if words[i:i + 1] == [] or words[i] not in _ROUGH_UNITS or (i > 0 and _number(words, i - 1)[0] is not None):
+        return 0.0, i
+    value, end = _count(words, i + 2 if words[i + 1:i + 2] == ["на"] else i + 1)
+    return (value * _unit_seconds(words[i]), end) if value else (0.0, i)
+
+
+def _play_time(words: List[str]) -> Tuple[float, int, int]:
+    """``(секунды, начало, конец)`` срока звучания в словах; ``(0, 0, 0)`` — срока нет."""
+    for i in range(len(words)):
+        lead = next((len(lead) for lead in _TIME_LEADS if tuple(words[i:i + len(lead)]) == lead), 0)
+        seconds, end = _rough_time(words, i + lead)
+        if not seconds and lead:
+            seconds, end = _direct_time(words, i + lead)
+        if seconds:
+            return seconds, i, end
+    return 0.0, 0, 0
+
+
+def split_play_time(text: str) -> Tuple[Optional[float], str]:
+    """``(секунды, реплика без слов о сроке)`` заказа песни: «спой хором Let It Snow на пять минут» → (300.0, «спой
+    хором Let It Snow»). Владелец 24.12: названный срок — сколько звучать, а не слова названия. Срока нет —
+    ``(None, text)``.
+
+    Срок — только со словами срока: «на …», «в течение …», «минут пять». Голое «пять минут» — название («сыграй пять
+    минут», «спой тридцать минут тату»). Оговорка перед сроком («примерно на пять минут») уходит вместе с ним."""
+    toks = tokens(text or "")
+    words = [token[0] for token in toks]
+    seconds, start, end = _play_time(words)
+    if not seconds:
+        return None, text
+    start -= next((len(hedge) for hedge in _HEDGES if tuple(words[max(0, start - len(hedge)):start]) == hedge), 0)
+    before, after = text[:toks[start][1]].rstrip(), text[toks[end - 1][2]:].lstrip()
+    if before.endswith(",") and after[:1] in ("", ",", ".", "!", "?"):
+        before = before[:-1]
+    return seconds, (before + ("" if after[:1] in (",", ".", "!", "?") else " ") + after).strip()
+
+
+__all__ = ["LENGTH_WORDS", "Token", "find_set_length", "heard_set_length", "heard_set_seconds", "split_play_time",
+           "split_set_length", "tokens", "tracks_for"]
