@@ -60,10 +60,11 @@ _ENDINGS = tuple(sorted((
     "ый", "ая", "яя", "ое", "ее", "ую", "юю", "ом", "ем", "ам", "ям", "ия", "ие", "ию", "ии", "ы", "и", "а", "я",
     "у", "ю", "е", "о", "ь", "й"), key=len, reverse=True))
 _ADJ_ENDINGS = ("ый", "ий", "ой", "ая", "яя", "ое", "ее", "ые", "ие", "ых", "их", "ым", "им")
-#: Звуковой ключ латиницы: русский транслит и английское написание одного слова совпадают.
-_KEY_RULES = (("dzh", "j"), ("zh", "j"), ("dg", "j"), ("dj", "j"), ("ch", "4"), ("kh", "h"), ("ph", "f"),
-              ("th", "t"), ("ck", "k"), ("c", "k"), ("q", "k"), ("x", "ks"), ("w", "v"), ("y", "i"), ("ee", "i"),
-              ("oo", "u"))
+#: Звуковой ключ латиницы: русский транслит и английское написание одного слова совпадают («кристмас» и «крисмас» —
+#: Christmas: «ch» перед «r» читается «к», «t» в «stm» не слышна).
+_KEY_RULES = (("chr", "kr"), ("stm", "sm"), ("dzh", "j"), ("zh", "j"), ("dg", "j"), ("dj", "j"), ("ch", "4"),
+              ("kh", "h"), ("ph", "f"), ("th", "t"), ("ck", "k"), ("c", "k"), ("q", "k"), ("x", "ks"), ("w", "v"),
+              ("y", "i"), ("ee", "i"), ("oo", "u"))
 _IDENTITY = ("name", "title", "artist", "rtttl_name")
 
 
@@ -437,11 +438,6 @@ class Heard:
         """Название (или исполнитель) записи, как в каталоге; не нашлось — «»."""
         return str(self.record.get(self.field) or "") if self.record else ""
 
-    @property
-    def spoken(self) -> str:
-        """Слова названия, как услышаны, — для честной фразы «не уверен, что это за песня»."""
-        return " ".join(self.words)
-
 
 @functools.lru_cache(maxsize=4096)  # чистая функция слова над таблицами знания; опечатки инструмента — перебор форм
 def _title_word(word: str) -> bool:
@@ -486,6 +482,12 @@ def names_theme(term: Term) -> bool:
 def _said_words(text: str) -> Tuple[str, ...]:
     """Слова названия, как услышаны (:func:`_title_word`); жанровое слово — тоже слово названия («рок»)."""
     return tuple(w for w in _WORD_RE.findall(text.lower().replace("ё", "е")) if _title_word(w))
+
+
+def said_title(text: str) -> str:
+    """Название ``text`` для честной фразы «не уверен, что это за песня — «…»?»: как сказано, без слов просьбы («игорек
+    спойте чижика» → «игорек чижика»), но со служебными — «зелёная кукушка на дереве», а не «зеленая кукушка дереве»."""
+    return " ".join(w for w in text.split() if title_key(w) not in _ASK_WORDS) or text
 
 
 def _title_span(library: Any, text: str) -> List[List[Term]]:

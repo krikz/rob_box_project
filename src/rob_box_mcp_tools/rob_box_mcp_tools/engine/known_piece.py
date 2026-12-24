@@ -7,9 +7,12 @@
 1. **Грамматика** (:func:`named_order`): реплика целиком — глагол заказа и название. Тема, «ещё», стиль, жанр, «спой»,
    генерация, правка играющего — не сюда.
 2. **Каталог** (``RequestSlotParser.plain``): архив знает каждое слово названия, и на слух оно не спорно. Понятие
-   («космос», :func:`.search.names_theme`) — тема, а не пьеса.
+   («космос», :func:`.search.names_theme`) — тема, а не пьеса. Слово архиву не знакомо («в лесу родилась ёлочка»,
+   «ласт кристмас») — решает разбор заказа: подтвердил он произведение за :data:`_ASK_S` — заказ известен, а ответ
+   остаётся в его кэше.
 3. **О музыке ли речь**: назван инструмент или слово, которым называют только музыку (:func:`.search.names_music`:
    «тетрис», «Моцарта»). Без них решает глагол: «сыграть» можно только музыку, а «включить» — и свет, и сирену.
+   «Сыграть в …» — игра («в города»), если пьесы с таким названием нет («в лесу родилась ёлочка» — есть).
 4. **Кандидаты** (``PieceChain.knows``): есть пьеса ровно с таким названием или пьесы названного автора. Название —
    алиас библиотеки (:func:`.search.names_alias`: «имперский марш») — пьеса есть, искать нечего.
 
@@ -34,8 +37,10 @@ if TYPE_CHECKING:
 
 #: Глаголы, которыми просят только музыку: «сыграй», «сыграйте», «сыграть», «играй».
 _PLAY_VERBS = ("сыгра", "игра")
-#: А «сыграть в …» — это игра: «сыграй в города».
+#: А «сыграть в …» — игра, а не пьеса: «сыграй в города».
 _GAME_LEAD = "в "
+#: Сколько разбор ждёт LLM, пока ход ждёт этого ответа (порт голоса — 1,5 с, ``known_piece_port.KNOWN_WAIT_S``).
+_ASK_S = 1.0
 
 
 def named_order(text: str) -> "Optional[MediaCommand]":
@@ -51,11 +56,11 @@ def named_order(text: str) -> "Optional[MediaCommand]":
     return command
 
 
-def _plays(text: str, name: str) -> bool:
-    """Глагол реплики просит только музыку («сыграй», но не «включи»), и это не игра («сыграй в города»)."""
+def _plays(text: str) -> bool:
+    """Глагол реплики просит только музыку: «сыграй», но не «включи»."""
     from rob_box_voice.core.media_command_grammar import order_verb
 
-    return order_verb(text).startswith(_PLAY_VERBS) and not name.startswith(_GAME_LEAD)
+    return order_verb(text).startswith(_PLAY_VERBS)
 
 
 def knows_order(slots: Any, pieces: Any, text: str) -> bool:
@@ -65,13 +70,18 @@ def knows_order(slots: Any, pieces: Any, text: str) -> bool:
     if order is None or slots is None:
         return False
     work, key = key_slot(title_without_engine(order.name))
-    words = slots.plain(text, work)
+    words = slots.words(work)
     if not words or any(names_theme(term) for term in words):
         return False
-    if names_alias(words):
+    plain = slots.plain(text, work)
+    if plain and names_alias(plain):
         return True
     music = bool(order.instrument) or any(names_music(term) for term in words)
-    return (music or _plays(text, order.name)) and pieces.knows(work, key, music)
+    if not music and (not _plays(text) or (order.name.startswith(_GAME_LEAD) and not slots.whole(work))):
+        return False
+    if plain:
+        return pieces.knows(work, key, music)
+    return slots.parse(text, work, order, wait_s=_ASK_S, think=False).work_confirmed
 
 
 def known_answer(slots: Any, pieces: Any, text: str) -> Dict[str, Any]:
