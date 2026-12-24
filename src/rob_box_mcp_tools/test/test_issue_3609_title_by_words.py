@@ -9,14 +9,16 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
 
 from rob_box_mcp_tools.core.rtttl_library import RtttlLibrary
-from rob_box_mcp_tools.engine import request_slots
+from rob_box_mcp_tools.engine import request_slots, slot_answers
 from rob_box_mcp_tools.engine.classic import classic_picker
 from rob_box_mcp_tools.engine.engine_tools import UNBUILT_TEXT, DjSetTool, library_records, theme_finder, word_hooks
+from rob_box_mcp_tools.engine.full_names import whole_order
 from rob_box_mcp_tools.engine.known_piece import knows_order
 from rob_box_mcp_tools.engine.piece import PieceChain, whole_title
 from rob_box_mcp_tools.engine.request_slots import Catalog, RequestSlotParser, doubt_text
@@ -57,6 +59,27 @@ class Model:
         return "ok", SimpleNamespace(tool_calls=[call], truncated_tool_args=False), ""
 
 
+def score_catalog(folder, notes):
+    """Каталог партитур ``notes`` — ``(id, название, автор, размер)``."""
+    return make_library(folder, [replace(synthetic(material_id, title), composer=composer, meter=meter)
+                                 for material_id, title, composer, meter in notes])
+
+
+def piece_chain(archive, scores):
+    """Одиночная пьеса с тем поиском, что у ``DjSetTool`` на роботе (:func:`whole_order`)."""
+    def library():
+        return archive
+
+    dj = DjSetTool(None, None, melodies=lambda ids: {}, finder=whole_order(library, theme_finder(library)),
+                   scores=scores, lines=False, titles=lambda ids: {})
+    return PieceChain(dj, library_records(library), word_hooks(library), classic_picker(library))
+
+
+def slot_parser(archive, scores, pieces, model=None, spawn=lambda fn: fn()):
+    return RequestSlotParser(lambda text: terms(archive, text), Catalog(lambda: archive, scores), ask=model,
+                             named=lambda work: whole_title(pieces, work), spawn=spawn)
+
+
 @pytest.fixture(scope="module")
 def archive(tmp_path_factory):
     return RtttlLibrary(db_path=str(tmp_path_factory.mktemp("by_words") / "voice_memory.db"))
@@ -64,27 +87,17 @@ def archive(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def scores(tmp_path_factory):
-    return make_library(tmp_path_factory.mktemp("by_words_scores"), [
-        replace(synthetic(material_id, title), composer=composer, meter=meter)
-        for material_id, title, composer, meter in NOTES])
+    return score_catalog(tmp_path_factory.mktemp("by_words_scores"), NOTES)
 
 
 @pytest.fixture
 def pieces(archive, scores):
-    def library():
-        return archive
-
-    dj = DjSetTool(None, None, melodies=lambda ids: {}, finder=theme_finder(library), scores=scores, lines=False,
-                   titles=lambda ids: {})
-    return PieceChain(dj, library_records(library), word_hooks(library), classic_picker(library))
+    return piece_chain(archive, scores)
 
 
 @pytest.fixture
 def parser_of(archive, scores, pieces):
-    def build(model=None, spawn=lambda fn: fn()):
-        return RequestSlotParser(lambda text: terms(archive, text), Catalog(lambda: archive, scores), ask=model,
-                                 named=lambda work: whole_title(pieces, work), spawn=spawn)
-    return build
+    return partial(slot_parser, archive, scores, pieces)
 
 
 def _parse(parser, text, **options):
@@ -110,7 +123,7 @@ def _title(result):
 @pytest.mark.parametrize("text", ["сыграй в лесу родилась ёлочка", "сыграй в лесу родилась елочка"])
 def test_the_title_itself_does_not_wait_for_the_model(parser_of, pieces, monkeypatch, text):
     """Название стоит в каталоге словами человека: играет оно, ответа LLM («The Little Fir Tree») никто не ждёт."""
-    monkeypatch.setattr(request_slots, "later", lambda spawn, run: lambda timeout: pytest.fail("ждём LLM"))
+    monkeypatch.setattr(slot_answers, "later", lambda spawn, run: lambda timeout: pytest.fail("ждём LLM"))
     parser = parser_of(Model({text: {"work": "The Little Fir Tree"}}))
     slots = _parse(parser, text)
     assert (slots.source, slots.work_confirmed, slots.doubt) == ("code", True, "")
@@ -129,7 +142,7 @@ def test_a_dropped_short_word_belongs_to_the_title(parser_of, pieces):
     model = Model({"сыграй кристмас три": {"work": "Forrest Gump"}})
     parser = parser_of(model)
     assert _parse(parser, "сыграй кристмас три").work_confirmed
-    assert _title(_order(parser, pieces, "сыграй кристмас три")) == "Rockin' Around the Christmas Tree"
+    assert _title(_order(parser, pieces, "сыграй кристмас три")) == "Oh Christmas Tree"
     assert model.calls == []
 
 

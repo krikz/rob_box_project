@@ -64,6 +64,7 @@ from .classic import ClassicPick, classic_picker
 from .gen.song import SongStudio
 from .song_order import SongOrder
 from .dj_lines import TransitionLines, Titles, latin_fold, library_titles
+from .full_names import whole_order
 from .piece import COMPOSER_MISSING, PieceChain, RecordLookup, whole_title
 from .piece_cover import PieceCover, cover_work, theme_covers
 from .reasoner import SetPlanBox, SetReasoner
@@ -303,13 +304,14 @@ def theme_finder(library_factory: Callable[[], Any], links: Optional[ThemeLinks]
 
 
 def theme_finders(library_factory: Callable[[], Any], links: Optional[ThemeLinks],
-                  finder: Optional[ThemeFinder] = None) -> Tuple[ThemeFinder, ThemeFinder, ThemeFinder]:
-    """Поиски темы ``(сет, одиночная пьеса, одиночный трек)``: сет ждёт LLM (``THEME_ASK_WAIT_S``), пьеса её не
-    спрашивает (#3608), трек спрашивает только фоном (``THEME_ASK_WAIT_TRACK_S``, #3960 п.2). Подставной ``finder``
-    (тесты) заменяет все три."""
+                  finder: Optional[ThemeFinder] = None) -> Tuple[ThemeFinder, ThemeFinder, ThemeFinder, ThemeFinder]:
+    """Поиски темы ``(сет, одиночная пьеса, мост ожидания, одиночный трек)``: сет ждёт LLM (``THEME_ASK_WAIT_S``), пьеса
+    и мост её не спрашивают (#3608), пьеса сперва ищет запись, где стоят все слова заказа (:mod:`.full_names`), трек
+    спрашивает LLM только фоном (``THEME_ASK_WAIT_TRACK_S``, #3960 п.2). Подставной ``finder`` (тесты) заменяет все."""
     if finder is not None:
-        return finder, finder, finder
-    return (theme_finder(library_factory, links), theme_finder(library_factory, links, ask=False),
+        return finder, finder, finder, finder
+    quick = theme_finder(library_factory, links, ask=False)
+    return (theme_finder(library_factory, links), whole_order(library_factory, quick), quick,
             theme_finder(library_factory, links, wait_s=kn.THEME_ASK_WAIT_TRACK_S))
 
 
@@ -515,12 +517,11 @@ class DjSetTool(MCPTool):
         library = self.library = _shared(_rtttl_library)  # одна библиотека RTTTL на сет и одиночную пьесу
         self._melodies = melodies or library_melodies(library)
         links = theme_links(node, self._reasoner)
-        #: ``_find_work``: одиночная пьеса — LLM не на пути звука; ``track_find``: одиночный трек (``request_music``
-        #: intent=track) — LLM-разбор темы только фоном, заказ его не ждёт (#3960 п.2, ``THEME_ASK_WAIT_TRACK_S``)
-        self._find, self._find_work, self.track_find = theme_finders(library, links, finder)
-        #: Поиск темы без вопроса LLM (связи — только хранилище): мост ожидания генерации (песня, кавер, сет) берётся
-        #: кодом мгновенно — 13.10 мост песни 8 с ждал theme-links, ``request_music`` 10.6 с > таймаута хода 10 с.
-        self.quick_find = self._find_work
+        #: ``_find_work``: одиночная пьеса — LLM не на пути звука; ``quick_find``: поиск темы без вопроса LLM (связи —
+        #: только хранилище), мост ожидания генерации (песня, кавер, сет) берётся кодом мгновенно — 13.10 мост песни 8 с
+        #: ждал theme-links, ``request_music`` 10.6 с > таймаута хода 10 с; ``track_find``: одиночный трек
+        #: (``request_music`` intent=track) — LLM-разбор темы только фоном (#3960 п.2, ``THEME_ASK_WAIT_TRACK_S``)
+        self._find, self._find_work, self.quick_find, self.track_find = theme_finders(library, links, finder)
         self._not_found: Tuple[str, ...] = ()  # названное в теме, из чего не нашлось ничего: сет не стартует (#3493)
         if scores is None:
             scores = ScoreLibrary()

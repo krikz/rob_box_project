@@ -59,6 +59,9 @@ class NoScores:
     def composer_role(self, word):
         return None
 
+    def composer_core(self, words):
+        return ()
+
     def work_candidates(self, ref, limit=8, hooks=()):
         return []
 
