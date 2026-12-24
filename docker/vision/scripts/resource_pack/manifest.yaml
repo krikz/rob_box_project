@@ -222,6 +222,26 @@ resources:
     consumers:
       - "tts_node (tts_node.py:1850-1854, кандидатный путь №1)"
 
+  # Модель голоса CAM++ (3D-Speaker, Apache-2.0): по ней speaker_id_node узнаёт, кто говорит (#3999, #4156).
+  # Как выбрана — docs/dialog/voice_models_2026-12-24.md.
+  - name: voice-id-campplus-zh-en
+    type: open
+    kind: model-file
+    # «recongition» — опечатка в самом адресе выпуска k2-fsa/sherpa-onnx.
+    url: https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx
+    # Снято 24.12.2026 с файла, на котором сделаны все замеры дока. Смысл поля — как у vosk-ru-small.
+    sha256: "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b"
+    size_bytes: 28281165
+    unpack: none
+    target: /opt/rob_box/models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx
+    required: soft
+    on_missing: degrade
+    degrade_note: >
+      Голоса узнаёт прежняя модель, resemblyzer: ошибок у неё больше, а кто представился роботу при новой модели,
+      тот ей незнаком. Диалог, STT и TTS не затронуты.
+    consumers:
+      - "speaker_id_node (voice_model_profile, docker/sound/config/voice_assistant/voice_model_campplus_zh_en.json)"
+
   # ---------- открытые: Renardo/FoxDot сэмплы (через хук-фетчер) ----------
   # До этой записи сэмплы доставлялись ОТДЕЛЬНЫМ образом voice-resources:
   # Dockerfile качал их на этапе сборки, init-контейнер voice-resources-init

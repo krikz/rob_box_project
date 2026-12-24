@@ -28,7 +28,8 @@
 # Обязательные переменные (умолчаний нет):
 #   TURN_TRIAL_VOICE_IMAGE       образ voice-assistant под архитектуру этой машины
 #   TURN_TRIAL_ROUTER_IMAGE      образ роутера (тот же zenoh-router-1.10.2-pr2835, что на роботе)
-#   TURN_TRIAL_MODELS            каталог моделей: запасной синтез Silero и Vosk (на роботе это /opt/rob_box/models)
+#   TURN_TRIAL_MODELS            каталог моделей: запасной синтез Silero и Vosk (на роботе это /opt/rob_box/models);
+#                                файла модели голоса CAM++ (#3999) проба не требует: без него узел берёт resemblyzer
 #   TURN_TRIAL_OUT               каталог следов пробы; проба стирает в нём свои прошлые журналы
 # Для профилей tars и telegram (run.sh без --voice-only включает оба и требует обе переменные; у compose они с
 # умолчанием-пустышкой, потому что compose подставляет переменные и в службы выключенных профилей):

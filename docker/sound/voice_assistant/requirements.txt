@@ -108,9 +108,11 @@ vosk
 # =============================================================================
 # Speaker identification (issue #1077 — голосовая биометрия)
 # Used in: rob_box_voice/speaker_id_node.py + utils/speaker_embeddings.py
-# resemblyzer builds 256-dim GE2E speaker embeddings; scikit-learn:
+# sherpa-onnx считает вектор голоса моделью CAM++ (core/voice_model.py, #3999, #4156); resemblyzer (256-dim
+# GE2E) остаётся запасной моделью, и его же preprocess_wav вырезает паузы перед обеими; scikit-learn:
 # cosine_similarity for nearest-neighbour matching.
 # =============================================================================
+sherpa-onnx==2.0.4
 resemblyzer
 scikit-learn
 # Issue #1101 — runtime pin: resemblyzer 0.1.4 → librosa → numba импортирует

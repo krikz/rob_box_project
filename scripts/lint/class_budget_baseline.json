@@ -56,8 +56,8 @@
       "methods": 88
     },
     "src/rob_box_voice/rob_box_voice/utils/speaker_embeddings.py:SpeakerDatabase": {
-      "wmc": 97,
-      "methods": 27
+      "wmc": 90,
+      "methods": 26
     }
   }
 }

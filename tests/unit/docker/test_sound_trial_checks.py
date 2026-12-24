@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import os
 import re
 import shutil
@@ -21,6 +22,7 @@ REPO = Path(__file__).resolve().parents[3]
 SCRIPT = REPO / "docker" / "sound" / "scripts" / "trial_checks.sh"
 RUNBOOK = REPO / "docs" / "runbooks" / "lyrical-first-trial.md"
 COMPOSE = REPO / "docker" / "sound" / "docker-compose.yaml"
+VOICE_CONFIG = REPO / "docker" / "sound" / "config" / "voice_assistant"
 
 BASH = shutil.which("bash")
 pytestmark = pytest.mark.skipif(BASH is None or os.name == "nt", reason="нужен bash Linux")
@@ -93,6 +95,20 @@ case "$1" in
 esac
 """
 
+
+def _wanted_voice_model() -> str:
+    """Модель голоса, которую просит конфиг узла в репозитории (строка 13)."""
+    node = yaml.safe_load((VOICE_CONFIG / "speaker_id_node.yaml").read_text(encoding="utf-8"))
+    profile = next(iter(node.values()))["ros__parameters"].get("voice_model_profile")
+    if not profile:
+        return "resemblyzer"
+    return json.loads((VOICE_CONFIG / Path(profile).name).read_text(encoding="utf-8"))["name"]
+
+
+VOICE_MODEL = _wanted_voice_model()
+VOICE_MODEL_LINE = (
+    "[INFO] [speaker_id_node]: ✅ SpeakerDatabase opened: /data/speakers.db voice_model={} identify_threshold=0.72"
+)
 STAMP = "2026-12-20T10:40:00.000000000Z "
 LOGS = {
     "voice-assistant": [
@@ -101,6 +117,7 @@ LOGS = {
         "[INFO] [sound_node]: ✅ Sound playback: ALSA default device → dmix_respeaker",
         "[INFO] [audio_node]: ✓ ReSpeaker USB подключен для VAD/DoA",
         "[INFO] [audio_node]: ✓ Используется аудио устройство index=0",
+        VOICE_MODEL_LINE.format(VOICE_MODEL),
         "[INFO] [tts_node]: ✅ TTS playback: plughw → dmix_respeaker",
     ],
     "supercollider": [
@@ -151,6 +168,10 @@ def board(tmp_path: Path):
     voice_dockerfile = repo / "docker" / "sound" / "voice_assistant" / "Dockerfile"
     voice_dockerfile.parent.mkdir(parents=True)
     voice_dockerfile.write_text(PIN_LINE.format(CORE), encoding="utf-8")
+    voice_config = repo / VOICE_CONFIG.relative_to(REPO)
+    voice_config.mkdir(parents=True)
+    for source in (VOICE_CONFIG / "speaker_id_node.yaml", *VOICE_CONFIG.glob("voice_model_*.json")):
+        shutil.copy(source, voice_config)
     scores = tmp_path / "scores"
     scores.mkdir()
     hub_device = tmp_path / "sensor_hub"
@@ -221,7 +242,7 @@ def test_healthy_lyrical_board_passes_every_row(board):
     result = board()
     found = verdicts(result)
     assert result.returncode == 0, result.stdout + result.stderr
-    for number in ("1", "2", "3", "4", "5", "6", "7", "8", "10", "12"):
+    for number in ("1", "2", "3", "4", "5", "6", "7", "8", "10", "12", "13"):
         assert found[number] == "PASS", (number, result.stdout)
     assert found["9"] == "INFO" and "тем 241, узлов 62" in result.stdout
     assert found["11"] == "INFO" and "version 2026.12.20.1" in result.stdout
@@ -236,9 +257,9 @@ def test_chat_text_is_never_printed(board):
 
 
 def test_script_read_from_stdin_is_not_eaten_by_docker(board):
-    """`ssh … 'bash -s' < trial_checks.sh`: поддельный docker читает stdin — все двенадцать строк всё равно есть."""
+    """`ssh … 'bash -s' < trial_checks.sh`: поддельный docker читает stdin — все тринадцать строк всё равно есть."""
     result = board(via_stdin=True)
-    assert sorted(verdicts(result), key=int) == [str(number) for number in range(1, 13)], result.stdout
+    assert sorted(verdicts(result), key=int) == [str(number) for number in range(1, 14)], result.stdout
     assert result.returncode == 0, result.stdout + result.stderr
 
 
@@ -583,3 +604,68 @@ def test_silent_probe_or_missing_messages_fail_row_12(board):
     assert verdicts(result)["12"] == "FAIL" and result.returncode == 1
     (board.data / "voice_image").write_text("нет False 0.7.191\n", encoding="utf-8")
     assert verdicts(board())["12"] == "FAIL"
+
+
+def _row_13(result: subprocess.CompletedProcess) -> str:
+    return next(line for line in result.stdout.splitlines() if line.startswith("[13] "))
+
+
+def _voice_log(*lines: str) -> list[str]:
+    """Журнал voice-assistant здоровой платы, где строку о модели голоса заменяют ``lines``."""
+    healthy = LOGS["voice-assistant"]
+    place = next(number for number, line in enumerate(healthy) if "voice_model=" in line)
+    return [*healthy[:place], *lines, *healthy[place + 1 :]]
+
+
+FALLEN_BACK = [
+    "[ERROR] [speaker_id_node]: ❌ [issue #3999] модель голоса /config/voice_assistant/voice_model_x.json "
+    "не включилась, голоса узнаёт resemblyzer: нет файла весов /models/x.onnx",
+    VOICE_MODEL_LINE.format("resemblyzer"),
+]
+
+
+def test_configured_voice_model_passes_row_13(board):
+    row = _row_13(board())
+    assert row == f"[13] модель голоса: PASS — {VOICE_MODEL}"
+
+
+def test_fallback_to_the_old_voice_model_fails_row_13_with_the_reason(board):
+    """Файл весов не доехал: узел молча работает на resemblyzer, и новые голоса ему незнакомы."""
+    (board.repo / "docker/sound/config/voice_assistant/speaker_id_node.yaml").write_text(
+        'speaker_id_node:\n  ros__parameters:\n    voice_model_profile: "/config/voice_assistant/voice_model_x.json"\n',
+        encoding="utf-8",
+    )
+    (board.repo / "docker/sound/config/voice_assistant/voice_model_x.json").write_text(
+        '{\n  "name": "x-model",\n  "weights": "/models/x.onnx"\n}\n', encoding="utf-8"
+    )
+    board.logs("voice-assistant", _voice_log(*FALLEN_BACK))
+    result = board()
+    row = _row_13(result)
+    assert row.startswith("[13] модель голоса: FAIL"), row
+    assert "работает resemblyzer, а конфиг чекаута просит x-model" in row
+    assert "нет файла весов /models/x.onnx" in row
+    assert result.returncode == 1
+
+
+def test_no_voice_model_line_fails_row_13(board):
+    board.logs("voice-assistant", _voice_log())
+    assert "нет voice_model=" in _row_13(board())
+    assert verdicts(board())["13"] == "FAIL"
+
+
+def test_row_13_judges_by_the_last_start(board):
+    """Журнал копится с создания контейнера: после перезапуска верна последняя строка, а не первая."""
+    now_on = VOICE_MODEL_LINE.format(VOICE_MODEL)
+    board.logs("voice-assistant", _voice_log(VOICE_MODEL_LINE.format("other-model"), now_on))
+    assert verdicts(board())["13"] == "PASS"
+    board.logs("voice-assistant", _voice_log(now_on, VOICE_MODEL_LINE.format("other-model")))
+    assert "работает other-model" in _row_13(board())
+
+
+def test_row_13_without_a_profile_expects_resemblyzer(board):
+    """Откат модели — пустая строка параметра; тогда resemblyzer и есть норма."""
+    (board.repo / "docker/sound/config/voice_assistant/speaker_id_node.yaml").write_text(
+        'speaker_id_node:\n  ros__parameters:\n    voice_model_profile: ""\n', encoding="utf-8"
+    )
+    board.logs("voice-assistant", _voice_log(VOICE_MODEL_LINE.format("resemblyzer")))
+    assert _row_13(board()) == "[13] модель голоса: PASS — resemblyzer"

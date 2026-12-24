@@ -162,6 +162,8 @@ COPY src/rob_box_mcp_tools/package.xml /ws/src/rob_box_mcp_tools/
 #     llvmlite ~3 min, на x86 — pre-built wheel
 #   - coverage, pyyaml — runtime-pin для resemblyzer → librosa → numba
 #     (issue #1101: coverage.types.Tracer, pyyaml C-парсер)
+#   - sherpa-onnx — модель голоса CAM++ (core/voice_model.py, #3999, #4156); колесо cp314 есть для arm64 и
+#     x86, свой onnxruntime внутри. Веса в образ не кладём: их ставит на хост Ресурсный пак
 #   - ddgs — переименованный duckduckgo-search (issue #1104); search_web
 #     и music_skill (search_artist_style) пробуют импорт ddgs ПЕРВЫМ
 #   - duckduckgo-search — fallback в web_search.py (импорт-цепочка
@@ -183,7 +185,9 @@ RUN pip3 install --no-cache-dir --retries 5 --timeout 300 \
     "duckduckgo-search>=8.0.0" \
     "opentelemetry-sdk==1.46.1" \
     "opentelemetry-exporter-otlp==1.46.1" \
-    "opentelemetry-instrumentation-httpx==0.67b1" && \
+    "opentelemetry-instrumentation-httpx==0.67b1" \
+    "sherpa-onnx==2.0.4" && \
+    python3 -c "import sherpa_onnx; print('sherpa-onnx', sherpa_onnx.__version__)" && \
     python3 -c "import numpy, scipy.signal; print('numpy', numpy.__version__, 'scipy', scipy.__version__)" && \
     python3 -c "from opentelemetry.sdk.trace import TracerProvider; from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter; from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor; print('opentelemetry: sdk, otlp grpc exporter, httpx instrumentation — ok')"
 
