@@ -30,6 +30,7 @@ from rob_box_music.works import RTTTL, SCORE, WorkCandidate, WorkRef, WorkWord, 
 from ..core.rtttl_library import spoken_title
 from ..core.translit_ru import transliterate_ru
 from .classic import ClassicPick, PieceMemory, pick_piece, pick_record, pick_score
+from .full_names import address, spelled
 from .piece_tune import PieceTune, first_question, piece_tune
 from .same_piece import exactly_named, names_whole
 from .score_library import PlanMaterials
@@ -88,11 +89,11 @@ def signed_by(word: WorkWord, others: Sequence[WorkWord], records: Mapping[str, 
 
 def work_ref(terms: Sequence[Term], key: str, scores: Any, records: Mapping[str, Mapping[str, Any]]) -> WorkRef:
     """Слова заказа → ``WorkRef``: композитор — по индексу партитур (``composer_role``), индекс не знает слова —
-    по ``artist`` записей RTTTL (:func:`signed_by`)."""
+    по ``artist`` записей RTTTL (:func:`signed_by`). Обращение — не автор: «Mr. Blue Sky» — название (#3609)."""
     composer, title, by_scores = [], [], []
     said = [work_word(term) for term in terms]
     for word in said:
-        role = scores.composer_role(word)
+        role = False if address(word.said) else scores.composer_role(word)
         if role is None:
             role = signed_by(word, [other for other in said if other is not word], records)
         elif role:
@@ -105,12 +106,23 @@ def work_ref(terms: Sequence[Term], key: str, scores: Any, records: Mapping[str,
 def with_short_words(ref: WorkRef, work: str, scores: Any) -> WorkRef:
     """«Аве мария» — это «Ave Maria», а не «Maria» (#3609): короткое слово заказа (:func:`.search.short_words`) — слово
     названия, если есть партитура, где стоят и оно, и все остальные слова."""
-    short = [(transliterate_ru(word), word) for word in short_words(work)]
+    said = {word.said for word in (*ref.composer, *ref.title)}
+    short = [(transliterate_ru(word), word) for word in short_words(work) if word not in said]
     if not short or not ref.title:
         return ref
     whole = replace(ref, title=(*(WorkWord((latin,), (latin,), word) for latin, word in short), *ref.title))
     exact = any(c.title_match >= TITLE_EXACT for c in scores.work_candidates(whole, 1))
     return whole if exact else ref
+
+
+def order_ref(hits: ThemeHits, work: str, key: str, scores: Any, records: Mapping[str, Mapping[str, Any]]) -> WorkRef:
+    """Заказ словами каталога: кто исполнитель, а что название, сказала сама запись, где стоят все его слова
+    (``ThemeHits.signed``, :mod:`.full_names`); нет такой — :func:`work_ref`."""
+    if hits.signed is None:
+        words = tuple(map(spelled, query_terms(hits, work)))
+        return with_short_words(work_ref(words, key, scores, records), work, scores)
+    composer, title = (tuple(map(work_word, words)) for words in hits.signed)
+    return WorkRef(composer, title, key)
 
 
 def tunes(records: Mapping[str, Tuple[Dict[str, Any], str]]) -> Dict[str, Any]:
@@ -349,7 +361,7 @@ class PieceChain:
         records = self._records(hits.names)
         plain = {i: r for i, (r, _t) in records.items()}
         scores = self._dj._scores
-        ref = with_short_words(work_ref(query_terms(hits, work), key, scores, plain), work, scores)
+        ref = order_ref(hits, work, key, scores, plain)
         marks.append(time.perf_counter())
         rtttl = ref.rtttl(plain)
         hooks = hook_words(plain[c.id] for c in rtttl)  # узнаваемость партитуры — хук того же произведения (#3577)

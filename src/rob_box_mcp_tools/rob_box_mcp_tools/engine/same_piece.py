@@ -134,7 +134,7 @@ def names_whole(ref: WorkRef, candidates: Sequence[WorkCandidate], work: str) ->
     Elochka»): перевод модели ей не нужен. Каждое слово заказа ``work`` стоит в названии, и короткое тоже («кристмас
     **три**» — не просто Christmas). Одно слово без автора — ещё не название («снег» стоит в десятке песен): нужна
     пьеса, что зовётся ровно так, или все найденные — одна пьеса («ёлочку»)."""
-    if not ref.title or not {word.said for word in ref.title}.issuperset(short_words(work)):
+    if not ref.title or not {word.said for word in (*ref.title, *ref.composer)}.issuperset(short_words(work)):
         return False
     exact = [c for c in candidates if c.title_match >= TITLE_EXACT
              and (c.kind == SCORE or all(word.named_in(c.title) for word in ref.title))]

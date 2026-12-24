@@ -669,6 +669,8 @@ class ThemeHits:
     #: строки поиска, по которым искались эти мелодии (:func:`part_query`); ими же ищутся партитуры
     #: (``score_library.ScoreIndex``) — одно разрешение темы на оба каталога (#3512)
     query: Optional["ThemeQuery"] = None
+    #: слова исполнителя и слова названия, когда их назвала сама запись (``engine.full_names``, #3609)
+    signed: Optional[Tuple[Tuple[Term, ...], Tuple[Term, ...]]] = None
 
 
 @dataclass(frozen=True)

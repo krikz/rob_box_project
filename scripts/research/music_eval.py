@@ -44,6 +44,7 @@ def offline_chain(scores_dir: Optional[str] = None, db_dir: Optional[str] = None
     ``scores_dir`` (нет — пустой индекс, как на машине без ресурсного пака)."""
     from rob_box_mcp_tools.core.rtttl_library import RtttlLibrary
     from rob_box_mcp_tools.engine.classic import classic_picker
+    from rob_box_mcp_tools.engine.full_names import whole_order
     from rob_box_mcp_tools.engine.piece import PieceChain
     from rob_box_mcp_tools.engine.score_library import ScoreLibrary
     from rob_box_mcp_tools.engine.engine_tools import DjSetTool, library_records, theme_finder, word_hooks
@@ -56,8 +57,8 @@ def offline_chain(scores_dir: Optional[str] = None, db_dir: Optional[str] = None
         return box["lib"]
 
     scores = ScoreLibrary(scores_dir or str(Path(tempfile.mkdtemp()) / "no_scores"))
-    dj = DjSetTool(None, None, melodies=lambda ids: {}, finder=theme_finder(library), scores=scores, lines=False,
-                   titles=lambda ids: {})
+    dj = DjSetTool(None, None, melodies=lambda ids: {}, finder=whole_order(library, theme_finder(library)),
+                   scores=scores, lines=False, titles=lambda ids: {})
     return PieceChain(dj, library_records(library), word_hooks(library), classic_picker(library))
 
 

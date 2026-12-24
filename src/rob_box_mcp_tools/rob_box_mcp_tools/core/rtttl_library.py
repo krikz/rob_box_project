@@ -27,7 +27,7 @@ import unicodedata
 from datetime import datetime, timezone
 from importlib.resources import as_file, files
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, TextIO, Tuple, Union
+from typing import Any, Dict, Iterator, List, Optional, Sequence, TextIO, Tuple, Union
 
 from rob_box_core.tools_db import tools_db_path
 from rob_box_music import knowledge as kn
@@ -656,6 +656,20 @@ def tagged(library: "RtttlLibrary", tag: str) -> List[Dict[str, Any]]:
         rows = library._conn.execute(
             "SELECT * FROM rtttl_melodies WHERE tags LIKE ? ORDER BY name", (f'%"{tag}"%',)).fetchall()
     return [library._to_dict(r, include_rtttl=True) for r in rows]
+
+
+def named_records(library: "RtttlLibrary", words: Sequence[Sequence[str]]) -> List[Dict[str, Any]]:
+    """Записи архива, где каждое из слов ``words`` (список его написаний) стоит в названии или исполнителе целиком
+    (:meth:`.rtttl_names.ArchiveNames.naming`), с RTTTL."""
+    with library._lock:
+        rows = library._names.naming(library._conn, words)
+    return [library._to_dict(r, include_rtttl=True) for r in rows]
+
+
+def artist_named(library: "RtttlLibrary", name: str) -> str:
+    """Исполнитель архива с именем ``name`` — знаки и пробелы не в счёт («Dr. Dre», «R.E.M.»); нет такого — «»."""
+    with library._lock:
+        return library._names.artist(library._conn, name)
 
 
 class RtttlLibrary:

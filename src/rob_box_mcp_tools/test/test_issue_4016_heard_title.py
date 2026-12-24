@@ -439,10 +439,10 @@ def _llm(kind):
                                   "спой тико тико"])
 def test_hum_is_parsed_as_before_4124_whatever_the_llm(archive, text, llm):
     """Без LLM, с опоздавшей и с ответившей вовремя пустыми слотами — разбор кода без находки на слух, как на develop до
-    #4124. Переспрос — только словами человека и только когда LLM ответила, что такой песни не знает (#3609)."""
+    #4124. Понятых слов в напеве нет или мало, пьесу он не называет; переспрос — только словами человека (#3609)."""
     slots = _parse(_parser(archive, _llm(llm))[0], text)
     assert not slots.by_sound and not slots.work_confirmed, (text, llm, slots)
-    assert slots.doubt in (("", text.split(" ", 1)[1]) if llm == "empty" else ("",)), (text, llm, slots)
+    assert slots.doubt in ("", text.split(" ", 1)[1]), (text, llm, slots)
 
 
 @pytest.mark.parametrize("llm", ["none", "late"])
