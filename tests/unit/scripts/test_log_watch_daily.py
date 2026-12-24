@@ -15,8 +15,15 @@ def test_the_daily_wrapper_is_valid_bash_and_takes_the_core_of_the_pin():
     assert subprocess.run(["bash", "-n", str(SCRIPT)], capture_output=True).returncode == 0
     text = SCRIPT.read_text(encoding="utf-8")
     assert "install_dialog_core.sh" in text and "docker/sound/voice_assistant/Dockerfile" in text
-    assert "--send-tg" not in text, "неделя вхолостую: в Telegram без слова владельца не пишем"
+    assert "--send-tg" not in text, "в Telegram смотритель без слова владельца не пишет"
     assert "--cases" in text and "--json" in text
+
+
+def test_the_card_is_kept_from_the_journal_the_wrapper_writes_and_has_a_switch():
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert text.count('--journal-dir "$OUT/journal"') == 2
+    step = text.split('if [ "${LOG_WATCH_CARD:-on}" != "off" ]; then', 1)[1].split("\nfi", 1)[0]
+    assert "log_card.py" in step and "--apply" in step
 
 
 def test_the_timer_runs_the_wrapper_once_a_day():

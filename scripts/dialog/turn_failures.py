@@ -14,8 +14,8 @@
 * :data:`DEAF` — «робот глух»: фразы людей приходят (STT получил звук), но ни одна не стала ходом. Срабатывает, когда
   без хода между ними за :data:`DEAF_WINDOW_S` набралось :data:`DEAF_REJECTED_MIN` фраз, отклонённых STT (порог по
   бэклогу без вейка :data:`DEAF_NO_WAKE_MIN` по умолчанию выключен — см. его описание). Причина — счёт по исходам
-  серии (``stt_rejected=3,stt_error=2,no_wake=1``; ``stt_error`` — из отклонённых те, где в цепочке STT был отказ
-  провайдера: ``timeout``/``dead``/``error``).
+  серии (``stt_rejected=3,stt_error=2,no_wake=1``; ``stt_error`` — из отклонённых те, на которые не ответило
+  облако: каждый облачный распознаватель цепочки кончил ``timeout``/``dead``/``error``, :func:`stt_cloud_failed`).
   Не фразы человека: эхо своей речи (``🔁 [echo]``) и пустой STT под играющей музыкой (это сама музыка).
 * :data:`NO_SPEECH` — «ход без речи»: ход закончился (``📊 [turn]``), за :data:`SPEECH_GRACE_S` после конца у него нет
   ни начатой, ни ждущей очереди реплики, нет выступления, не зазвучал тул, который звучит сам
@@ -63,10 +63,12 @@ SPEECH_GRACE_S = 5.0
 
 # --- виды событий и вердиктов ---
 STT_REJECTED, NO_WAKE, ECHO, MUSIC = "stt_rejected", "no_wake", "echo", "music"
-#: Причина «отклонил»: хоть один провайдер STT отказал (``timeout``/``dead``/``error``), а не услышал пустоту. Под
-#: музыкой такая фраза в серию идёт: отказ провайдера — не музыка (голосовой стек деградирует молча).
+#: Причина «отклонил»: облако не ответило (:func:`stt_cloud_failed`), а не услышало пустоту. Под музыкой такая
+#: фраза в серию идёт: отказ провайдера — не музыка (голосовой стек деградирует молча).
 STT_ERROR, STT_FAILED = "stt_error", "failed"
 STT_PROVIDER_FAILURES: Tuple[str, ...] = ("timeout", "dead", "error")
+#: Распознаватель без сети, последний в цепочке: его пустота ничего не говорит о том, ответило ли облако.
+STT_OFFLINE = "vosk"
 TURN_OPEN, TURN_END, TIER1, EXECUTED, SPEECH, PERFORM = (
     "turn_open",
     "turn_end",
@@ -348,18 +350,29 @@ def detect(events: Iterable[Event]) -> List[Verdict]:
 # --- адаптер: строки лога voice-assistant → события (только вид, время, id; текст реплик не берётся) ---
 _TS = re.compile(r"\[(\d{9,11}\.\d+)\]")
 _STT_ATTEMPT = re.compile(r"\[stt_attempt\] (.*)-> (rejected|accepted)\b")
-_STT_FAILURE = re.compile(r":(?:" + "|".join(STT_PROVIDER_FAILURES) + r")\(")
+_STT_STEP = re.compile(r"(\w+):(\w+)\(")
 _NO_WAKE = re.compile(r"\[backlog\] accumulated reason=no_wake\b")
 _ECHO = "🔁 [echo] фраза совпадает"
 _TURN_END = re.compile(r"📊 \[turn\] turn_id=([0-9a-f]{12}) .*?\bagent=(\S+) stage=(\S+) status=(\S+)")
 _TIER1 = re.compile(r"tier1 kind=(\S+) .*\bturn=([0-9a-f]{12})")
-_EXECUTED = re.compile(r"📨 \[execute\] событие (\S+) ([0-9a-f]{12})/\d+ (\S+)")
+#: Вызов тула: ``<ход>/<n>``, у шага вереницы — ``<ход>/c<звено>/<n>``.
+_EXECUTED = re.compile(r"📨 \[execute\] событие (\S+) ([0-9a-f]{12})(?:/c\d+)?/\d+ (\S+)")
 _PERFORM = re.compile(r"выступление старт .*\bturn=([0-9a-f]{12})")
 _PASSED = re.compile(r"\bpassed=\S+ addressed=False\b")
 _MUSIC = re.compile(r"🎵 \[music\] (started|finished|stop) ")
 _SPEECH = re.compile(r"SpeechEvent (queued|started|rejected|cancelled) speech_id=(\S+)")
 _TURN_ID = re.compile(r"\bturn(?:_id)?=([0-9a-f]{12})\b")
 _DIALOG = "[dialog_node]"
+
+
+def stt_cloud_failed(chain: str) -> bool:
+    """Облако не ответило: каждый облачный распознаватель цепочки кончил отказом.
+
+    Ответ «пусто» хоть от одного — фразы в звуке не было, что бы ни случилось у соседа. Живой робот 17–24.12.2026: из
+    981 отклонённой фразы 262 — ``minimax:dead->yandex:empty->vosk:empty``, то есть шум при выключенном MiniMax.
+    """
+    cloud = [outcome for provider, outcome in _STT_STEP.findall(chain) if provider != STT_OFFLINE]
+    return bool(cloud) and all(outcome in STT_PROVIDER_FAILURES for outcome in cloud)
 
 
 def _turn_line(ts: float, line: str) -> Optional[Event]:
@@ -396,7 +409,7 @@ def _other_event(ts: float, line: str) -> Optional[Event]:
     if found:
         if found.group(2) != "rejected":
             return None
-        return Event(ts, STT_REJECTED, value=STT_FAILED if _STT_FAILURE.search(found.group(1)) else "")
+        return Event(ts, STT_REJECTED, value=STT_FAILED if stt_cloud_failed(found.group(1)) else "")
     if _ECHO in line:
         return Event(ts, ECHO)
     found = _SPEECH.search(line)
