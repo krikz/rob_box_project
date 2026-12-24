@@ -77,15 +77,22 @@ def test_no_walls(grid):
     assert find_walls(grid) == ()
 
 
-def test_long_ones_come_first_and_to_a_centimetre():
-    """Точнее сантиметра незачем: клетка — пять, а лишние цифры едут по радио."""
+@pytest.mark.parametrize("begin, end", [(-2.0, 1.95), (-2.0, 2.0), (-1.95, 2.0)])
+def test_wall_is_as_long_as_its_cells(begin, end):
+    (wall,) = find_walls(plan(FLOOR, (begin, 0.0, end, 0.1, WALL)))
+    assert tuple(wall) == pytest.approx((begin, 0.05, end, 0.05), abs=0.001)
+
+
+def test_ends_are_told_to_a_centimetre():
+    """Точнее незачем: клетка — пять, а лишние цифры едут по радио."""
     found = find_walls(plan(FLOOR, (-1.0, -1.0, 1.0, -0.9, WALL), (-2.0, 0.5, 2.0, 0.6, WALL), ONE_WALL, turn_deg=17.0))
-    assert [round(wall.length_m) for wall in found] == [6, 4, 2]
+    assert sorted(round(wall.length_m) for wall in found) == [2, 4, 6]
     assert all(round(end, 2) == end for wall in found for end in wall)
 
 
-def test_door_cuts_the_wall():
-    assert pieces((0.0, 2.0, 0.8, 2.1, FREE)) == [near(-3.0, 0.0), near(0.8, 3.0)]
+@pytest.mark.parametrize("door", [(0.0, 0.8), (-0.8, 0.0)])
+def test_door_cuts_the_wall(door):
+    assert pieces((door[0], 2.0, door[1], 2.1, FREE)) == [near(-3.0, door[0]), near(door[1], 3.0)]
 
 
 def test_niche_does_not_cut_the_wall():
@@ -123,10 +130,24 @@ def test_furniture_in_the_room_is_not_a_wall(furniture):
     assert pieces(*furniture) == [near(-3.0, 3.0)]
 
 
-def test_table_by_the_corner_of_a_partition_is_furniture():
+@pytest.mark.parametrize("partition, table", [((-3.5, 0.0), (0.0, 1.5)), ((0.0, 3.5), (-1.5, 0.0))])
+def test_table_by_the_corner_of_a_partition_is_furniture(partition, table):
     """Углом клетки стол касается перегородки: на карте, снятой наискось, так сходится и щель между ними."""
-    (wall,) = find_walls(plan(FLOOR, (-3.5, 0.0, 0.0, 0.1, WALL), *thing(0.0, -1.5, 1.5, 0.0)))
-    assert tuple(wall) == pytest.approx((-3.5, 0.05, 0.0, 0.05), abs=0.15)
+    begin, end = partition
+    (wall,) = find_walls(plan(FLOOR, (begin, 0.0, end, 0.1, WALL), *thing(table[0], -1.5, table[1], 0.0)))
+    assert tuple(wall) == pytest.approx((begin, 0.05, end, 0.05), abs=0.15)
+
+
+def test_partition_goes_on_behind_a_cabinet():
+    """Шкаф прислонён к перегородке посреди комнаты: сам он не стена, а она за ним не кончается."""
+    (wall,) = find_walls(plan(FLOOR, (-2.5, 0.0, 2.5, 0.1, WALL), *thing(-0.6, -0.5, 0.6, 0.0)))
+    assert tuple(wall) == near(-2.5, 0.05, 2.5, 0.05)
+
+
+def test_block_of_a_building_has_walls():
+    """Шахта лифта посреди холла: внутри лидар не был, но она с комнату — не мебель."""
+    found = find_walls(plan(FLOOR, *thing(-1.5, -1.5, 1.5, 1.5)))
+    assert [wall.length_m for wall in found] == [pytest.approx(3.0, abs=0.6)] * 4
 
 
 @pytest.mark.parametrize("piece_m", [1.2, 5.0], ids=["простенок между дверями", "перегородка"])
@@ -155,10 +176,10 @@ def test_wall_on_the_edge_of_the_map():
     assert tuple(wall) == near(-5.0, 4.975, 5.0, 4.975)
 
 
-@pytest.mark.parametrize("turn_deg", [0.0, 30.0, 45.0])
+@pytest.mark.parametrize("turn_deg", [0.0, 10.0, 30.0, 45.0])
 def test_coarse_map(turn_deg):
     """Клетка крупнее толщины стены: стена находится и здесь, и один раз."""
-    grid = plan((-6.0, -6.0, 6.0, 2.0, FREE), (-6.0, 2.0, 6.0, 2.5, WALL), cell=0.5, side_m=20.0, turn_deg=turn_deg)
+    grid = plan((-6.0, -6.0, 6.0, 1.8, FREE), (-6.0, 1.8, 6.0, 2.3, WALL), cell=0.5, side_m=18.0, turn_deg=turn_deg)
     assert [wall.length_m for wall in find_walls(grid)] == [pytest.approx(12.0, abs=1.0)]
 
 

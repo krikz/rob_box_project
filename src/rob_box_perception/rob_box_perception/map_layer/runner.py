@@ -256,7 +256,7 @@ class MapLayerRunner:
 
     def _follow_grid(self) -> None:
         """Новая сетка — новые стены. Пока карту снимают, сетка меняется всё время: ждём готовой."""
-        ready = self._mode == LOCALIZATION and self._map is not None and self._grid is not None
+        ready = self._mode == LOCALIZATION and not self._map_trouble and self._grid is not None
         if not ready or self._grid is self._walls_grid:
             return
         self._walls_grid = self._grid

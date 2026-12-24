@@ -244,8 +244,16 @@ def test_item_by_a_wall_is_told_so():
 
 @pytest.mark.parametrize(
     "x, y, by_wall",
-    [(6.1, 0.0, True), (7.9, 0.0, True), (5.9, 0.0, False), (7.0, 3.9, True), (7.0, 4.1, False)],
-    ids=["диван спинкой к ней", "по ту сторону", "в метре с лишним", "у края", "за краем"],
+    [
+        (6.1, 0.0, True),
+        (7.9, 0.0, True),
+        (5.9, 0.0, False),
+        (7.0, 3.9, True),
+        (7.0, 4.1, False),
+        (7.0, -3.9, True),
+        (7.0, -4.1, False),
+    ],
+    ids=["спинкой к ней", "по ту сторону", "в метре с лишним", "у края", "за краем", "у начала", "до начала"],
 )
 def test_by_a_wall_is_within_a_metre_of_it(x, y, by_wall):
     """Место предмета — его лицо: до стены остаётся ещё сам предмет."""
@@ -256,8 +264,10 @@ def test_by_a_wall_is_within_a_metre_of_it(x, y, by_wall):
 @pytest.mark.parametrize("near", ["стена", "у стены", "к стенке"])
 def test_near_a_wall_lists_only_what_stands_there_nearest_to_the_robot_first(near):
     items = [an_item("couch", 7.5, 0.0), an_item("chair", 6.5, -2.0), an_item("bed", 1.0, 0.0)]
-    _, data = ask(items, near=near, walls=[WALL])
+    message, data = ask(items, near=near, walls=[WALL])
     assert [item["name"] for item in data["items"]] == ["стул", "диван"]
+    assert "диван — у стены, 2.5 м от точки «кухня», от меня 7.5 м впереди" in message
+    assert ask(items, near=near, walls=[WALL], points=())[1] == data  # точек на карте может и не быть
 
 
 @pytest.mark.parametrize(

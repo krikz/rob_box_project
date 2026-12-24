@@ -16,8 +16,6 @@ import numpy as np
 from rob_box_perception.map_layer.params import WallParams
 from rob_box_perception.map_layer.visibility import GridView
 
-#: Контур лидар рисует рвано: столько клеток каймы — ещё та же стена или та же мебель.
-_RAGGED = 2
 #: От середины клетки до её угла, клеток.
 _CORNER = math.sqrt(0.5)
 #: Столько прямых подряд без стены — искать хватит. Замер: на этаже учебного корпуса, повёрнутом и с потерей половины
@@ -60,7 +58,7 @@ class _Piece(NamedTuple):
 
 
 def find_walls(grid: GridView, params: WallParams = WallParams()) -> Tuple[Wall, ...]:
-    """Все стены сетки, длинные — первыми."""
+    """Все стены сетки."""
     if not grid.width or not grid.height:
         return ()
     sheet = _Sheet(grid, params)
@@ -79,7 +77,7 @@ def find_walls(grid: GridView, params: WallParams = WallParams()) -> Tuple[Wall,
             walls.append(sheet.wall(line, piece))
             votes.withdraw(sheet.take(line, piece))
             misses = 0
-    return tuple(sorted(walls, key=lambda wall: wall.length_m, reverse=True))
+    return tuple(walls)
 
 
 class _Votes:
@@ -155,7 +153,8 @@ class _Sheet:
         return taken
 
     def wall(self, line: _Line, piece: _Piece) -> Wall:
-        ends = line.point + np.outer([piece.first, piece.last + 1], line.along) - self._margin
+        along, _ = line.places(self.points[self._near(line, piece, self._reach)])
+        ends = line.point + np.outer([along.min() - 0.5, along.max() + 0.5], line.along) - self._margin
         ends = ends * self._grid.resolution + [self._grid.origin_x, self._grid.origin_y]
         begin, end = sorted(np.round(ends, 2).tolist())
         return Wall(*begin, *end)
@@ -167,7 +166,7 @@ class _Sheet:
     def _near(self, line: _Line, piece: _Piece, distance: float) -> np.ndarray:
         """Какие клетки стен лежат не дальше ``distance`` клеток от этого куска прямой."""
         along, away = line.places(self.points)
-        return (along >= piece.first - _RAGGED) & (along <= piece.last + 1 + _RAGGED) & (away <= distance)
+        return (along >= piece.first - _CORNER) & (along <= piece.last + _CORNER) & (away <= distance)
 
     def _refit(self, line: _Line, piece: _Piece) -> _Line:
         """Прямая по клеткам куска: через их середину вдоль наибольшего разброса."""
@@ -251,7 +250,7 @@ def _furniture(solid: np.ndarray, cell: float, params: WallParams) -> np.ndarray
     thick = _squares(islands, side)
     for _ in range(side + side // 2):
         thick = islands & _around(thick, 1)
-    return _around(thick, _RAGGED)
+    return thick
 
 
 def _areas(mask: np.ndarray) -> np.ndarray:

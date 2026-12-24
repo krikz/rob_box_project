@@ -602,6 +602,17 @@ def test_walls_of_another_map_are_forgotten_at_once(node):
     assert [wall["x2"] for wall in node.said[-1]["walls"]] == [0.0]
 
 
+def test_walls_wait_until_the_map_is_known(node):
+    """Сетка новой карты пришла, а какая карта активна, пока не прочесть: стены дождутся и не пропадут."""
+    node.localize()
+    node.map = sqlite3.OperationalError("database is locked")
+    node.runner.on_grid(free_grid(WALL))
+    node.wait(1.0)
+    node.map = DACHA
+    node.wait(1.0)
+    assert (node.said[-1]["map"], len(node.said[-1]["walls"])) == ("dacha", 1)
+
+
 def test_walls_wait_until_the_map_is_drawn(node):
     """Пока карту снимают, сетка растёт с каждым узлом: стены — по готовой."""
     node.localize()
