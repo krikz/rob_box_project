@@ -1,4 +1,4 @@
-# speaker_id_node.yaml — голосовая биометрия (issue #1077, resemblyzer d-vectors)
+# speaker_id_node.yaml — узнавание говорящего по голосу (issue #1077)
 #
 # ЖИВОЙ конфиг для docker-деплоя (см. audio_node.yaml).
 # Все ключи соответствуют declare_parameter() в speaker_id_node.py 1:1.
@@ -20,6 +20,12 @@ speaker_id_node:
     # dialogue_node._apply_speaker_identity.
     name_confidence_band_high: 0.80
     name_confidence_min_gap: 0.15
+    # Issue #4156 — ничья: второй профиль (в том числе безымянный) отстал меньше чем на столько — имени нет.
+    name_tie_gap: 0.05
+    # Issue #3999 — модель голоса: CAM++ (3D-Speaker) вместо resemblyzer. Веса кладёт Ресурсный пак, пороги выше для
+    # обеих моделей одни: шкала — в профиле. Пусто — вернуться на resemblyzer; его векторы в базе лежат рядом.
+    # Числа — docs/dialog/voice_models_2026-12-24.md.
+    voice_model_profile: "/config/voice_assistant/voice_model_campplus_zh_en.json"
     register_match_threshold: 0.75
     # Issue #2747 — растущая галерея по непрерывности сессии (НЕ по
     # акустическому порогу — отклонён на реальных данных робота).

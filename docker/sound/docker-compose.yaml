@@ -268,7 +268,8 @@ services:
       # хост apply_resource_pack.sh (шаг деплоя «Ensure STT/TTS models»), а
       # сюда они приходят bind-mount'ом. Путь ВНУТРИ контейнера не изменился:
       # stt_node.yaml:8 (`/models/vosk-model-small-ru-0.22`) и tts_node.py:1853
-      # (`/models/silero/v5_ru.pt`) читают то же самое место.
+      # (`/models/silero/v5_ru.pt`) читают то же самое место. Там же — модель
+      # голоса CAM++ (speaker_id_node, #3999): нет файла — узнаёт resemblyzer.
       # :ro — модели меняет только хост; контейнеру писать туда незачем.
       # Каталог /opt/rob_box/models тот же по имени, что на Vision Pi монтируют
       # vision-hailo/vision-face (там лежат .hef), но на Sound Pi это ЕГО

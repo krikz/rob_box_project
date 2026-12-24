@@ -12,8 +12,8 @@
 # (humble — сухой прогон до перевода). --min-age-min — сколько минут должен прожить младший контейнер, чтобы строка 2
 # (перезапуски) что-то значила (по умолчанию 10). ROB_BOX_REPO — чекаут платы (по умолчанию ~/rob_box_project),
 # SCORES_DIR — каталог пака партитур (по умолчанию /opt/rob_box/scores), SENSOR_HUB_DEVICE — устройство платы датчиков
-# на Sound Pi (по умолчанию /dev/sensor_hub). Строка 12 — состав образа голоса для
-# наборов после испытания: audio_common_msgs из apt (#6408), без pixel_ring (#6407), ядро диалога = пин чекаута.
+# на Sound Pi (по умолчанию /dev/sensor_hub). Строки 12 и 13 — для наборов после испытания: состав образа голоса
+# (audio_common_msgs из apt, #6408; без pixel_ring, #6407; ядро диалога = пин чекаута) и модель голоса (#3999).
 # Код выхода 1, если есть FAIL, иначе 0.
 set -uo pipefail
 
@@ -434,6 +434,27 @@ check_voice_image() {
     fi
 }
 
+check_voice_model() {
+    # Строка 13: какой моделью робот узнаёт голоса. Какую ждать, говорит конфиг узла в чекауте. Не встал файл весов
+    # или пакет — узел молча работает на resemblyzer, а тех, кто представился новой модели, resemblyzer не знает.
+    local config="$REPO_DIR/docker/sound/config" profile wanted=resemblyzer active refusal
+    profile=$(sed -n 's/^ *voice_model_profile: *"\([^"]*\)".*/\1/p' "$config/voice_assistant/speaker_id_node.yaml" 2>/dev/null)
+    if [ -n "$profile" ]; then
+        wanted=$(sed -n 's/^ *"name": *"\([^"]*\)".*/\1/p' "$config${profile#/config}" 2>/dev/null)
+    fi
+    active=$(grep -o ' voice_model=[^ ]*' <<<"${LOGS[voice-assistant]:-}" | tail -n 1)
+    active="${active# voice_model=}"
+    if [ -z "$active" ]; then
+        verdict 13 "модель голоса" FAIL "в журнале нет voice_model= — узел узнавания не поднялся или образ до #3999"
+    elif [ "$active" = "$wanted" ]; then
+        verdict 13 "модель голоса" PASS "$active"
+    else
+        refusal=$(grep -F 'голоса узнаёт resemblyzer: ' <<<"${LOGS[voice-assistant]:-}" | tail -n 1)
+        refusal="${refusal##*голоса узнаёт resemblyzer: }"
+        verdict 13 "модель голоса" FAIL "работает $active, а конфиг чекаута просит ${wanted:-неизвестно что}: ${refusal:-причины в журнале нет}"
+    fi
+}
+
 printf 'Sound Pi %s, %s UTC, чекаут %s, ждём дистрибутив %s\n' "$(hostname)" "$(date -u +%FT%TZ)" \
     "$(git -C "$REPO_DIR" rev-parse --short=9 HEAD 2>/dev/null)" "$DISTRO"
 load_logs voice-assistant supercollider avatar-supervisor avatar-arbiter telegram-bot sensor-bridge
@@ -449,5 +470,6 @@ check_graph
 check_health_alert
 check_score_pack
 check_voice_image
+check_voice_model
 printf 'итог: FAIL %s\n' "$FAILS"
 [ "$FAILS" -eq 0 ]

@@ -26,7 +26,7 @@
 flowchart TD
   MIC["ReSpeaker (Sound Pi)"] --> AN["audio_node<br/>VAD микрофона, нарезка фраз"]
   AN -- "/audio/speech_audio" --> STT["stt_node<br/>yandex → minimax → vosk<br/>эхо-окно, вейк оператора"]
-  AN -- "/audio/speech_audio" --> SID["speaker_id_node<br/>голос (resemblyzer)"]
+  AN -- "/audio/speech_audio" --> SID["speaker_id_node<br/>голос (CAM++)"]
   QW["шлем: /audio/quest_wake"] --> STT
   TG["telegram_node"] -- "Utterance source=telegram,<br/>/dialog/chat/stop" --> DN
   HALT["«СТОП» мостика, ТАРС"] -- "/dialog/intent (стоп)" --> DN
@@ -94,8 +94,9 @@ flowchart TD
   Открытое окно ответа приходит от `dialog_node` в `/dialog/reply_window` (`echo_window.py:156`).
 - Ранний сигнал перебивания: на сегмент с вейком нода публикует `/dialog/interrupt_request` и сама речь не глушит —
   решает диалог (`stt_node.py:526-537`, `src/rob_box_voice/rob_box_voice/core/interrupt_request.py:1-10`, `:31`).
-- Голос фразы параллельно оценивает `speaker_id_node` (resemblyzer, `src/rob_box_voice/rob_box_voice/speaker_id_node.py:3`)
-  и публикует `/voice/speaker/result` с тем же `utterance_id` (`speaker_id_node.py:945`). Порядок STT и биометрии не
+- Голос фразы параллельно оценивает `speaker_id_node` (CAM++, запасная модель — resemblyzer;
+  `src/rob_box_voice/rob_box_voice/speaker_id_node.py:3`, `docs/dialog/voice_models_2026-12-24.md`) и публикует
+  `/voice/speaker/result` с тем же `utterance_id` (`speaker_id_node.py:615`). Порядок STT и биометрии не
   гарантирован: диалог ждёт её по `utterance_id` (`src/rob_box_voice/rob_box_voice/dialog_node.py:215-233`).
 
 ### 1.3. Адресация — `dialog_node` + `rob_box_dialog.address`
@@ -340,7 +341,7 @@ flowchart TD
 | `🛑 [interrupt] …` | ясный стоп (`dialog_node.py:583-585`) |
 | `🎭 [turn-v2] лицо …` | лицо команды и очередь сцен (`dialog_v2_ports.py:271-273`) |
 | чойсер вайба | эксперимент, не ход: `vibe_chooser.vibe_context` собирает плеер, окно реплик, снимок сессии, текущий и предыдущий вайб и момент включения из события смены; `choose` судит по критериям Шифу 21.10 и списку слотов `bg`/`fx`. В бою не вызывается (Шифу 17.11, #3780). Боевой вайб — код, шар (#4799) |
-| Prometheus | порты нод на Sound Pi: `dialog_node` 9100, `tts_node` 9110, `stt_node` 9111, `speaker_id_node` 9112, `audio_node` 9113 (`dialog_node.py:114`, `tts_node.py:898`, `stt_node.py:399`, `speaker_id_node.py:750`, `audio_node.py:282`; сбор — `docker/monitoring/config/prometheus.yml:33-43`) |
+| Prometheus | порты нод на Sound Pi: `dialog_node` 9100, `tts_node` 9110, `stt_node` 9111, `speaker_id_node` 9112, `audio_node` 9113 (`dialog_node.py:114`, `tts_node.py:898`, `stt_node.py:399`, `speaker_id_node.py:1187`, `audio_node.py:282`; сбор — `docker/monitoring/config/prometheus.yml:33-43`) |
 | метрики хода | `voice_llm_request_total`, `voice_llm_request_duration_seconds`, `voice_llm_fallback_total`, `voice_barge_in_total` (`src/rob_box_voice/rob_box_voice/core/dialog_metrics.py:1-7`) |
 | e2e-БД | текст ходов на диск — только в e2e-БД вне `/data`, если задан `e2e_db_path` (`dialog_node.py:31`, `:620-642`); разбор — `scripts/dialog/turn_metrics.py --db` |
 
@@ -354,7 +355,7 @@ flowchart TD
 |---|---|---|---|
 | `audio_node` | `src/rob_box_voice/rob_box_voice/audio_node.py` | ReSpeaker (PyAudio), `/voice/music/state` | `/audio/speech_audio`, `/audio/audio`, `/audio/vad`, `/audio/direction`, `/audio/state` (`:146-150`) |
 | `stt_node` | `src/rob_box_voice/rob_box_voice/stt_node.py` | `/audio/speech_audio`, `/audio/quest_in`, `/audio/quest_wake`, `/audio/vad`, `/audio/direction`, `SpeechEvent`, `/dialog/reply_window` | `/voice/stt/utterance`, `/dialog/interrupt_request`, `/avatar/stt/result`, `/avatar/ptt/result`, `/voice/stt/state` (`:500-550`) |
-| `speaker_id_node` | `src/rob_box_voice/rob_box_voice/speaker_id_node.py` | `/audio/speech_audio`, `/voice/speaker/register`, `/voice/speaker/rename`, `/voice/speaker/merge`, `SpeechEvent` | `/voice/speaker/result` (`:945-1010`) |
+| `speaker_id_node` | `src/rob_box_voice/rob_box_voice/speaker_id_node.py` | `/audio/speech_audio`, `/voice/speaker/register`, `/voice/speaker/rename`, `/voice/speaker/merge`, `SpeechEvent` | `/voice/speaker/result` (`:615`) |
 | `dialog_node` | `src/rob_box_voice/rob_box_voice/dialog_node.py` | `/voice/stt/utterance`, `/voice/speaker/result`, `/voice/speech/event`, `/voice/sound/event`, `/voice/music/state`, `/voice/music/event`, `/voice/tts/provider_state`, `/voice/providers/state`, `/dialog/interrupt_request`, `/vision/hailo/events` (`:444-455`), `/dialog/chat/stop`, `/dialog/intent` — только «стой» (`core/chat_stop.py`) | `/dialog/session` (latched), `/dialog/turn_event`, `/voice/expression/request`, `/dialog/intent`, `/dialog/output`, `/dialog/reply_window`, `/voice/speech/request`, `/voice/speech/cancel`, `/mcp/execute`, `/voice/tts/voice_request`, `/voice/llm_status`, `/voice/wake_words`; сервис `/dialog/control` |
 | `mcp_server` | `src/rob_box_mcp_tools/rob_box_mcp_tools/mcp_server.py` | `/mcp/execute` (`:641`), `/dialog/intent` — только «стой» (`motion_calls.py`) | `/mcp/result`, `/voice/music/state`, `/voice/music/event` (ADR-0149) |
 | `tts_node` | `src/rob_box_voice/rob_box_voice/tts_node.py` (+ `core/speech_owner.py`, `core/voice_owner.py`) | `/voice/speech/request`, `/voice/speech/cancel` (`speech_owner.py:282-283`), `/voice/tts/voice_request` (`voice_owner.py:48`), `/voice/tts/set_voice` (`tts_node.py:1323`), `/avatar/tts/request` — только образец голоса (`tts_node.py:846`) | `/voice/speech/event`, `/voice/speech/envelope`, `/voice/audio/speech`, `/avatar/tts/audio`, состояние провайдеров; звук — `sounddevice` |
