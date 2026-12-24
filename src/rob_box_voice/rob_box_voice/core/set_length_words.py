@@ -190,7 +190,8 @@ def _counted_time(words: Sequence[str], i: int) -> Tuple[float, int]:
 
 
 def _direct_time(words: Sequence[str], i: int) -> Tuple[float, int]:
-    """``(секунды, конец)`` времени сразу за «на»: «полчаса», «минуту», «три минуты тридцать секунд»; нет — ``(0, i)``."""
+    """``(секунды, конец)`` времени сразу за «на»: «полчаса», «минуту», «три минуты тридцать секунд»;
+    нет — ``(0, i)``."""
     word = words[i] if i < len(words) else ""
     bare = _HALVES.get(word, 0.0) or _unit_seconds(word)
     seconds, end = (bare, i + 1) if bare else _counted_time(words, i)
