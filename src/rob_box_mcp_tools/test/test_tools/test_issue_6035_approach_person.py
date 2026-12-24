@@ -385,13 +385,26 @@ def test_named_person_in_another_case(approach):
 
 @pytest.mark.unit
 def test_unnamed_face_by_its_epithet_in_another_case(approach):
-    """Стенд 16.12: у лиц галереи имён нет, только клички - «подъедь к Седому усачу»."""
+    """Стенд 16.12: у лиц галереи имён нет, только клички - «подъедь к Седому усачу». #3781: подъехал - он перед
+    роботом и всё слышит: имени в данных нет, кличка - под ``about_only``, для рассказа о нём другим."""
     boss = _sighting(class_name="face", candidate_id="98518eaeffff", base=(2.2, 0.0, 1.6))
     tool = _tool(approach.approach, _Sensors([_sighting(base=(1.5, 0.5, 0.5)), boss]))
     res = tool.execute(name="Седому усачу")
-    assert res.success is True and res.data["name"] == "Седой усач" and res.data["person_id"] == "98518eae"
+    assert res.success is True and res.data["person_id"] == "98518eae"
+    assert res.data["name"] is None and res.data["about_only"] == {"nickname": "Седой усач"}
+    assert res.message == "Подъехал к человеку"
     _frame, x, y, _yaw = _goal(tool)
     assert (x, y) == pytest.approx((1.0 + 2.2 - _AIM, 2.0))
+
+
+@pytest.mark.unit
+def test_nickname_names_the_one_who_is_not_here(approach):
+    """#3781: «Седой усач сейчас не в кадре» - рассказ об отсутствующем: здесь кличка и есть имя."""
+    tool = _tool(approach.approach, _Sensors([_sighting(base=(2.0, 0.0, 0.5))]))
+    res = tool.execute(name="Седому усачу")
+    assert res.success is False and res.data["reason"] == approach.approach.APPROACH_NOT_IN_VIEW
+    assert res.data["name"] == "Седой усач" and res.data["about_only"] == {"nickname": "Седой усач"}
+    assert tool.nav_client.goals == []
 
 
 @pytest.mark.unit

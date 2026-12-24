@@ -18,6 +18,8 @@ import threading
 import uuid
 from typing import Any, Dict, List, Optional
 
+from rob_box_dialog.about_only import about_only
+
 from .. import waypoint_names
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
 from . import people as people_tools
@@ -180,21 +182,24 @@ class ObserveTool(MCPTool):
             return MCPToolResult(success=False, error="Пустой вопрос", message="О чём понаблюдать?",
                                  data={"reason": "bad_request"})
         ids: List[str] = []
+        whom: Dict[str, Any] = {"who": None}
         if said:
             named = self._ids_for(said)
             if isinstance(named, MCPToolResult):
                 return named
-            said, ids = named
+            said, whom, ids = named
         self.log_info(f"👁 Наблюдаю {window:.0f} с: {question} ({said or 'перед собой'})")
         request_id = f"observe-{uuid.uuid4().hex[:12]}"
         event = self._box.expect(request_id)
         self._publish({"request_id": request_id, "question": question, "ids": ids, "who": said, "seconds": window})
         event.wait(window + RESULT_SLACK_S)
         payload = self._box.take(request_id)
-        return self._result(payload, question, said, window)
+        return self._result(payload, question, whom, window)
 
     def _ids_for(self, said: str):
-        """Имя → ``(имя записи, id записей лиц)``; не знаем - отказ."""
+        """Имя → ``(подпись, поля данных о человеке, id записей лиц)``; не знаем - отказ. Имени у лица нет, а есть
+        кличка - в данных ``who`` пуст, а она под ``about_only``: наблюдает робот того, кто перед ним, и вслух при нём
+        кличкой не зовёт (ADR-0164 §4.1)."""
         ok, reason, people = people_tools.all_people(self._people)
         if not ok:
             return MCPToolResult(success=False, error="Служба лиц /perception/people не ответила",
@@ -205,24 +210,28 @@ class ObserveTool(MCPTool):
             labels = sorted({str(row[field]) for row in rows if row.get(field)})
             match = waypoint_names.resolve(said, labels)
             if match.name is not None:
-                return match.name, [str(row["id"]) for row in rows if row.get(field) == match.name]
+                whom = {"who": match.name} if field == "name" else {"who": None, **about_only(match.name)}
+                return match.name, whom, [str(row["id"]) for row in rows if row.get(field) == match.name]
         return MCPToolResult(success=False, error="Такого имени нет среди знакомых лиц",
                              message=f"Не знаю человека по имени {said}",
                              data={"reason": REASON_UNKNOWN_NAME, "who": said})
 
     def _person(self, face_id: Any) -> Dict[str, Any]:
-        """За кем наблюдал: ``face_id`` итога → строка списка лиц → id, имя, кличка; не узнан или служба молчит -
-        пусто (итог тот же, без имени). Стенд 18.12 04:15Z: доклад «лицо есть в базе, но без имени»."""
+        """За кем наблюдал: ``face_id`` итога → строка списка лиц → id, имя, у безымянного - кличка под ``about_only``;
+        не узнан или служба молчит - пусто (итог тот же, без имени). Стенд 18.12 04:15Z: доклад «лицо есть в базе,
+        но без имени»."""
         if not face_id:
             return {}
         ok, _reason, people = people_tools.all_people(self._people)
         row = people_tools.person_of_face(people, str(face_id)) if ok else None
         if row is None:
             return {}
-        return {"person_id": row.get("id"), "person_name": row.get("name"), "person_epithet": row.get("epithet")}
+        name = row.get("name")
+        return {"person_id": row.get("id"), "person_name": name, **({} if name else about_only(row.get("epithet")))}
 
-    def _result(self, payload: Optional[Dict[str, Any]], question: str, who: str, window: float) -> MCPToolResult:
-        base = {"question": question, "who": who or None, "seconds": window}
+    def _result(self, payload: Optional[Dict[str, Any]], question: str, whom: Dict[str, Any],
+                window: float) -> MCPToolResult:
+        base = {"question": question, **whom, "seconds": window}
         if payload is None:
             self.log_warning(f"👁 итога наблюдения нет за {window + RESULT_SLACK_S:.0f} с")
             return MCPToolResult(success=False, error="Узел наблюдения на Vision не ответил",
@@ -241,7 +250,7 @@ class ObserveTool(MCPTool):
         evidence = str(payload.get("evidence") or "").strip()
         hint = _HINTS.get(answer, _HINTS[ANSWER_UNCLEAR])
         message = f"{hint}: {evidence}" if evidence else hint
-        watched = data.get("person_name") or data.get("person_epithet")
+        watched = data.get("person_name")
         if watched:
             message = f"{message.rstrip('. ')}. Наблюдал за: {watched}"
         self.log_info(f"👁 итог: {answer} ({payload.get('at_s')} с) «{evidence}»")

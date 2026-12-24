@@ -998,12 +998,12 @@ class DialogNode(Node):
     def _sections(self, snap: Any, text: str) -> Dict[str, Any]:
         """Разделы снимка хода из владельцев: собеседник, провайдеры, музыка, звучащий голос (``tts_context``, #4370) и
         род речи робота по нему (``speech_gender``) — данные, не правила; журнал смены — на вопрос о ней
-        (``shift_log.shift_asked``, #4076)."""
+        (``shift_log.shift_asked``, #4076): самого собеседника он кличкой не зовёт (ADR-0164 §4.1)."""
         return {
             **host_sections(snap, self._music, reporter_context(self._reporter), self._turn_memory),
             "tts_context": plan_host.tts_context(self),
             "speech_gender": plan_host.speech_gender(self),
-            **self._shift.section(text),
+            **self._shift.section(text, speaker=snap.speaker),
         }
 
     def _speak_direct(self, text: str) -> None:

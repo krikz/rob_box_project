@@ -95,13 +95,23 @@ def test_yes_with_evidence_and_video(observe):
 @pytest.mark.unit
 def test_watched_person_is_named_by_the_face_of_the_target(observe):
     """Стенд 18.12 04:15Z: доклад «лицо есть в базе, но без имени». Узел отдаёт ``face_id`` цели - тул называет её."""
-    vision = _Vision({"ok": True, "answer": "yes", "evidence": "сигарета и дым.", "face_id": "bbbb2222ffff0000",
+    vision = _Vision({"ok": True, "answer": "yes", "evidence": "сигарета и дым.", "face_id": "aaaa1111ffff0000",
                       "face_samples": 7})
     res = _tool(observe, vision).execute("Курит ли человек?")
-    assert res.success is True and res.data["face_id"] == "bbbb2222ffff0000" and res.data["face_samples"] == 7
-    assert res.data["person_id"] == "bbbb2222" and res.data["person_epithet"] == "Седой усач"
-    assert res.data["person_name"] is None
-    assert res.message == "Да: сигарета и дым. Наблюдал за: Седой усач", "точка модели не удваивается (стенд 05:45Z)"
+    assert res.success is True and res.data["face_id"] == "aaaa1111ffff0000" and res.data["face_samples"] == 7
+    assert res.data["person_id"] == "aaaa1111" and res.data["person_name"] == "Марио"
+    assert "about_only" not in res.data
+    assert res.message == "Да: сигарета и дым. Наблюдал за: Марио", "точка модели не удваивается (стенд 05:45Z)"
+
+
+@pytest.mark.unit
+def test_watched_person_without_a_name_is_not_called_by_the_nickname(observe):
+    """#3781: робот смотрит на него в упор и отвечает при нём. Кличка - в данных для рассказа другим, не в итоге."""
+    vision = _Vision({"ok": True, "answer": "yes", "evidence": "сигарета и дым.", "face_id": "bbbb2222ffff0000"})
+    res = _tool(observe, vision).execute("Курит ли человек?")
+    assert res.data["person_id"] == "bbbb2222" and res.data["person_name"] is None
+    assert res.data["about_only"] == {"nickname": "Седой усач"}
+    assert res.message == "Да: сигарета и дым."
 
 
 @pytest.mark.unit
@@ -118,9 +128,12 @@ def test_unknown_face_or_silent_people_keep_the_plain_result(observe):
 def test_anyone_by_epithet_and_without_name(observe):
     vision = _Vision({"ok": True, "answer": "no", "evidence": "работает ключом"})
     tool = _tool(observe, vision)
-    assert tool.execute("Курит ли?", who="Седого усача").data["answer"] == "no"
+    known = tool.execute("Курит ли?", who="Седого усача").data
     assert vision.requests[0]["ids"] == ["bbbb2222"] and vision.requests[0]["who"] == "Седой усач"
-    assert tool.execute("Курит ли?").success and vision.requests[1]["ids"] == []
+    assert known["answer"] == "no" and known["who"] is None and known["about_only"] == {"nickname": "Седой усач"}
+    anyone = tool.execute("Курит ли?")
+    assert anyone.success and vision.requests[1]["ids"] == []
+    assert anyone.data["who"] is None and "about_only" not in anyone.data
 
 
 @pytest.mark.unit
