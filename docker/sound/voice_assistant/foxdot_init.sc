@@ -47,6 +47,8 @@ var startupSynths = [
     // chiptune и четвёртый synthwave получал отказ unknown_synth. Инвариант
     // «палитра движка ⊆ прелоад» — test_critical_synths_cover_palette.py.
     "rhodes", "triwave", "spark",
+    // Бас synthwave (ядро 0.7.239, #6884).
+    "wsawbass",
     // #2841: сэмпл-плеер лупов (renardo LoopPygenSynthDef, special_synthdefs.py).
     // Не тембр палитры, но compose_music(groove_loop=...) пишет `dN >> loop(...)`,
     // а валидатор синтов (#2838) верит только строкам "SynthDef in scsynth: X"

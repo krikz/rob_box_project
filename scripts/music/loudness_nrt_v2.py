@@ -4,8 +4,8 @@
 Харнесс v2 вместо удалённого ``club_loudness_nrt.py`` (#3391): программа Renardo → события
 ``rob_box_music.render.events.program_events`` (семантика ``Players.py`` — в одном месте, без копии v1) →
 OSC-партитура (``/s_new`` с таймстампами, бандл ноты как у ``ServerManager.get_bundle`` renardo 0.9.13:
-``startSound`` → синт → эффекты → ``makeSound``) → ``scsynth -N`` 16 кГц с SynthDef-ами renardo_lib,
-``custom_synthdefs/`` и ``masterfilter.scd`` (``gain 0.5, dyn 0`` — шкала ``knowledge.LOUDNESS_SOURCE``) → WAV →
+``startSound`` → синт с умолчаниями Renardo → эффекты → ``makeSound``) → ``scsynth -N`` 16 кГц с SynthDef-ами
+renardo_lib, ``custom_synthdefs/`` и ``masterfilter.scd`` (``gain 0.5, dyn 0`` — ``knowledge.LOUDNESS_SOURCE``) → WAV →
 dB RMS и доли энергии < 150 / 150–2000 / > 2000 Гц (``knowledge.LAYER_BANDS_HZ``). Один слой — один рендер.
 
 Режимы:
@@ -52,6 +52,12 @@ MASTER = {"gain": 0.5, "dyn": 0.0}
 NOTE_OFFSET_S = 0.01
 TAIL_S = 2.0
 FRAME_FILE = Path(__file__).with_name("loudness_frame_0929.json")
+#: Что Renardo сам кладёт в ``/s_new`` каждого синта, кроме заданного нотой. Без этих аргументов SynthDef берёт
+#: свои умолчания (огибающую ``atk``/``decay``/``rel``, ``rate``, ``vib``), и замер расходится с роботом: пэд
+#: ``ambi`` до 24.12 мерили на 5.5 дБ тише, чем он звучит (#6884).
+NOTE_ARGS: Dict[str, float] = json.loads(
+    Path(__file__).with_name("renardo_note_args.json").read_text(encoding="utf-8")
+)["args"]
 CUSTOM_DEFS = REPO / "docker/sound/voice_assistant/custom_synthdefs"
 TOLERANCE_DB = 1.5
 #: ``LAYER_MEASURED_DB`` проверяемых вариантов регресса: (роль, вариант).
@@ -81,21 +87,29 @@ def _effects(ev: NoteEvent, beat_dur: float) -> List[Tuple[str, List[Any]]]:
     return [(name, [key, float(fx[key])] + extra) for name, key, extra in chain if fx.get(key)]
 
 
+def _synth_args(ev: NoteEvent) -> Dict[str, float]:
+    """Умолчания Renardo для синта, поверх — эффекты ноты: их значения Renardo шлёт и самому синту. ``dur`` —
+    длина ноты: из палитры его читают только ``ecello`` и ``eoboe``, и только в вибрато."""
+    given = {key: float(value) for key, value in ev.fx.items() if key in NOTE_ARGS}
+    return {**NOTE_ARGS, **given, "dur": float(ev.sus_beats)}
+
+
 def note_messages(ev: NoteEvent, k: int, node: int, beat_dur: float,
                   buffers: Mapping[str, Tuple[int, int]]) -> List[Message]:
     """Бандл одной ноты (``ServerManager.get_bundle``): группа, ``startSound`` (``rate`` = частота синта или
     скорость сэмпла), синт, эффекты, ``makeSound``. ``sus`` синта — секунды, ``startSound`` держит ``sus·8``."""
     bus, group, sus = BUS_BASE + k % BUS_POOL, node, ev.sus_beats * beat_dur
+    values: Dict[str, Any]
     if ev.sample is not None:
         buf, channels = buffers[ev.sample]
-        rate, synth, extra = 1.0, "play2" if channels == 2 else "play1", ["buf", buf]
+        rate, synth, values = 1.0, "play2" if channels == 2 else "play1", {"buf": buf}
     else:
         rate = midi_hz(float(ev.midi) + ev.detune)
-        synth, extra = ev.synth, ["rate", 0.0, "freq", rate]
+        synth, values = ev.synth, {**_synth_args(ev), "freq": rate}
+    values.update(bus=bus, amp=float(ev.amp), sus=sus, pan=float(ev.pan), fmod=0.0, blur=1.0, beat_dur=beat_dur)
     msgs: List[Message] = [("/g_new", group, 1, 1),
                            ("/s_new", "startSound", node + 1, 0, group, "bus", bus, "sus", sus * 8, "rate", rate),
-                           ("/s_new", synth, node + 2, 1, group, "bus", bus, "amp", float(ev.amp), "sus", sus,
-                            "pan", float(ev.pan), "fmod", 0.0, "blur", 1.0, "beat_dur", beat_dur, *extra)]
+                           ("/s_new", synth, node + 2, 1, group, *[item for pair in values.items() for item in pair])]
     node += 3
     for name, args in _effects(ev, beat_dur):
         msgs.append(("/s_new", name, node, 1, group, "bus", bus, *args))

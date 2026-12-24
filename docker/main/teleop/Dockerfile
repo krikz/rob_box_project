@@ -62,7 +62,7 @@ RUN ln -s /ws /workspace
 # это проверяет: тег, которому понадобится зависимость, уронит сборку, а не джойстик на роботе. Слой до COPY
 # пакетов робота: правка teleop не перекачивает ядро.
 RUN pip3 install --break-system-packages --no-cache-dir --no-deps --retries 5 --timeout 120 \
-        "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.238" && \
+        "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.239" && \
     cd / && python3 -c \
         "import rob_box_core.speech_client, rob_box_core.utterance, rob_box_core.expression_client, rob_box_core as c; print(c.__file__); assert '/ws/' not in c.__file__, c.__file__"
 # rob_box_nav_common (#4932): остановка FollowPath, ворота подписки и адаптер tf2 сторожей - переехали из ядра.

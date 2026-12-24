@@ -57,6 +57,44 @@ def test_score_timestamps_and_note_parameters_follow_program_events():
     assert notes[-1][0] == pytest.approx(max(e.beat for e in events) * beat_dur + nrt.NOTE_OFFSET_S)
 
 
+def _note_args(ev, buffers=None):
+    """Имя синта и его аргументы из ``/s_new`` ноты."""
+    message = nrt.note_messages(ev, 0, 2000, 0.5, buffers or {})[2]
+    keys = message[5::2]
+    assert len(keys) == len(set(keys)), "аргумент послан дважды"
+    return message[1], dict(zip(keys, message[6::2]))
+
+
+def test_synth_note_carries_the_arguments_renardo_sends():
+    """#6884: Renardo кладёт в ``/s_new`` синта свои умолчания. Без них SynthDef играет своей огибающей и своим
+    ``rate``, и замер расходится с роботом (``ambi`` — на 5.5 дБ)."""
+    _program, events = _events("pad")
+    ev = next(e for e in events if not e.fx.get("lpf"))
+    _name, args = _note_args(ev)
+    unset = {key: value for key, value in nrt.NOTE_ARGS.items() if key not in ev.fx}
+    assert {key: args[key] for key in unset} == unset
+    assert args["rate"] == 1.0
+    assert args["atk"] == args["decay"] == args["rel"] == 0.01
+    assert args["dur"] == ev.sus_beats
+    assert all(isinstance(value, float) for value in nrt.NOTE_ARGS.values()), "целое уйдёт в OSC другим типом"
+
+
+def test_effect_of_the_note_overrides_the_renardo_default_on_the_synth():
+    _program, events = _events("lead")
+    ev = next(e for e in events if e.fx.get("hpf") and e.fx.get("lpf"))
+    _name, args = _note_args(ev)
+    assert (args["hpf"], args["lpf"]) == (ev.fx["hpf"], ev.fx["lpf"])
+    assert nrt.NOTE_ARGS["hpf"] == nrt.NOTE_ARGS["lpf"] == 0.0
+
+
+def test_sample_note_keeps_its_own_short_argument_list():
+    _program, events = _events("kick")
+    name, args = _note_args(events[0], {events[0].sample: (7, 2)})
+    assert name == "play2"
+    assert set(args) == {"buf", "bus", "amp", "sus", "pan", "fmod", "blur", "beat_dur"}
+    assert args["buf"] == 7
+
+
 def test_score_head_loads_defs_buffers_and_master_without_dynamics():
     program, events = _events("kick")
     bundles = nrt.score(events, program.bpm, "/d", {"X0": (1, 1)}, {"X0": "/s/x.wav"}, 66.0)
@@ -96,7 +134,8 @@ def test_frame_code_swaps_synth_and_constant_amp():
 
 
 @pytest.mark.parametrize(
-    ("synth", "octaves", "step"), [("bass", 2, 0), ("jbass", 2, 0), ("subbass", 0, 7), ("wobblebass", 0, 0)]
+    ("synth", "octaves", "step"),
+    [("bass", 2, 0), ("jbass", 2, 0), ("wsawbass", 1, 0), ("subbass", 0, 7), ("wobblebass", 0, 0)],
 )
 def test_frame_code_lifts_a_note_dropping_synth_like_the_render(synth, octaves, step):
     """rob_box_project#6593: ``bass``/``jbass`` (``freq / 4``) рендер поднимает на две октавы, ``subbass``
