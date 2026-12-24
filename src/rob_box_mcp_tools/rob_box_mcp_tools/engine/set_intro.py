@@ -25,7 +25,7 @@ from rob_box_music.render.renardo import render
 from rob_box_music.set_plan import seeded_plan
 
 from .recipe import LiveRecipe
-from .set_look import IMAGE_WAIT_S, SetLook, look_plan, set_profile
+from .set_look import IMAGE_WAIT_S, SetLook, asked_sound, look_plan, set_profile
 
 _LOG = logging.getLogger(__name__)
 
@@ -71,7 +71,7 @@ def bridge_source(dj: Any, theme: str, set_id: str, seed: int,
     редактора: по нему бит вступит."""
     def bridge(style: str) -> Tuple[Callable[[str], Track], int]:
         profile = set_profile(dj, theme, style, seed, look, dj.quick_find)  # мост — кодом, без вопроса LLM
-        plan = look_plan(seeded_plan(profile, seed, set_id=set_id), look)
+        plan = look_plan(seeded_plan(profile, seed, set_id=set_id, ask=asked_sound(look)), look)
         melodies, materials = dj._melodies(profile.hook_ids), dj.plan_materials(plan)  # noqa: SLF001
 
         def track_one(deck: str) -> Track:

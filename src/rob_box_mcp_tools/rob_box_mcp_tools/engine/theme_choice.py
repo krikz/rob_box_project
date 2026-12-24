@@ -33,6 +33,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 from rob_box_music import knowledge as kn
 from rob_box_music.choice import DICE, Choice, ChoiceQuestion, Chooser, DeterministicChooser, Option, score
 from rob_box_music.known_themes import KnownTheme, covers_all, known_themes, names_known
+from rob_box_music.sound_ask import blank_sound
 from rob_box_music.source import set_genres
 from rob_box_music.theme import match_style_text
 
@@ -252,9 +253,12 @@ def dj_set_slots(dj: Any, theme: Optional[str], persona: Optional[str], heard_te
     """Слоты сета для ``DjSetTool``: известные темы — из кэша его сета из генерации (``GenSetMaker.cached``) и знания,
     чойсер — тот же, что у пути музыки (``music_chooser``). Слова реплики — догадка кода из голого слова
     (``guessed_theme``, n605 М6: «сайт» вместо «сет»): платный заказ не уходит, как в #4226. Персону модель не
-    назвала, а человек назвал («ты диджей X») — она из слов реплики (``extract_dj_persona``)."""
+    назвала, а человек назвал («ты диджей X») — она из слов реплики (``extract_dj_persona``). Темп и тональность в теме
+    от модели («космос, 125 BPM») — не тема: их держит звук сета (#3845)."""
     from rob_box_voice.core.media_command_grammar import extract_dj_persona
 
+    if theme:
+        theme = " ".join(blank_sound(theme).split()) or None
     log = dj.node.get_logger() if dj.node is not None else _LOG
     maker, persona = dj.gen_sets, persona or extract_dj_persona(heard_text) or None
     known = known_themes(maker.cached() if maker is not None else ())

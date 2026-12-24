@@ -47,7 +47,8 @@ from rob_box_music.dj_line import now_playing_text, persona_title, set_not_found
 from rob_box_music.track_brief import BRIEF_FACTS
 from rob_box_music.render.renardo import render
 from rob_box_music.set_plan import DEFAULT_TRACKS, MAX_TRACKS, seeded_plan, set_tracks
-from rob_box_music.theme import ThemeProfile, match_style_text, match_window_text, seeded_profile, style_for
+from rob_box_music.theme import (ThemeProfile, match_style_text, match_window_text, seeded_profile, style_at,
+                                 style_for)
 
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
 from rob_box_music.request_slots import RequestSlots
@@ -56,7 +57,7 @@ from rob_box_music.source import (CACHE, COVER_AND_VOCAL, GEN_KINDS, GENERATE, S
                                   gen_kind, route_note, settle_engine, source_ask, synth_key)
 from rob_box_music.works import RTTTL, SCORE, key_slot
 
-from .brief import split_brief, unsupported, unsupported_note
+from .brief import brief_note, split_brief
 from .backing_deck import BACKING_INTENT, BackingDeck, backing_order
 from .chooser_model import DETERMINISTIC_MODE, chooser_from_env
 from .classic import ClassicPick, classic_picker
@@ -78,7 +79,8 @@ from .order_level import LevelSetter, with_level
 from .source_route import SourceRouter
 from .recipe import LiveRecipe
 from .set_intro import begin_intro, bridge_source, opened
-from .set_look import SetLook, asked_set, look_plan, order_styles, refinable, same_look, set_profile
+from .set_look import (SetLook, asked_set, asked_sound, look_plan, order_styles, refinable, same_look,
+                       set_profile)
 from .sung_order import choir_words
 from .track_edit import TrackEditor, synth_title
 from .theme_choice import dj_set_slots
@@ -172,23 +174,22 @@ def lead_data(lead: Optional[LeadChoice]) -> Dict[str, Any]:
 
 def brief_args(heard_text: Optional[str], style: Optional[str], styles: Optional[List[str]],
                ) -> Tuple[Optional[str], Optional[int], Optional[str], Optional[List[str]], str]:
-    """``(реплика, длина, стиль, стили, фраза о неиспользованном)`` для ``dj_set`` по реплике хода. Длину, названную
+    """``(реплика, длина, стиль, стили, фраза о звуке промта)`` для ``dj_set`` по реплике хода. Длину, названную
     человеком («сет на 3 трека», «на полчаса»), читает код (``set_length_words``), не назвал - ``None``.
     Подробный промт (#3845, :mod:`brief`): тема, длина, стиль и громкость - из просьбы (первый абзац), а не из
     роли/BPM/нот/таблицы; стили спецификации, что движок знает (``source.set_genres``), заменяют ``auto`` и пустые
-    ``styles``; темп, тональность и ноты называет ``brief.unsupported`` - код скажет, что они не использованы.
-    Реплика, стиль и стили короткой просьбы - без изменений."""
+    ``styles``; темп и тональность держит образ сета (``set_look.asked_set``), а чего движок не умеет - скажет
+    ``brief.brief_note``. Реплика, стиль и стили короткой просьбы - без изменений."""
     from rob_box_voice.core.set_length_words import heard_set_length
 
     brief = split_brief(heard_text)
-    length = heard_set_length(brief.head)
+    length, note = heard_set_length(brief.head), brief_note(brief)
     if not brief.spec:
-        return heard_text, length, style, styles, ""
+        return heard_text, length, style, styles, note
     from rob_box_music.source import set_genres
 
     named = style if style not in (None, AUTO_STYLE) else (match_style_text(brief.spec) or style)
-    return (brief.head, length, named, styles or list(set_genres(brief.spec)[0]) or None,
-            unsupported_note(unsupported(brief.spec)))
+    return brief.head, length, named, styles or list(set_genres(brief.spec)[0]) or None, note
 
 
 def set_opening(result: Dict[str, Any], lines: Optional[TransitionLines]) -> Dict[str, Any]:
@@ -206,7 +207,7 @@ def set_opening(result: Dict[str, Any], lines: Optional[TransitionLines]) -> Dic
 
 
 def spec_noted(result: Dict[str, Any], note: str) -> Dict[str, Any]:
-    """Фраза о неиспользованной спецификации промта - после фразы пути (``source_note``), если сет заиграл."""
+    """Фраза о звуке промта (``brief.brief_note``) - после фразы пути (``source_note``), если сет заиграл."""
     if not note or not result.get("ok"):
         return result
     return {**result, "source_note": " ".join(p for p in (result.get("source_note"), note) if p)}
@@ -219,12 +220,16 @@ def set_style(style: Optional[str], theme: str, heard_text: Optional[str] = None
     стиля (#4479: STT «подруг добреет» вместо «под рок», модель вызвала ``style=rock`` — мусор не роняет ключ в
     ``club``); ``auto``/пусто и без слов стиля — слова стиля темы, затем стиль строки таблицы тем
     (``theme.style_for``: киберпанк → synthwave), иначе ``DEFAULT_STYLE``. Ключ не из перечня — ``ValueError``.
-    У сета в образе диджея (``look``) вместо стиля по умолчанию — стиль этого диджея."""
+    У сета в образе (``look``) вместо стиля по умолчанию — стиль этого диджея, а назван один темп — стиль, который в
+    нём играет (``theme.style_at``: 174 BPM — dnb; стиль темы остаётся, если он в этом темпе играет)."""
     heard = match_style_text(heard_text or "")
     if heard:
         return heard
     if look is not None and style in (None, "", AUTO_STYLE, kn.DEFAULT_STYLE):
-        return synth_key(look.sound.styles[0])
+        if look.sound.styles:
+            return synth_key(look.sound.styles[0])
+        if look.ask.bpm:
+            return style_at(look.ask.bpm, style_for(theme))
     if style and style != AUTO_STYLE:
         if style not in kn.STYLES:
             raise ValueError(f"style={style!r}: есть только {list(STYLE_CHOICES)}")
@@ -607,11 +612,12 @@ class DjSetTool(MCPTool):
         refusal = set_refusal(heard_text, self.running) if action == "start" else None
         if refusal is not None:
             return tool_result(refusal, "сет не начался")
+        brief = split_brief(heard_text)
         heard_text, heard_length, style, styles, spec_note = brief_args(heard_text, style, styles)
         tracks = heard_length or tracks
         free, theme_named, look = False, True, None
         if action == "start":  # «диджей X» одним видом
-            slots, look = asked_set(self, theme, persona_title(persona) or None, heard_text)
+            slots, look = asked_set(self, theme, persona_title(persona) or None, heard_text, brief)
             theme, persona, free, theme_named = slots
         with self._lock:
             if action == "stop":
@@ -729,7 +735,8 @@ class DjSetTool(MCPTool):
         set_id = f"set{set_seed % 100000:05d}"
         logger = self.node.get_logger() if self.node is not None else None
         plan = seed_plan(self._scores, profile, set_seed, length, set_id, self._memory.peek(), logger or _LOG,
-                         genre=window, references=list(self._melodies(profile.theme_hooks).values()))
+                         genre=window, references=list(self._melodies(profile.theme_hooks).values()),
+                         ask=asked_sound(look))
         plan = look_plan(plan, look)
         (logger or _LOG).info(f"🎛️ [dj_set] {set_id} длина сета: {length} ({why}), "
                               f"энергия={[t.energy for t in plan.tracks]}")
@@ -821,13 +828,14 @@ def restyle_set(dj: DjSetTool, style: str) -> Dict[str, Any]:
     Решает правка (``track_edit.plan_edit``, ``knowledge.SET_VIBES``), а не модель; реплики хода нет — её слова не
     становятся темой. Платной генерации смена настроения не заказывает (решение 29.10: иначе каждый прогон n607 —
     деньги): путь трека — кэш стиля, кэш не закрывает остаток — сет синтезом (``free``, :func:`synth_instead`);
-    сет просили «на синтезаторе» — синтезом и дальше. Сета нет — ``ok: false``."""
+    сет просили «на синтезаторе» — синтезом и дальше. Темп — нового стиля, тональность человека остаётся. Сета нет —
+    ``ok: false``."""
     last = dj._last_dj  # noqa: SLF001 — тема и персона идущего сета
     if not dj.running or last is None:
         return {"ok": False, "reason": "no_set"}
     with dj._lock:  # noqa: SLF001 — как ``execute``: один сет за раз
         result = dj._start(last[0], last[1], style, free=True, engine=dj._last_engine,  # noqa: SLF001
-                           look=same_look(dj))
+                           look=same_look(dj, tempo=False))
     result = confirmed(result, dj._confirm)  # noqa: SLF001 — ждём started вне замка
     dj._session_turn = None  # noqa: SLF001
     return {**result, "ok": bool(result.get("ok"))}
@@ -1392,7 +1400,7 @@ def generated_set(dj: DjSetTool, theme: str, style: Tuple[str, Optional[str]], p
                            library_records(dj.library)) if topic and makers.cover_ready() else [])
     plan = makers.plan(theme, genre, heard_text, length[0], named=length[1] == "названо", styles=styles,
                        minutes=hints[1], covers=covers, gen_failed=kn.SET_VIBE_NO_GEN if free else "",
-                       theme_named=theme_named, engine=engine)
+                       theme_named=theme_named, engine=engine, sound=asked_sound(look))
     instead = synth_instead(plan, key, window, free)  # окно — у стиля сета, не у стиля запаса
     if instead is not None:
         return None, instead._replace(engine=plan.engine)

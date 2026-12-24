@@ -36,6 +36,7 @@ from rob_box_music.choice import score
 from rob_box_music.material import MaterialError, ScoreMaterial, from_json
 from rob_box_music.rtttl import THEME_HOOKS
 from rob_box_music.set_plan import seeded_plan
+from rob_box_music.sound_ask import SoundAsk
 from rob_box_music.works import (SCORE, WorkCandidate, WorkRef, WorkWord, form_beats, known_work, long_form,
                                  meter_fit)
 
@@ -383,10 +384,11 @@ class PlanMaterials(Mapping[str, ScoreMaterial]):
 
 
 def seed_plan(library: ScoreLibrary, profile: Any, seed: int, length: int, set_id: str, history: Sequence[Mapping],
-              logger: Any, genre: Optional[str] = None, references: Sequence[str] = ()) -> Any:
+              logger: Any, genre: Optional[str] = None, references: Sequence[str] = (),
+              ask: SoundAsk = SoundAsk()) -> Any:
     """``seeded_plan`` с отбором годных материалов (#3500): негодные в очередь не попадают, каждый — строкой лога
     с причиной (та же, что отказ ``hook.material_hook`` в компоновке; ``references`` — RTTTL-эталоны темы, #3542),
-    отбор — с замером (M7: ≤ 50 мс на запрос)."""
+    отбор — с замером (M7: ≤ 50 мс на запрос). ``ask`` — темп и тональность словами человека."""
     rejected: Dict[str, str] = {}
     started = time.perf_counter()
     materials = PlanMaterials(library, profile.materials, logger) if profile.materials else None
@@ -396,7 +398,7 @@ def seed_plan(library: ScoreLibrary, profile: Any, seed: int, length: int, set_i
 
     plan = seeded_plan(profile, seed, n_tracks=length, set_id=set_id, history=history, materials=materials,
                        rejected=rejected, genre=genre,  # темп и окно — на сет; ``genre`` — окно словами человека
-                       references=references, lazy_materials=True, on_reject=on_reject)
+                       references=references, lazy_materials=True, on_reject=on_reject, ask=ask)
     if profile.materials:  # синхронно — только трек 1; материалы треков 2+ решаются при их компоновке (M7, #3542)
         logger.info(f"🎼 [dj_set] {set_id} отбор материалов {len(profile.materials)} шт. за "
                     f"{(time.perf_counter() - started) * 1000:.1f} мс: трек 1 — {plan.track(1).material}, "

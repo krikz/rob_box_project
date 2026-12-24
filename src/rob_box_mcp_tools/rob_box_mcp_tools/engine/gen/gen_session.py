@@ -46,6 +46,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, 
 from rob_box_music import knowledge as kn
 from rob_box_music.dj_line import tracks_word
 from rob_box_music.render.audio import xfade_beats
+from rob_box_music.sound_ask import SoundAsk
 from rob_box_music.source import (CACHE, COVER_SLOT, GENERATE, REASON_WORDS, SYNTH, CacheTrack, CoverWork, SourceAsk,
                                   cover_rejected_text, cover_slot, engine_route, gen_kind, order_tags, slot_style,
                                   synth_key, theme_fit, theme_title)
@@ -624,7 +625,7 @@ class GenSet:
         self._items[track_id] = (item, how)
         self._log.info(f"🎧 [gen set] {self.set_id} трек {track_no}: {item.genre} {item.origin} {item.id} "
                        f"«{item.title}» ({how}, задача {item.group}) {track.duration_s:.0f} с")
-        if self._look is not None:  # точные имена образа приходят, когда сет уже играет
+        if self._look is not None and self._look.named:  # точные имена образа приходят, когда сет уже играет
             self.talk.label = self._look.title
         self.talk.prepared(track_id, item, track_no)
         return track
@@ -899,14 +900,15 @@ class GenSetMaker:
     def plan(self, theme: str, style: str, heard_text: Optional[str], length: int, *, named: bool = False,
              styles: Sequence[str] = (), minutes: Optional[int] = None,
              covers: Sequence[Tuple[CoverWork, Any]] = (), gen_failed: str = "",
-             theme_named: bool = True, engine: str = "") -> "SetRoutes":
+             theme_named: bool = True, engine: str = "", sound: SoundAsk = SoundAsk()) -> "SetRoutes":
         """Стили по трекам, длина и путь каждого трека — кодом (ADR-0148, решение Шифу 14.10): :func:`slot_genres`,
         :func:`slot_count`, путь — ``SourceRouter.route_slots``; ``covers`` — наш узнаваемый материал темы
         ``(произведение, трек с мелодией)`` для каверов (В14, ``DjSetTool.theme_covers``); ``gen_failed`` — причина,
         по которой генерация в этом сете не заказывается (смена настроения сета, #4173): кандидатов ``generate:*``
         нет; ``theme_named`` — тему назвал человек (``theme_grounding.named_by_human``): по ней в кэше ничего — заказ
         треков темы (21.10, #3775), иначе сначала кэш стиля (решение Шифу 29.10 «давай В»); ``engine`` — движок,
-        названный в просьбе идущего сета («на синтезаторе»): реплика его не повторяет — он остаётся."""
+        названный в просьбе идущего сета («на синтезаторе»): реплика его не повторяет — он остаётся; ``sound`` — темп и
+        тональность словами человека: из кэша — только треки с ними, остальное заказывается (#3845)."""
         from rob_box_music.source import source_ask, theme_tags
         from rob_box_voice.core.set_length_words import heard_set_seconds
 
@@ -914,7 +916,8 @@ class GenSetMaker:
         seconds = heard_set_seconds(heard_text or "") or (float(minutes) * 60 if minutes else None)
         slots = tuple(genres[i % len(genres)] for i in range(slot_count(len(genres), length, named, seconds)))
         ask = source_ask(heard_text or theme)
-        asks = [replace(ask, genre=g, vocal=False, robot_voice=False, engine=ask.engine or engine) for g in slots]
+        asks = [replace(ask, genre=g, vocal=False, robot_voice=False, engine=ask.engine or engine, sound=sound)
+                for g in slots]
         tags = theme_tags(theme)
         routes = self.router.route_slots(asks, tags, [w for w, _t in covers], seconds=seconds, minimum=len(genres),
                                          gen_failed=gen_failed, theme_named=theme_named)
@@ -924,6 +927,7 @@ class GenSetMaker:
         self._log().info(f"🎛️ [gen set] слоты: тема={theme or '—'!r} стили={list(genres)} треков={len(slots)} "
                          f"{theme_note(tags, routes, themed, background)} "
                          f"время={f'{seconds:.0f} с' if seconds else '—'} тема-теги={tags or '—'} "
+                         f"звук={sound.tags or '—'} "
                          f"непонято={list(unknown)} каверы={[w.material for w, _t in covers]}")
         return SetRoutes(slots, tuple(routes), unknown, tags, tuple(covers), background, theme_named)
 
@@ -947,7 +951,8 @@ class GenSetMaker:
         made, wait = self._waiting(plan, first.kind != CACHE and not reason, bridge, genres[0], set_id, logger, look)
         keys, reserve = plan.keys(), self._reserve(plan, genres, len(played), logger)
         gen = GenSet(provider=self._provider, library=self._library(), ask=first.ask, genre=genres[0], theme=theme,
-                     set_id=set_id, bpm=made[1] if made else kn.AUDIO_DEFAULT_BPM, tracks=len(played), cache=cache,
+                     set_id=set_id, bpm=made[1] if made else first.ask.sound.bpm or kn.AUDIO_DEFAULT_BPM,
+                     tracks=len(played), cache=cache,
                      bridge=made[0] if made else None, gen_reason=reason, speak=speak, log=logger,
                      publish=getattr(owner, "update_dj", None), genres=genres, named=plan.named,
                      keys=[keys[i] for i in played], reserve=reserve,
