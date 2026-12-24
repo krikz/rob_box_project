@@ -69,6 +69,8 @@ CRITICAL_SYNTHS: tuple = (
     "steeldrum",
     # ядро 0.7.222 (#6884 Б3): лиды lofi/jazz/synthwave (электропиано), chiptune/synthwave (треугольник), rave/breaks
     "rhodes", "triwave", "spark",
+    # ядро 0.7.239 (#6884): бас synthwave
+    "wsawbass",
 )
 
 

@@ -48,6 +48,9 @@ scripts/music/loudness_nrt_v2.sh --track 7                 # трек v2: сло
 1. `render.events.program_events`: семантика `Players.py` (`amp·amplify`, `sus = dur`, ступень → MIDI).
 2. Партитура `score()` строит бандл ноты так же, как `ServerManager.get_bundle`: `/g_new`, затем `startSound`
    (`rate` = частота, `sus·8`), синт, эффекты `hpf, lpf, echo, room` (только ненулевые), `makeSound`.
+   Синт получает и все умолчания Renardo (`renardo_note_args.json`, снято с `/s_new` Renardo 0.9.13): на роботе
+   он играет ими, а не умолчаниями своего SynthDef. До 24.12.2026 харнесс их не слал, и таблицы расходились с
+   роботом: пэд `ambi` — на 5,5 дБ (#6884). Обновили Renardo — снимите набор заново.
 3. `scsynth -N`: 16 кГц, float, стерео. Замер идёт по левому каналу на окне формы (в `--track` — по секциям роли).
 
 Не моделируются `Clock.latency`, джиттер, ReSpeaker/ALSA и стерео-голоса `Mix.stereo`: рамка 29.09 моно.
@@ -56,5 +59,5 @@ scripts/music/loudness_nrt_v2.sh --track 7                 # трек v2: сло
 ## Тесты
 
 `python -m pytest scripts/music/test_loudness_nrt_v2.py -v --no-cov` проверяет партитуру из
-`program_events` и разбор полос без SuperCollider. CI этот каталог не собирает.
+`program_events` и разбор полос без SuperCollider. CI гоняет его в `G-Lint Code.yml`.
 Таблицу `LAYER_BANDS` проверяет `src/rob_box_music/test/test_loudness_tables.py` ядра (krikz/rob_box_dialog_core).
