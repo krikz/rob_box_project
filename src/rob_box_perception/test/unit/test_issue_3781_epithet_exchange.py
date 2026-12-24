@@ -193,6 +193,26 @@ def test_linked_voice_gives_the_pair_a_new_epithet_from_look_and_speech(stand):
     assert not again.pairs.tick() and again.calls == [], "и перезапуск узла её не повторяет"
 
 
+def test_voice_without_a_name_shares_the_epithet_and_keeps_it_after_the_introduction(stand):
+    """#3781: человек ещё не представился, а кличка у его лица и голоса уже одна."""
+    person_id = stand.known(linked=None)
+    stand.hear(voice("voice-a", "Певец", SINGS))
+    assert not stand.pairs.tick(), "связи нет - нет и пары"
+
+    assert fs.link_voice(stand.store, person_id, "voice-a", "")
+    stand.answer = stand.reply("Гитарист")
+    assert stand.pairs.tick()
+    row = stand.row(person_id)
+    assert (row.name, row.speaker_id, row.epithet, row.paired_with) == (None, "voice-a", "Гитарист", "voice-a")
+    sent: List[str] = []
+    assert ex.FaceEpithetsTopic(sent.append, lambda: fs.epithet_rows(stand.store)).tick()
+    assert json.loads(sent[0])["people"] == [{"epithet": "Гитарист", "speaker_id": "voice-a"}]
+
+    assert fs.link_voice(stand.store, person_id, "voice-a", "Пётр")
+    assert not stand.pairs.tick() and len(stand.calls) == 1, "имя тем же голосом - пара та же"
+    assert stand.row(person_id).epithet == "Гитарист"
+
+
 def test_the_pair_waits_until_the_voice_is_described(stand):
     person_id = stand.known()
     stand.hear(voice("voice-a", "Певец"))

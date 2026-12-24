@@ -914,6 +914,106 @@ class TestAttachNameAndPersistence:
 
 
 # ============================================================================
+# 6a. Голос без имени (ADR-0164 §4.2, #3781)
+# ============================================================================
+
+class TestUnnamedVoice:
+    """Человек ещё не представился: голос связан с лицом отдельным полем - до первого имени."""
+
+    @staticmethod
+    def _store(root, mode=fs.MODE_WORKSHOP):
+        return fs.FaceStore(root=str(root), mode=mode)
+
+    @staticmethod
+    def _voices(store, person_id):
+        person = next(p for p in store.people() if p['person_id'] == person_id)
+        return person['name'], person['speaker_id'], person['unnamed_voice']
+
+    def test_link_survives_restart_and_gives_no_name(self, tmp_path):
+        store = self._store(tmp_path)
+        face = store.record_encounter(_basis(0)).person_id
+        assert self._voices(store, face) == (None, None, None)
+
+        assert fs.link_voice(store, face, 'sp-guest', '') is True
+
+        restarted = self._store(tmp_path)
+        assert self._voices(restarted, face) == (None, None, 'sp-guest')
+        assert restarted.find_by_speaker('sp-guest') is None, 'голос без имени лицо за собой не закрепляет'
+        assert fs.link_voice(restarted, face, 'sp-guest', '') is False, 'связь уже есть - писать нечего'
+
+    def test_voice_moves_to_the_last_proven_face(self, tmp_path):
+        store = self._store(tmp_path)
+        before = store.record_encounter(_basis(0)).person_id
+        after = store.record_encounter(_basis(3)).person_id
+        fs.link_voice(store, before, 'sp-guest', '')
+
+        assert fs.link_voice(store, after, 'sp-guest', '') is True
+
+        restarted = self._store(tmp_path)
+        assert self._voices(restarted, before) == (None, None, None)
+        assert self._voices(restarted, after) == (None, None, 'sp-guest')
+
+    def test_voice_with_a_name_replaces_the_unnamed_link(self, tmp_path):
+        """Человек представился: связь с именем главнее, а без имени этого голоса нет больше ни у одного лица."""
+        store = self._store(tmp_path)
+        face = store.record_encounter(_basis(0)).person_id
+        other = store.record_encounter(_basis(3)).person_id
+        fs.link_voice(store, face, 'sp-old', '')
+        fs.link_voice(store, other, 'sp-denis', '')
+
+        assert fs.link_voice(store, face, 'sp-denis', 'Денис') is True
+
+        restarted = self._store(tmp_path)
+        assert self._voices(restarted, face) == ('Денис', 'sp-denis', None)
+        assert self._voices(restarted, other) == (None, None, None)
+        assert restarted.find_by_speaker('sp-denis') == face
+
+    def test_name_given_by_hand_keeps_the_link(self, tmp_path):
+        store = self._store(tmp_path)
+        face = store.record_encounter(_basis(0)).person_id
+        fs.link_voice(store, face, 'sp-guest', '')
+
+        store.attach_name(face, 'Денис')
+
+        assert self._voices(self._store(tmp_path), face) == ('Денис', None, 'sp-guest')
+
+    def test_unknown_face_takes_the_voice_from_nobody(self, tmp_path):
+        store = self._store(tmp_path)
+        face = store.record_encounter(_basis(0)).person_id
+        fs.link_voice(store, face, 'sp-guest', '')
+
+        assert fs.link_voice(store, 'does-not-exist', 'sp-guest', '') is False
+        assert self._voices(store, face) == (None, None, 'sp-guest')
+
+    def test_record_written_before_the_field_has_no_link(self, tmp_path):
+        person_dir = tmp_path / 'legacy'
+        person_dir.mkdir()
+        _write_legacy_meta(person_dir, 'legacy')
+        assert self._voices(self._store(tmp_path), 'legacy') == ('Деньчик', 'sp-denchik', None)
+
+    def test_exhibition_keeps_the_link_in_memory_only(self, tmp_path):
+        store = self._store(tmp_path, fs.MODE_EXHIBITION)
+        face = store.record_encounter(_basis(0)).person_id
+
+        assert fs.link_voice(store, face, 'sp-guest', '') is True
+
+        assert self._voices(store, face) == (None, None, 'sp-guest')
+        assert not (tmp_path / face).exists(), 'незнакомец выставки на диск не попадает и со связью'
+
+    def test_epithet_is_shared_with_the_voice_the_person_speaks_with(self, tmp_path):
+        """Оба голоса у записи - только когда голос с именем удалён: человек говорит безымянным."""
+        store = self._store(tmp_path)
+        face = store.record_encounter(_basis(0)).person_id
+        fs.link_voice(store, face, 'sp-deleted', 'Денис')
+        assert [row.speaker_id for row in fs.epithet_rows(store)] == ['sp-deleted']
+
+        fs.link_voice(store, face, 'sp-guest', '')
+
+        assert self._voices(store, face) == ('Денис', 'sp-deleted', 'sp-guest')
+        assert [row.speaker_id for row in fs.epithet_rows(store)] == ['sp-guest']
+
+
+# ============================================================================
 # 7. merge
 # ============================================================================
 

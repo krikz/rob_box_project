@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "created": "2026-12-23",
-  "base_sha": "09c78c864ba34e8a975d3475281ef7ea7464475e",
+  "created": "2026-12-24",
+  "base_sha": "1b1b404c3782c8fb7365e0ed2fdc755ea18b9465",
   "limits": {
     "wmc": 80,
     "methods": 40
@@ -11,12 +11,8 @@
       "wmc": 91,
       "methods": 17
     },
-    "src/rob_box_perception/rob_box_perception/face_recognition.py:FaceRecognizer": {
-      "wmc": 81,
-      "methods": 15
-    },
     "src/rob_box_perception/rob_box_perception/face_store.py:FaceStore": {
-      "wmc": 168,
+      "wmc": 167,
       "methods": 34
     },
     "src/rob_box_quest/rob_box_quest/quest_node.py:QuestBridge": {

@@ -1,6 +1,7 @@
 """test_vision_face_e2e_voice_3876.py
 
-#3876: голос из E2E-БД дикторов (``SpeakerResult.e2e_db``) не пишет имя в боевую галерею лиц.
+Какой голос ``VisionFaceNode._on_speaker_result`` отдаёт распознавателю лиц. #3876: голос из E2E-БД дикторов
+(``SpeakerResult.e2e_db``) в боевую галерею не попадает; #3781: голос без имени попадает, сомнительный - нет.
 Метод ``VisionFaceNode._on_speaker_result`` вызывается на лёгком дублёре без конструктора ноды
 (приём ``test_vision_face_log_stats.py``).
 """
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Any, List
 from unittest.mock import MagicMock
 
+import pytest
 
 # ---------- import target under test (тот же приём, что test_face_recognition.py /
 # test_face_tracker.py — пакет не установлен на dev-машине, добавляем его
@@ -89,12 +91,30 @@ def test_register_source_marks_voice_as_self_introduced():
     )
 
 
-def test_e2e_voice_result_is_not_copied_into_gallery():
+def test_voice_without_a_name_is_linked_too():
+    """#3781: человек не представился - лицу нужна связь с его голосом."""
     node = _FakeNode()
-    m.VisionFaceNode._on_speaker_result(node, _msg(e2e_db=True))
+    m.VisionFaceNode._on_speaker_result(node, _msg(name='', tentative_kind=''))
+    node._recognizer.note_voice_identification.assert_called_once_with(
+        speaker_id='c8fd47c4aaaa', name='', self_introduced=False
+    )
+
+
+@pytest.mark.parametrize('kind', ['single', 'contested'])
+def test_doubtful_voice_is_not_linked(kind):
+    """Имени нет из-за сомнений - чей это голос, неизвестно: ни имени, ни связи лицу не даём."""
+    node = _FakeNode()
+    m.VisionFaceNode._on_speaker_result(node, _msg(name='', tentative_kind=kind))
+    node._recognizer.note_voice_identification.assert_not_called()
+
+
+@pytest.mark.parametrize('name', ['Саша', ''])
+def test_e2e_voice_result_is_not_copied_into_gallery(name):
+    node = _FakeNode()
+    m.VisionFaceNode._on_speaker_result(node, _msg(name=name, e2e_db=True))
     node._recognizer.note_voice_identification.assert_not_called()
     assert node._e2e_voice_skip_total == 1
-    assert any('имя из e2e-голоса не копирую' in line for line in node._logger.info_lines)
+    assert any('с лицом не связываю' in line for line in node._logger.info_lines)
 
 
 def test_message_without_e2e_field_behaves_as_prod():

@@ -122,7 +122,7 @@ def _row(person: Dict[str, Any]) -> Dict[str, Any]:
         "last_encounter": _iso(ts),
         "last_encounter_ts": ts,
         "encounters": int(person.get("encounter_count") or 0),
-        "voice_linked": bool(person.get("speaker_id")),
+        "voice_linked": bool(person.get("speaker_id") or person.get("unnamed_voice")),
         "has_snapshot": bool(person.get("has_snapshot")),
     }
 

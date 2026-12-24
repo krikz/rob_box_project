@@ -22,7 +22,7 @@ cv2 = pytest.importorskip("cv2")
 from rob_box_perception import face_collage as fc  # noqa: E402
 from rob_box_perception import face_merge as fm  # noqa: E402
 from rob_box_perception import people_service as ps  # noqa: E402
-from rob_box_perception.face_store import MODE_EXHIBITION, FaceStore  # noqa: E402
+from rob_box_perception.face_store import MODE_EXHIBITION, FaceStore, link_voice  # noqa: E402
 
 DIM = 512
 NOON = 1_762_000_000.0
@@ -215,6 +215,30 @@ def test_target_name_wins_over_the_merged_names(tmp_path):
     outcome = fm.merge_people(store, target, [other], tmp_path / "backup")
 
     assert outcome.name == "Первый"
+
+
+@pytest.mark.parametrize(
+    ("kept", "dropped", "expected"),
+    [
+        (("", ""), ("spk-guest", ""), (None, "spk-guest")),
+        (("spk-own", ""), ("spk-guest", ""), (None, "spk-own")),
+        (("spk-own", ""), ("spk-9", "Анна"), ("spk-9", None)),
+        (("spk-9", "Анна"), ("spk-guest", ""), ("spk-9", None)),
+    ],
+    ids=["голоса не было", "свой без имени остаётся", "голос с именем главнее", "голос с именем уже есть"],
+)
+def test_merge_inherits_the_voice(tmp_path, kept, dropped, expected):
+    """#3781: у склеенной записи один голос; связь с голосом без имени при склейке не теряется."""
+    store = _store(tmp_path)
+    target = _met(store, _vec((0, 1.0)))
+    source = _met(store, _near(1, 2.0))
+    for person_id, (voice, name) in ((target, kept), (source, dropped)):
+        assert not voice or link_voice(store, person_id, voice, name)
+
+    fm.merge_people(store, target, [source], tmp_path / "backup")
+
+    row = _row(_store(tmp_path), target)
+    assert (row["speaker_id"], row["unnamed_voice"]) == expected
 
 
 def test_merge_refuses_bad_input_and_does_not_touch_the_store(tmp_path):

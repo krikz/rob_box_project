@@ -421,6 +421,9 @@ class FaceEpithetNamer:
 class _NoNamer:
     """Клички выключены: новым записям не выдаём, у известных отдаём ту, что уже есть."""
 
+    #: Обмена с голосом нет: ни один голос удалённым не считается.
+    voices = VoiceRoster()
+
     def on_encounter(self, match: Any, encounter: Any, snapshot: Optional[bytes]) -> str:
         return getattr(match, 'epithet', None) or ''
 
