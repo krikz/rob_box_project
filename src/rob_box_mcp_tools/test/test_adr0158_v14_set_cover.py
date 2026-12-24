@@ -16,9 +16,9 @@ import pytest
 from rob_box_mcp_tools.engine import piece_cover
 from rob_box_mcp_tools.engine.gen import gen_session as gs
 from rob_box_mcp_tools.engine.gen.cover import CoverResult
-from rob_box_mcp_tools.engine.source_route import SourceRouter
-from rob_box_music.choice import DeterministicChooser
-from rob_box_music.source import CoverWork, SourceAsk
+from rob_box_mcp_tools.engine.source_route import SetChooser, SourceRouter, cache_tracks
+from rob_box_music.choice import ChoiceQuestion, DeterministicChooser, Option
+from rob_box_music.source import CoverWork, SourceAsk, SourceContext, set_cache
 
 from .test_adr0158_pr8_gen_set import Kie, _dj, _lib
 
@@ -97,6 +97,26 @@ def test_ten_slots_with_the_same_question_ask_the_chooser_once(tmp_path):
     chooser = Asked()
     routes = SourceRouter(chooser, lambda: _lib(tmp_path), sets=Sets()).route_slots(CLUB[:1] * 10)
     assert [r.id for r in routes] == [GEN] * 10 and len(chooser.questions) == 1
+
+
+def test_ready_tracks_go_in_the_cache_order_without_the_chooser(tmp_path):
+    """Заход 24.12 (#3609): девять из десяти треков сета готовы, а музыка началась через 10,5 с — модель выбирала
+    из равных на каждый трек."""
+    lib, chooser = _lib(tmp_path), Asked()
+    for no in range(5):
+        lib.save_track(b"MP3:90.0", prompt="club", title=f"Club {no}", is_instrumental=True, kind="instrumental",
+                       style_key="club", task_id=f"T{no}", variant=0, duration_ms=90000)
+    ready = set_cache(CLUB[0], SourceContext(cache=cache_tracks(lib)))
+    routes = SourceRouter(chooser, lambda: lib, sets=Sets()).route_slots(CLUB)
+    assert [r.id for r in routes] == [f"cache:{track.id}" for track in ready[:4]] and not chooser.questions
+
+
+def test_ready_track_against_a_new_one_is_still_a_question():
+    chooser = Asked()
+    question = ChoiceQuestion("путь", (Option("cache:a", {"asked": 1.0}), Option(GEN, {"asked": 0.9})),
+                              weights={"asked": 1.0})
+    SetChooser(chooser).choose(question)
+    assert chooser.questions == [question]
 
 
 def test_no_money_no_cover_synth_is_the_fallback(tmp_path):

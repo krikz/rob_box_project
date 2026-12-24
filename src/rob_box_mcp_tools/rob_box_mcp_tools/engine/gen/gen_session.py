@@ -1078,7 +1078,7 @@ def start_words(plan: "SetRoutes", wait: str, theme: str, genres: Sequence[str],
 def _gen_session(owner: Any, gen: GenSet, persona: Optional[str], logger: Any) -> Any:
     from ..session import SetSession
 
-    return SetSession(owner, gen.next_track, set_id=gen.set_id, bpm=gen.bpm, logger=logger,
+    return SetSession(owner, gen.next_track, set_id=gen.set_id, bpm=gen.bpm, logger=logger, energy_wave=False,
                       tracks=gen.slots + gen.bridged, on_track_started=gen.on_started,
                       dj={"theme": gen.talk.label, "persona": persona, "style": gen.genre,
                           "styles": list(gen.genres), "source": "generated"})

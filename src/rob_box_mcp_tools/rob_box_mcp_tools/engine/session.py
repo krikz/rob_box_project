@@ -166,16 +166,20 @@ def plan_source(current: PlanNow, memory: Optional[SetMemory] = None,
     return next_track
 
 
-def deck_program(track: Any, deck: str, last: bool, lead_beats: float = 0.0) -> Any:
+def deck_program(track: Any, deck: str, last: bool, lead_beats: float = 0.0, energy_wave: bool = True) -> Any:
     """Программа деки трека сета: синтез — ``render`` + мастер-шина энергии/стиля (PR-7, #3549); файл генерации —
     ``render_audio`` с кроссфейдом, последний трек — один проход файла (ADR-0158 PR-8); готовая программа (мост,
-    уже собранный заказом, ``engine.gen.gen_session.BridgeHold``) — как есть. ``lead_beats`` — сдвиг входа файла."""
+    уже собранный заказом, ``engine.gen.gen_session.BridgeHold``) — как есть. ``lead_beats`` — сдвиг входа файла;
+    ``energy_wave`` — громкость синта по энергии плана (:class:`SetSession`)."""
     if isinstance(track, Program):
         return track
     if isinstance(track, AudioTrack):
         program = render_audio(track, deck, xfade_s=kn.GEN_XFADE_S, once=last, lead_beats=lead_beats)
     else:
-        program = replace(render(track, deck), master=set_master(track.energy, kn.STYLES[track.style]))
+        master = set_master(track.energy, kn.STYLES[track.style])
+        if not energy_wave:
+            master["trim"] = kn.MASTER_DEFAULTS["trim"]
+        program = replace(render(track, deck), master=master)
     compiled(program.code)  # компиляция — здесь, в фоне сборки; в потоке клока — только exec (#6949 Ж2)
     return program
 
@@ -243,6 +247,8 @@ class SetSession:
         on_track_started: ``track_id -> str`` на ``started`` — пометка в лог (``source=…``, PR-10).
         tracks_dir: каталог ``<track_id>.json`` с полной моделью трека (``None`` — не писать, ADR-0152 §2.3).
         tracks: длина сета; трек с этим номером — последний (один проход формы, потом сет окончен).
+        energy_wave: синт-треки держат громкость по энергии плана (``trim``). В сете из файлов — нет: у файла
+            волны нет, и вступление синтом звучало на 10 LU тише второго трека (заход 24.12, #3609).
     """
 
     def __init__(self, owner: Any, source: TrackSource, *, set_id: str, bpm: int,
@@ -250,7 +256,8 @@ class SetSession:
                  lead_beats: float = NEARLY_LEAD_BEATS, logger: Any = None,
                  on_track_started: Callable[[str], str] = lambda _track_id: "",
                  tracks_dir: Optional[str] = None, tracks: int = DEFAULT_TRACKS,
-                 fields: Optional[Callable[[int], Dict[str, Any]]] = None, entry_lead: bool = True) -> None:
+                 fields: Optional[Callable[[int], Dict[str, Any]]] = None, entry_lead: bool = True,
+                 energy_wave: bool = True) -> None:
         self._owner = owner
         self.tracks = max(1, int(tracks))
         self._source = source
@@ -268,6 +275,7 @@ class SetSession:
         self._models: Dict[str, Track] = {}  # track_id → модель (играющий и в очереди: длина блэнда)
         self._seams = Seams()  # хвосты и остатки тактов программ (кроссфейд файлов)
         self._entry_lead_on = bool(entry_lead)  # мост ожидания: результат встаёт на такт без сдвига (``cut_in_beat``)
+        self._energy_wave = bool(energy_wave)
         self._next_id: Optional[str] = None  # что последним поставлено в очередь
         self._current: Optional[Dict[str, Any]] = None  # {track_id, no, deck, form_beats}
         self._ended = False  # последний трек доиграл: сет окончен сам, не стопом
@@ -356,7 +364,7 @@ class SetSession:
         bpm = self.bpm
         try:
             track = self._source(track_no, deck)
-            program = deck_program(track, deck, track_no >= self.tracks, self._entry_lead(track))
+            program = deck_program(track, deck, track_no >= self.tracks, self._entry_lead(track), self._energy_wave)
         except Exception as exc:  # noqa: BLE001 — отказ громкий; музыка (если есть) играет дальше
             self._owner.reject(f"{self.set_id}:{track_no:02d}:{deck}", "compose_error", f"{type(exc).__name__}: {exc}")
             return None
