@@ -152,6 +152,7 @@ class Studio:
         return SimpleNamespace(returncode=int(bool(self.fault)), stdout=b"", stderr=self.fault.encode())
 
     def _sing(self, command, folder):
+        assert command[-1] == cr.FAST, "полный рендер на Sound Pi вчетверо дольше"
         kind = command[2]
         key = command[4] if kind == "notes" else command[3]
         assert kind == "beatbox" or json.loads((folder / command[3]).read_text(encoding="utf-8"))["notes"]
