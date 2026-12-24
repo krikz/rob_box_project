@@ -17,7 +17,8 @@
   * сборка не вышла — заявка ждёт слов Шифу ``RETRY_WAIT``, а не полчаса: 20.12 он вернулся через 48 минут
     («сделай пост»), и его слова ушли модели-мосту, которая собрать пост не может и выдумала кнопку.
 
-Не сделано: альбом (несколько фото одним сообщением) — заявкой становится последний файл.
+Заявка — путь студии без агента, по одному файлу: из альбома остаётся последний. С агентом (``STUDIO_AGENT=1``)
+присланные файлы, сколько бы их ни было, собирает ``studio_pack``.
 """
 
 from __future__ import annotations
@@ -451,16 +452,8 @@ def accept(bot, state_path: Path, path: Path, media: dict, caption: str, message
         progress.note(f"Пролёт готов: {seconds} с" + (f", {points} точек" if points else ""))
         path, media = Path(flight), dict(media, kind="video")
     if smedia.kind_of(path) is None:
-        import studio_agent  # здесь: studio_agent тянет channel_studio
-
         with cs.st.state_transaction(state_path) as state:
             reject(state, message_id, path)
-        if studio_agent.enabled():
-            # #6765: файл не фото и не видео (21.12 — PLY-скан мастерской) — не отказ, а задача агенту
-            progress.finish(f"Получил файл {path.name} — передал агенту студии вместе с твоими словами")
-            studio_agent.take(bot, state_path, None, file={"path": str(path), "caption": caption}, out=out)
-            jobs.report(state_path, "", "file", progress, started, out, True)
-            return True
         progress.finish(f"Получил файл {path.name}, сохранил. Пост с ним не соберу: только фото, GIF, видео")
         jobs.report(state_path, "", "file", progress, started, out, True)
         return True

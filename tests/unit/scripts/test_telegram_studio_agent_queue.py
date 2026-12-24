@@ -143,7 +143,8 @@ def test_words_and_files_arriving_together_are_one_task(studio, env):  # noqa: F
     folder, scan = env
     studio.agent(hermes(folder))
     studio.ask("Сделай пролёт")
-    studio.ask(file={"path": str(scan), "caption": "Сокол: облако"})
+    with st.state_transaction(studio.path) as state:  # файлы ставит в ту же очередь studio_pack
+        assert agent.enqueue(state, [], [{"path": str(scan), "caption": "Сокол: облако"}], []) is None
     assert len(studio.jobs.items) == 1, "вторая порция ждёт ту же задачу"
     studio.jobs.run()
     (prompt,) = studio.prompts

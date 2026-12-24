@@ -7,7 +7,8 @@
       про другой канал и ответ на черновик его выпуска → запись в его requests.jsonl и честный ответ;
   2. файл (фото, видео, GIF, документ; подпись — в ``caption``) → studio_inbox.attach_job: ответом на черновик
      или пока с черновиком работают — в него; иначе кнопки «в черновик или новый пост»; черновиков нет — файл
-     становится заявкой на пост (studio_file_post), и следующие слова Шифу — его описание, а не разговор;
+     становится заявкой на пост (studio_file_post), и следующие слова Шифу — его описание, а не разговор.
+     С агентом студии — studio_pack: файлы копятся, слова Шифу до них и после — описание всех сразу;
   3. стикер, голосовое и прочее, что студия не принимает → «такое пока не умею», с перечнем, что умею;
   4. текст (или подпись) с просьбой о действии (studio_intent.classify) → работа над черновиком
      (studio_intent.target); черновиков несколько и неясно, над каким, → кнопки «к какому черновику?»;
@@ -16,9 +17,9 @@
   6. reply на черновик (или на его ролик) без слова-действия → правка текста по его словам;
   7. остальное — вопрос: отвечает модель-мост (channel_studio.reply_to_shifu).
 
-С агентом студии (``STUDIO_AGENT=1``, #6765) разговор и просьбы словами над черновиком (видео, анимация, медиа,
-короче, проще, подача, правка) делает агент Hermes в песочнице (слово Шифу 22.12); публикация, «пришли пост»,
-правила, файлы в черновик и кнопки — код.
+С агентом студии (``STUDIO_AGENT=1``, #6765) разговор, присланные файлы и просьбы словами над черновиком (видео,
+анимация, медиа, короче, проще, подача, правка) делает агент Hermes в песочнице (слово Шифу 22.12); публикация,
+«пришли пост», правила, один файл в черновик и кнопки — код.
 """
 
 from __future__ import annotations
@@ -53,12 +54,14 @@ def route(bot, state_path: Path, state: Optional[dict], update_id: int, message:
         # словами над черновиком («сделай пролёт, будто мы муха») делает агент; кнопки и публикация — по-прежнему код.
         studio_agent.take(bot, state_path, runner, note=decision["note"], out=out, post_id=decision.get("post_id") or "")
         return 1
-    if kind == "unsupported":
+    if kind in ("unsupported", "nodraft", "channel_target"):
         runner.submit("reply", cs._say, bot, decision["answer"])
     elif kind == "ask":
         runner.submit("reply", _ask, bot, decision)
-    elif kind == "nodraft":
-        runner.submit("reply", cs._say, bot, decision["answer"])
+    elif kind == "pack":
+        import studio_pack  # здесь: он тянет studio_agent
+
+        studio_pack.start(bot, state_path, runner, out)
     elif kind == "file":
         key = f"post:{decision['post_id']}" if decision["post_id"] else f"file:{decision['message_id']}"
         args = (
@@ -78,8 +81,6 @@ def route(bot, state_path: Path, state: Optional[dict], update_id: int, message:
                 key, intake.job, bot, cs.SHIFU_CHAT_ID, decision["media"],
                 decision["caption"], decision["message_id"], out,
             )
-    elif kind == "channel_target":
-        runner.submit("reply", cs._say, bot, decision["answer"])
     elif kind == "channel_request":
         runner.submit(
             "reply", channels.request_job, bot, cs.SHIFU_CHAT_ID, decision["channel"], decision["note"],
@@ -106,12 +107,6 @@ def route(bot, state_path: Path, state: Optional[dict], update_id: int, message:
         if decision.get("post_id"):
             _action(bot, state_path, decision, runner, out)
     else:
-        import studio_agent  # здесь: studio_agent сам тянет channel_studio и studio_reply
-
-        if studio_agent.enabled():
-            # #6765: слова Шифу получает агент с инструментами в песочнице, а не ответчик без рук
-            studio_agent.take(bot, state_path, runner, note=decision["note"], out=out, post_id=decision.get("post_id") or "")
-            return 1
         # reply_to едет и в разговор: по нему и по словам Шифу ответ и кнопка выбирают черновик (#5251).
         runner.submit("reply", cs.reply_to_shifu, bot, state_path, decision["note"], out, decision.get("reply_to"))
     return 1
@@ -126,9 +121,13 @@ AGENT_ACTIONS = (
 
 
 def _for_agent(decision: dict) -> bool:
-    if decision["kind"] not in ("action", "ask", "nodraft") or decision.get("action") not in AGENT_ACTIONS:
-        return False
-    import studio_agent
+    """Просьба словами или разговор: #6765 — их получает агент с инструментами, а не ответчик без рук."""
+    about_draft = decision["kind"] in ("action", "ask", "nodraft") and decision.get("action") in AGENT_ACTIONS
+    return (about_draft or decision["kind"] == "talk") and _agent_on()
+
+
+def _agent_on() -> bool:
+    import studio_agent  # здесь: studio_agent сам тянет channel_studio и studio_reply
 
     return studio_agent.enabled()
 
@@ -160,24 +159,16 @@ def decide(state: dict, update_id: int, message: dict) -> dict:
     reply_to = (message.get("reply_to_message") or {}).get("message_id")
     base = {"note": note, "message_id": message.get("message_id")}
     if media is not None:
-        return _decide_file(state, base, media, reply_to)
+        return _to_pack(state, base, media, reply_to) or _decide_file(state, base, media, reply_to)
     if not note:
         what = inbox.unsupported_kind(message) or "такое сообщение"
         answer = f"Получил {what}, но такое пока не умею принимать. Умею: {CAN_DO}."
         return dict(base, kind="unsupported", note=what, answer=answer)
     if rules.is_rule(note):
         return _decide_rule(state, base, reply_to)
-    if file_post.answers_question(state, note, reply_to) and not intent.classify(note):
-        # Студия ждёт кнопки «в черновик или новый пост», а Шифу пишет, что на файле: слова уйдут вместе с файлом.
-        pending = state["pending_request"]
-        pending["text"] = f"{pending.get('text') or ''} {note}".strip()
-        return dict(base, kind="nodraft", answer=file_post.QUESTION_ANSWER)
-    if file_post.takes(state, note, reply_to) and not _about_drafts(note, reply_to, state):
-        if file_post.cancels(note):
-            file_post.close(state)
-            return dict(base, kind="nodraft", answer=file_post.CANCEL_ANSWER)
-        request = file_post.add_note(state, note)
-        return dict(base, kind="describe", file_message=request.get("message_id"))
+    about_file = _to_pack(state, base, None, reply_to) or _about_file(state, base, reply_to)
+    if about_file:
+        return about_file
     action = intent.classify(note)
     if not action:
         post_id, _candidates = intent.target(state, note, reply_to)
@@ -186,6 +177,40 @@ def decide(state: dict, update_id: int, message: dict) -> dict:
             return dict(base, kind="talk", reply_to=reply_to, post_id=_just_shown(state, post_id, reply_to))
         action = intent.ACTION_EDIT
     return _decide_action(state, base, action, reply_to)
+
+
+def _to_pack(state: dict, base: dict, media: Optional[dict], reply_to: Optional[int]) -> Optional[dict]:
+    """Файл или слова о присланных файлах — в пачку для агента (24.12: десять видео на один пост). None — не о ней."""
+    if not _agent_on():
+        return None
+    import studio_pack  # здесь: он тянет studio_agent
+
+    if media is None:
+        heard = studio_pack.hears(state, base["note"], reply_to)
+        if heard == "cancel":
+            return dict(base, kind="nodraft", answer=studio_pack.CANCELLED)
+        return dict(base, kind="pack") if heard else None
+    if media["kind"] == "audio" and not studio_pack.opened(state):
+        return None  # трек без пачки — музыка под ролик, его принимает studio_inbox
+    studio_pack.add(state, media, base["message_id"], base["note"], reply_to)
+    return dict(base, kind="pack", note=base["note"] or media.get("name") or media["kind"])
+
+
+def _about_file(state: dict, base: dict, reply_to: Optional[int]) -> Optional[dict]:
+    """Слова о файле, который ждёт их без агента (studio_file_post). None — не о нём."""
+    note = base["note"]
+    if file_post.answers_question(state, note, reply_to) and not intent.classify(note):
+        # Студия ждёт кнопки «в черновик или новый пост», а Шифу пишет, что на файле: слова уйдут вместе с файлом.
+        pending = state["pending_request"]
+        pending["text"] = f"{pending.get('text') or ''} {note}".strip()
+        return dict(base, kind="nodraft", answer=file_post.QUESTION_ANSWER)
+    if not file_post.takes(state, note, reply_to) or _about_drafts(note, reply_to, state):
+        return None
+    if file_post.cancels(note):
+        file_post.close(state)
+        return dict(base, kind="nodraft", answer=file_post.CANCEL_ANSWER)
+    request = file_post.add_note(state, note)
+    return dict(base, kind="describe", file_message=request.get("message_id"))
 
 
 def _just_shown(state: dict, post_id: str, reply_to: Optional[int]) -> str:

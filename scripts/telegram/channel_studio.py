@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import os
 import re
@@ -55,6 +56,7 @@ ACTION_VIDEO = "video"  # «Видео»: MP4 ≤ 50 МБ по просьбе Ш
 ACTION_FREEFORM = "edit"  # свободный текст Шифу к черновику (кнопкой — только «к какому черновику?»)
 ACTION_FILE = "file"  # файл от Шифу в черновик (кнопкой — только «к какому черновику?»)
 FILE_NEW_POST = "new"  # вместо id черновика в той же кнопке: «новый пост с этим файлом»
+ACTION_PACK = "pack"  # присланные файлы агенту: в черновик или, с ``FILE_NEW_POST``, в новый пост (studio_pack)
 ACTION_POST = "post"  # «Пришли пост»: прислать собранный черновик (текст + медиа) в чат
 
 # Чем переделать пост по кнопке Шифу (решение Шифу, 06.11).
@@ -75,6 +77,7 @@ REFINE_ACTIONS = (
     ACTION_VIDEO,
     ACTION_FREEFORM,
     ACTION_FILE,
+    ACTION_PACK,
 )
 POST_ACTIONS = (ACTION_PUBLISH, ACTION_REJECT) + REFINE_ACTIONS
 
@@ -820,18 +823,8 @@ def _on_callback(bot, state_path, state, update_id, callback, runner, out) -> in
             # Кнопку нажали без кнопки-предложения — берём свежую просьбу
             # Шифу про ролик, иначе сборка уйдёт по умолчанию (07.11).
             pending = _with_state(state_path, state, lambda cur: _take_wish(cur))
-        if action == ACTION_FILE:
-            import studio_inbox
-
-            if not pending.get("media"):
-                runner.submit(key, _say, bot, "Файл, о котором спрашивал, уже не найти — пришли его ещё раз.")
-                return 1
-            # «Новый пост с этим файлом»: черновика нет — файл станет заявкой (studio_file_post).
-            post_id = "" if item_id == FILE_NEW_POST else item_id
-            runner.submit(
-                key, studio_inbox.attach_job, bot, state_path, post_id, pending["media"],
-                pending.get("text", ""), pending.get("message_id"), out,
-            )  # fmt: skip
+        if action in (ACTION_FILE, ACTION_PACK):
+            _on_file_button(bot, state_path, item_id, action, pending, runner, out)
             return 1
         import studio_jobs as jobs
 
@@ -863,6 +856,27 @@ def _on_callback(bot, state_path, state, update_id, callback, runner, out) -> in
     elif kind == "idea" and from_shifu and action == ACTION_DISCUSS:
         runner.submit(f"idea:{item_id}", discuss_idea, bot, state_path, item_id, out)
     return 1
+
+
+def _on_file_button(bot, state_path, item_id, action, pending, runner, out) -> None:
+    """Куда присланное: в черновик ``item_id`` или в новый пост (``FILE_NEW_POST``). Ключ работы уже занят."""
+    key = f"post:{item_id}"
+    if action == ACTION_PACK:
+        import studio_pack
+
+        runner.submit(key, studio_pack.press, bot, state_path, item_id, runner, out)
+        return
+    import studio_inbox
+
+    if not pending.get("media"):
+        runner.submit(key, _say, bot, "Файл, о котором спрашивал, уже не найти — пришли его ещё раз.")
+        return
+    # «Новый пост с этим файлом»: черновика нет — файл станет заявкой (studio_file_post).
+    post_id = "" if item_id == FILE_NEW_POST else item_id
+    runner.submit(
+        key, studio_inbox.attach_job, bot, state_path, post_id, pending["media"],
+        pending.get("text", ""), pending.get("message_id"), out,
+    )  # fmt: skip
 
 
 def _on_clip_callback(bot, state_path, state, update_id, item_id, action, callback, runner, out) -> int:
@@ -1196,6 +1210,22 @@ def _single_instance(lock_path: Path):
     return handle
 
 
+# Сервис перезапускает каждая выкатка: то, что в этот момент ждало или собиралось, не теряется (#7045).
+RESUMED = (
+    ("studio_file_post", "заявку по файлу"),
+    ("studio_agent", "просьбы агенту"),
+    ("studio_pack", "пачку файлов"),
+)
+
+
+def _resume_all(bot, state_path: Path, runner, out) -> None:
+    for module, what in RESUMED:
+        try:
+            importlib.import_module(module).resume(bot, state_path, runner, out)
+        except Exception as exc:  # noqa: BLE001 — опрос важнее: причина в журнал, сервис работает
+            out(f"[studio-watch] {what} поднять не удалось: {type(exc).__name__}: {exc}")
+
+
 def watch(
     bot: StudioBot,
     state_path: Path,
@@ -1218,20 +1248,7 @@ def watch(
     runner = JobRunner(threaded=True, out=out)
     total = 0
     try:
-        try:
-            import studio_file_post
-
-            # Сервис перезапускает каждая выкатка: заявка по файлу Шифу, которая в этот момент собиралась,
-            # не теряется.
-            studio_file_post.resume(bot, state_path, runner, out)
-        except Exception as exc:  # noqa: BLE001 — опрос важнее: причина в журнал, сервис работает
-            out(f"[studio-watch] заявку по файлу поднять не удалось: {type(exc).__name__}: {exc}")
-        try:
-            import studio_agent
-
-            studio_agent.resume(bot, state_path, runner, out)  # просьба, которую оборвал перезапуск (#7045)
-        except Exception as exc:  # noqa: BLE001 — опрос важнее: причина в журнал, сервис работает
-            out(f"[studio-watch] просьбы агенту поднять не удалось: {type(exc).__name__}: {exc}")
+        _resume_all(bot, state_path, runner, out)
         while True:
             try:
                 total += poll_once(bot, state_path, timeout=timeout, out=out, runner=runner)

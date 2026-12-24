@@ -724,20 +724,24 @@ def test_the_responder_is_told_there_is_no_draft_and_no_button(env, monkeypatch)
 def test_with_the_agent_on_a_file_the_studio_cannot_use_goes_to_the_agent(env, monkeypatch):
     """#6765: при STUDIO_AGENT=1 файл, который студия не берёт, — не отказ, а задача агенту со словами Шифу."""
     import studio_agent
+    import studio_pack
 
     tmp_path, prompts = env
     monkeypatch.setenv("STUDIO_AGENT", "1")
-    taken = []
+    monkeypatch.setattr(studio_agent, "SETTLE", 0.0)
+    monkeypatch.setattr(studio_pack, "QUIET", 0.0)
+    tasks = []
 
-    def take(bot, path, runner, note="", file=None, out=None):
-        taken.append(file)
+    def handle(bot, path, notes, files, out, targets=(), task=None):
+        tasks.append(files)
+        return True
 
-    monkeypatch.setattr(studio_agent, "take", take)
+    monkeypatch.setattr(studio_agent, "handle", handle)
     path, bot = tmp_path / "state.json", Bot()
     poll(bot, path, pdf())
-    assert "передал агенту студии" in bot.texts()[-1] and "не соберу" not in bot.texts()[-1]
-    (file,) = taken
+    ((file,),) = tasks
     assert file["path"].endswith(".pdf") and file["caption"] == "Сокол: план мастерской (PDF)"
+    assert not any("не соберу" in text for text in bot.texts())
     assert not prompts, "старый писатель поста по файлу не зовётся"
 
 
@@ -748,7 +752,7 @@ def test_with_the_agent_on_his_words_go_to_the_agent_not_to_the_responder(env, m
     monkeypatch.setenv("STUDIO_AGENT", "1")
     taken = []
 
-    def take(bot, path, runner, note="", file=None, out=None, post_id=""):
+    def take(bot, path, runner, note="", out=None, post_id=""):
         taken.append(note)
 
     monkeypatch.setattr(studio_agent, "take", take)
