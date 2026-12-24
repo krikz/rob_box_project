@@ -462,6 +462,24 @@ def test_modes_table_is_the_single_source_and_default_is_the_chain():
     assert cm.STAGE_DEADLINE_MS == {"jev": 900, "llm_harness": 2000}
 
 
+@pytest.mark.parametrize("env, model", [
+    ({}, "deepseek-v4-pro"),
+    ({"LLM_HARNESS_PROVIDER": " DeepSeek "}, "deepseek-v4-pro"),
+    ({"LLM_HARNESS_PROVIDER": "minimax"}, ""),
+    ({"LLM_HARNESS_MODEL": "deepseek-v4-flash"}, ""),
+])
+def test_words_are_written_by_the_senior_model_unless_a_person_named_one(env, model):
+    assert cm.writer_model(env) == model
+
+
+def test_writer_model_reads_the_process_environment_by_default(monkeypatch):
+    monkeypatch.delenv("LLM_HARNESS_PROVIDER", raising=False)
+    monkeypatch.delenv("LLM_HARNESS_MODEL", raising=False)
+    assert cm.writer_model() == "deepseek-v4-pro"
+    monkeypatch.setenv("LLM_HARNESS_MODEL", "m-1")
+    assert cm.writer_model() == ""
+
+
 def test_jev_mode_has_only_the_jev_stage_then_the_dice():
     log = Log()
     chooser = cm.chooser_from_env("jev", {"JEV_API_KEY": SECRET}, log=lambda: log)

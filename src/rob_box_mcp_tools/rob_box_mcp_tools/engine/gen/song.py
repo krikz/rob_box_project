@@ -54,10 +54,9 @@ SCRIPT_SHARE = 0.85
 NEGATIVE_TAGS = "spoken word, rap, off-key vocals, laughter, crowd noise"
 #: Жанр, если человек не назвал (``GEN_STYLES``).
 DEFAULT_GENRE = "rock"
-#: Ждать ответ LLM с текстом, секунд (HTTP-таймаут того же размера).
-LYRICS_DEADLINE_S = 40.0
-#: «Минуты полторы» из фразы ожидания — замер 13.10: добавить-инструментал ~75 с + текст и вокал.
-WAIT_TEXT_S = 90
+#: Ждать ответ LLM с текстом, секунд (HTTP-таймаут того же размера). Замер на роботе 24.12, 64 песни: старшая
+#: модель без рассуждения — 2,8–6,2 с; с рассуждением было 27–39 с, и обещанные полторы минуты не сходились.
+LYRICS_DEADLINE_S = 15.0
 #: Ждать ``started`` песни на деке, секунд (граница формы ≤ длины песни; мост играет до неё).
 STARTED_WAIT_S = 120.0
 #: Провайдер ``provider_down`` — столько не заказываем снова (ADR-0158 §3.5).
@@ -80,7 +79,7 @@ LANGUAGE_NAMES = {"ru": "русский", "en": "английский", "de": "�
 #: Занято: песня уже пишется (одна за раз — стенд и деньги общие).
 BUSY_TEXT = "Песню я уже пишу, подожди немного."
 
-#: ``(system, user, schema) -> {"title", "lyrics"}`` — LLM-ступень выбора ``llm_harness`` (DeepSeek, json_object).
+#: ``(system, user, schema) -> {"title", "lyrics"}`` — провайдер ``llm_harness`` (DeepSeek, json_object).
 LyricsAsk = Callable[[str, str, Mapping[str, Any]], Mapping[str, Any]]
 
 
@@ -181,16 +180,22 @@ def write_lyrics(ask: LyricsAsk, request: SongRequest, language: str, rules: str
 
 def harness_lyrics_ask(env: Optional[Mapping[str, str]] = None, log: Callable[[], Any] = lambda: _LOG
                        ) -> Optional[LyricsAsk]:
-    """``LyricsAsk`` над провайдером ``llm_harness`` (тот же, что у разбора фраз и выбора); нет ключа — ``None``."""
-    from ..chooser_model import build_provider, run_sync
+    """``LyricsAsk`` над провайдером ``llm_harness`` (тот же, что у разбора фраз и выбора); нет ключа — ``None``.
+
+    Слова пишет старшая модель без рассуждения: рифмы и смысл у неё лучше, чем у быстрой, а :func:`check_song`
+    с первого раза прошли 63 песни замера из 64."""
+    from ..chooser_model import build_provider, run_sync, writer_model
 
     provider = build_provider("llm_harness", env, timeout_s=LYRICS_DEADLINE_S)
     if provider is None:
         log().warning("🎤 [song] LLM для текстов выключена: нет ключа/конфига llm_harness — петь не умею")
         return None
 
+    model = writer_model(env)
+
     def ask(system: str, user: str, schema: Mapping[str, Any]) -> Mapping[str, Any]:
-        return run_sync(asyncio.wait_for(provider.complete_json(system, user, schema), LYRICS_DEADLINE_S))
+        answer = provider.complete_json(system, user, schema, think=False, model=model)
+        return run_sync(asyncio.wait_for(answer, LYRICS_DEADLINE_S))
 
     return ask
 
@@ -215,7 +220,8 @@ def sung_by(provider: str, voice: str) -> str:
 
 
 def wait_text(provider: str, voice: str, bridge: bool) -> str:
-    """Фраза на время ожидания (В4): факты — от кода."""
+    """Фраза на время ожидания (В4): факты — от кода. «Минуты полторы» — слова за :data:`LYRICS_DEADLINE_S` и
+    ``add-instrumental`` за ~75 с (замер 13.10)."""
     tail = " Пока играет своё." if bridge else ""
     return f"Пишу песню, пою {sung_by(provider, voice)} — минуты полторы.{tail}"
 
