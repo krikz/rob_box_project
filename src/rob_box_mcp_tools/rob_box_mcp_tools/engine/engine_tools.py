@@ -41,7 +41,6 @@ from dataclasses import replace
 from functools import partial
 from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
-from rob_box_dialog.choir_ask import choir_asked
 from rob_box_music import knowledge as kn
 from rob_box_music.instruments import LeadChoice, lead_choice
 from rob_box_music.dj_line import now_playing_text, persona_title, set_not_found_text, tracks_word
@@ -82,6 +81,7 @@ from .recipe import LiveRecipe
 from .set_intro import begin_intro, bridge_source, opened
 from .set_look import (SetLook, asked_set, asked_sound, look_plan, order_styles, refinable, same_look,
                        set_profile)
+from .sung_order import choir_words
 from .track_edit import TrackEditor, synth_title
 from .theme_choice import dj_set_slots
 from .theme_grounding import heard_theme, title_without_engine
@@ -979,7 +979,7 @@ class RequestMusicTool(MCPTool):
               ask: Optional[SourceAsk] = None, gen_failed: str = "", engine: Optional[str] = None) -> MCPToolResult:
         """Заказ: путь музыки решает код (ADR-0158 PR-3) по просьбе ``ask`` (нет — слова реплики хода), затем
         синтез/пьеса как раньше, трек кэша (:meth:`_play_cache`) или честный отказ с фразой кода."""
-        early = early_answer(self, self._dj.started_in_turn(turn_id), text, heard_text, turn_id)
+        early = early_answer(self, self._dj.started_in_turn(turn_id), intent, text, heard_text, turn_id)
         if early is not None:
             return early
         classic = intent == "melody" or genre in CLASSIC_GENRES
@@ -1167,16 +1167,16 @@ def code_call(tool: RequestMusicTool, intent: str, text: str, mood: Optional[str
     return None
 
 
-def early_answer(tool: RequestMusicTool, set_id: Optional[str], text: str, heard_text: Optional[str],
+def early_answer(tool: RequestMusicTool, set_id: Optional[str], intent: str, text: str, heard_text: Optional[str],
                  turn_id: Optional[str]) -> Optional[MCPToolResult]:
-    """Заказ, который до выбора пути не доходит: в этом ходе уже запущен сет ``set_id`` или просили хор (#5542)."""
+    """Заказ, который до выбора пути не доходит: в этом ходе уже запущен сет ``set_id`` или просили спеть по нотам —
+    «спой хором X» (#5542), «сыграй X и спой» (#4014). Хора нет (``tool.choir``) — путь прежний, с честным отказом."""
     if set_id is not None:
         return tool_result({"ok": False, "reason": SET_PLAYING, "set_id": set_id,
                             "detail": "сет запущен в этом ходе и играет — заказ его не заменяет"},
                            "музыка не заменена")
-    if tool.choir is not None and choir_asked(heard_text or text):
-        return tool.choir.start(tool, text, heard_text, turn_id)
-    return None
+    asked = choir_words(intent, text, heard_text) if tool.choir is not None else None
+    return tool.choir.start(tool, *asked, turn_id) if asked is not None else None
 
 
 def classic_outcome(owner: Any, work: str, chosen: Tuple[Any, Dict[str, Any], List[str], int],

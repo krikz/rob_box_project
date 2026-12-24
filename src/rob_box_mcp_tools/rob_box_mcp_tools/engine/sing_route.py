@@ -18,6 +18,10 @@
 с этим именем есть в библиотеках робота. Есть ли она, знает процесс музыки: его спрашивает порт ``known``. Id
 ``play:named`` — форма хода собирает заказ кодом, без модели. Реплика, где просят ещё что-то
 (``code_order.asks_more``), и пьеса, которую робот не узнал, идут модели.
+
+Тот же путь у «сыграй X и спой» (#4014, :mod:`.sung_order`), и решается он до пения: слово «спой» увело бы реплику в свой
+стишок, а форма пения закрыла бы ``request_music``. Мелодию играет синт, поёт хор по нотам; нот нет — тул так и скажет.
+«Включи X и спой» сперва спрашивает библиотеку: включить просят и свет.
 """
 
 from __future__ import annotations
@@ -32,6 +36,7 @@ from rob_box_music.source import SingContext, choose_sing
 from rob_box_music.track_edit import edit_route
 
 from .known_piece import named_order
+from .sung_order import sung_order
 
 #: Вид провайдера генерации музыки на доске (``rob_box_dialog.knowledge.PROVIDER_KINDS``).
 GEN_KIND = "music_gen"
@@ -78,6 +83,8 @@ class SingRouteHost:
         return SingRouteHost(self._chooser, self._states, self._log, mark, self._known)
 
     def __call__(self, text: str, recent: Sequence[str], playing: bool, voiced: bool = False) -> str:
+        if not voiced and self._sung_piece(text):
+            return NAMED_ROUTE
         health = gen_health(self._states())
         ctx = SingContext(tuple(recent), playing, not health or health in PROVIDER_USABLE_HEALTH, health, voiced)
         route = choose_sing(text, ctx, self._chooser)
@@ -91,6 +98,14 @@ class SingRouteHost:
             )
             return edit
         return self._named_piece(text)
+
+    def _sung_piece(self, text: str) -> bool:
+        """«Сыграй X и спой» — заказ пьесы: вещь названа или её знает библиотека, и больше ничего не просят."""
+        piece = sung_order(text)
+        if piece is None or asks_more(text) or not (piece.sure or self._known(piece.order)):
+            return False
+        self._log(f"{self._mark} [named] путь хода {NAMED_ROUTE}: «{piece.name}» просят сыграть и спеть, заказ — кодом")
+        return True
 
     def _named_piece(self, text: str) -> str:
         """Путь ``play:named``: реплика назвала пьесу, и робот её знает; иначе — «», выбирает модель."""

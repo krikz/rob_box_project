@@ -6,8 +6,8 @@
 
 Сопоставление - по форме слова, без словаря. Два слова - одно и то же, если у них общее начало не короче трёх букв,
 а дальше у обоих только окончание из списка: «столов|ая» и «столов|ую», «лестниц|а» и «лестниц|ей», «холл|» и
-«холл|е». Беглая гласная учтена: «конец» - «конца», «санузел» - «санузла». Слова с цифрой сравниваются только
-точно: «аудитория 103» не станет «аудиторией 101».
+«холл|е». Беглая гласная учтена: «конец» - «конца», «санузел» - «санузла», «огонёк» - «огонька». Слова с цифрой
+сравниваются только точно: «аудитория 103» не станет «аудиторией 101».
 
 Подошли две точки или ни одной - не выбрана никакая: ехать «куда-нибудь» робот не должен. Удаление и сохранение
 точек этим модулем не пользуются: там нужна точность имени.
@@ -34,6 +34,10 @@ ENDINGS = frozenset({
     "ий", "ый", "ое", "ее", "ые", "ие", "ью",
     "ами", "ями", "ого", "его", "ому", "ему", "ыми", "ими",
 })
+#: Прилагательное в творительном и во множественном («тёмн|ым», «рыж|их») сходится только с именительным
+#: прилагательного («тёмн|ый»): в общем списке окончаний «Макс|им» стал бы «Максом».
+_ADJECTIVE_OBLIQUE = frozenset({"ым", "им", "ых", "их"})
+_ADJECTIVE_NAMING = frozenset({"ый", "ий", "ой", "ая", "яя", "ое", "ее", "ые", "ие"})
 #: Короче общего начала слова не сравниваются: «зал» и «зола» - разные слова.
 MIN_COMMON = 3
 _NOT_CONSONANT = frozenset("аеиоуыэюяьъй")
@@ -53,15 +57,26 @@ def tokens(text: str) -> Tuple[str, ...]:
 
 
 def _forms(word: str) -> Iterator[str]:
-    """Слово и оно же без беглой гласной: «конец» - «конц», «санузел» - «санузл»."""
+    """Слово и оно же без беглой гласной: «конец» - «конц», «санузел» - «санузл». На месте беглой «е» («ё») бывает
+    мягкий знак: «огонёк» - «огоньк», «палец» - «пальц»."""
     yield word
     if len(word) >= 4 and word[-2] in "ео" and word[-1] not in _NOT_CONSONANT and word[-3] not in _NOT_CONSONANT:
         yield word[:-2] + word[-1]
+        if word[-2] == "е":
+            yield word[:-2] + "ь" + word[-1]
 
 
 def _numbered(word: str) -> bool:
     """В слове есть цифра: номер («101», «201а») - у него нет падежей."""
     return any(char.isdigit() for char in word)
+
+
+def _same_ending(one: str, other: str) -> bool:
+    """Оба хвоста - окончания, и одно слово может кончаться и так, и так."""
+    if one in ENDINGS and other in ENDINGS:
+        return True
+    return (one in _ADJECTIVE_OBLIQUE and other in _ADJECTIVE_NAMING
+            or one in _ADJECTIVE_NAMING and other in _ADJECTIVE_OBLIQUE)
 
 
 def same_word(left: str, right: str) -> bool:
@@ -74,7 +89,7 @@ def same_word(left: str, right: str) -> bool:
         for other in _forms(right):
             common = len(os.path.commonprefix([one, other]))
             # Общее начало может захватить часть окончаний («больш|ой» и «больш|ому» сходятся на «большо»).
-            if any(one[cut:] in ENDINGS and other[cut:] in ENDINGS for cut in range(common, MIN_COMMON - 1, -1)):
+            if any(_same_ending(one[cut:], other[cut:]) for cut in range(common, MIN_COMMON - 1, -1)):
                 return True
     return False
 
