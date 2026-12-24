@@ -142,11 +142,6 @@ class GoToMapItemTool(MCPTool):
     def execution_type(self) -> ToolExecutionType:
         return ToolExecutionType.LONG
 
-    @property
-    def llm_visible(self) -> bool:
-        # Личности откроем вместе с пином ядра диалога, которое знает этот тул.
-        return False
-
     def execute(self, target: str, near: str = "", nearest: bool = False) -> MCPToolResult:
         started = time.monotonic()
         layer = self._layer_source()

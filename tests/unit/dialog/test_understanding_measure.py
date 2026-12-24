@@ -389,7 +389,7 @@ def test_group_described_ahead_of_the_core_is_accepted_and_not_offered(tmp_path)
 
 
 def test_awaited_group_is_offered_as_soon_as_the_core_knows_it(tmp_path):
-    spec = jev_router.load_spec(spec_file(tmp_path, lambda data: data.update(awaiting_core=["music", "map_items"])))
+    spec = jev_router.load_spec(spec_file(tmp_path, lambda data: data.update(awaiting_core=["music"])))
     assert "music" in spec.question().options
 
 

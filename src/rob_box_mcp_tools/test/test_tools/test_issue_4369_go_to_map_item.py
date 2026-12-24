@@ -520,7 +520,7 @@ def test_no_way_to_the_item(robot):
 # --- Тул -------------------------------------------------------------------------------------------------------------
 
 
-def test_tool_is_a_trip_the_personality_will_order(robot):
+def test_tool_is_a_trip_the_personality_orders(robot):
     """Срез - Личности, как у остальных поездок; владельца движения и учёт целей тул получает по ``event_source``."""
     tool = robot(None)
     assert tool.name == "go_to_map_item"
@@ -535,8 +535,12 @@ def test_tool_is_a_trip_the_personality_will_order(robot):
     ]
 
 
-def test_personality_does_not_see_the_tool_until_the_core_knows_it(robot):
-    assert robot(None).llm_visible is False
+def test_personality_sees_the_tool(robot):
+    """Ядро знает и поездку, и вопрос «К какому ехать?»: ждёт ответа, а не прощается."""
+    tool = robot(None)
+    assert tool.llm_visible is True
+    assert kn.TOOL_CLASSES[tool.name] == "action.motion"
+    assert (tool.name, map_items.SEVERAL) in kn.CHOICE_QUESTIONS
 
 
 def test_item_written_by_the_layer_node_has_every_field_the_trip_reads(robot):

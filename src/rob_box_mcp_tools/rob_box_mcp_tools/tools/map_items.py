@@ -76,11 +76,6 @@ class MapItemsTool(MCPTool):
     def read_only(self) -> bool:
         return True
 
-    @property
-    def llm_visible(self) -> bool:
-        # Личности откроем вместе с пином ядра диалога, которое знает этот тул.
-        return False
-
     def execute(self, target: str = "", near: str = "") -> MCPToolResult:
         layer = self._layer_source()
         if layer is None:
