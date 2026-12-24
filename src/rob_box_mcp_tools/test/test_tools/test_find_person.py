@@ -256,7 +256,8 @@ class _Locks:
 _PEOPLE = {"people": [
     {"id": "aaaa1111", "name": "Максим"},
     {"id": "bbbb2222", "name": "Софья"},
-], "total": 2}
+    {"id": "cccc3333", "name": None, "epithet": "Седой усач"},
+], "total": 3}
 
 
 def _people_call(ok=True):
@@ -320,6 +321,25 @@ def test_person_in_view_is_approached_without_trips(tools, clock):
     assert len(tool.nav_client.goals) == 1, "только подъезд"
     _frame, x, y, _yaw = tool.nav_client.goals[0]
     assert (x, y) == pytest.approx((3.0 - ap.STOP_DISTANCE_M + ap.ARRIVE_SLACK_M, 0.0))
+
+
+@pytest.mark.unit
+def test_the_one_found_by_nickname_is_not_called_by_it(tools, clock):
+    """#3781: нашёл и встал перед ним - имени в данных нет, кличка - под ``about_only``, только для рассказа другим."""
+    tool = _tool(tools.find_person, _Sensors([[_maxim(candidate_id="cccc3333ffff")]]))
+    res = tool.execute(name="Седого усача")
+    assert res.success is True, res.error
+    assert res.data["found_at"] == "here" and res.data["person_id"] == "cccc3333"
+    assert res.data[kn.APPROACH_NAME_FIELD] is None and res.data["about_only"] == {"nickname": "Седой усач"}
+
+
+@pytest.mark.unit
+def test_nickname_names_the_one_who_was_not_found(tools, clock):
+    """Не нашёл - он не слышит: доклад тому, кто просил, зовёт его кличкой."""
+    rows = [_visit(6.0, 2.0, (4.5, 2.0, 0.0), person_id="cccc3333ffff")]
+    res = _tool(tools.find_person, _Sensors(), rows=rows).execute(name="Седого усача")
+    assert res.success is False and res.data[kn.NAV_OUTCOME_FIELD] == tools.find_person.FIND_NOT_FOUND
+    assert res.data[kn.APPROACH_NAME_FIELD] == "Седой усач" and res.data["about_only"] == {"nickname": "Седой усач"}
 
 
 @pytest.mark.unit

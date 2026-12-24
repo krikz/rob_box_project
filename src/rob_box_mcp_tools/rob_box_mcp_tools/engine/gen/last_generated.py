@@ -24,7 +24,7 @@ GENERATED_FRESH_S = 900.0
 #: Сколько секунд помнится тема поиска, совпавшая со свежим треком: ``info`` по старой версии той же темы идёт следом.
 TOPIC_TTL_S = 300.0
 #: Поля трека, в которых ищется тема.
-_TEXT_FIELDS = ("title", "lyrics", "prompt", "notes", "genre", "mood")
+_TEXT_FIELDS = ("title", "theme", "lyrics", "prompt", "notes", "genre", "mood")
 
 
 def _norm(value: Any) -> str:

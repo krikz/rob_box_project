@@ -10,7 +10,9 @@
 решений на качество - ``DEFAULT_ROUTES[QUALITY_CRITICAL].min_confidence`` (0.6, ``decision/routing.py``): его и берём.
 
 Описания групп - данные: сверяются с ``knowledge.TOOL_GROUPS`` при загрузке (лишняя или пропущенная группа - громкая
-ошибка), слов из ``knowledge.py`` в файле нет. Ключ API в отчёт и логи не попадает (клиент читает его из env).
+ошибка), слов из ``knowledge.py`` в файле нет. Группа, которую ядро узнает следующей версией, описана заранее и
+названа в ``awaiting_core``: CI ядра гоняет этот стенд с ``develop`` робота на ядре из своего PR, а пин робота
+поднимается после. Ключ API в отчёт и логи не попадает (клиент читает его из env).
 """
 
 from __future__ import annotations
@@ -51,12 +53,17 @@ class GroupSpec:
 
 
 def load_spec(path: Path = DEFAULT_SPEC) -> GroupSpec:
-    """Файл описаний групп; набор групп обязан совпадать с ``knowledge.TOOL_GROUPS``."""
+    """Файл описаний групп; набор групп обязан совпадать с ``knowledge.TOOL_GROUPS``.
+
+    Имена из ``awaiting_core`` лишними не считаются: пока ядро группы не знает, классификатору её не предлагают.
+    """
     data = json.loads(Path(path).read_text(encoding="utf-8"))
-    groups = dict(data["groups"])
-    missing, extra = sorted(set(kn.TOOL_GROUPS) - set(groups)), sorted(set(groups) - set(kn.TOOL_GROUPS))
+    described, awaited = dict(data["groups"]), set(data.get("awaiting_core", ()))
+    missing = sorted((set(kn.TOOL_GROUPS) | awaited) - set(described))
+    extra = sorted(set(described) - set(kn.TOOL_GROUPS) - awaited)
     if missing or extra:
         raise ValueError(f"{path}: группы расходятся с knowledge.TOOL_GROUPS: нет {missing}, лишние {extra}")
+    groups = {name: described[name] for name in kn.TOOL_GROUPS}
     return GroupSpec(str(data["language"]), str(data["instructions"]), groups, str(data["none"]))
 
 

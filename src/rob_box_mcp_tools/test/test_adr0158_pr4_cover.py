@@ -36,8 +36,7 @@ pytestmark = pytest.mark.unit
 
 RIDE = {"name": "rideofth", "title": "Ride Of The Valkyries", "artist": "Wagner", "rtttl": LONG,
         "tags": ["classical", "picaxe:mixed3"]}
-TABLE = {"rideofth": RIDE, "valkyrie": {"name": "valkyrie", "title": "Valkyrie", "artist": "In Development",
-                                        "rtttl": SHORT, "tags": []}}
+TABLE = {"rideofth": RIDE}
 SITAR = CoverWork("Ride Of The Valkyries", "rideofth", "sitar", "Ride Of The Valkyries")
 
 

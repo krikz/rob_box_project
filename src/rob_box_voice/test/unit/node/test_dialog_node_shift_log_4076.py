@@ -96,6 +96,17 @@ def _music(state, track_id=None, **dj):
     return msg
 
 
+def _meets(made, **marker):
+    """Начало Встречи лицом: маркер ``vision_face`` в событии зрения."""
+    body = {"encounter": "start", "is_new": False, "similarity": 0.9, "encounter_count": 1, **marker}
+    parity.on_vision_event(made, types.SimpleNamespace(event_type="face", source_camera="oak_d",
+                                                       attributes_json=json.dumps(body)))
+
+
+def _journal(blob):
+    return blob.split("<shift_log>")[1].split("</shift_log>")[0]
+
+
 def _asked(made, text, uid):
     made._on_utterance(_utterance(text, uid))
     made.last_turn.result(timeout=10)
@@ -112,7 +123,7 @@ def test_night_question_gets_the_shift_journal_even_after_a_new_session(node):
                      types.SimpleNamespace())
     node._on_speaker(_boris("u-q"))
     blob = _asked(node, "Робот, подведи итог ночи: кто к нам приходил и что мы слушали?", "u-q")
-    journal = blob.split("<shift_log>")[1].split("</shift_log>")[0]
+    journal = _journal(blob)
     assert "Борис" in journal and "Песня про енота" in journal and "synth" in journal
     assert "Журнал смены за последние" in journal
 
@@ -128,10 +139,30 @@ def test_turn_outcomes_and_face_meetings_are_written_to_the_shift(node):
     node._engine.log.begin("turn-x", 0, "включи музыку")
     node._engine.log.result("turn-x", ActionResult("turn-x/0", 0, "personality", "request_music", "action.media",
                                                    "done"))
-    face = {"encounter": "start", "person_id": "f-grisha", "name": "Гриша", "is_new": False, "similarity": 0.9,
-            "encounter_count": 1}
-    parity.on_vision_event(node, types.SimpleNamespace(event_type="face", attributes_json=json.dumps(face),
-                                                       source_camera="oak_d"))
+    _meets(node, person_id="f-grisha", name="Гриша")
     view = node._shift.view()
     assert view["actions"] == {"request_music": {"done": 1}}
     assert [(p["name"], p["via"]) for p in view["people"]] == [("Гриша", "face")]
+
+
+def test_unnamed_face_is_in_the_shift_by_its_nickname_until_he_gives_a_name(node):
+    """#3781: встретил человека без имени - о нём есть что рассказать другим: кличка его лица. Назвался - в журнале он
+    же под именем, а не второй человек."""
+    _meets(node, person_id="f-guest", name="", epithet="Бородач в синем")
+    view = node._shift.view()
+    assert [(p["about_only"], p["via"]) for p in view["nicknamed"]] == [({"nickname": "Бородач в синем"}, "face")]
+    assert "people" not in view and "unnamed" not in view
+
+    _meets(node, person_id="f-guest", name="Гриша", epithet="Бородач в синем")
+    view = node._shift.view()
+    assert [p["name"] for p in view["people"]] == ["Гриша"] and "nicknamed" not in view
+
+
+def test_the_one_who_asks_does_not_hear_his_own_nickname(node):
+    """#3781: «кто был ночью» спросил безымянный Бородач. О другом робот расскажет по кличке, его собственной в
+    журнале хода нет - сказать её ему нечем."""
+    _meets(node, person_id="f-lady", name="", epithet="Дама в красном")
+    node._on_speaker(_voice({"is_known": True, "speaker_id": "spk-guest", "name": None, "confidence": 0.81,
+                             "epithet": "Бородач в синем", "utterance_id": "u-g"}))
+    journal = _journal(_asked(node, "Робот, подведи итог ночи: кто к нам приходил?", "u-g"))
+    assert "Дама в красном" in journal and "Бородач" not in journal

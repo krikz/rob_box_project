@@ -28,6 +28,7 @@ from rclpy.action import ActionClient
 from nav2_msgs.action import NavigateToPose
 
 from rob_box_dialog import knowledge as kn
+from rob_box_dialog.about_only import about_only, nickname_of
 
 from .. import waypoint_names
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType, wait_future
@@ -108,6 +109,22 @@ def _failure(kind: str, target: str, **extra: Any) -> MCPToolResult:
     error, message = APPROACH_FAILURES[kind]
     data = {kn.NAV_OUTCOME_FIELD: kind, "reason": kind, kn.NAV_TARGET_FIELD: target, **extra}
     return MCPToolResult(success=False, error=error, message=message.format(target=target), data=data)
+
+
+def person_fields(field: str, label: str) -> Dict[str, Any]:
+    """Кого нашли, в данных тула: по имени - ``name``; по кличке лица (``epithet``) - имени нет, а кличка под ключом
+    ``about_only``: робот зовёт ею человека только в рассказе о нём другим, самому ему - никогда (ADR-0164 §4.1).
+    ``name: None`` - явно: фразы ядра берут поле из данных поверх аргументов вызова, а там та же кличка.
+    """
+    if field == "name":
+        return {kn.APPROACH_NAME_FIELD: label}
+    return {kn.APPROACH_NAME_FIELD: None, **about_only(label)}
+
+
+def absent_fields(who: Dict[str, Any]) -> Dict[str, Any]:
+    """Те же поля, когда человека перед роботом нет («Седой усач сейчас не в кадре…»): это рассказ о нём другому, и
+    кличка в нём - имя."""
+    return {**who, kn.APPROACH_NAME_FIELD: who.get(kn.APPROACH_NAME_FIELD) or nickname_of(who) or None}
 
 
 def seen_hint(fields: Dict[str, Any]) -> str:
@@ -464,13 +481,13 @@ class ApproachPersonTool(MCPTool):
         found = self._find(said, target)
         if isinstance(found, MCPToolResult):
             return found
-        sighting, person_name, sightings = found
-        return self._approach_seen(sighting, person_name, sightings, target, stop_m)
+        sighting, who, sightings = found
+        return self._approach_seen(sighting, who, sightings, target, stop_m)
 
     def _approach_seen(
         self,
         sighting: ap.Sighting,
-        person_name: Optional[str],
+        who: Dict[str, Any],
         sightings: Sequence[ap.Sighting],
         target: str,
         stop_m: float,
@@ -479,8 +496,9 @@ class ApproachPersonTool(MCPTool):
     ) -> MCPToolResult:
         """Подъезд к увиденному: точка человека на карте → цель (проверка планировщиком) → поездка.
 
-        ``extra`` - поля данных поверх полей подъезда (``find_person``: где нашёл, сколько мест объехал); ``timeout`` -
-        срок поездки (у ``find_person`` дольше: поиск - поздний итог, потолок класса движения на него не действует).
+        ``who`` - кто это (:func:`person_fields`). ``extra`` - поля данных поверх полей подъезда (``find_person``: где
+        нашёл, сколько мест объехал); ``timeout`` - срок поездки (у ``find_person`` дольше: поиск - поздний итог,
+        потолок класса движения на него не действует).
         """
         located = self._locate(sighting, target, sightings)
         if isinstance(located, MCPToolResult):
@@ -491,7 +509,7 @@ class ApproachPersonTool(MCPTool):
         options = ap.approach_options(robot, pose.theta or 0.0, person, stop_m)
         plan, choice = self._choose(options, robot, pose.frame_id, target)
         fields = {
-            kn.APPROACH_NAME_FIELD: person_name,
+            **who,
             "person_id": sighting.candidate_id[:8] or None,
             "class_name": sighting.class_name,
             "position_source": source,
@@ -565,34 +583,34 @@ class ApproachPersonTool(MCPTool):
         return options[-1], {"goal_option": GOAL_BLOCKED, "goal_checks": checks}
 
     def _find(self, said: str, target: str):
-        """Кого объезжать: ``(наблюдение, имя записи лица или None, все наблюдения окна)`` или отказ."""
-        ids, person_name = None, None
+        """К кому ехать: ``(наблюдение, поля данных о человеке, все наблюдения окна)`` или отказ."""
+        ids, who = None, {kn.APPROACH_NAME_FIELD: None}
         if said:
             named = self._ids_for(said)
             if isinstance(named, MCPToolResult):
                 return named
-            person_name, ids = named
+            who, ids = named
         sightings, heard = self._sensors.observations(LOOK_S)
         sighting = ap.pick_target(sightings, ids)
         if sighting is not None:
-            return sighting, person_name, sightings
+            return sighting, who, sightings
         if not heard:
             return _failure(APPROACH_VISION_SILENT, target)
         seen = sorted({s.class_name for s in sightings})
         if not said:
-            return _failure(APPROACH_NO_PERSON, target, seen=seen, **{kn.APPROACH_NAME_FIELD: person_name})
+            return _failure(APPROACH_NO_PERSON, target, seen=seen, **who)
         # Стенд 17.12 23:13Z: «доложи Петру Сергеевичу» из санузла - «не в кадре», и только. Где видел последний раз -
         # в данных (фраза ядра 0.7.136 «…последний раз видел его в холле пять минут назад. Поискать?») и в подсказке.
         last = last_seen_fields(self, ids or [])
-        failure = _failure(APPROACH_NOT_IN_VIEW, target, seen=seen, **{kn.APPROACH_NAME_FIELD: person_name}, **last)
+        failure = _failure(APPROACH_NOT_IN_VIEW, target, seen=seen, **absent_fields(who), **last)
         failure.message += seen_hint(last)
         return failure
 
     def _ids_for(self, said: str):
-        """Имя -> ``(имя записи, id записей лиц с ним)`` по списку службы лиц или отказ.
+        """Имя -> ``(поля данных о человеке, id записей лиц с этим именем)`` по списку службы лиц или отказ.
 
         Сначала имена, потом клички (``epithet``): лицо без имени робот называет кличкой («Седой усач»), и так же его
-        может назвать человек или ТАРС.
+        может назвать человек или ТАРС. Что из этого в данных - :func:`person_fields`.
         """
         ok, reason, people = all_people(self._people)
         if not ok:
@@ -603,7 +621,8 @@ class ApproachPersonTool(MCPTool):
             labels = sorted({str(row[field]) for row in rows if row.get(field)})
             match = waypoint_names.resolve(said, labels)
             if match.name is not None:
-                return match.name, [str(row["id"]) for row in rows if row.get(field) == match.name]
+                ids = [str(row["id"]) for row in rows if row.get(field) == match.name]
+                return person_fields(field, match.name), ids
             candidates.extend(match.candidates)
         return _failure(APPROACH_UNKNOWN_NAME, said, candidates=candidates)
 

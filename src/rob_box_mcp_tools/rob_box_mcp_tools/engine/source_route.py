@@ -64,7 +64,8 @@ def cache_track(row: Any, now: datetime) -> CacheTrack:
     return CacheTrack(str(row["id"]), title, kind, style, instrumental, int(row.get("rating") or 0),
                       _hours_ago(row.get("last_played_at"), now), str(row.get("task_id") or f"{kind}|{title}"),
                       str(row.get("work_id") or ""), str(row.get("instrument") or ""), str(row.get("voice") or ""),
-                      str(row.get("prompt") or ""), float(row.get("duration_ms") or 0) / 1000.0)
+                      str(row.get("prompt") or ""), float(row.get("duration_ms") or 0) / 1000.0,
+                      str(row.get("theme") or ""))
 
 
 def cache_tracks(library: Any, now: Optional[datetime] = None) -> Tuple[CacheTrack, ...]:

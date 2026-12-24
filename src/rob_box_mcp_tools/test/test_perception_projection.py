@@ -525,9 +525,9 @@ def test_track_id_survives_encounter_marker():
     assert 'незнакомое лицо' not in ctx['vision_context']
 
 
-def test_encounter_marker_look_stays_with_the_track():
+def test_encounter_marker_look_and_nickname_stay_with_the_track():
     """Приметы записи лица едут в маркере Встречи (слово владельца 18.12.2026: описать человека без имени) и не
-    теряются в следующих кадрах того же трека, где маркера нет."""
+    теряются в следующих кадрах того же трека, где маркера нет. Кличка - так же, под ``about_only`` (#3781)."""
     look = 'Рыжие усы, красная кепка, синяя куртка'
     payload = json.dumps([
         _face_track(
@@ -538,8 +538,22 @@ def test_encounter_marker_look_stays_with_the_track():
     ], ensure_ascii=False)
     ctx = project_perception_event(_FakePerceptionEvent(vision_events_json=payload, apriltag_ids=[]))
     assert ctx['faces'] == [
-        {'id': '8de909a7', 'name': None, 'distance_m': pytest.approx(1.4), 'age_s': 0.5, 'look': look},
+        {'id': '8de909a7', 'name': None, 'distance_m': pytest.approx(1.4), 'age_s': 0.5, 'look': look,
+         'about_only': {'nickname': 'Красный усач'}},
     ]
+    assert 'усач' not in ctx['vision_context'], 'подсказка вида кличкой не зовёт: человек перед роботом'
+
+
+@pytest.mark.parametrize('marker_name, later_name', [('Литвин', ''), ('', 'Литвин')])
+def test_a_named_face_carries_no_nickname(marker_name, later_name):
+    """#3781: кличка - имя для безымянного. Имя известно сразу или узнано следующим кадром - клички в строке нет."""
+    marker = {'encounter': 'start', 'person_id': '566331d3', 'epithet': 'Красный усач'}
+    payload = json.dumps([
+        _face_track(1_699_999_999, 600_000_000, 7, marker_name, '566331d3', attrs=marker),
+        _face_track(1_700_000_000, 0, 7, later_name, '566331d3', distance=1.4),
+    ], ensure_ascii=False)
+    ctx = project_perception_event(_FakePerceptionEvent(vision_events_json=payload, apriltag_ids=[]))
+    assert ctx['faces'] == [{'id': '566331d3', 'name': 'Литвин', 'distance_m': pytest.approx(1.4), 'age_s': 0.5}]
 
 
 def test_face_without_look_has_no_look_key():

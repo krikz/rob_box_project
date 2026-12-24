@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, List, Optional, Sequence, Tuple
 
 from rob_box_music import knowledge as kn
+from rob_box_music.sound_ask import SoundAsk
 from rob_box_music.source import CoverWork, SourceAsk, cover_style_key
 
 from .budget import Budget
@@ -39,18 +40,27 @@ BALANCE_TTL_S = 3600.0
 MIN_NOTE_S = 0.03
 
 
-def melody_notes(track: Any) -> List[Tuple[float, float, int]]:
-    """``(начало, длина, midi)`` лида трека в секундах от первой ноты; лида нет — хук. Пусто — мелодии нет."""
+def melody_notes(track: Any, sound: SoundAsk = SoundAsk()) -> List[Tuple[float, float, int]]:
+    """``(начало, длина, midi)`` лида трека в секундах от первой ноты; лида нет — хук. Пусто — мелодии нет. ``sound`` —
+    темп и тональность словами человека: Suno держится исходника, поэтому мелодия звучит уже в них."""
     part = (getattr(track, "parts", None) or {}).get("lead")
     pitches = tuple(getattr(part, "pitches", None) or ())
     if not pitches and getattr(track, "hook", None) is not None:
         pitches = tuple(track.hook.notes)
     if not pitches:
         return []
-    beat_s = 60.0 / float(track.bpm)
+    beat_s = 60.0 / float(sound.bpm or track.bpm)
+    shift = _key_shift(track.key, sound) if sound.keys else 0
     first = min(p.beat for p in pitches)
     ordered = sorted(pitches, key=lambda p: p.beat)
-    return [((p.beat - first) * beat_s, p.dur_beats * beat_s, int(p.midi)) for p in ordered]
+    return [((p.beat - first) * beat_s, p.dur_beats * beat_s, int(p.midi) + shift) for p in ordered]
+
+
+def _key_shift(key: Any, sound: SoundAsk) -> int:
+    """На сколько полутонов (−6…+5) сдвинуть мелодию тональности ``key``, чтобы она звучала в названной человеком; лад
+    мелодии остаётся её: у названной C major и мелодии в миноре это A minor — те же ноты."""
+    root, _mode = sound.key_in([key.mode])
+    return (root - key.root + 6) % 12 - 6
 
 
 def source_notes(notes: List[Tuple[float, float, int]], min_s: float = kn.COVER_SOURCE_MIN_S,
@@ -98,10 +108,11 @@ def tried_notes(notes: List[Tuple[float, float, int]], attempt: kn.CoverTry) -> 
 
 def cover_job(work: CoverWork, ask: SourceAsk, audio_path: str,
               audio_weight: float = kn.COVER_AUDIO_WEIGHT) -> GenJob:
-    """Заказ кавера: теги инструмента (``COVER_STYLES``) и/или жанра (``GEN_STYLES``), без них — оркестр."""
+    """Заказ кавера: теги инструмента (``COVER_STYLES``) и/или жанра (``GEN_STYLES``), без них — оркестр; темп и
+    тональность — если их назвал человек."""
     style = cover_style_key(work, ask)
     tags = ", ".join(t for t in (kn.COVER_STYLES.get(work.instrument, ""),
-                                 kn.GEN_STYLES[style].tags if style in kn.GEN_STYLES else "") if t)
+                                 kn.GEN_STYLES[style].tags if style in kn.GEN_STYLES else "", ask.sound.tags) if t)
     acoustic = style not in kn.COVER_ELECTRONIC_STYLES
     negative = ", ".join(t for t in (kn.COVER_NEGATIVE_TAGS, kn.COVER_ACOUSTIC_NEGATIVE_TAGS if acoustic else "") if t)
     return GenJob(kind="cover", style_key=style, title=f"{work.title} (RoBBox cover)", style_tags=tags,
@@ -166,7 +177,7 @@ class CoverMaker:
         — ждать оба варианта (второй закрывает следующий трек сета); ``attempt`` — рендер и вес попытки (В17).
         Исходник, который Suno уже отклонил (sha рендера в ``gen_rejected``), не заказывается: ``rejected`` сразу."""
         started = self._clock()
-        notes = source_notes(tried_notes(melody_notes(track), attempt))
+        notes = source_notes(tried_notes(melody_notes(track, ask.sound), attempt))
         if not notes:
             return CoverResult(reason="rejected")
         workdir = Path(self._workdir or tempfile.gettempdir())

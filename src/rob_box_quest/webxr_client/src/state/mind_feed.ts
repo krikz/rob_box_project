@@ -198,7 +198,7 @@ const REASON_WORDS: Record<string, string> = {
   voice_promise: "обещал сменить голос — тула нет",
   search_promise: "обещал поискать — поиска нет",
   state_claim: "о состоянии без данных",
-  foreign_name: "назвал чужим именем",
+  foreign_name: "назвал чужим именем или кличкой",
   passed_addressed: "промолчал, хотя звали",
   query_repeat: "повтор запроса",
   speech_too_long: "речь длиннее, чем звучит",

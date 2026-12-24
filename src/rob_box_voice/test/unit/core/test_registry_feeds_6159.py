@@ -4,18 +4,25 @@
 
 Стенд HIL 18.12.2026: 00:22Z - «Поехать: санузел, потом кабинет начальника?» (точки нет); 01:40Z -
 ``find_person(начальник)`` (имени нет). Оба раза вереница встала вторым шагом, поручение «доложи» пропало.
+
+Третий порт - ``map_items`` (#4369): клички предметов карты, без них «поезжай к Барсику» не открыло бы ходу тулы
+предметов - слова «диван» в просьбе нет.
 """
 
 from __future__ import annotations
 
 import ast
 import json
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 
-from rob_box_dialog_host import people_registry, waypoint_registry
+import pytest
+from rob_box_dialog_host import map_item_registry, people_registry, waypoint_registry
+from rob_box_dialog_host.map_item_registry import MapItemRegistry
 from rob_box_dialog_host.people_registry import PeopleRegistry
 from rob_box_dialog_host.waypoint_registry import WaypointRegistry
+from rob_box_nav_common import map_layer_status
 from rob_box_voice.core import registry_feeds
 
 NODE = Path(registry_feeds.__file__).resolve().parents[1] / "dialog_node.py"
@@ -24,25 +31,42 @@ WAYPOINTS = json.dumps({"version": 1, "map": "этаж полный", "frame_id"
                                       {"name": "санузел", "x": 3.1, "y": -1.0, "yaw": 1.5}]}, ensure_ascii=False)
 PEOPLE = json.dumps({"version": 1, "stamp": 1.0, "people": [{"name": "Пётр Сергеевич", "aliases": ["Седой усач"]}]},
                     ensure_ascii=False)
+COUCH = {"item_id": "couch-1", "class_name": "couch", "state": map_layer_status.CONFIRMED,
+         "portrait": {"features": ["рыжая обивка"], "nickname": "Барсик", "former": ["Рыжик"]}}
+MAP_ITEMS = map_layer_status.payload(1.0, "place-home", True, "", [COUCH])
 
 
 def test_the_topics_are_the_ones_the_owners_publish_and_the_core_reads():
     assert registry_feeds.WAYPOINTS_TOPIC == waypoint_registry.TOPIC == "/navigation/waypoints"
     assert registry_feeds.PEOPLE_TOPIC == people_registry.TOPIC == "/perception/people/names"
+    assert registry_feeds.MAP_ITEMS_TOPIC == map_item_registry.TOPIC == map_layer_status.TOPIC == "/map_layer/items"
 
 
 def test_messages_of_the_topics_reach_the_registries_of_the_turn():
-    points, people = WaypointRegistry(), PeopleRegistry()
+    points, people, items = WaypointRegistry(), PeopleRegistry(), MapItemRegistry()
     registry_feeds.feeder(points)(SimpleNamespace(data=WAYPOINTS))
     registry_feeds.feeder(people)(SimpleNamespace(data=PEOPLE))
+    registry_feeds.feeder(items)(SimpleNamespace(data=MAP_ITEMS))
     assert points.names() == ("холл", "санузел")
     assert people.names() == ("Пётр Сергеевич", "Седой усач")
+    assert items.names() == ("Барсик", "Рыжик"), "нынешняя кличка и прежняя"
+
+
+def test_nicknames_are_read_from_the_item_as_the_layer_writes_it():
+    """Предмет собран из ``MapItem`` ноды слоя: переименуют в нём поле - упадёт здесь, а не на роботе."""
+    model = pytest.importorskip("rob_box_perception.map_layer.model", reason="rob_box_perception не в PYTHONPATH")
+    portrait = model.Portrait(("рыжая обивка",), "Барсик", model.HUMAN, ("Рыжик",))
+    couch = model.MapItem("a1", "couch", model.CONFIRMED, 6.0, 0.0, 1.8, 5, 1.0, 2.0, portrait=portrait)
+    items = MapItemRegistry()
+    registry_feeds.feeder(items)(SimpleNamespace(data=map_layer_status.payload(2.0, "home", True, "", [asdict(couch)])))
+    assert items.names() == ("Барсик", "Рыжик")
 
 
 def test_the_node_subscribes_and_gives_the_names_to_the_ports_of_the_personality():
     tree = ast.parse(NODE.read_text(encoding="utf-8"))
     calls = [ast.unparse(node) for node in ast.walk(tree) if isinstance(node, ast.Call)]
-    for topic, registry in (("WAYPOINTS_TOPIC", "_waypoints"), ("PEOPLE_TOPIC", "_people")):
+    for topic, registry in (("WAYPOINTS_TOPIC", "_waypoints"), ("PEOPLE_TOPIC", "_people"),
+                            ("MAP_ITEMS_TOPIC", "_map_items")):
         assert (f"self.create_subscription(String, registry_feeds.{topic}, registry_feeds.feeder(self.{registry}), "
                 "registry_feeds.latched_qos())") in calls
     ports = [node for node in ast.walk(tree) if isinstance(node, ast.Call) and ast.unparse(node.func) == "V2Ports"
@@ -50,3 +74,4 @@ def test_the_node_subscribes_and_gives_the_names_to_the_ports_of_the_personality
     assert len(ports) == 1, "порты Личности (с исполнителем выступлений) - одни"
     keywords = {kw.arg: ast.unparse(kw.value) for kw in ports[0].keywords}
     assert keywords["waypoints"] == "self._waypoints.names" and keywords["people"] == "self._people.names"
+    assert keywords["map_items"] == "self._map_items.names"

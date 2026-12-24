@@ -17,10 +17,11 @@ from typing import Any, Callable, Dict, Optional, Tuple
 from rob_box_music import knowledge as kn
 from rob_box_music.source import CACHE, GENERATE, REASON_WORDS, Route, SourceAsk, gen_kind, synth_key
 
+from .brief import split_brief
 from .gen.instrumental import BUSY_TEXT, InstrumentalResult, failed_text, ready_text, wait_text
 from .gen.kie_suno import SINGS_SUPPLIED_WORDS
 from .song_order import DECLINED, bridge_hold, supplied_lyrics
-from .theme_grounding import order_theme
+from .theme_grounding import order_theme, theme_support
 
 _LOG = logging.getLogger(__name__)
 WHAT = "музыка не заиграла"
@@ -77,7 +78,9 @@ class InstrumentalOrder:
             return bridge  # мост не встал не из-за «нечем играть» (сет этого хода, движок): генерацию не начинаем
         hold = bridge_hold(self._hold(), bridge)
         data = dict(bridge.data or {}) if bridge.success else {}
-        if not maker.launch(ask.genre, model, theme, turn, lambda result: self.done(result, ask.genre, hold)):
+        sound = split_brief(args[5] or args[1]).sound.tags  # «сочини трек 130 BPM» — темп в заказ (#3845)
+        if not maker.launch(ask.genre, model, theme, turn, lambda result: self.done(result, ask.genre, hold),
+                            named=theme_support(theme, args[5]), sound=sound):
             return wrap({"ok": False, "reason": DECLINED, "message": BUSY_TEXT}, WHAT)
         self._log().info(f"🎛️ [gen instr] {route.id} заказан, тема={theme or '—'!r}, "
                          f"мост={data.get('track_id') or '—'}")

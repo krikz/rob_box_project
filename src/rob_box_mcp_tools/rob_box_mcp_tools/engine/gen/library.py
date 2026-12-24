@@ -16,7 +16,8 @@ library.py — кэш сгенерированных треков на диск�
   ``pool_key``, ``gen_provider``, ``task_id``, ``variant``, ``credits``,
   ``tts_provider``, ``voice``, ``work_id``, ``instrument``, ``source_audio_sha``,
   ``bpm_nominal``, ``loudness_lufs``, ``last_played_at``, ``play_count``,
-  ``rating``, ``meta_source`` (+ ``kind``, ``style_key``, ``file_sha256``).
+  ``rating``, ``meta_source`` (+ ``kind``, ``style_key``, ``file_sha256``, ``theme`` — тема человека,
+  под которую трек заказан).
 * ``gen_ledger`` — траты кредитов (``ledger.GenLedger``, доступен как
   ``library.ledger``): ``creditsConsumed`` из ответа провайдера, не оценка.
 
@@ -103,6 +104,7 @@ _NEW_COLUMNS = (
     ("last_played_at", "TEXT"),
     ("meta_source", "TEXT NOT NULL DEFAULT ''"),     # live / api_record / request_params / legacy
     ("file_sha256", "TEXT"),
+    ("theme", "TEXT NOT NULL DEFAULT ''"),           # тема заказа словами; «» — без темы
 )
 
 _INDEX_SQL = """
@@ -124,7 +126,7 @@ _INSERT_COLUMNS = (
     "rating", "notes", "created_at", "updated_at", "kind", "style_key",
     "request_key", "pool_key", "gen_provider", "task_id", "variant", "credits",
     "tts_provider", "voice", "work_id", "instrument", "source_audio_sha",
-    "bpm_nominal", "loudness_lufs", "meta_source", "file_sha256",
+    "bpm_nominal", "loudness_lufs", "meta_source", "file_sha256", "theme",
 )
 
 
@@ -243,6 +245,7 @@ class GeneratedMusicLibrary:
         bpm_nominal: Optional[int] = None,
         loudness_lufs: Optional[float] = None,
         meta_source: str = "live",
+        theme: str = "",
         created_at: Optional[str] = None,
         dedupe_sha: bool = False,
     ) -> Dict[str, Any]:
@@ -279,7 +282,7 @@ class GeneratedMusicLibrary:
             "task_id": task_id, "variant": variant, "credits": float(credits),
             "tts_provider": tts_provider, "voice": voice, "work_id": work_id, "instrument": instrument,
             "source_audio_sha": source_audio_sha, "bpm_nominal": bpm_nominal,
-            "loudness_lufs": loudness_lufs, "meta_source": meta_source, "file_sha256": file_sha,
+            "loudness_lufs": loudness_lufs, "meta_source": meta_source, "file_sha256": file_sha, "theme": theme,
         }
         track_dir = self._track_dir(track_id)
         error = self._write_files(track_dir, audio_bytes, meta) or self._insert_row(meta)
@@ -419,7 +422,7 @@ class GeneratedMusicLibrary:
         *,
         limit: int = 5,
     ) -> Dict[str, Any]:
-        """Поиск подстроки по title/prompt/lyrics/genre/mood/notes (SQLite ``LIKE``).
+        """Поиск подстроки по title/prompt/theme/lyrics/genre/mood/notes (SQLite ``LIKE``).
 
         Returns:
             ``{success, tracks, total, query}``.
@@ -431,11 +434,11 @@ class GeneratedMusicLibrary:
         like = f"%{q}%"
         sql = (
             "SELECT * FROM generated_tracks "
-            "WHERE title LIKE ? OR prompt LIKE ? OR lyrics LIKE ? "
+            "WHERE title LIKE ? OR prompt LIKE ? OR theme LIKE ? OR lyrics LIKE ? "
             "OR genre LIKE ? OR mood LIKE ? OR notes LIKE ? "
             "ORDER BY created_at DESC LIMIT ?"
         )
-        params = [like, like, like, like, like, like, int(limit)]
+        params = [like] * 7 + [int(limit)]
         try:
             with self._lock:
                 rows = self._conn.execute(sql, params).fetchall()

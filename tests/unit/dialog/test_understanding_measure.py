@@ -371,6 +371,33 @@ def test_spec_with_a_missing_group_is_refused(tmp_path):
         jev_router.load_spec(path)
 
 
+def spec_file(tmp_path, change):
+    data = json.loads(jev_router.DEFAULT_SPEC.read_text(encoding="utf-8"))
+    change(data)
+    path = tmp_path / "spec.json"
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def test_group_described_ahead_of_the_core_is_accepted_and_not_offered(tmp_path):
+    def ahead(data):
+        data["groups"]["next_core"] = "группа следующей версии ядра"
+        data["awaiting_core"] = [*data["awaiting_core"], "next_core"]
+
+    spec = jev_router.load_spec(spec_file(tmp_path, ahead))
+    assert set(spec.groups) == set(kn.TOOL_GROUPS) and "next_core" not in spec.question().options
+
+
+def test_awaited_group_is_offered_as_soon_as_the_core_knows_it(tmp_path):
+    spec = jev_router.load_spec(spec_file(tmp_path, lambda data: data.update(awaiting_core=["music"])))
+    assert "music" in spec.question().options
+
+
+def test_awaited_group_without_a_description_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="next_core"):
+        jev_router.load_spec(spec_file(tmp_path, lambda data: data["awaiting_core"].append("next_core")))
+
+
 def test_threshold_default_is_the_decision_layer_one():
     assert jev_router.DEFAULT_THRESHOLD == 0.6
 

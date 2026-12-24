@@ -214,5 +214,9 @@ def test_only_the_new_name_is_required(robot):
     assert tool.execution_type is ToolExecutionType.FAST
 
 
-def test_personality_does_not_see_the_tool_until_the_core_knows_it(robot):
-    assert robot(Client()).llm_visible is False
+def test_personality_sees_the_tool(robot):
+    """Класс действия — тот, чей срок тул считает своим; вопрос «Какой назвать?» ядро знает и ждёт ответа."""
+    tool = robot(Client())
+    assert tool.llm_visible is True
+    assert kn.TOOL_CLASSES[tool.name] == "action.local"
+    assert (tool.name, map_items.SEVERAL) in kn.CHOICE_QUESTIONS

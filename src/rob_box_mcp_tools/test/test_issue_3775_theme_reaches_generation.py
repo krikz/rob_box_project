@@ -12,6 +12,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from rob_box_mcp_tools.engine.gen import gen_session as gs
@@ -34,10 +36,10 @@ THEME = "пленников прибывших эскобар"
 GEN = "generate:instrumental:V6"
 
 
-def _club_cache(lib, n=4, prompt=None):
-    """Кэш club без темы — то, что 21.10 сыграл сет «для пленников» вместо генерации."""
+def _club_cache(lib, n=4, theme=""):
+    """Кэш club, по умолчанию без темы — то, что 21.10 сыграл сет «для пленников» вместо генерации."""
     for i in range(n):
-        lib.save_track(b"MP3:150.0", prompt=prompt or kn.GEN_STYLES["club"].tags, title=f"club {i}",
+        lib.save_track(b"MP3:150.0", prompt=kn.GEN_STYLES["club"].tags, theme=theme, title=f"club {i}",
                        is_instrumental=True, kind="instrumental", style_key="club", genre="club", task_id=f"OLD{i}",
                        variant=0, duration_ms=150000)
 
@@ -65,14 +67,14 @@ def test_dj_phrase_theme_goes_to_set_plan_and_off_theme_cache_is_not_taken(tmp_p
 
 
 def test_themed_cache_of_the_same_theme_is_taken_first(tmp_path):
-    """Повтор сета на ту же тему — из кэша этой темы (метка темы в prompt заказа)."""
+    """Повтор сета на ту же тему — из кэша этой темы (она записана в самом треке)."""
     lib = _lib(tmp_path)
-    _club_cache(lib, n=2, prompt=f"{kn.GEN_STYLES['club'].tags}, {THEME}")
+    _club_cache(lib, n=2, theme=THEME)
     _club_cache(lib, n=2)
     plan = _dj(lib, Kie()).gen_sets.plan(THEME, "club", DJ_PHRASE, 3, named=True)
     kinds = [r.kind for r in plan.routes]
     assert kinds[:2] == ["cache", "cache"] and kinds[2] == "generate"
-    assert all(THEME in r.track.prompt for r in plan.routes[:2])
+    assert all(r.track.theme == THEME for r in plan.routes[:2])
 
 
 def test_no_money_off_theme_style_cache_beats_synth(tmp_path):
@@ -97,13 +99,12 @@ def test_dj_set_from_phrase_carries_theme_to_result(tmp_path):
 
 def test_set_job_carries_theme_in_style_and_title(tmp_path):
     lib, kie = _lib(tmp_path), Kie()
-    gen = gs.GenSet(provider=kie, library=lib, ask=SourceAsk(), genre="club", theme=THEME,
-                    theme_tags=theme_tags(THEME), set_id="g", bpm=120, tracks=1, cache=(), spawn=lambda fn: fn(),
-                    run=None)
+    gen = gs.GenSet(provider=kie, library=lib, ask=SourceAsk(), genre="club", theme=THEME, set_id="g", bpm=120,
+                    tracks=1, cache=(), spawn=lambda fn: fn(), run=None)
     gen._audio = lambda item, how, no, deck: (item, how)  # noqa: SLF001 — звук не нужен: важен заказ
     gen.next_track(1, "A")
     job = kie.jobs[0]
-    assert job.style_tags == f"{kn.GEN_STYLES['club'].tags}, {THEME}"
+    assert job.style_tags == f"{kn.GEN_STYLES['club'].tags}, {THEME}" and job.theme == THEME
     assert job.title == "Пленников прибывших эскобар"
 
 
@@ -116,9 +117,11 @@ def test_order_theme_is_the_theme_words_of_the_request():
 
 
 def test_instrumental_job_carries_theme_and_untitled_stays_robbox():
-    job = instrumental_job("club", "V6", "воландеморт и пленников прибывших эскобар")
-    assert job.title == "Воландеморт и пленников прибывших эскобар"
-    assert job.style_tags == f"{kn.GEN_STYLES['club'].tags}, воландеморт и пленников прибывших эскобар"
+    theme = "воландеморт и пленников прибывших эскобар"
+    job = instrumental_job("club", "V6", theme)
+    assert job.title == "Воландеморт и пленников прибывших эскобар" and job.theme == theme
+    assert job.style_tags == f"{kn.GEN_STYLES['club'].tags}, {theme}"
+    assert instrumental_job("club", "V6", theme, named=False) == replace(job, theme="")  # без опоры в реплике
     plain = instrumental_job("club", "V6")
     assert plain.title == "RoBBox club" and plain.style_tags == kn.GEN_STYLES["club"].tags
 
@@ -143,7 +146,7 @@ def test_instrumental_maker_sends_theme_to_kie_and_phrase_names_it(tmp_path):
 
 
 def _near_cache(lib, n, title="Ночь в Эскобаре"):
-    """Кэш club, близкий к теме по названию (метки темы в prompt нет — заказан раньше под другие слова)."""
+    """Кэш club, близкий к теме по названию (своей темы у трека нет — заказан раньше под другие слова)."""
     for i in range(n):
         lib.save_track(b"MP3:150.0", prompt=kn.GEN_STYLES["club"].tags, title=f"{title} {i}", is_instrumental=True,
                        kind="instrumental", style_key="club", genre="club", task_id=f"NEAR{i}", variant=0,
@@ -157,15 +160,15 @@ def _slots_line(caplog):
 def test_theme_fit_is_share_of_theme_words_in_track():
     near = CacheTrack("a", "Ночь в Эскобаре", style_key="club", prompt=kn.GEN_STYLES["club"].tags)
     off = CacheTrack("b", "RoBBox club set", style_key="club", prompt=kn.GEN_STYLES["club"].tags)
-    labelled = CacheTrack("c", "x", style_key="club", prompt=f"club house, {THEME}")
+    labelled = CacheTrack("c", "x", style_key="club", theme=THEME)
     assert theme_fit(THEME, near) == pytest.approx(1 / 3) and theme_fit(THEME, near) >= kn.THEME_FIT_MIN
     assert theme_fit(THEME, off) == 0.0 and theme_fit("", near) == 0.0
-    assert theme_fit(THEME, labelled) == 1.0  # повтор темы — метка заказа
+    assert theme_fit(THEME, labelled) == 1.0  # повтор темы — трек заказан под неё
     assert theme_fit("музыка для сета", off) == 0.0  # служебные слова темы не делают
 
 
 def test_theme_cache_covers_whole_set_no_orders(tmp_path, caplog):
-    """K = N: всё по теме из кэша (близкое по словам, не только метка) — ни одного заказа."""
+    """K = N: всё по теме из кэша (близкое по словам, не только заказанное под неё) — ни одного заказа."""
     lib = _lib(tmp_path)
     _near_cache(lib, 3)
     _club_cache(lib, 3)

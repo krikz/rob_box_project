@@ -75,7 +75,8 @@ class SetResearch:
     def names(self, asked: Asked, exact: bool) -> Optional[SetNames]:
         """Кого и что назвал человек; модель не ответила — ``None``."""
         stage, ask, limits = ("точные", self._exact, EXACT_NAMES) if exact else ("быстрые", self._quick, QUICK_NAMES)
-        names = self._answer(f"{stage} имена", ask, limits, names_prompt(asked), names_tool(), validate_names)
+        names = self._answer(f"{stage} имена", ask, limits, names_prompt(asked), names_tool(),
+                             partial(validate_names, ask=asked.sound))
         if names is not None:
             self._log.info(f"🎧 [dj-image] {stage} имена: «{names.title}» ({names.work_kind}), "
                            f"{_sound_text(names.sound)}, запросы={list(names.searches)}")
@@ -98,7 +99,7 @@ class SetResearch:
     def image(self, names: SetNames, asked: Asked, findings: Sequence[Finding]) -> SetImage:
         """Образ по найденному; модель не ответила — звук из ``names``, речи нет."""
         made = self._answer("образ", self._quick, IMAGE, image_prompt(names, asked, findings), image_tool(),
-                            partial(validate_image, names=names))
+                            partial(validate_image, names=names, ask=asked.sound))
         image = SetImage(names, names.sound) if made is None else made
         self._log.info(f"🎧 [dj-image] образ «{names.title}»: {_sound_text(image.sound)}, теги «{image.tags}», "
                        f"произведения={list(image.works)}, речь {len(image.speech.split())} слов")

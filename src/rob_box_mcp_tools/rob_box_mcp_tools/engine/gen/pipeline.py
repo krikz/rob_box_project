@@ -67,11 +67,10 @@ class _Order:
     def save(self, track: GenTrack, audio: bytes, duration_s: float) -> dict:
         job = self.job
         instrumental = job.kind in ("instrumental", "cover")
-        prompt = ", ".join(part for part in (job.style_tags or job.title, job.mark) if part)
         return self.library.save_track(
-            audio, prompt=prompt, title=track.title or job.title, lyrics=job.lyrics,
-            model=job.model, duration_ms=int(duration_s * 1000), is_instrumental=instrumental, genre=job.style_key,
-            kind=job.kind, style_key=job.style_key, request_key=self.rkey,
+            audio, prompt=job.style_tags or job.title, theme=job.theme, title=track.title or job.title,
+            lyrics=job.lyrics, model=job.model, duration_ms=int(duration_s * 1000), is_instrumental=instrumental,
+            genre=job.style_key, kind=job.kind, style_key=job.style_key, request_key=self.rkey,
             pool_key=pool_key(job.kind, job.style_key, instrumental), gen_provider=self.provider.name,
             task_id=self.ticket.task_id, variant=track.variant, credits=self.spent, meta_source="live", **self.extra,
         )
@@ -109,7 +108,6 @@ def generate_into_cache(
     budget: Budget,
     job: GenJob,
     *,
-    theme: str = "",
     work_id: str = "",
     instrument: str = "",
     tts_provider: str = "",
@@ -136,7 +134,7 @@ def generate_into_cache(
     ticket = provider.submit(job)
     started = clock()
     rkey = request_key(
-        kind=job.kind, style_key=job.style_key, theme=theme, work_id=work_id,
+        kind=job.kind, style_key=job.style_key, theme=job.theme, work_id=work_id,
         instrument=instrument, lyrics=job.lyrics, tts_provider=tts_provider, voice=voice,
         gen_provider=provider.name, model=job.model, duration_s=job.duration_s,
         source_audio_sha=source_audio_sha,

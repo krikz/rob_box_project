@@ -77,10 +77,13 @@ def idle_bored(ticks, seed=2, T=14.0):
 
 
 # ============================================================ LISTENING
+LISTENING_PERK_S = 0.35
+
+
 def listening(ticks, seed=3, T=9.0):
     rng = random.Random(seed)
     blinks = schedule_blinks(rng, T, 3.0, 6.0, 0.0)
-    perk = Track(1.0).to(0.18, -0.2).to(0.35, 0.0)
+    perk = Track(1.0).to(0.18, -0.2).to(LISTENING_PERK_S, 0.0)
     # preview: the speaker moves from viewer-right to viewer-left at t=4.5;
     # live, the target is the DOA of the speaker (ticks.ctx.gaze_deg)
     target = Track(1.6).hold(4.5).to(4.62, -1.6)
@@ -361,18 +364,60 @@ def eq_mouth(f, t, bpm, accent, seed=0):
     f.mouth[:] = mm
 
 
+# Улыбка и три раскрытия по громкости. Один ряд светодиодов на губу, тёмный просвет до трёх рядов.
+_CHOIR_MOUTHS = tuple(np.array([list(row) for row in shape]) == '#' for shape in (
+    ('....#...............#....',
+     '.....#.............#.....',
+     '......##.........##......',
+     '........#########........',
+     '.........................'),
+    ('.........................',
+     '....#...............#....',
+     '.....###############.....',
+     '.......##.......##.......',
+     '.........#######.........'),
+    ('.........................',
+     '....##..#########..##....',
+     '......##.........##......',
+     '.......#.........#.......',
+     '........#########........'),
+    ('.........#######.........',
+     '.......##.......##.......',
+     '......#...........#......',
+     '.......##.......##.......',
+     '.........#######.........'),
+))
+
+
+def _choir_face(f, t, ctx, blinks, looks):
+    gx, gy = gaze_at(looks, t)
+    k = ease_io(ctx.choir_squint)
+    eye = Eye(top=0.6 * (1 - k), bot=6.7 - 0.9 * k, bot_arc=0.8 + 2.6 * k, bot_lid_dark=True,
+              gx=round(gx), gy=gy, pupil=3, bright=0.8)
+    eye = blinked(eye, t, blinks)
+    draw_eye(f.eye_l, eye, 'l')
+    draw_eye(f.eye_r, eye, 'r')
+    f.mouth[_CHOIR_MOUTHS[math.ceil(clamp(ctx.mouth_level, 0, 1) * 3)]] = col(25, 12, 4)
+
+
 def music_groove(ticks, seed=14, T=8.0, bpm=118):
     accents = [col(25, 3, 12), col(2, 14, 25), col(25, 14, 0), col(4, 22, 8)]
+    rng = random.Random(seed)
+    blinks = schedule_blinks(rng, T, 3.0, 5.5, 0.0)
+    looks = schedule_saccades(rng, T, every=(1.8, 3.6), rx=1.0, ry=0.5)
     for t in ticks:
         bpm_, tb = beat_time(ticks, t, bpm)
-        beat = tb * bpm_ / 60.0
-        ph = beat % 1.0
-        bar = int(beat // 4)
-        side = 1 if int(beat // 2) % 2 == 0 else -1
-        e = Eye(top=1.0 + 0.9 * math.exp(-ph * 9), gx=1.6 * side, gy=0)
         f = Frame()
-        put_face(f, e, e, Mouth())
-        eq_mouth(f, tb, bpm_, accents[bar % 4], seed)
+        if ticks.ctx.mouth_level is not None:
+            _choir_face(f, t, ticks.ctx, blinks, looks)
+        else:
+            beat = tb * bpm_ / 60.0
+            ph = beat % 1.0
+            bar = int(beat // 4)
+            side = 1 if int(beat // 2) % 2 == 0 else -1
+            e = Eye(top=1.0 + 0.9 * math.exp(-ph * 9), gx=1.6 * side, gy=0)
+            put_face(f, e, e, Mouth())
+            eq_mouth(f, tb, bpm_, accents[bar % 4], seed)
         f.rear_l, f.rear_r = R.speaker_rings(tb, bpm_)
         yield f
 

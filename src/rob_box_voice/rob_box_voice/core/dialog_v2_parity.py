@@ -95,6 +95,8 @@ def subscribe_meeting(node: Any) -> bool:
 
 def on_vision_event(node: Any, msg: Any) -> Optional[str]:
     """Лица из кадра — в ``FaceSightings``; маркер начала Встречи → приход в журнал смены и не больше одной фразы.
+    Человек без имени записан под кличкой своего лица (``epithet`` маркера): о нём робот расскажет другим, самому ему
+    кличку не скажет (ADR-0164 §4.1). ``person_id`` — чтобы назвавшийся потом не стал в журнале вторым человеком.
     Колбэк горячий (~5 событий в секунду на человека): приветствие только по маркеру. Ошибка не роняет колбэк."""
     camera = str(getattr(msg, "source_camera", "") or "")
     if camera not in ("stub", "unknown"):
@@ -106,7 +108,7 @@ def on_vision_event(node: Any, msg: Any) -> Optional[str]:
         remark = parse_look_remark(getattr(msg, "event_type", "") or "", getattr(msg, "attributes_json", "") or "",
                                    source_camera=camera)
         return _remark(node, remark) if remark is not None else None
-    node._shift.seen(marker.name if marker.is_named else None, FACE)
+    node._shift.seen(marker.name if marker.is_named else None, FACE, nickname=marker.epithet, ref=marker.person_id)
     try:
         return _greet(node, marker)
     except Exception as exc:  # noqa: BLE001

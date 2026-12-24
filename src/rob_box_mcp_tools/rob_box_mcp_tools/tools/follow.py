@@ -312,7 +312,7 @@ class FollowPersonTool(approach_tools.ApproachPersonTool, MCPTool):
         found = self._find(said, target)
         if isinstance(found, MCPToolResult):
             return found
-        sighting, person_name, sightings = found
+        sighting, who, sightings = found
         located = self._locate(sighting, target, sightings)
         if isinstance(located, MCPToolResult):
             return located
@@ -326,7 +326,7 @@ class FollowPersonTool(approach_tools.ApproachPersonTool, MCPTool):
         feed_counts = getattr(feed, "counts", None)
         if feed_counts is not None and result.data is not None:
             result.data.setdefault("follow_counts", {}).update(dict(feed_counts))
-        return _with_target(result, target, **{kn.APPROACH_NAME_FIELD: person_name})
+        return _with_target(result, target, **who)
 
     # ------------------------------------------------------------------ цель Nav2
 

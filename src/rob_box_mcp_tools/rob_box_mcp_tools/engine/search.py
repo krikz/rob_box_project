@@ -60,10 +60,11 @@ _ENDINGS = tuple(sorted((
     "ый", "ая", "яя", "ое", "ее", "ую", "юю", "ом", "ем", "ам", "ям", "ия", "ие", "ию", "ии", "ы", "и", "а", "я",
     "у", "ю", "е", "о", "ь", "й"), key=len, reverse=True))
 _ADJ_ENDINGS = ("ый", "ий", "ой", "ая", "яя", "ое", "ее", "ые", "ие", "ых", "их", "ым", "им")
-#: Звуковой ключ латиницы: русский транслит и английское написание одного слова совпадают.
-_KEY_RULES = (("dzh", "j"), ("zh", "j"), ("dg", "j"), ("dj", "j"), ("ch", "4"), ("kh", "h"), ("ph", "f"),
-              ("th", "t"), ("ck", "k"), ("c", "k"), ("q", "k"), ("x", "ks"), ("w", "v"), ("y", "i"), ("ee", "i"),
-              ("oo", "u"))
+#: Звуковой ключ латиницы: русский транслит и английское написание одного слова совпадают («кристмас» и «крисмас» —
+#: Christmas: «ch» перед «r» читается «к», «t» в «stm» не слышна).
+_KEY_RULES = (("chr", "kr"), ("stm", "sm"), ("dzh", "j"), ("zh", "j"), ("dg", "j"), ("dj", "j"), ("ch", "4"),
+              ("kh", "h"), ("ph", "f"), ("th", "t"), ("ck", "k"), ("c", "k"), ("q", "k"), ("x", "ks"), ("w", "v"),
+              ("y", "i"), ("ee", "i"), ("oo", "u"))
 _IDENTITY = ("name", "title", "artist", "rtttl_name")
 
 
@@ -278,6 +279,13 @@ def _term(vocab: _Vocab, word: str) -> Optional[Term]:
     return Term(word, alts if cyrillic else alts or (word,), latin)
 
 
+def short_words(text: str) -> Tuple[str, ...]:
+    """Русские слова запроса, которые :func:`terms` бросает за краткость («аве» из «аве мария»): не служебные и без
+    семени реестра. Одно такое слово ничего не называет, а рядом с остальными словами названия — может (#3609)."""
+    short = (w for w in _WORD_RE.findall(_normal(text)) if len(w) < _WORD_MIN and _CYR_RE.search(w))
+    return tuple(w for w in short if not {w, stem(w)} & _STOP and not (word_links(w) or word_links(stem(w))))
+
+
 def _in(alt: str, hay: str) -> bool:
     """Написание слова в тексте записи: короткое (:data:`_WHOLE_WORD_MAX`) — целым словом, длинное — и подстрокой."""
     if len(alt) > _WHOLE_WORD_MAX:
@@ -430,11 +438,6 @@ class Heard:
         """Название (или исполнитель) записи, как в каталоге; не нашлось — «»."""
         return str(self.record.get(self.field) or "") if self.record else ""
 
-    @property
-    def spoken(self) -> str:
-        """Слова названия, как услышаны, — для честной фразы «не уверен, что это за песня»."""
-        return " ".join(self.words)
-
 
 @functools.lru_cache(maxsize=4096)  # чистая функция слова над таблицами знания; опечатки инструмента — перебор форм
 def _title_word(word: str) -> bool:
@@ -479,6 +482,12 @@ def names_theme(term: Term) -> bool:
 def _said_words(text: str) -> Tuple[str, ...]:
     """Слова названия, как услышаны (:func:`_title_word`); жанровое слово — тоже слово названия («рок»)."""
     return tuple(w for w in _WORD_RE.findall(text.lower().replace("ё", "е")) if _title_word(w))
+
+
+def said_title(text: str) -> str:
+    """Название ``text`` для честной фразы «не уверен, что это за песня — «…»?»: как сказано, без слов просьбы («игорек
+    спойте чижика» → «игорек чижика»), но со служебными — «зелёная кукушка на дереве», а не «зеленая кукушка дереве»."""
+    return " ".join(w for w in text.split() if title_key(w) not in _ASK_WORDS) or text
 
 
 def _title_span(library: Any, text: str) -> List[List[Term]]:
@@ -952,7 +961,7 @@ __all__ = ["CONTOUR_NOTES", "FOUND_MIN", "Found", "HEARD_ALTS", "HEARD_ANCHOR_MI
            "HEARD_EVIDENCE_MIN", "HEARD_FAR_MIN", "HEARD_GAP_FROM", "HEARD_PARTNER_MIN", "HEARD_QUERIES",
            "HEARD_SLACK_FROM", "HEARD_SLACK_WORD", "Heard", "RARE_MAX", "heard_title", "names_alias", "names_itself",
            "names_music", "names_theme", "phonetic_key", "rarely_named", "warm_heard", "PartQuery", "SEARCH_LIMIT",
-           "THEME_HOOKS", "THEME_LIST_HOOKS",
+           "THEME_HOOKS", "THEME_LIST_HOOKS", "short_words",
            "Term", "ThemeHits", "ThemeQuery", "blank_style", "by_part", "consensus_order", "coverage", "find",
            "genre_hooks", "genre_of", "part_query", "ranked", "round_robin", "sound_key", "stem", "terms",
            "theme_hooks",

@@ -68,12 +68,13 @@ class TestMigration:
         cols = {r[1] for r in sqlite3.connect(str(root / "index.db")).execute("PRAGMA table_info(generated_tracks)")}
         for c in ("request_key", "pool_key", "gen_provider", "task_id", "variant", "credits", "tts_provider",
                   "voice", "work_id", "instrument", "source_audio_sha", "bpm_nominal", "loudness_lufs",
-                  "last_played_at", "play_count", "rating", "meta_source", "kind", "style_key", "file_sha256"):
+                  "last_played_at", "play_count", "rating", "meta_source", "kind", "style_key", "file_sha256",
+                  "theme"):
             assert c in cols, c
         info = lib.get_track_info(f"{1:032x}")
         assert info["title"] == "old 1" and info["play_count"] == 1 and info["rating"] == 1
         assert info["tags"] == ["x"] and info["model"] == "music-2.0"
-        assert info["gen_provider"] == "minimax" and info["meta_source"] == "legacy"
+        assert info["gen_provider"] == "minimax" and info["meta_source"] == "legacy" and info["theme"] == ""
         assert info["file_sha256"] == keys.sha256_bytes(b"ID3old1")  # дозаполнено для дедупликации
         assert info["exists_on_disk"] is True
 
@@ -255,7 +256,7 @@ class TestPipeline:
     def test_both_variants_cached_with_ledger_and_keys(self, tmp_path):
         lib, budget = self._env(tmp_path)
         prov = FakeProvider()
-        res = generate_into_cache(prov, lib, budget, self.JOB, theme="Батарейка", sleep=lambda s: None)
+        res = generate_into_cache(prov, lib, budget, replace(self.JOB, theme="Батарейка"), sleep=lambda s: None)
         assert res.task_id == "TASK9" and res.credits == 12.0 and not res.credits_estimated
         assert lib.count == 2 and prov.downloads == ["https://cdn/0.mp3", "https://cdn/1.mp3"]
         tracks = lib.find_by_request_key(res.request_key)["tracks"]
@@ -265,13 +266,15 @@ class TestPipeline:
             "TASK9", "kie_suno", "instrumental", "instrumental|grunge|inst", "live")
         assert lib.ledger.spent_since("2000-01-01T00:00:00+00:00") == 12.0
 
-    def test_the_mark_of_a_theme_is_kept_with_the_track(self, tmp_path):
-        """Дорожка сета в образе диджея помнит, чей это образ: такой же сет потом найдёт её по этим словам."""
+    def test_the_theme_is_kept_beside_the_tags_of_the_order(self, tmp_path):
+        """Трек помнит тему, под которую заказан, отдельно от тегов: по ней его находит следующий такой же сет."""
         lib, budget = self._env(tmp_path)
-        job = replace(self.JOB, mark="paul oakenfold swordfish")
-        res = generate_into_cache(FakeProvider(), lib, budget, job, sleep=lambda s: None)
-        tracks = lib.find_by_request_key(res.request_key)["tracks"]
-        assert [t["prompt"] for t in tracks] == ["grunge, paul oakenfold swordfish"] * 2
+        theme = "Paul Oakenfold — Swordfish"
+        generate_into_cache(FakeProvider(), lib, budget, replace(self.JOB, theme=theme), sleep=lambda s: None)
+        tracks = lib.search_tracks("oakenfold")["tracks"]
+        assert [(t["prompt"], t["theme"]) for t in tracks] == [("grunge", theme)] * 2
+        written = json.loads((tmp_path / "l" / tracks[0]["id"] / "meta.json").read_text(encoding="utf-8"))
+        assert written["theme"] == theme
 
     def test_repeat_job_does_not_duplicate_tracks(self, tmp_path):
         lib, budget = self._env(tmp_path)

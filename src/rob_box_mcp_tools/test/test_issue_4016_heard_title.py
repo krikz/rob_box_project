@@ -105,7 +105,7 @@ def test_clear_phrases_are_not_searched_by_sound(archive):
 def test_unknown_title_is_not_guessed_from_one_word(archive):
     """«хилл» — единственное понятое из трёх: уверенного выбора нет (не «King Of The Hill»)."""
     heard = heard_title(archive, NOWHERE)
-    assert heard.record is None and heard.truncated and heard.spoken == "абырвалг шмабырвалг хилл"
+    assert heard.record is None and heard.truncated and heard.words == ("абырвалг", "шмабырвалг", "хилл")
     assert heard_title(archive, "ай вонт ту брейк фри").record is None  # «I Want To Be Free» — уже другое название
 
 
@@ -314,16 +314,16 @@ def test_unclear_title_asks_llm_before_asking_back(archive):
 
 
 def test_llm_that_named_another_work_overrules_the_sound_guess(archive):
-    """LLM вовремя назвала «Tico Tico no Fuba» — её в архиве нет: решает разбор LLM (как на develop до #4124 —
-    ``not_found`` дальше); переспроса нет — понятых слов нет. Находки на слух «Tick Tick» нет и без LLM (#4159):
-    название одного звучания от повтора слова не отличить."""
+    """LLM вовремя назвала «Tico Tico no Fuba» — её в архиве нет (подумав — тоже): решает разбор LLM, а не догадка на
+    слух, — переспрос словами человека (#3609). Находки на слух «Tick Tick» нет и без LLM (#4159): название одного
+    звучания от повтора слова не отличить."""
     text = "сыграй тико тико"
     assert heard_title(archive, "тико тико").record is None
     llm = FakeLLM(answers={text: {"work": "Tico Tico no Fuba"}})
     slots = _parse(_parser(archive, llm)[0], text)
-    assert llm.calls == [text] and slots.source == "llm" and not slots.by_sound
+    assert llm.calls == [text, text] and slots.source == "llm" and not slots.by_sound
     assert slots.query == "тико тико" and not slots.work_confirmed and slots.rejected == ("work=Tico Tico no Fuba",)
-    assert slots.doubt == ""
+    assert slots.doubt == "тико тико"
 
 
 def test_llm_is_asked_before_the_sound_search_and_thinks_meanwhile(archive):
@@ -438,10 +438,11 @@ def _llm(kind):
 @pytest.mark.parametrize("text", ["сыграй там там там", "сыграй та да да дам", "спой там там там", "сыграй тико тико",
                                   "спой тико тико"])
 def test_hum_is_parsed_as_before_4124_whatever_the_llm(archive, text, llm):
-    """Без LLM, с опоздавшей и с ответившей вовремя пустыми слотами — разбор кода без находки на слух и без переспроса
-    (понятых слов нет: урезать нечего), как на develop до #4124."""
+    """Без LLM, с опоздавшей и с ответившей вовремя пустыми слотами — разбор кода без находки на слух, как на develop до
+    #4124. Переспрос — только словами человека и только когда LLM ответила, что такой песни не знает (#3609)."""
     slots = _parse(_parser(archive, _llm(llm))[0], text)
-    assert not slots.by_sound and not slots.work_confirmed and slots.doubt == "", (text, llm, slots)
+    assert not slots.by_sound and not slots.work_confirmed, (text, llm, slots)
+    assert slots.doubt in (("", text.split(" ", 1)[1]) if llm == "empty" else ("",)), (text, llm, slots)
 
 
 @pytest.mark.parametrize("llm", ["none", "late"])

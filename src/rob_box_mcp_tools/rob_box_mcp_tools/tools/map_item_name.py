@@ -102,11 +102,6 @@ class RenameMapItemTool(MCPTool):
     def execution_type(self) -> ToolExecutionType:
         return ToolExecutionType.FAST
 
-    @property
-    def llm_visible(self) -> bool:
-        # Личности откроем вместе с пином ядра диалога, которое знает этот тул.
-        return False
-
     def execute(self, new_name: str, target: str = "", near: str = "") -> MCPToolResult:
         answer_by = time.monotonic() + float(kn.ACTION_CLASSES["action.local"].timeout_s) - REPLY_MARGIN_S
         layer = self._layer_source()

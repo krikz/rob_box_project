@@ -45,9 +45,8 @@ _TARS_ONLY_HIDDEN_TOOLS: frozenset[str] = frozenset({"show_metrics"})
 #: Тулы, которых ядро диалога ещё не знает (класс действия, владелец, фразы исхода - пин rob_box_dialog_core):
 #: зарегистрированы на mcp_server и исполняются по /mcp/execute (стенд HIL), личности скрыты ``llm_visible=False``
 #: до пина ядра. Тул уходит отсюда вместе с ``llm_visible``, тогда же получает скилл в ``SKILL_TOOLS`` генератора.
-_AWAITING_CORE_TOOLS: frozenset[str] = frozenset(
-    {"map_items", "go_to_map_item", "rename_map_item"}  # предметы карты (#4369)
-)
+#: Сейчас таких нет.
+_AWAITING_CORE_TOOLS: frozenset[str] = frozenset()
 
 pytestmark = pytest.mark.skipif(
     not GENERATOR.exists() or not MCP_SERVER.exists(),

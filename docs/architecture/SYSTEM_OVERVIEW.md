@@ -278,7 +278,7 @@ map ──(rtabmap)──► icp_odom ──(odom_tf_ahead)──► odom ──
 | `/vision/hailo/events` | События: предмет, человек, лицо | `vision-hailo`, `vision-face` | `perception`, лицо, консоль |
 | `/perception/observations` | Наблюдения: кто и что перед роботом | `vision-hailo`, `vision-face` | `voice-assistant` |
 | `/perception/frames` | Кадр целиком: где камера на карте, какая мебель и люди в нём | `vision-hailo` | `perception` |
-| `/map_layer/items` | Где на карте стоит мебель; копит ли её узел и почему нет | `perception` | `mcp_server` в `voice-assistant`, `vision-hailo` |
+| `/map_layer/items` | Где на карте стоит мебель; копит ли её узел и почему нет | `perception` | `mcp_server` и `dialog_node` в `voice-assistant`, `vision-hailo` |
 | `/map_layer/portraits` | Как выглядит предмет карты и какая у него кличка — ответ облачной модели | `vision-hailo` | `perception` |
 | `/perception/context_update` | Сводка обстановки для диалога | `perception` | `mcp_server` в `voice-assistant` |
 | `/sensors/data` | Показания платы датчиков, JSON раз в секунду | `sensor-bridge` | — |

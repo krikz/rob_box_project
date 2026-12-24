@@ -260,13 +260,13 @@ def test_a_continued_set_keeps_the_image_without_a_new_search_and_speech():
 # ── звук: заказ генератору и синтез-сет ────────────────────────────────────────────────────────────────────────────
 
 
-def test_the_order_carries_the_sound_and_the_names_only_mark_the_track():
-    look = _look(image=_image())
-    assert look.order("breaks") == look.order("club") == (ORDER, "paul oakenfold swordfish")
-    assert look.order("rock") == ("", "paul oakenfold swordfish")  # человек назвал свой стиль: темп образа не для него
+def test_the_order_carries_the_sound_and_the_names_are_the_theme_of_the_track():
+    look, names = _look(image=_image()), "Paul Oakenfold — Swordfish"
+    assert look.order("breaks") == look.order("club") == (ORDER, names)
+    assert look.order("rock") == ("", names)  # человек назвал свой стиль: темп образа не для него
 
 
-def test_an_order_before_the_image_is_ready_takes_the_draft_and_no_mark():
+def test_an_order_before_the_image_is_ready_takes_the_draft_and_no_theme():
     look = _look()
     waiting = SetLook(look.draft, SimpleNamespace(image=lambda wait_s: None))
     assert waiting.order("breaks") == ("130 BPM, A minor", "")
@@ -274,8 +274,8 @@ def test_an_order_before_the_image_is_ready_takes_the_draft_and_no_mark():
 
 def test_a_dj_without_a_work_adds_his_sound_to_the_persons_theme():
     look = _look(_names("Snoop Dogg", "", "none"), _image(sound="g-funk synth lead"), topic="космос")
-    tags, mark = look.order("breaks")
-    assert tags.startswith("132 BPM, C# minor, g-funk synth lead, ") and "cosmic" in tags and mark == ""
+    tags, theme = look.order("breaks")
+    assert tags.startswith("132 BPM, C# minor, g-funk synth lead, ") and "cosmic" in tags and theme == "космос"
     assert look.title == look.track_title == "космос"
 
 
@@ -340,7 +340,7 @@ def test_the_generator_gets_the_sound_of_the_dj_not_the_words_of_the_phrase(tmp_
         sent = f"{job.title} {job.style_tags}".lower()
         assert "132 BPM, C# minor, big beat" in job.style_tags and job.title.startswith("Swordfish")
         assert not [word for word in ("oakenfold", "festive", "celebratory", "party", "рыба") if word in sent]
-        assert job.mark == "paul oakenfold swordfish"
+        assert job.theme == "Paul Oakenfold — Swordfish"
 
 
 @pytest.mark.usefixtures("_gen_in_place")
@@ -354,10 +354,10 @@ def test_the_next_set_of_the_same_dj_plays_his_track_from_the_cache(tmp_path):
 
 
 @pytest.mark.usefixtures("_gen_in_place")
-@pytest.mark.parametrize("mark, orders", [("paul oakenfold swordfish", 0), ("tiësto the matrix", 1)])
-def test_a_cached_track_is_known_by_the_mark_of_its_image(tmp_path, mark, orders):
+@pytest.mark.parametrize("theme, orders", [("Paul Oakenfold — Swordfish", 0), ("Tiësto — The Matrix", 1)])
+def test_a_cached_track_is_known_by_the_theme_of_its_image(tmp_path, theme, orders):
     kie, lib = Kie(), _lib(tmp_path)
-    lib.save_track(b"MP3:150", prompt=f"breakbeat, {mark}", title="Club Night", is_instrumental=True,
+    lib.save_track(b"MP3:150", prompt="breakbeat", theme=theme, title="Club Night", is_instrumental=True,
                    kind="instrumental", style_key="breaks", genre="breaks", task_id="OLD", variant=0,
                    duration_ms=150000)
     _play(_tool(kie, lib), tracks=1)
