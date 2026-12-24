@@ -1,11 +1,11 @@
 """Voice adapter for the identity seam (issue #2440).
 
 ``VoiceIdentitySeam`` — первый адаптер к шву ``rob_box_harness.identity``.
-Оборачивает :class:`SpeakerDatabase` (голосовая биометрия resemblyzer,
+Оборачивает :class:`SpeakerDatabase` (голосовая биометрия,
 ``speaker_embeddings.py``) и ``MemoryStore`` (факты/профили знакомых) в
 один контракт ``resolve`` / ``note_seen`` / ``since_last_seen`` / ``merge``.
 
-Сигнал для голосового адаптера — d-vector resemblyzer (numpy-вектор),
+Сигнал для голосового адаптера — вектор голоса (numpy, ``core/voice_model.py``),
 полученный через ``SpeakerDatabase.embed_audio``. ``resolve`` возвращает
 ``Acquaintance`` с ``id = speaker_id`` (биометрический UUID), а НЕ Yandex
 ``speaker_tag`` — именно так шов делает идентичность стабильной между

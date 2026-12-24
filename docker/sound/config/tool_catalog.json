@@ -2549,6 +2549,53 @@
       ]
     },
     {
+      "llm_visible": false,
+      "operator_visible": false,
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "starts_music": false,
+      "execution_type": "fast",
+      "event_source": "srv:/map_layer/rename",
+      "name": "rename_map_item",
+      "description": "Дать предмету на карте кличку, которую назвал человек: «это мой диван, зови его Барсик», «назови холодильник Айсбергом», «Рыжик теперь Барсик». Только мебель и техника; человека по имени записывает register_speaker, точку карты - save_waypoint. Кличку выбирает человек: сам не предлагай и без просьбы не меняй. Записал или нет, скажет код по ответу карты.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "new_name": {
+            "type": "string",
+            "description": "Кличка в именительном падеже: «зови его Барсиком» - «Барсик»."
+          },
+          "target": {
+            "type": "string",
+            "description": "Какой предмет, словами человека: «диван», «Рыжик» - с карты; «этот диван» или пусто - тот, что сейчас перед роботом.",
+            "default": ""
+          },
+          "near": {
+            "type": "string",
+            "description": "Рядом с чем он стоит, если это сказали: имя точки или предмет, «кухня», «диван».",
+            "default": ""
+          }
+        },
+        "required": [
+          "new_name"
+        ],
+        "additionalProperties": false
+      },
+      "signature": {
+        "params": [
+          "new_name",
+          "target",
+          "near"
+        ],
+        "required": [
+          "new_name"
+        ],
+        "accepts_kwargs": false
+      },
+      "skill": []
+    },
+    {
       "llm_visible": true,
       "operator_visible": false,
       "read_only": false,

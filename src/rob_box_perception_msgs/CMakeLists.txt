@@ -18,6 +18,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/PerceptionEvent.msg"
   "msg/VisionEvent.msg"
   "srv/People.srv"
+  "srv/RenameMapItem.srv"
   DEPENDENCIES
     std_msgs
     geometry_msgs

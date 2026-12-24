@@ -6,10 +6,11 @@
 
 from __future__ import annotations
 
+from fractions import Fraction
 from typing import Callable, Dict, List, Tuple
 
 import numpy as np
-from scipy.signal import butter, fftconvolve, resample, sosfilt
+from scipy.signal import butter, fftconvolve, resample_poly, sosfilt
 
 from rob_box_music.arrange.choir import ChoirPlan
 from rob_box_music.arrange.choir_beat import bar_seconds
@@ -63,8 +64,8 @@ def untint(signal: Sound, tint: float) -> Sound:
     """Вернуть высоту и темп «другого певца»: растянуть запись в ``2^(tint/12)`` раз."""
     if not tint:
         return signal
-    padded = np.concatenate([signal, np.zeros(4096)])
-    return resample(padded, int(round(len(padded) * 2 ** (tint / 12))))
+    ratio = Fraction(2 ** (tint / 12)).limit_denominator(1000)  # промах — до 3 мс на минуту записи
+    return resample_poly(signal, ratio.numerator, ratio.denominator)
 
 
 def amplifier(signal: Sound, drive_db: float) -> Sound:

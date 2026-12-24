@@ -35,9 +35,14 @@ FROM ${MSGS_IMAGE} AS msgs
 # <исходники>/crates/chimera-cli/../../public/data. В образе по этому пути лежит ссылка на
 # /opt/chimera/data, а каталог crates/chimera-cli пуст и нужен только чтобы «..» разрешались.
 # CHIMERA_SHA — тот же, что PINNED_SHA в rob_box_mcp_tools/chimera_host/invoke.py (тест держит).
+# Поверх него ложится наша заплата движка: быстрый рендер --fast, без него хор и речь Химеры на
+# Sound Pi считаются вчетверо дольше (#5542). Заплату и её тесты держит станция — репозиторий
+# rob_box_station, tools/chimera_live/engine.patch; здесь — его коммит и sha256 файла.
 FROM --platform=$BUILDPLATFORM rust:1.100.1 AS chimera
 ARG TARGETARCH
 ARG CHIMERA_SHA=caf270abf893bdc63f6342059d4468f754edf5c6
+ARG ENGINE_PATCH_COMMIT=9298780f9a71de21ec60c30e2c13af0cfdcc8701
+ARG ENGINE_PATCH_SHA256=368a3cf511fbd5b35b372e3b8abf6c190770ed385b4dc74fc562d7cdddd10708
 WORKDIR /opt/chimera/src
 RUN case "${TARGETARCH}" in \
         arm64) target=aarch64-unknown-linux-musl ;; \
@@ -50,6 +55,11 @@ RUN case "${TARGETARCH}" in \
     && git fetch -q --depth 1 origin "${CHIMERA_SHA}" \
     && git checkout -q FETCH_HEAD \
     && test "$(git rev-parse HEAD)" = "${CHIMERA_SHA}" \
+    && curl -fsSL --retry 3 -o /tmp/engine.patch \
+        "https://raw.githubusercontent.com/krikz/rob_box_station/${ENGINE_PATCH_COMMIT}/tools/chimera_live/engine.patch" \
+    && printf '%s  /tmp/engine.patch\n' "${ENGINE_PATCH_SHA256}" > /tmp/engine.patch.sha256 \
+    && sha256sum -c /tmp/engine.patch.sha256 \
+    && git apply /tmp/engine.patch \
     && RUSTFLAGS="-C linker=rust-lld" cargo build --release --locked -p chimera-cli --target "${target}" \
     && mkdir -p /out/data /out/src/crates/chimera-cli /out/src/public \
     && cp "target/${target}/release/chimera" /out/chimera \
@@ -152,6 +162,8 @@ COPY src/rob_box_mcp_tools/package.xml /ws/src/rob_box_mcp_tools/
 #     llvmlite ~3 min, на x86 — pre-built wheel
 #   - coverage, pyyaml — runtime-pin для resemblyzer → librosa → numba
 #     (issue #1101: coverage.types.Tracer, pyyaml C-парсер)
+#   - sherpa-onnx — модель голоса CAM++ (core/voice_model.py, #3999, #4156); колесо cp314 есть для arm64 и
+#     x86, свой onnxruntime внутри. Веса в образ не кладём: их ставит на хост Ресурсный пак
 #   - ddgs — переименованный duckduckgo-search (issue #1104); search_web
 #     и music_skill (search_artist_style) пробуют импорт ddgs ПЕРВЫМ
 #   - duckduckgo-search — fallback в web_search.py (импорт-цепочка
@@ -173,7 +185,9 @@ RUN pip3 install --no-cache-dir --retries 5 --timeout 300 \
     "duckduckgo-search>=8.0.0" \
     "opentelemetry-sdk==1.46.1" \
     "opentelemetry-exporter-otlp==1.46.1" \
-    "opentelemetry-instrumentation-httpx==0.67b1" && \
+    "opentelemetry-instrumentation-httpx==0.67b1" \
+    "sherpa-onnx==2.0.4" && \
+    python3 -c "import sherpa_onnx; print('sherpa-onnx', sherpa_onnx.__version__)" && \
     python3 -c "import numpy, scipy.signal; print('numpy', numpy.__version__, 'scipy', scipy.__version__)" && \
     python3 -c "from opentelemetry.sdk.trace import TracerProvider; from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter; from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor; print('opentelemetry: sdk, otlp grpc exporter, httpx instrumentation — ok')"
 
@@ -307,7 +321,7 @@ COPY docker/sound/voice_assistant/custom_synthdefs /ws/custom_synthdefs
 # Ставится ДО colcon: colcon собирает только ROS-хосты (rob_box_voice) и
 # полный ROS-пакет rob_box_mcp_tools, а ядро уже лежит в окружении.
 RUN pip3 install --no-cache-dir \
-    "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.240"
+    "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.241"
 
 # ============================================
 # 🚀 СБОРКА ROS2 ПАКЕТОВ
@@ -370,9 +384,11 @@ ENV SOUND_PACK_DIR=/ws/sound_pack
 COPY sound_pack/chimera /ws/sound_pack/chimera
 
 # Движок CHIMERA (#5492): бинарь, SOURCE_SHA, словари и лицензии из стадии chimera.
-# Проба идёт уже на платформе образа: бинарь запускается и находит словарь по зашитому пути.
+# Проба идёт уже на платформе образа: бинарь запускается, находит словарь по зашитому пути и знает ключ
+# быстрого рендера — незнакомый ключ он пропускает молча и поёт вчетверо дольше.
 COPY --from=chimera /out /opt/chimera
 RUN /opt/chimera/chimera syllables "привет" > /dev/null \
+    && case "$(/opt/chimera/chimera help)" in *--fast*) ;; *) echo "CHIMERA: нет --fast" >&2; exit 1 ;; esac \
     && test -s /opt/chimera/SOURCE_SHA
 
 ENV TTS_CACHE_DIR=/config/voice_assistant/tts_cache

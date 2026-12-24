@@ -185,8 +185,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends patch && rm -rf
         RTABMAP_CMAKE_ARGS="-DWITH_REALSENSE2=OFF" JOBS=8 bash /tmp/rtabmap_pointmatcher.sh core \
     && rm -rf /tmp/rtabmap_pointmatcher.sh /tmp/rtabmap_patches
 
-# Исходники сима — последними: их правят чаще всего, а Nav2 и rtabmap выше тогда берутся из кеша.
+# Сообщения узла слоя карты (#4369). Сам узел стенд берёт из чекаута (compose.map_layer.yaml), а типы сообщений
+# собираются: без них узел падает на импорте. Правка .srv или .msg — повод пересобрать образ.
 WORKDIR /ws
+COPY src/rob_box_perception_msgs /ws/src/rob_box_perception_msgs
+RUN source /opt/ros/lyrical/setup.bash \
+    && colcon build --packages-select rob_box_perception_msgs \
+    && rm -rf /ws/build /ws/log
+
+# Исходники сима — последними: их правят чаще всего, а Nav2 и rtabmap выше тогда берутся из кеша.
 COPY src/rob_box_description /ws/src/rob_box_description
 COPY src/rob_box_sim /ws/src/rob_box_sim
 RUN source /opt/ros/lyrical/setup.bash \

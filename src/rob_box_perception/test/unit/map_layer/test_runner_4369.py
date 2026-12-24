@@ -81,9 +81,10 @@ class Node:
         self.runner.tick(self.now)
 
     def look_away(self, seconds: float) -> None:
-        """Смотреть в пустой угол."""
-        for _ in range(round(seconds / 0.2)):
+        """Смотреть в пустой угол; кадров два в секунду, как у детектора на роботе."""
+        for _ in range(round(seconds * 2.0)):
             self.frame(camera=AWAY)
+            self.wait(0.3)
 
     def meet_couch(self, **frame) -> None:
         """Увидеть диван с двух мест."""
@@ -107,6 +108,10 @@ class Node:
         told = portraits.Answer(about, stamp, portraits.YES, ("рыжая обивка",), nickname)
         self.runner.on_portrait(portraits.payload(told))
         self.wait()
+
+    def rename(self, nickname: str, item_id: str = "", class_name: str = ""):
+        """Человек дал кличку; не сказано чему — тому, что перед камерой."""
+        return self.runner.rename(item_id, class_name, nickname, self.now)
 
     def nickname(self) -> str:
         """Кличка единственного Предмета темы."""
@@ -433,7 +438,7 @@ def test_answer_about_another_map_is_dropped(node):
     node.wait()
     node.answer(stamp, item_id=couch)
     assert node.items() == []
-    assert node.told("info")[-1] == f"ответ модели о {couch[:8]} не пригодился: предмет пропал или уже с кличкой"
+    assert node.told("info")[-1] == f"ответ модели о {couch[:8]} не пригодился: предмет пропал или уже описан"
 
 
 def test_answer_waits_while_the_furniture_is_missing(node, tmp_path):
@@ -451,3 +456,110 @@ def test_answer_waits_while_the_furniture_is_missing(node, tmp_path):
     for _ in range(10):
         node.frame(COUCH)
     assert [item["portrait"]["nickname"] for item in node.said[-1]["items"]] == ["Рыжик", ""]
+
+
+# --- кличка от человека ---
+
+
+def test_human_renames_the_couch_in_front_of_the_robot(node, tmp_path):
+    """«Зови этот диван Барсиком»: кличка сразу в теме, в журнале и в файле, а человеку сказано, что вышло."""
+    node.localize()
+    node.meet_couch()
+    node.portray("Рыжик")
+    couch = node.said[-1]["items"][0]["item_id"]
+    told = node.rename("барсик", class_name="couch")
+    assert told == (True, "Теперь диван — Барсик, раньше — Рыжик", couch, "couch", "Барсик")
+    assert node.nickname() == "Барсик"
+    line = f"кличка: couch {couch[:8]} в (2.00, 0.00), ширина 0.87 м; «Барсик» — так назвал человек, раньше «Рыжик»"
+    assert node.told("info")[-1] == line
+    reborn = Node(tmp_path)
+    reborn.wait()
+    assert reborn.nickname() == "Барсик"
+
+
+def test_human_names_what_the_robot_has_just_noticed(node):
+    """Кандидата в теме ещё нет, а человек уже говорит: «это Барсик». Приметы спросим у модели."""
+    node.localize()
+    node.frame(COUCH)
+    assert node.items() == []
+    assert node.rename("Барсик").message == "Теперь диван — Барсик"
+    assert node.items() == [("couch", CONFIRMED, 1)]
+    assert len(node.said[-1]["wanted"]) == 1
+
+
+def test_couch_named_by_its_id_need_not_be_seen(node):
+    """«Барсика зови Мурзиком» — с другого конца дома, и даже пока слой стоит."""
+    node.localize()
+    node.meet_couch()
+    couch = node.said[-1]["items"][0]["item_id"]
+    node.runner.on_mode(MAPPING, node.now)
+    node.wait(600.0)
+    for nickname in ("Барсик", "Мурзик"):
+        assert node.rename(nickname, item_id=couch).ok
+    assert node.rename("Плюш", item_id=couch).message == "Теперь диван — Плюш, раньше — Мурзик"
+    assert node.nickname() == "Плюш"
+
+
+@pytest.mark.parametrize("pause, ok", [(1.0, True), (3.5, False)])
+def test_this_one_is_what_was_seen_a_moment_ago(node, pause, ok):
+    """Детектор теряет предмет до 1,2 с подряд, но то, что робот видел до поворота, — уже не «этот»."""
+    node.localize()
+    node.meet_couch()
+    node.frame(COUCH)
+    node.look_away(pause)
+    assert node.rename("Барсик").ok is ok
+
+
+def test_this_one_is_what_was_seen_last(node):
+    """Робот отвёл взгляд от дивана к холодильнику: кадров поровну, а перед ним теперь холодильник."""
+    node.localize()
+    node.look_away(4.0)
+    node.frame(COUCH)
+    node.frame(replace(COUCH, class_name="refrigerator"))
+    assert node.rename("Барсик").class_name == "refrigerator"
+
+
+@pytest.mark.parametrize(
+    "spoil, message",
+    [
+        (
+            lambda node: node.runner.on_mode(MAPPING, node.now),
+            "Какой предмет передо мной, не скажу: идёт съёмка карты",
+        ),
+        (
+            lambda node: node.look_away(4.0),
+            "Не вижу перед собой ничего из того, что отмечаю на карте",
+        ),
+    ],
+    ids=["идёт съёмка", "отвернулся"],
+)
+def test_this_one_is_not_guessed(node, spoil, message):
+    node.localize()
+    node.meet_couch()
+    spoil(node)
+    assert node.rename("Барсик") == (False, message, "", "", "")
+    assert node.nickname() == ""
+
+
+def test_this_one_is_not_named_while_the_furniture_is_missing(node, tmp_path):
+    """Робот сомневается, где он: диван перед ним, может быть, не тот."""
+    fridge = replace(KNOWN, item_id="22222222-b", class_name="refrigerator", y=0.7)
+    store.save(store.layer_path(tmp_path, HOME), [KNOWN, fridge])
+    node.localize()
+    for _ in range(20):
+        node.frame()
+    told = node.rename("Барсик").message
+    assert told == "Какой предмет передо мной, не скажу: мебель не на своих местах — похоже, ошибаюсь, где стою"
+
+
+def test_refusal_says_what_is_wrong_with_the_nickname(node):
+    node.localize()
+    node.meet_couch()
+    node.runner.on_people(people_names_topic.payload([{"name": "Марина", "aliases": []}], 1.0))
+    said = len(node.said)
+    messages = [node.rename(nickname).message for nickname in ("Диван", "Марина")]
+    assert messages == [
+        "Не переименовал: кличка «Диван» не подходит: так зовут саму вещь",
+        "Не переименовал: кличка «Марина» занята: так зовут человека",
+    ]
+    assert len(node.said) == said

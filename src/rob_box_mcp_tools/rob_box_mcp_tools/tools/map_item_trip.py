@@ -38,10 +38,8 @@ from .navigation import (
 if TYPE_CHECKING:
     from ..waypoint_adapter import WaypointAdapter
 
-#: Почему не поехал - ``outcome`` данных, сверх отказов самой навигации и ``kn.NAV_UNKNOWN_TARGET``.
-LAYER_SILENT = "layer_silent"
+#: Почему не поехал - ``outcome`` данных, сверх отказов самой навигации, ``map_items`` и ``kn.NAV_UNKNOWN_TARGET``.
 MAP_MISMATCH = "map_mismatch"
-SEVERAL = "several"
 NO_ROOM = "no_room"
 NO_PATH = "no_path"
 
@@ -66,7 +64,7 @@ class _Trip(NamedTuple):
 
 
 def _refused(kind: str, message: str, **facts: Any) -> _NotGoing:
-    data = {kn.NAV_OUTCOME_FIELD: kind, "reason": kind, **facts}
+    data = {kn.NAV_OUTCOME_FIELD: kind, "reason": kind, "summary": map_items.sentence(message), **facts}
     return _NotGoing(MCPToolResult(success=False, error=kind, message=message, data=data))
 
 
@@ -165,8 +163,10 @@ class GoToMapItemTool(MCPTool):
 
     def _plan(self, layer: Optional[Dict[str, Any]], target: str, near: str, nearest: bool) -> _Trip:
         """Предмет и место у него; ехать не к чему или нельзя - :class:`_NotGoing`."""
+        if not target:
+            raise _refused(kn.NAV_UNKNOWN_TARGET, "К чему ехать, не сказано")
         if layer is None:
-            raise _refused(LAYER_SILENT, "Не поехал: слой карты молчит, не знаю, что где стоит")
+            raise _refused(map_items.LAYER_SILENT, "Не поехал: слой карты молчит, не знаю, что где стоит")
         place = map_items.place_of(layer["map"], self._waypoints.get_active_map(), self._waypoints.list_waypoints())
         if place.trouble:
             raise _refused(MAP_MISMATCH, "Не поехал: предметы отмечены на другой карте", map_name=place.name)
@@ -176,7 +176,7 @@ class GoToMapItemTool(MCPTool):
         now = self.node.get_clock().now().nanoseconds / 1e9
         choice = map_items.choose(layer, place, pose, now, target, near, nearest)
         if choice.options:
-            raise _refused(SEVERAL, choice.trouble, options=choice.options)
+            raise _refused(map_items.SEVERAL, f"{choice.trouble}. К какому ехать?", options=choice.options)
         if choice.item is None:
             raise _refused(kn.NAV_UNKNOWN_TARGET, choice.trouble)
         word = map_items.name_of(choice.item)
@@ -266,6 +266,7 @@ class GoToMapItemTool(MCPTool):
         )
         if result.success:
             result.message = _arrived_words(result, trip.word, trip.facts["on_place"])
+            result.data["summary"] = map_items.sentence(result.message)
         return result
 
 

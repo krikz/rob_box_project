@@ -21,7 +21,8 @@ PR (issue #2777: «на живом роботе ты ничего не запу�
 
 Покрываем (по списку из issue #2777):
   1. ``list`` — таблица профилей, попарная диагностика дублей (пара
-     похожих голосов подсвечена, пара разных — нет), пустая/отсутствующая БД.
+     похожих голосов подсвечена, пара разных — нет; векторы разных моделей
+     голоса не сравниваются, issue #4156), пустая/отсутствующая БД.
   2. ``merge`` — dry-run ничего не меняет (побитово); ``--apply --yes``
      переносит эмбеддинги (src исчезает, имя dst сохраняется) И факты из
      ОБОИХ писателей (``harness_voice.db`` через ``VoiceIdentitySeam`` /
@@ -48,6 +49,7 @@ from __future__ import annotations
 import asyncio
 import importlib.machinery
 import importlib.util
+import json
 import sqlite3
 import sys
 import time
@@ -230,6 +232,88 @@ class TestList:
         assert rc == 0
         assert 'Возможные дубли' not in out
         assert 'пропущено' in out
+
+    # ---- issue #4156: у вектора есть модель -------------------------------
+
+    @staticmethod
+    def _list(capsys, db_path, *options) -> str:
+        args = admin.build_parser().parse_args(['--db-path', str(db_path), 'list', *options])
+        assert admin.cmd_list(args) == 0
+        return capsys.readouterr().out
+
+    @staticmethod
+    def _set_model(db_path, name: str, *speaker_ids: str) -> None:
+        conn = sqlite3.connect(str(db_path))
+        conn.executemany('UPDATE embeddings SET model=? WHERE speaker_id=?', [(name, sid) for sid in speaker_ids])
+        conn.commit()
+        conn.close()
+
+    @pytest.fixture()
+    def two_models_db(self, tmp_path):
+        """Одинаковые числа у четырёх профилей: пара resemblyzer и пара новой модели."""
+        db_path = tmp_path / 'speakers.db'
+        db = se.SpeakerDatabase(str(db_path))
+        ids = [db.register(name, _noisy_copy(_basis(0), seed=seed)) for seed, name in enumerate(
+            ('Деньчик', 'Дэнчик', 'Саша', 'Борис')
+        )]
+        db.close()
+        self._set_model(db_path, 'campplus-test', *ids[2:])
+        return db_path, ids
+
+    @staticmethod
+    def _profile(tmp_path, scale) -> str:
+        path = tmp_path / 'profile.json'
+        path.write_text(json.dumps({
+            'name': 'campplus-test', 'weights': '/models/x.onnx', 'mean': [0.0] * DIM, 'mean_share': 0.4,
+            'scale': scale,
+        }), encoding='utf-8')
+        return str(path)
+
+    def test_vectors_of_two_models_are_never_a_pair(self, tmp_path, capsys, two_models_db):
+        db_path, (old_a, old_b, new_a, new_b) = two_models_db
+        profile = self._profile(tmp_path, [[0.56, 0.72], [0.62, 0.80], [1.0, 1.0]])
+        out = self._list(capsys, db_path, '--voice-model-profile', profile)
+
+        suspects = [line for line in out.splitlines() if '→ merge' in line]
+        assert len(suspects) == 2, 'одна пара на модель, а не шесть из четырёх похожих векторов'
+        assert old_a in suspects[1] and old_b in suspects[1]
+        assert new_a in suspects[0] and new_b in suspects[0]
+
+    def test_model_without_its_profile_is_not_compared(self, capsys, two_models_db):
+        db_path, (old_a, old_b, _new_a, _new_b) = two_models_db
+        out = self._list(capsys, db_path, '--voice-model-profile', '/нет/такого.json')
+
+        assert 'Модель голоса campplus-test: профилей с её векторами — 2.' in out
+        assert 'Не сравниваю' in out and '--voice-model-profile' in out
+        (suspect,) = [line for line in out.splitlines() if '→ merge' in line]
+        assert old_a in suspect and old_b in suspect, 'прежние векторы сравниваются как раньше'
+
+    def test_scale_of_the_profile_decides_who_is_alike(self, tmp_path, capsys):
+        """Косинус 0,6: для resemblyzer это чужие, для модели со шкалой 0,56 → 0,72 — похожи."""
+        db_path = tmp_path / 'speakers.db'
+        db = se.SpeakerDatabase(str(db_path))
+        ids = [db.register('Деньчик', _basis(0)), db.register('Дэнчик', 0.6 * _basis(0) + 0.8 * _basis(1))]
+        db.close()
+        profile = self._profile(tmp_path, [[0.56, 0.72], [0.62, 0.80], [1.0, 1.0]])
+        assert 'Возможные дубли' not in self._list(capsys, db_path, '--voice-model-profile', profile)
+
+        self._set_model(db_path, 'campplus-test', *ids)
+        assert 'score=0.773' in self._list(capsys, db_path, '--voice-model-profile', profile)
+
+    def test_base_without_the_model_column_is_all_resemblyzer(self, tmp_path):
+        """Копия базы, которую новая сборка не открывала: читаем только на чтение, колонку не заводим."""
+        db_path = tmp_path / 'speakers_copy.db'
+        conn = sqlite3.connect(str(db_path))
+        conn.execute('CREATE TABLE embeddings (id INTEGER PRIMARY KEY, speaker_id TEXT, embedding BLOB)')
+        conn.execute("INSERT INTO embeddings (speaker_id, embedding) VALUES ('owner', ?)", (_basis(0).tobytes(),))
+        conn.commit()
+        conn.close()
+        before = db_path.read_bytes()
+
+        by_model = admin._read_embeddings_by_model(str(db_path))
+
+        assert list(by_model) == ['resemblyzer'] and list(by_model['resemblyzer']) == ['owner']
+        assert db_path.read_bytes() == before
 
 
 # ============================================================================

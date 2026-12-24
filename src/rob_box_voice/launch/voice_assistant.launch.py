@@ -155,7 +155,7 @@ def generate_launch_description():
     # инициализацией tts_node (фраза терялась). dialog_node сам
     # говорит приветствие через startup_greeting_sec / startup_greeting_text.
 
-    # === Speaker ID Node (issue #1077 — голосовая биометрия resemblyzer) ===
+    # === Speaker ID Node (issue #1077 — голосовая биометрия; модель — voice_model_profile, #3999) ===
     # Подписывается на /audio/speech_audio, вычисляет d-vector, идентифицирует
     # говорящего, публикует /voice/speaker/result (читает нода диалога).
     speaker_id_node = Node(
@@ -226,7 +226,7 @@ def generate_launch_description():
         stt_node,       # ✅ Phase 3: Vosk STT
         sound_node,     # ✅ Phase 4: Sound Effects
         command_node,   # ✅ Phase 5: Command Recognition
-        speaker_id_node,  # ✅ Phase 6: Speaker ID (issue #1077, resemblyzer)
+        speaker_id_node,  # ✅ Phase 6: Speaker ID (issue #1077)
         mcp_server,     # ✅ MCP Tools: Agentive LLM Integration
         face_sightings_node,  # журнал встреч «кто, где, когда» («найди человека», 17.12)
     ])

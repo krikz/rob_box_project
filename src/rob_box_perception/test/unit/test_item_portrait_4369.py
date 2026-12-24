@@ -276,14 +276,14 @@ def test_hourly_limit_is_told_once():
 
 
 def test_model_is_told_which_nicknames_are_taken():
-    """И те, что она уже предлагала: слой мог их не взять."""
-    named = replace(CHAIR, portrait=Portrait(nickname="Барсик"))
+    """И прежние, и те, что она уже предлагала: слой мог их не взять."""
+    named = replace(CHAIR, portrait=Portrait(nickname="Барсик", former=("Мурзик",)))
     eye = Eye().told(COUCH, named, wanted=[COUCH]).stare(_seen())
     eye.now += HOUR
     eye.stare(_seen())
     first, second = [question for _, question in eye.asked]
-    assert "заняты: «Барсик»." in first
-    assert "заняты: «Барсик», «Рыжик»." in second
+    assert "заняты: «Барсик», «Мурзик»." in first
+    assert "заняты: «Барсик», «Мурзик», «Рыжик»." in second
 
 
 @pytest.mark.parametrize(

@@ -1,8 +1,8 @@
-"""Слой карты на шине (#4369, ADR-0169 §2.1): тема, формат, разбор.
+"""Слой карты на шине (#4369, ADR-0169 §2.1): тема, формат, разбор и сервис переименования.
 
 Издатель — нода ``map_layer`` на Main (``rob_box_perception.map_layer.runner``). Читают тулы на Sound Pi: ``map_items``
-говорит, что где стоит, ``go_to_map_item`` подъезжает, — и нода детектора на Vision Pi: она рассматривает предметы из
-``wanted`` и описывает их (``rob_box_perception.item_portrait``).
+говорит, что где стоит, ``go_to_map_item`` подъезжает, ``rename_map_item`` узнаёт, о каком предмете речь, — и нода
+детектора на Vision Pi: она рассматривает предметы из ``wanted`` и описывает их (``rob_box_perception.item_portrait``).
 
 Тема защёлкнута (transient_local, глубина 1): поздний подписчик сразу получает последнее сообщение. Сообщение —
 ``std_msgs/String`` с JSON::
@@ -15,6 +15,9 @@
 (``rob_box_perception.map_layer.model``); кандидатов здесь нет, пропавшие (``gone``) есть. ``wanted`` — номера
 Предметов, которым нужны описание и кличка; писавшие тему до них этого поля не слали.
 
+Кличку от человека записывает сервис ``RENAME_SERVICE`` (``rob_box_perception_msgs/RenameMapItem``) той же ноды: править
+предметы больше некому.
+
 Время — часы ноды слоя: в HIL это время сима.
 """
 
@@ -24,6 +27,7 @@ import json
 from typing import Any, Dict, Iterable, Optional
 
 TOPIC = "/map_layer/items"
+RENAME_SERVICE = "/map_layer/rename"
 VERSION = 1
 #: Состояния Предмета, о которых рассказывает тема (ADR-0169 §2.3).
 CONFIRMED = "confirmed"

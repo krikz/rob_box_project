@@ -51,19 +51,30 @@ def test_layer_survives_a_restart(tmp_path, log, journal):
 def test_nickname_survives_a_restart(tmp_path, log):
     path = tmp_path / "place-a.1.json"
     portrait = Portrait(
-        ("рыжая обивка", "клетчатый плед"), "Барсик", HUMAN, rejections=1, tries=2, asked_at=1797958000.0
+        ("рыжая обивка", "клетчатый плед"),
+        "Барсик",
+        HUMAN,
+        ("Рыжик", "Плюш"),
+        rejections=1,
+        tries=2,
+        asked_at=1797958000.0,
     )
     named = replace(SOFA, portrait=portrait)
     save(path, [named])
     assert load(path, log) == (named,)
 
 
-def test_file_written_before_nicknames_is_read(tmp_path, log, journal):
+@pytest.mark.parametrize(
+    "forget",
+    [lambda item: item.pop("portrait"), lambda item: item["portrait"].pop("former")],
+    ids=["до кличек", "до прежних кличек"],
+)
+def test_file_of_an_older_node_is_read(tmp_path, log, journal, forget):
     path = tmp_path / "place-a.1.json"
     save(path, [SOFA])
     body = json.loads(path.read_text(encoding="utf-8"))
     for item in body["items"]:
-        del item["portrait"]
+        forget(item)
     path.write_text(json.dumps(body), encoding="utf-8")
     assert load(path, log) == (SOFA,)
     assert journal == []

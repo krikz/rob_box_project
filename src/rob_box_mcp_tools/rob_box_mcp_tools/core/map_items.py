@@ -1,9 +1,10 @@
 """Что стоит на карте и где — словами (#4369, ADR-0169 §4).
 
 Без ROS. Предметы приносит тема слоя карты (``rob_box_nav_common.map_layer_status``), точки и имя карты — реестр, позу
-робота — ``map_pose``. Спрашивают тулы ``map_items`` («что стоит») и ``go_to_map_item`` («к какому ехать»).
+робота — ``map_pose``. Спрашивают тулы ``map_items`` («что стоит»), ``go_to_map_item`` («к какому ехать») и
+``rename_map_item`` («какой назвать»).
 
-Предмет человек называет кличкой или словом класса: «Барсик» — один, «диван» — все диваны.
+Предмет человек называет кличкой, нынешней или прежней, или словом класса: «Барсик» — один, «диван» — все диваны.
 
 Человеку место понятно от знакомого ориентира и от самого робота: «диван Барсик — 1.2 м от точки «кухня», от меня 3.0 м
 слева». Ориентир — ближайшая точка реестра; спросили «что рядом с диваном» — диван. Координаты — только когда больше
@@ -25,10 +26,16 @@ from ..map_pose import MapPose
 from ..perception_projection import ru_class
 from .find_person import NEAR_WAYPOINT_M, nearest_waypoint, when_words
 
+#: Почему тул не сделал, о чём просили, - ``reason`` его данных.
+LAYER_SILENT = "layer_silent"
+SEVERAL = "several"
+
 #: Больше стольких предметов в одном ответе не перечисляем.
 MAX_SHOWN = 12
 
 _CLASS_BY_WORD = {word: class_name for class_name, words in CLASS_WORDS.items() for word in words}
+#: Этими словами на предмет показывают: «этот диван» — тот, что перед роботом, а не любой.
+_THIS = frozenset("это этот эта эту этого этой этому эти вот вон то тот та ту того той тому".split())
 #: Стороны робота против часовой стрелки, через 45°.
 _SIDES = ("впереди", "впереди слева", "слева", "сзади слева", "сзади", "сзади справа", "справа", "впереди справа")
 
@@ -72,13 +79,23 @@ class _Spot(NamedTuple):
 
 
 class Choice(NamedTuple):
-    """Предмет, к которому просят подъехать. Не выбран — почему, словами."""
+    """Предмет, о котором говорит человек. Не выбран — почему, словами."""
 
     item: Optional[Dict[str, Any]] = None
     #: Он же в данных тула.
     facts: Optional[Dict[str, Any]] = None
     trouble: str = ""
     #: Подошли несколько — они в данных тула.
+    options: Sequence[Dict[str, Any]] = ()
+
+
+class Pointed(NamedTuple):
+    """Предмет, которому дают кличку: выбран по словам или показан камере."""
+
+    #: Пусто, а ``trouble`` нет — тот, что перед роботом, класса ``class_name`` (пусто — любой).
+    item_id: str = ""
+    class_name: str = ""
+    trouble: str = ""
     options: Sequence[Dict[str, Any]] = ()
 
 
@@ -94,6 +111,11 @@ def class_of(said: str) -> Optional[str]:
 def name_of(item: Dict[str, Any]) -> str:
     """Предмет вслух: «диван Барсик», а клички нет — «диван»."""
     return f"{ru_class(item['class_name'])} {_portrait(item).get('nickname', '')}".rstrip()
+
+
+def sentence(told: str) -> str:
+    """Фраза тула целиком — поле ``summary`` его данных: ядро диалога говорит её вслух как есть."""
+    return told if told.endswith((".", "!", "?")) else f"{told}."
 
 
 def called(said: str, items: Iterable[Dict[str, Any]]) -> str:
@@ -152,9 +174,7 @@ def choose(
     near: str = "",
     nearest: bool = False,
 ) -> Choice:
-    """К какому предмету ехать: ``target`` рядом с ``near``; подошли несколько — ``nearest`` к роботу или переспрос."""
-    if not target:
-        return Choice(trouble="К чему ехать, не сказано")
+    """Один предмет: ``target`` рядом с ``near``. Подошли несколько — ``nearest`` к роботу, а без него их список."""
     question = _question(layer, place, target, near, now)
     if question.refusal:
         return Choice(trouble=question.refusal)
@@ -166,8 +186,37 @@ def choose(
     if len(spots) > 1:
         options = [_facts(spot, now) for spot in spots[:MAX_SHOWN]]
         listing = _listing(spots, now, "", question.marks)
-        return Choice(trouble=f"{place.where} несколько: {listing}. К какому ехать?", options=options)
+        return Choice(trouble=f"{place.where} несколько: {listing}", options=options)
     return Choice(spots[0].item, _facts(spots[0], now))
+
+
+def pointed(
+    layer: Dict[str, Any],
+    place: Place,
+    pose_source: Callable[[], MapPose],
+    now: float,
+    target: str,
+    near: str = "",
+) -> Pointed:
+    """Какому предмету дают кличку.
+
+    «Этот диван» и просто «это» — тому, что перед роботом: какой он, решит камера. Ей же — «диван», которого на карте
+    пока нет: робот мог увидеть его только что.
+    """
+    words = waypoint_names.tokens(target)
+    named = " ".join(word for word in words if word not in _THIS)
+    if not named:
+        return Pointed()
+    class_name = class_of(named)
+    if class_name and not _by_nickname(named, layer["items"]):
+        shown = len(named.split()) < len(words)
+        on_map = any(item["class_name"] == class_name for item in _standing(layer["items"]))
+        if shown or not (on_map or near):
+            return Pointed(class_name=class_name)
+    choice = choose(layer, place, pose_source(), now, target, near)
+    if choice.item is None:
+        return Pointed(trouble=choice.trouble, options=choice.options)
+    return Pointed(item_id=choice.item["item_id"])
 
 
 def _question(layer: Dict[str, Any], place: Place, target: str, near: str, now: float) -> _Question:
@@ -197,14 +246,19 @@ def _meant(said: str, items: Sequence[Dict[str, Any]]) -> Sequence[Dict[str, Any
 
 
 def _by_nickname(said: str, items: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Предметы, чья кличка прозвучала целиком, в любом падеже: «к Барсику», «диван Барсик»."""
+    """Предметы, чья кличка прозвучала целиком, в любом падеже: «к Барсику», «диван Барсик».
+
+    Прежние клички — если так теперь никого не зовут: переименовали вчера, а говорят ещё по-старому.
+    """
+    items = list(items)
     heard = waypoint_names.tokens(said)
 
     def sounded(nickname: str) -> bool:
         words = waypoint_names.tokens(nickname)
         return bool(words) and all(any(waypoint_names.same_word(word, other) for other in heard) for word in words)
 
-    return [item for item in items if sounded(_portrait(item).get("nickname", ""))]
+    named_so = [item for item in items if sounded(_portrait(item).get("nickname", ""))]
+    return named_so or [item for item in items if any(map(sounded, _portrait(item).get("former", ())))]
 
 
 def _portrait(item: Dict[str, Any]) -> Dict[str, Any]:
@@ -284,12 +338,12 @@ def _listing(spots: Sequence[_Spot], now: float, asked: str, marks: Sequence[Dic
 def _words(spot: _Spot, now: float, in_full: bool) -> str:
     """«диван Барсик (рыжая обивка) — 1.2 м от точки «кухня», от меня 3.0 м слева, видел сегодня в 19:32».
 
-    Приметы и время — ``in_full``: спросили про этот предмет, а не про всё, что стоит.
+    Приметы, прежние клички и время — ``in_full``: спросили про этот предмет, а не про всё, что стоит.
     """
     item = spot.item
     stale = item["state"] == map_layer_status.STALE
-    features = ", ".join(_portrait(item).get("features", ())) if in_full else ""
-    name = f"{name_of(item)} ({features})" if features else name_of(item)
+    about = _about(item) if in_full else ""
+    name = f"{name_of(item)} ({about})" if about else name_of(item)
     words = []
     if spot.mark:
         words.append(f"{spot.mark_m:.1f} м от {spot.mark}")
@@ -304,13 +358,20 @@ def _words(spot: _Spot, now: float, in_full: bool) -> str:
     return f"{name} — {', '.join(words)}"
 
 
+def _about(item: Dict[str, Any]) -> str:
+    """«рыжая обивка, деревянные ножки; раньше — Рыжик»."""
+    portrait = _portrait(item)
+    features, former = ", ".join(portrait.get("features", ())), ", ".join(portrait.get("former", ()))
+    return "; ".join(part for part in (features, former and f"раньше — {former}") if part)
+
+
 def _facts(spot: _Spot, now: float) -> Dict[str, Any]:
     """Предмет в данных тула. Клички или примет нет — нет и поля."""
     item = spot.item
     portrait = _portrait(item)
     facts = {
         "name": ru_class(item["class_name"]),
-        **{field: portrait[field] for field in ("nickname", "features") if portrait.get(field)},
+        **{field: portrait[field] for field in ("nickname", "features", "former") if portrait.get(field)},
         "x": round(item["x"], 2),
         "y": round(item["y"], 2),
         "on_place": item["state"] == map_layer_status.CONFIRMED,
