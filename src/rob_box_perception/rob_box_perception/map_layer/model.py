@@ -26,9 +26,9 @@ MERGED = "merged"
 SUSPICION = "suspicion"
 #: Подозрение снято.
 TRUSTED = "trusted"
-#: Предмет рассмотрели и дали ему кличку.
+#: Предмету дали кличку или описали его.
 NAMED = "named"
-#: Рассмотреть пробовали, а клички нет: почему — в ``detail``.
+#: Рассмотреть пробовали, а портрет не готов: почему — в ``detail``.
 UNNAMED = "unnamed"
 
 #: Кто дал Предмету кличку (ADR-0169 §3): последнее слово за человеком.
@@ -101,6 +101,8 @@ class Portrait:
     nickname: str = ""
     #: ``robot`` или ``human``; клички нет — пусто.
     nickname_source: str = ""
+    #: Прежние клички, от старой к новой: по ним о Предмете ещё спросят.
+    former: Tuple[str, ...] = ()
     #: Сколько раз подряд модель сказала, что это другая вещь.
     rejections: int = 0
     #: Сколько раз модель ответила и когда её спрашивали последний раз.
@@ -134,12 +136,13 @@ def item_from(body: Dict[str, Any]) -> MapItem:
 
     Записан до кличек — портрета у него нет. Не те поля — ``AttributeError``, ``KeyError`` или ``TypeError``.
     """
-    portrait = body.get("portrait", {})
+    portrait = dict(body.get("portrait", {}))
+    portrait.update((field, tuple(portrait.get(field, ()))) for field in ("features", "former"))
     return MapItem(
         **{
             **body,
             "seen_from": tuple(Pose(**pose) for pose in body["seen_from"]),
-            "portrait": Portrait(**{**portrait, "features": tuple(portrait.get("features", ()))}),
+            "portrait": Portrait(**portrait),
         }
     )
 

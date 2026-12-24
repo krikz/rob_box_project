@@ -83,6 +83,7 @@ from .tools import (
     FaceGroupTool,
     GoToMapItemTool,
     MapItemsTool,
+    RenameMapItemTool,
     FollowPersonTool,
     NavigateToWaypointTool,
     NavigateToCoordinatesTool,
@@ -968,11 +969,14 @@ class MCPServer(Node):
         self.registry.register(FollowObjectTool(self, self.map_pose_source))
         # #6270: повернуться к людям рядом (гид); ядро знает тул с 0.7.169
         self.registry.register(FaceGroupTool(self, self.map_pose_source))
-        # #4369: предметы карты - что где стоит и подъехать; ядро этих тулов пока не знает - личности скрыты,
-        # исполняются по /mcp/execute
+        # #4369: предметы карты - что где стоит, подъехать, назвать словом человека; ядро этих тулов пока
+        # не знает - личности скрыты, исполняются по /mcp/execute
         self.registry.register(MapItemsTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source))
         self.registry.register(
             GoToMapItemTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source)
+        )
+        self.registry.register(
+            RenameMapItemTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source)
         )
 
         # System tools

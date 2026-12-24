@@ -125,6 +125,8 @@ slices:
     - face_group
     # #4369: подъехать к предмету карты
     - go_to_map_item
+    # #4369: дать предмету карты кличку, которую назвал человек
+    - rename_map_item
     - stop_navigation
     - save_waypoint
     - delete_waypoint

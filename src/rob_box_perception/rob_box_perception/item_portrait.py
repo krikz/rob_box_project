@@ -20,7 +20,7 @@ from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Name
 from rob_box_core import persona
 
 from rob_box_nav_common import map_layer_status
-from rob_box_nav_common.map_item_words import CLASS_WORDS
+from rob_box_nav_common.map_item_words import item_word
 from rob_box_perception import camera_frame, observe, vision_llm
 from rob_box_perception.map_layer import portraits
 from rob_box_perception.map_layer.model import GONE, MapFrame, MapItem, Pose, item_from
@@ -224,8 +224,9 @@ class ItemPortraits:
         self._asking = True
         left, top, right, bottom = shot.rect
         self._log(f"[предметы] показываю модели {_name(shot.item)}, снимок {right - left}×{bottom - top}")
-        nicknames = {item.portrait.nickname for item in self._items if item.portrait.nickname}
-        question = portraits.question(CLASS_WORDS[shot.item.class_name][0], sorted(nicknames | set(self._offered)))
+        portraits_known = [item.portrait for item in self._items]
+        taken = {name for one in portraits_known for name in (one.nickname, *one.former) if name}
+        question = portraits.question(item_word(shot.item.class_name), sorted(taken | set(self._offered)))
         self._start(lambda: self._answers.put(self._answer(shot, question)))
 
     def _answer(self, shot: _Shot, question: str) -> portraits.Answer:

@@ -48,5 +48,5 @@ def test_foreign_or_broken_messages_are_ignored(text):
     assert status.parse(text) is None
 
 
-def test_topic_name_is_the_one_in_the_docs():
-    assert status.TOPIC == "/map_layer/items"
+def test_names_are_the_ones_in_the_docs():
+    assert (status.TOPIC, status.RENAME_SERVICE) == ("/map_layer/items", "/map_layer/rename")

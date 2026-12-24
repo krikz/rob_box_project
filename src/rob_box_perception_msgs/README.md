@@ -1,10 +1,10 @@
 # rob_box_perception_msgs
 
-Кастомные ROS 2 сообщения для пакета `rob_box_perception`.
+Кастомные ROS 2 сообщения и сервисы для пакета `rob_box_perception`.
 
 ## Описание
 
-Пакет определяет единственное сообщение `PerceptionEvent` — агрегированный контекст состояния робота и его окружения, публикуемый нодой `context_aggregator_node` в `/perception/context_update` и потребляемый `mcp_server` (что из события видит Личность, решает `rob_box_mcp_tools/perception_projection.py`).
+Главное сообщение — `PerceptionEvent`: агрегированный контекст состояния робота и его окружения, публикуемый нодой `context_aggregator_node` в `/perception/context_update` и потребляемый `mcp_server` (что из события видит Личность, решает `rob_box_mcp_tools/perception_projection.py`).
 
 ## Сообщения
 
@@ -48,6 +48,13 @@
 # Просмотр последнего события
 ros2 topic echo /perception/context --once
 ```
+
+## Сервисы
+
+| Тип | Сервис | Что делает | Владелец |
+|-----|--------|------------|----------|
+| `People` | `/perception/people` | Лица знакомых: список, снимки, имя, склейка дублей | нода `vision_face` |
+| `RenameMapItem` | `/map_layer/rename` | Записывает предмету карты кличку, которую дал человек | нода `map_layer` |
 
 ## Зависимости
 

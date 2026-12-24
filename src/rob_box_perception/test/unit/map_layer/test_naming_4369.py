@@ -8,7 +8,14 @@ import pytest
 
 from rob_box_perception.map_layer import CANDIDATE, CONFIRMED, GONE, STALE, MapItem, MapLayer
 from rob_box_perception.map_layer.model import HUMAN, NAMED, ROBOT, UNNAMED, Portrait
-from rob_box_perception.map_layer.naming import after_answer, features_from, needs_portrait, nickname_from
+from rob_box_perception.map_layer.naming import (
+    after_answer,
+    features_from,
+    human_nickname,
+    needs_portrait,
+    nickname_from,
+    renamed,
+)
 from rob_box_perception.map_layer.params import PortraitParams
 from rob_box_perception.map_layer.portraits import NO, UNSURE, YES, Answer
 
@@ -84,6 +91,47 @@ def test_nickname_with_yo_is_the_same_as_without_it():
     assert nickname_from("Звездочка", {"Звёздочка": "это chair"})[0] == ""
 
 
+# --- кличка от человека ---
+
+
+@pytest.mark.parametrize(
+    "told, nickname",
+    [
+        ("барсик", "Барсик"),
+        ("«Старый Рыжий Кот».", "Старый Рыжий Кот"),
+        ("рыжий диван", "Рыжий диван"),
+        ("Плюш-Малыш", "Плюш-Малыш"),
+        ("Благороднейший Пушистый Медоед", "Благороднейший Пушистый Медоед"),
+    ],
+    ids=["со строчной", "три слова в кавычках", "с названием вещи", "через дефис", "30 знаков"],
+)
+def test_human_may_call_the_thing_what_he_likes(told, nickname):
+    assert human_nickname(told, BUSY) == (nickname, "")
+
+
+@pytest.mark.parametrize(
+    "told, problem",
+    [
+        (" «» ", "новая кличка не сказана"),
+        ("Rusty", "кличка «Rusty» не подходит: нужны русские слова без цифр"),
+        ("Барсик 2", "кличка «Барсик 2» не подходит: нужны русские слова без цифр"),
+        ("-", "кличка «-» не подходит: нужны русские слова без цифр"),
+        ("Я", "кличка «Я» не подходит: нужно до трёх слов, от 2 до 30 букв"),
+        ("Очень Старый Рыжий Кот", "кличка «Очень Старый Рыжий Кот» не подходит: нужно до трёх слов, от 2 до 30 букв"),
+        (
+            "Благороднейший Косматый Медведь",
+            "кличка «Благороднейший Косматый Медведь» не подходит: нужно до трёх слов, от 2 до 30 букв",
+        ),
+        ("диван", "кличка «диван» не подходит: так зовут саму вещь"),
+        ("Стул-Кресло", "кличка «Стул-Кресло» не подходит: так зовут саму вещь"),
+        ("Рыжику", "кличка «Рыжику» занята: это chair"),
+        ("Марина", "кличка «Марина» занята: так зовут человека"),
+    ],
+)
+def test_unfit_nickname_from_a_human_is_refused_with_a_phrase(told, problem):
+    assert human_nickname(told, BUSY) == ("", problem)
+
+
 # --- приметы ---
 
 
@@ -138,6 +186,19 @@ def test_refusals_are_counted_until_the_thing_is_recognized(answer, rejections):
     assert (event.kind, event.item.portrait.rejections, event.item.portrait.tries) == (UNNAMED, rejections, 2)
 
 
+def test_model_does_not_argue_with_a_human():
+    """Диван показал и назвал человек: «это другая вещь» — ошибка модели, а от неё нужны одни приметы."""
+    item = renamed(_with(rejections=1), "Барсик").item
+    for _ in range(PARAMS.rejections_to_drop):
+        event = after_answer(item, Answer("a1", 1.0, NO), BUSY, NOW, PARAMS)
+        item = event.item
+    assert (event.kind, item.state, item.portrait.rejections) == (UNNAMED, CONFIRMED, 0)
+    event = after_answer(item, _yes("Плюш", "рыжая обивка"), BUSY, NOW, PARAMS)
+    assert (event.kind, event.detail) == (NAMED, "«Барсик»: рыжая обивка")
+    portrait = event.item.portrait
+    assert (portrait.nickname, portrait.nickname_source, portrait.features) == ("Барсик", HUMAN, ("рыжая обивка",))
+
+
 def test_silence_of_the_model_is_not_an_attempt():
     """Нет сети или кадр снят с неверной позы — о самом предмете это не говорит, но спрашиваем снова не сразу."""
     event = after_answer(COUCH, Answer("a1", 1.0, trouble="модель не ответила"), {}, NOW, PARAMS)
@@ -155,7 +216,9 @@ def test_silence_of_the_model_is_not_an_attempt():
         (replace(COUCH, state=CANDIDATE), False),
         (replace(COUCH, state=STALE), False),
         (replace(COUCH, state=GONE), False),
-        (_with(nickname="Барсик", nickname_source=HUMAN), False),
+        (_with(nickname="Барсик", nickname_source=ROBOT), False),
+        (_with(nickname="Барсик", nickname_source=HUMAN), True),
+        (_with(nickname="Барсик", nickname_source=HUMAN, features=("рыжая обивка",)), False),
         (_with(tries=1, asked_at=NOW - HOUR + 1.0), False),
         (_with(tries=1, asked_at=NOW - HOUR), True),
         (_with(tries=1, asked_at=NOW + 1.0), True),
@@ -167,6 +230,8 @@ def test_silence_of_the_model_is_not_an_attempt():
         "не нашёлся на месте",
         "пропал",
         "с кличкой",
+        "назван человеком",
+        "назван человеком и описан",
         "спрашивали только что",
         "прошёл час",
         "часы ушли назад",
@@ -219,14 +284,85 @@ def test_nobody_is_wanted_while_the_pose_is_doubted():
     assert room.layer.wanted(room.now) == ()
 
 
+def _rename(room: Room, nickname: str, people=()) -> str:
+    """Человек назвал диван. Вернуть, что записал журнал, а не вышло — чем плоха кличка."""
+    event, problem = room.layer.rename(room.item("couch").item_id, nickname, people)
+    return problem or event.detail
+
+
+def test_last_word_is_for_a_human():
+    """Кличка робота становится прежней, приметы остаются, и о диване ещё спросят по старой."""
+    room = _room()
+    _tell(room, _yes("Рыжик", "рыжая обивка"))
+    assert _rename(room, "барсик") == "«Барсик» — так назвал человек, раньше «Рыжик»"
+    portrait = room.item("couch").portrait
+    assert (portrait.nickname, portrait.nickname_source, portrait.former) == ("Барсик", HUMAN, ("Рыжик",))
+    assert portrait.features == ("рыжая обивка",)
+    assert _rename(room, "Барсик") == "«Барсик» — так назвал человек"
+    _rename(room, "Мурзик")
+    _rename(room, "Рыжик")
+    assert room.item("couch").portrait.former == ("Барсик", "Мурзик")
+
+
+def test_thing_a_human_named_is_not_a_guess_any_more():
+    """Робот видел диван с одного места и ещё не верил, что он есть; человек сказал, что есть."""
+    room = Room()
+    room.put("couch", 2.8, 0.0)
+    room.look(NEAR)
+    assert room.state("couch") == CANDIDATE
+    _rename(room, "Барсик")
+    assert room.state("couch") == CONFIRMED
+    assert room.layer.wanted(room.now) == (room.item("couch").item_id,)
+
+
+@pytest.mark.parametrize(
+    "state, problem", [(STALE, ""), (GONE, "этого предмета на карте уже нет")], ids=["не нашёлся", "пропал"]
+)
+def test_name_does_not_tell_that_the_thing_is_back(state, problem):
+    layer = MapLayer(items=[replace(COUCH, state=state)])
+    assert layer.rename("a1", "Барсик", ())[1] == problem
+    assert layer.rename("нет такого", "Барсик", ())[1] == "этого предмета на карте уже нет"
+    assert [item.state for item in layer.items()] == [state]
+
+
+def test_human_can_not_take_a_nickname_of_a_neighbour():
+    chair = _with(replace(COUCH, item_id="b2", class_name="chair", y=2.0), nickname="Рыжик", nickname_source=ROBOT)
+    room = Room(MapLayer(items=[COUCH, chair]))
+    assert _rename(room, "Рыжик") == "кличка «Рыжик» занята: это стул"
+    assert _rename(room, "Марина", people=("Марина",)) == "кличка «Марина» занята: так зовут человека"
+    assert room.layer.items() == (COUCH, chair)
+
+
+def test_nickname_of_a_lost_couch_goes_to_the_new_one():
+    """Барсика увезли, на его месте новый диван, и зовут его так же. О старом помним, что так звали и его."""
+    lost = _with(replace(COUCH, item_id="b2", state=GONE), nickname="Барсик", nickname_source=HUMAN)
+    layer = MapLayer(items=[COUCH, lost])
+    assert layer.rename("a1", "Барсик", ())[1] == ""
+    portraits = [item.portrait for item in layer.items()]
+    assert [(one.nickname, one.nickname_source, one.former) for one in portraits] == [
+        ("Барсик", HUMAN, ()),
+        ("", "", ("Барсик",)),
+    ]
+
+
 def test_neighbour_and_person_names_are_taken():
     room = _room("Барсик")
     room.put("chair", 2.8, 1.0)
     room.drive_by(NEAR, SIDE)
     chair = room.item("chair").item_id
-    for nickname, why in (("Барсик", "«Барсик» — это couch"), ("Марина", "«Марина» — так зовут человека")):
+    for nickname, why in (("Барсик", "«Барсик» — это диван"), ("Марина", "«Марина» — так зовут человека")):
         event = room.layer.answered(_yes(nickname, item_id=chair), ("Марина",), room.now)
         assert (event.kind, why in event.detail) == (UNNAMED, True)
+
+
+def test_robot_does_not_take_a_former_nickname():
+    """О диване ещё спросят по старой кличке: «Барсиком» не должен оказаться стул."""
+    room = _room("Барсик")
+    _rename(room, "Мурзик")
+    room.put("chair", 2.8, 1.0)
+    room.drive_by(NEAR, SIDE)
+    event = room.layer.answered(_yes("Барсик", item_id=room.item("chair").item_id), (), room.now)
+    assert (event.kind, "занято, «Барсик» — это диван" in event.detail) == (UNNAMED, True)
 
 
 def test_rejected_item_does_not_come_back():
@@ -237,6 +373,20 @@ def test_rejected_item_does_not_come_back():
     assert kinds(room.drive_by(*(NEAR, SIDE) * 5)) == []
     assert [item.state for item in room.layer.items() if item.state != CANDIDATE] == [GONE]
     assert room.layer.wanted(room.now + 100 * HOUR) == ()
+
+
+def test_rejected_item_is_not_missed_any_more():
+    """Дивана не нашли, и модель его забраковала. Не нашлась и кровать — это одна пропажа, поза ни при чём."""
+    room = _room()
+    room.put("bed", 0.0, 2.8)
+    room.drive_by(pose(0.0, 0.0, 90.0), pose(0.8, 0.0, 100.0))
+    room.take("couch", "bed")
+    room.drive_by(NEAR)
+    assert room.item("couch").misses == 1
+    _tell(room, Answer("", 1.0, NO))
+    _tell(room, Answer("", 2.0, NO))
+    assert kinds(room.drive_by(pose(0.0, 0.0, 90.0))) == []
+    assert (room.state("couch"), room.item("bed").misses) == (GONE, 1)
 
 
 def test_rejected_item_does_not_keep_a_real_one_out():
@@ -260,20 +410,30 @@ def test_couch_that_came_back_has_the_same_nickname():
 
 
 @pytest.mark.parametrize(
-    "older, newer, nickname",
+    "older, newer, nicknames",
     [
-        ({"nickname": "Рыжик", "nickname_source": ROBOT}, {"nickname": "Барсик", "nickname_source": HUMAN}, "Барсик"),
-        ({"nickname": "Рыжик", "nickname_source": ROBOT}, {"nickname": "Барсик", "nickname_source": ROBOT}, "Рыжик"),
-        ({"tries": 2}, {"nickname": "Барсик", "nickname_source": ROBOT}, "Барсик"),
+        (
+            {"nickname": "Рыжик", "nickname_source": ROBOT, "former": ("Огонёк",)},
+            {"nickname": "Барсик", "nickname_source": HUMAN, "former": ("Плюш",)},
+            ("Барсик", "Плюш", "Огонёк", "Рыжик"),
+        ),
+        (
+            {"nickname": "Рыжик", "nickname_source": ROBOT},
+            {"nickname": "Барсик", "nickname_source": ROBOT},
+            ("Рыжик", "Барсик"),
+        ),
+        ({"tries": 2}, {"nickname": "Барсик", "nickname_source": ROBOT}, ("Барсик",)),
     ],
     ids=["сказал человек", "обе от робота — старшая", "у старшего клички нет"],
 )
-def test_two_that_became_one_keep_the_nickname(older, newer, nickname):
+def test_two_that_became_one_keep_the_nicknames(older, newer, nicknames):
+    """Одна кличка нынешняя, остальные — прежние: по ним о нём ещё спросят."""
     items = [_with(**older), _with(replace(COUCH, item_id="b2", first_seen=5.0, x=2.9), **newer)]
     room = Room(MapLayer(items=items))
     room.put("couch", 2.8, 0.0)
     assert kinds(room.look(NEAR)) == ["merged"]
-    assert (room.item("couch").item_id, room.item("couch").portrait.nickname) == ("a1", nickname)
+    portrait = room.item("couch").portrait
+    assert (room.item("couch").item_id, (portrait.nickname, *portrait.former)) == ("a1", nicknames)
 
 
 def test_late_answer_changes_nothing():

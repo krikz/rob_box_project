@@ -22,6 +22,7 @@ import pytest
 from rob_box_dialog import knowledge as kn
 from rob_box_mcp_tools.base import ToolExecutionType
 from rob_box_mcp_tools.core import action_outcome as ao
+from rob_box_mcp_tools.core import map_items
 from rob_box_mcp_tools.core.map_item_approach import Body
 from rob_box_mcp_tools.map_pose import MapPose
 from rob_box_mcp_tools.waypoint_store import WaypointStore
@@ -200,6 +201,7 @@ def test_data_say_what_it_drove_to_and_where(robot):
     }
     assert data["goal"] == {"x": 3.4, "y": 0.0, "theta": pytest.approx(0.0)}
     assert (data["frame_id"], data["gap_m"], data["path_m"], data["goal_checks"]) == ("map", 0.1, 3.4, 1)
+    assert data["summary"] == "Подъехал к предмету «диван»."
 
 
 def test_taken_place_gives_way_to_the_next_free_one(robot):
@@ -314,6 +316,7 @@ def test_failed_trip_keeps_the_words_of_the_navigation(robot):
     assert (result.error, result.message) == (outcome.error, outcome.message)
     assert result.data[kn.NAV_OUTCOME_FIELD] == ao.NAV_ABORTED
     assert result.data["item"]["name"] == "диван"
+    assert "summary" not in result.data
 
 
 @pytest.fixture
@@ -362,12 +365,13 @@ def test_several_items_are_named_and_the_robot_stays(robot):
     result = tool.execute(target="стул")
     assert result.success is False
     assert tool.nav_client.goals == []
-    assert result.data[kn.NAV_OUTCOME_FIELD] == trip.SEVERAL
+    assert result.data[kn.NAV_OUTCOME_FIELD] == map_items.SEVERAL
     assert [option["distance_m"] for option in result.data["options"]] == [3.0, 5.0]
     assert result.message == (
         "На карте «дом» несколько: стул — от меня 3.0 м слева; "
         "стул — 0.5 м от точки «кухня», от меня 5.0 м справа. К какому ехать?"
     )
+    assert result.data["summary"] == result.message
 
 
 @pytest.mark.parametrize("said, y", [({"near": "кухни"}, -5.0), ({"nearest": True}, 3.0)])
@@ -423,9 +427,15 @@ def test_held_wheel_refuses_first(robot, lock):
 def test_silent_layer(robot):
     result = refusal(robot(None))
     assert (kind_of(result), result.message) == (
-        trip.LAYER_SILENT,
+        map_items.LAYER_SILENT,
         "Не поехал: слой карты молчит, не знаю, что где стоит",
     )
+
+
+def test_core_gets_the_words_of_the_tool_but_not_of_the_navigation(robot):
+    """``summary`` ядро диалога говорит как есть; про замок руля у него есть своя фраза, та же, что у точек."""
+    assert refusal(robot(None)).data["summary"] == "Не поехал: слой карты молчит, не знаю, что где стоит."
+    assert "summary" not in refusal(robot(the_layer(COUCH), lock=ao.NAV_LOCK_HELD)).data
 
 
 def test_items_of_another_map_are_not_a_goal(robot):
