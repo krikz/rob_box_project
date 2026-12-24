@@ -22,6 +22,7 @@ from dataclasses import replace
 from typing import Any, Callable, ContextManager, Dict, Mapping, Optional, Sequence, Tuple
 
 from rob_box_music import knowledge as kn
+from rob_box_music.layers import LayerCut
 from rob_box_music.model import Track
 from rob_box_music.render.renardo import render
 from rob_box_music.track_edit import (
@@ -66,10 +67,11 @@ def synth_title(label: str, bpm: float) -> str:
 def _target(snap: Mapping[str, Any], recipe: Optional[LiveRecipe], asked: Sequence[str]) -> EditTarget:
     """Что играет — по снимку владельца плеера (``PlayerOwner.now_playing``) и рецепту своего трека. Трек сета синтезом
     (#6949) правится, как свой трек; сет целиком — предмет правки настроения (``knowledge.SET_VIBES``, #4173: его
-    меняет стиль) и правки без рецепта (сет из записей)."""
+    меняет стиль) и правки без рецепта. Сет из записей — тоже: и синт-вступление в нём, рецепт которого есть."""
     if not snap.get("playing"):
         return EditTarget(NONE)
-    if snap.get("enabled") and (recipe is None or set(asked) & set(kn.SET_VIBES)):
+    recorded = recipe is None or snap.get("source") == "generated"
+    if snap.get("enabled") and (recorded or set(asked) & set(kn.SET_VIBES)):
         return EditTarget(SET, style=str(snap.get("style") or ""))
     if recipe is not None:
         return EditTarget(
@@ -83,6 +85,11 @@ def _target(snap: Mapping[str, Any], recipe: Optional[LiveRecipe], asked: Sequen
             recipe.cut,
         )
     return EditTarget(_SOURCE_KIND.get(str(snap.get("source") or ""), OTHER))
+
+
+def _still_cut(now: LayerCut, cut: LayerCut) -> bool:
+    """Вырезка ``cut`` ещё держит трек: поверх неё убирали и возвращали слои, но не оставили одни другие."""
+    return now.solo is not None and now.kept <= cut.solo <= now.solo | now.muted
 
 
 def _back_already(plan: EditPlan) -> bool:
@@ -152,6 +159,28 @@ class TrackEditor:
             f"track_id={track_id or '—'} → {_outcome(plan, reason)}"
         )
         return self._result(plan, target, track_id, reason)
+
+    def release(self, track_id: str, cut: LayerCut) -> str:
+        """Вырезка вступления ``cut`` снята: играющий трек с ближайшего такта звучит целиком (``set_intro``). «» —
+        звучит, иначе причина, почему нет. Что человек за это время убрал — убрано и дальше, «оставь одни барабаны»
+        — его ход целиком: снимать уже нечего."""
+        with self._turn:
+            recipe = self.recipes.get(track_id)
+            if recipe is None:
+                return "no_recipe"
+            if not _still_cut(recipe.cut, cut):
+                return ""
+            kind = kn.LAYER_ALL_BACK.kind
+            plan = EditPlan(
+                kinds=(kind,),
+                bpm=recipe.plan.bpm,
+                timbre=recipe.plan.family,
+                bass_db=recipe.bass_db,
+                applied=(kind,),
+                cut=LayerCut(muted=recipe.cut.muted),
+            )
+            with self._sounding(track_id) as sounding:
+                return self._apply(track_id, replace(recipe, opens=False), plan, sounding)[1]
 
     def _entry(self, track_id: str, recipe: LiveRecipe, plan: EditPlan, track: Track,
                beat: Optional[float] = None) -> EditPlan:

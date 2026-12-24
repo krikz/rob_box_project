@@ -25,7 +25,7 @@ from dataclasses import replace
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from rob_box_music import knowledge as kn
-from rob_box_music.choice import Chooser
+from rob_box_music.choice import Choice, Chooser, ChoiceQuestion
 from rob_box_music.source import (CACHE, GENERATE, CacheTrack, CoverWork, Route, SourceAsk, SourceContext,
                                   choose_route, choose_with_fallback, cover_slot, gen_block, gen_kind, route_seconds,
                                   set_cache, set_candidates, source_candidates, theme_cache, theme_fit)
@@ -93,6 +93,23 @@ def _named(work: Optional[CoverWork]) -> str:
     """Пьеса заказа — в строку лога ``[source]`` (#4015: причину отказа видно без чтения кода): названная человеком —
     `` work=«…»``, подобранная кодом (жанр, «что-нибудь», ``CoverWork.named``) — `` piece=«…»``; пьесы нет — «»."""
     return f" {'work' if work.named else 'piece'}=«{work.title}»" if work is not None else ""
+
+
+class AskedOnce:
+    """Чойсер на один сет: тот же вопрос — тот же ответ. Сет без кэша спрашивал путь каждого из десяти треков
+    одинаковым вопросом, 3,8 с подряд (заход 23.12, #3609)."""
+
+    def __init__(self, chooser: Chooser) -> None:
+        self._chooser = chooser
+        self._answers: List[Tuple[ChoiceQuestion, Choice]] = []
+
+    def choose(self, question: ChoiceQuestion, *, deadline_ms: int = kn.CHOOSER_DEADLINE_MS) -> Choice:
+        for asked, answer in self._answers:
+            if asked == question:
+                return answer
+        answer = self._chooser.choose(question, deadline_ms=deadline_ms)
+        self._answers.append((question, answer))
+        return answer
 
 
 def _set_attempt(_route: Route) -> str:
@@ -183,6 +200,7 @@ class SourceRouter:
         ничего — заказ темы; не назвал (догадка кода/модели, тема LLM без опоры) — сначала кэш стиля (:class:`SetLedger`)."""
         base = self.context(asks[0] if asks else None, for_set=True)
         ledger = SetLedger(base.without_generate(gen_failed) if gen_failed else base, theme_tags, works, theme_named)
+        chooser = AskedOnce(self._chooser)
         out = []
         body = end = 0.0  # секунды сета: треки до этого (без кроссфейда) и конец, если этот трек последний
         for no, ask in enumerate(asks, 1):
@@ -191,7 +209,7 @@ class SourceRouter:
             work = ledger.work_for(ask)
             ctx, free = ledger.context(ask, work)
             options, reason = set_candidates(ask, ctx, work)
-            route = choose_route(ask, ctx, self._chooser, work=work, for_set=True)
+            route = choose_route(ask, ctx, chooser, work=work, for_set=True)
             ledger.take(ask, route, free)
             end, body = body + route_seconds(route, True), body + route_seconds(route)
             of = no if seconds else f"{no}/{len(asks)}"
@@ -242,15 +260,13 @@ class SetLedger:
         return round(self.spent / self._cost) >= kn.GEN_SET_MAX_TASKS and not any(self._spare.values())
 
     def work_for(self, ask: SourceAsk) -> Optional[CoverWork]:
-        """Произведение кавера трека: реже всех сыгранное в сете (ничья — порядок темы), не сосед — пока есть другое.
-        Его задача в этом стиле заказывается один раз; когда израсходован и второй вариант, произведение больше не
-        выбирается (#4009: M<N не превращается в новые круги A/B). Доступных произведений нет — ``None``, путь стиля."""
-        available = [w for w in self._works
-                     if self._spare.get(self._key(ask, w), 0) > 0 or self._key(ask, w) not in self._spare]
-        if not available:
-            return None
-        others = [w for w in available if w != self._last] or available
-        return min(others, key=lambda w: (self._plays[w], self._works.index(w)))
+        """Произведение кавера трека: реже всех сыгранное в сете (ничья — порядок темы), никогда не сосед: осталось
+        только оно — между ним встаёт трек стиля (Шифу 23.12: «Марио» и сразу «Марио»). Его задача в этом стиле
+        заказывается один раз; когда израсходован и второй вариант, произведение больше не выбирается (#4009: M<N не
+        превращается в новые круги A/B). Доступных произведений нет — ``None``, путь стиля."""
+        others = [w for w in self._works if w != self._last
+                  and (self._spare.get(self._key(ask, w), 0) > 0 or self._key(ask, w) not in self._spare)]
+        return min(others, key=lambda w: (self._plays[w], self._works.index(w))) if others else None
 
     def _key(self, ask: SourceAsk, work: Optional[CoverWork]) -> str:
         return cover_slot(ask.genre, work.title) if work is not None else ask.genre
@@ -312,5 +328,5 @@ class SetLedger:
             self._spare[key] = self._spare.get(key, 0) + 1
 
 
-__all__ = ["CACHE_LIMIT", "STYLE_CACHE", "THEME_CACHE", "SetLedger", "SourceRouter", "cache_track", "cache_tracks",
-           "day_left"]
+__all__ = ["CACHE_LIMIT", "STYLE_CACHE", "THEME_CACHE", "AskedOnce", "SetLedger", "SourceRouter", "cache_track",
+           "cache_tracks", "day_left"]
