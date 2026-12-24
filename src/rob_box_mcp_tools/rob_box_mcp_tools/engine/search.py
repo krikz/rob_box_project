@@ -278,6 +278,13 @@ def _term(vocab: _Vocab, word: str) -> Optional[Term]:
     return Term(word, alts if cyrillic else alts or (word,), latin)
 
 
+def short_words(text: str) -> Tuple[str, ...]:
+    """Русские слова запроса, которые :func:`terms` бросает за краткость («аве» из «аве мария»): не служебные и без
+    семени реестра. Одно такое слово ничего не называет, а рядом с остальными словами названия — может (#3609)."""
+    short = (w for w in _WORD_RE.findall(_normal(text)) if len(w) < _WORD_MIN and _CYR_RE.search(w))
+    return tuple(w for w in short if not {w, stem(w)} & _STOP and not (word_links(w) or word_links(stem(w))))
+
+
 def _in(alt: str, hay: str) -> bool:
     """Написание слова в тексте записи: короткое (:data:`_WHOLE_WORD_MAX`) — целым словом, длинное — и подстрокой."""
     if len(alt) > _WHOLE_WORD_MAX:
@@ -952,7 +959,7 @@ __all__ = ["CONTOUR_NOTES", "FOUND_MIN", "Found", "HEARD_ALTS", "HEARD_ANCHOR_MI
            "HEARD_EVIDENCE_MIN", "HEARD_FAR_MIN", "HEARD_GAP_FROM", "HEARD_PARTNER_MIN", "HEARD_QUERIES",
            "HEARD_SLACK_FROM", "HEARD_SLACK_WORD", "Heard", "RARE_MAX", "heard_title", "names_alias", "names_itself",
            "names_music", "names_theme", "phonetic_key", "rarely_named", "warm_heard", "PartQuery", "SEARCH_LIMIT",
-           "THEME_HOOKS", "THEME_LIST_HOOKS",
+           "THEME_HOOKS", "THEME_LIST_HOOKS", "short_words",
            "Term", "ThemeHits", "ThemeQuery", "blank_style", "by_part", "consensus_order", "coverage", "find",
            "genre_hooks", "genre_of", "part_query", "ranked", "round_robin", "sound_key", "stem", "terms",
            "theme_hooks",

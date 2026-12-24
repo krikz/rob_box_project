@@ -131,7 +131,7 @@ def test_words_of_music_themes_and_aliases(archive):
     (("kalinka",), (), KALINKA, False, True),
     (("kalinka",), (), KALINKA[:1], False, False),  # одно слово и одна запись — может быть случайностью
     (("kalinka",), (), KALINKA[:1], True, True),  # «на гитаре» — речь точно о музыке
-    (("kalinka",), (), RINGTONES, True, False),  # версия в названии: «ровно так» пьеса не зовётся
+    (("kalinka",), (), RINGTONES, True, True),  # «V2.0» в конце — версия записи, пьеса та же
     (("rhythm",), (), (("I Got Rhythm", "George Gershwin"), ("Rhythm Is a Dancer", "Snap")), True, False),
     (("hotel", "california"), (), (("Hotel California", "Eagles"),), False, True),
     (("hotel", "california"), (), (("California Dreaming", "The Mamas"),), True, False),
