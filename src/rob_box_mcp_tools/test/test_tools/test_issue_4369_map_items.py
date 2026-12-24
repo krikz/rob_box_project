@@ -20,8 +20,9 @@ from dataclasses import asdict
 from types import SimpleNamespace
 
 import pytest
-from rob_box_core.object_classes import STATIC_INANIMATE_CLASSES
+from rob_box_core.object_classes import STATIC_CLASS_WORDS, STATIC_INANIMATE_CLASSES
 
+from rob_box_dialog import knowledge as kn
 from rob_box_mcp_tools.base import ToolExecutionType
 from rob_box_mcp_tools.core import map_items
 from rob_box_mcp_tools.map_layer_source import MapLayerSource
@@ -82,6 +83,12 @@ def test_every_class_the_layer_marks_answers_to_its_russian_name():
     assert {name: words[0] for name, words in CLASS_WORDS.items()} == {
         name: ru_class(name) for name in STATIC_INANIMATE_CLASSES
     }
+
+
+def test_core_opens_the_tools_by_the_same_words():
+    """Словарей два: по своему ядро открывает Личности тулы, по этому тул находит предмет. Разойдутся — «поезжай к
+    софе» либо не дойдёт до тула, либо он ответит «не отмечаю»."""
+    assert CLASS_WORDS == dict(STATIC_CLASS_WORDS)
 
 
 @pytest.mark.parametrize(
@@ -520,5 +527,6 @@ def test_tool_reads_and_waits_for_the_pose_like_the_other_point_tools(server):
     assert [parameter.name for parameter in server.tool.parameters if parameter.required] == []
 
 
-def test_personality_does_not_see_the_tool_until_the_core_knows_it(server):
-    assert server.tool.llm_visible is False
+def test_personality_sees_the_tool(server):
+    assert server.tool.llm_visible is True
+    assert kn.TOOL_CLASSES[server.tool.name] == "query"

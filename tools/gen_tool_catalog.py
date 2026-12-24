@@ -685,6 +685,10 @@ SKILL_TOOLS: dict[str, tuple[str, ...]] = {
         "follow_object",
         # #6270 гид: повернуться к людям рядом (к группе гостей) - на встрече и на каждой остановке экскурсии.
         "face_group",
+        # #4369 предметы карты: что где стоит, подъехать к дивану, дать ему кличку - рядом с точками и поездками.
+        "map_items",
+        "go_to_map_item",
+        "rename_map_item",
         "stop_navigation",
         "list_waypoints",
         "save_waypoint",
