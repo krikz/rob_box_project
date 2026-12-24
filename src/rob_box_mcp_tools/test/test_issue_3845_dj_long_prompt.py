@@ -3,14 +3,17 @@
 Было: темой сета становились ВСЕ слова промта (2154 знака: «странные дела role live coder paul oakenfold …»), числа из
 «BPM: 83/4 = ~124.5 BPM» читались как длина сета (3 трека, 240 с), а спецификация (темп, тональность, ноты, таблица MIDI)
 молча пропадала. Решает код по структуре реплики (``engine.brief.split_brief``): просьба — первый абзац, остальное —
-спецификация; то, что движок не умеет задать, сет называет фразой кода (``source_note``).
+спецификация. Темп и тональность держит сет, а то, чего движок не умеет (ноты, MIDI, темп вне 60–180), он называет
+фразой кода (``source_note``). Как звук доходит до треков — ``test_dj_set_sound_ask.py``.
 """
 
 from __future__ import annotations
 
 import pytest
 
-from rob_box_mcp_tools.engine.brief import HEAD_MAX_CHARS, split_brief, spec_bpm, unsupported, unsupported_note
+from rob_box_music.sound_ask import SoundAsk
+
+from rob_box_mcp_tools.engine.brief import ABOUT_MAX_CHARS, HEAD_MAX_CHARS, brief_note, split_brief
 from rob_box_mcp_tools.engine.theme_grounding import heard_theme
 from rob_box_mcp_tools.engine.engine_tools import brief_args
 
@@ -79,24 +82,39 @@ def test_a_single_endless_line_is_cut_to_the_ask_at_a_sentence_or_word_boundary(
     assert len(word_cut.head) <= HEAD_MAX_CHARS and word_cut.head.endswith("слово") and word_cut.spec
 
 
-def test_bpm_is_the_computed_value_not_the_first_number_after_the_label():
-    assert spec_bpm("BPM: 83/4 = ~124.5 BPM (идеально)") == 124.5
-    assert spec_bpm("BPM: 128") == 128.0
-    assert spec_bpm("играй 140 bpm") == 140.0
-    assert spec_bpm("темп не задан") is None
+def test_tempo_and_key_of_the_prompt_are_the_sound_of_the_set():
+    assert split_brief(PROMPT).sound == SoundAsk(125, ((0, "major"), (4, "phrygian")))
+    # названное в просьбе важнее названного ниже
+    assert split_brief(f"{ASK}, 118 bpm\n{SPEC}").sound == SoundAsk(118, ((0, "major"), (4, "phrygian")))
+    assert split_brief("сыграй сет 130 BPM в ля миноре").sound == SoundAsk(130, ((9, "minor"),))
+    assert not split_brief(ASK).sound
 
 
-def test_unsupported_names_what_the_engine_cannot_set_and_the_note_comes_from_code():
-    items = unsupported(SPEC)
-    assert items == ("темп 124.5 BPM", "тональность", "ноты и MIDI")
-    assert unsupported_note(items) == "Из промта не использую: темп 124.5 BPM, тональность, ноты и MIDI — сет играет по теме и стилю."
-    assert unsupported("прогрессив-транс, мрачный, пять треков") == () and unsupported_note(()) == ""
+def test_the_model_reads_the_description_without_notes_tables_and_code():
+    about = split_brief(f"{PROMPT}\n```\ns(\"bd*4\")\n```\nФинал — тихий.").about
+    assert "80s analog horror" in about and "filter sweep" in about and about.endswith("Финал — тихий.")
+    for noise in ("d=4,o=5", "| Pad", "OPENING FX", "bd*4"):
+        assert noise not in about
+    assert split_brief(ASK).about == "" and len(split_brief("слово " * 2000).about) == ABOUT_MAX_CHARS
+
+
+@pytest.mark.parametrize("text,note", [
+    (PROMPT, "Из промта беру темп 125 и тональность до мажор; ноты и MIDI не использую."),
+    (f"{ASK}\n\n# SOUND\nтемп 118 BPM", "Из промта беру темп 118."),
+    (f"{ASK}\n\n# NOTES\nMIDI-таблица ниже", "Ноты и MIDI из промта не использую."),
+    ("сыграй сет 200 BPM", "Темп 200 не умею — от 60 до 180."),
+    (f"{ASK}\n\n# SOUND\n200 BPM, ля минор",
+     "Темп 200 не умею — от 60 до 180. Из промта беру тональность ля минор."),
+    (f"{ASK}\n\n# MOOD\nпрогрессив-транс, мрачный, пять треков", ""), ("сыграй сет 130 BPM", ""), (ASK, ""), ("", ""),
+])
+def test_the_note_says_what_is_taken_and_what_the_engine_cannot_play(text, note):
+    assert brief_note(split_brief(text)) == note
 
 
 def test_brief_args_take_length_and_style_from_the_ask_and_the_known_styles_from_the_spec():
     text, tracks, style, styles, note = brief_args(PROMPT, "auto", None)
     assert text == ASK and tracks is None, "числа из BPM/таблицы длиной сета не становятся"
-    assert "124.5" in note
+    assert note == brief_note(split_brief(PROMPT))
     text, tracks, style, styles, note = brief_args(f"{ASK}, пять треков\n\n## STYLE\nСтиль синтвейв", "auto", None)
     assert tracks == 5 and style == "synthwave" and styles == ["synthwave"] and note == ""
     # стиль, названный в просьбе или самим вызовом, спецификация не перебивает
@@ -107,14 +125,15 @@ def test_brief_args_take_length_and_style_from_the_ask_and_the_known_styles_from
     assert brief_args(None, None, None) == (None, None, None, None, "")
 
 
-def test_dj_set_with_the_long_prompt_plays_the_short_theme_and_says_what_it_did_not_use():
+def test_dj_set_with_the_long_prompt_plays_the_short_theme_in_its_tempo_and_says_so():
     dj, _req = _tools(_rig())
     result = dj.execute(action="start", theme="Очень странные дела", persona="диджей Пауль Оакенфольд",
                         heard_text=PROMPT)
     data = result.data
     assert data["ok"] is True and data["theme"] == "Очень странные дела"
     assert data["tracks"] != 3, "числа из «83/4» и таблицы - не длина сета"
-    assert "124.5" in data["source_note"] and "тональность" in data["source_note"]
+    assert data["bpm"] == 125
+    assert data["source_note"].endswith("Из промта беру темп 125 и тональность до мажор; ноты и MIDI не использую.")
 
 
 def test_dj_set_without_a_theme_from_the_llm_takes_the_ask_theme_only():

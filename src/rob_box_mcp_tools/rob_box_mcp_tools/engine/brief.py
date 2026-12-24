@@ -7,8 +7,9 @@
 Решает структура, а не регекс по ответу LLM: :func:`split_brief` делит реплику человека на ``head`` (просьба: первый
 абзац до пустой строки / строки разметки, не длиннее :data:`HEAD_MAX_CHARS`) и ``spec`` (остальное). Тема, длина, стиль и
 громкость берутся из ``head`` — как у обычной короткой просьбы. Из ``spec`` берётся то, что движок умеет: стили
-(``set_genres``). Чего движок не умеет (темп, тональность, ноты/MIDI — сет играет по теме и стилю, темп решает трек), то
-:func:`unsupported` называет, а :func:`unsupported_note` говорит об этом человеку фразой кода (без молчаливой подмены).
+(``set_genres``), темп и тональность (:attr:`Brief.sound`), описание звука — модели, придумывающей сет
+(:attr:`Brief.about`). Ноты и MIDI движок не играет, темп — только в ``knowledge.BPM_RANGE``: об этом человеку говорит
+фраза кода (:func:`brief_note`), без молчаливой подмены.
 """
 
 from __future__ import annotations
@@ -17,6 +18,9 @@ import re
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
+from rob_box_music import knowledge as kn
+from rob_box_music.sound_ask import SoundAsk, named_bpm, sound_ask
+
 #: Просьба не длиннее: обычная фраза («Ты диджей X и у нас вечеринка … замути сэт на 30 минут») — ~150 знаков.
 HEAD_MAX_CHARS = 300
 #: Строка с этим началом — разметка спецификации (заголовок, таблица, комментарий кода, список, ограда кода): просьба
@@ -24,8 +28,8 @@ HEAD_MAX_CHARS = 300
 _STRUCTURE_STARTS = ("#", "|", ";", "`", "- ", "* ", "> ", "---", "===")
 _SENTENCE_END = (".", "!", "?", "…")
 
-_BPM = re.compile(r"(?:\bbpm\b\W{0,3}(?P<a>\d+(?:[.,]\d+)?))|(?:(?P<b>\d+(?:[.,]\d+)?)\s*\bbpm\b)", re.IGNORECASE)
-_TONALITY = re.compile(r"\b(?:тональность|key|major|minor|phrygian|dorian|lydian|мажор\w*|минор\w*)\b", re.IGNORECASE)
+#: Столько знаков описания звука уходит модели: роль, настроение и приёмы промта — без нот и таблиц — короче.
+ABOUT_MAX_CHARS = 2000
 _NOTATION = re.compile(r"(?:\brtttl\b|\bmidi\b|^\s*[\w ]+:d=\d+,o=\d+,b=\d+:|^\s*\|.*\|\s*$)", re.IGNORECASE | re.MULTILINE)
 
 
@@ -35,6 +39,25 @@ class Brief:
 
     head: str
     spec: str = ""
+
+    @property
+    def sound(self) -> SoundAsk:
+        """Темп и тональность словами человека; названное в просьбе важнее названного в спецификации."""
+        head, spec = sound_ask(self.head), sound_ask(self.spec)
+        return SoundAsk(head.bpm or spec.bpm, head.keys or spec.keys)
+
+    @property
+    def about(self) -> str:
+        """Описание звука и настроения для модели: спецификация без нот, таблиц и кода."""
+        lines: List[str] = []
+        fenced = False
+        for line in self.spec.splitlines():
+            start = line.lstrip()
+            if start.startswith("```"):
+                fenced = not fenced
+            elif start and not fenced and not start.startswith(("|", ";")) and not _NOTATION.search(line):
+                lines.append(line)
+        return "\n".join(lines)[:ABOUT_MAX_CHARS]
 
 
 def _is_structure(line: str) -> bool:
@@ -71,33 +94,20 @@ def split_brief(text: Optional[str]) -> Brief:
     return Brief(first, "\n".join(p for p in (over, spec) if p))
 
 
-def spec_bpm(spec: str) -> Optional[float]:
-    """Темп из спецификации: число перед словом BPM («~124.5 BPM»; «BPM: 83/4 = ~124.5 BPM» - итог после «=»), иначе
-    число после него («BPM: 124»); нет — ``None``."""
-    found = list(_BPM.finditer(spec or ""))
-    before = next((m.group("b") for m in found if m.group("b")), None)
-    value = before or next((m.group("a") for m in found if m.group("a")), None)
-    return float(value.replace(",", ".")) if value else None
+def brief_note(brief: Brief) -> str:
+    """Фраза кода о звуке промта: темп вне пределов движка, что взято из спецификации и что из неё не сыграет. Короткой
+    просьбе, которую робот выполняет целиком, говорить нечего — ``""``."""
+    sound, (low, high) = brief.sound, kn.BPM_RANGE
+    told = None if sound.bpm else named_bpm(brief.head) or named_bpm(brief.spec)
+    notes = bool(_NOTATION.search(brief.spec))
+    said = []
+    if told:
+        said.append(f"Темп {told:g} не умею — от {low} до {high}.")
+    if brief.spec and sound:
+        said.append(f"Из промта беру {sound.words}" + ("; ноты и MIDI не использую." if notes else "."))
+    elif notes:
+        said.append("Ноты и MIDI из промта не использую.")
+    return " ".join(said)
 
 
-def unsupported(spec: str) -> Tuple[str, ...]:
-    """Что просит спецификация, чего движок не умеет задать: ``темп N BPM``, ``тональность``, ``ноты и MIDI``."""
-    out: List[str] = []
-    bpm = spec_bpm(spec)
-    if bpm is not None:
-        out.append(f"темп {bpm:g} BPM")
-    if _TONALITY.search(spec or ""):
-        out.append("тональность")
-    if _NOTATION.search(spec or ""):
-        out.append("ноты и MIDI")
-    return tuple(out)
-
-
-def unsupported_note(items: Tuple[str, ...]) -> str:
-    """Фраза кода о том, что из промта не сыграет; нечего — ``""``."""
-    if not items:
-        return ""
-    return f"Из промта не использую: {', '.join(items)} — сет играет по теме и стилю."
-
-
-__all__ = ["HEAD_MAX_CHARS", "Brief", "spec_bpm", "split_brief", "unsupported", "unsupported_note"]
+__all__ = ["ABOUT_MAX_CHARS", "HEAD_MAX_CHARS", "Brief", "brief_note", "split_brief"]
