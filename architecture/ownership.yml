@@ -35,7 +35,10 @@ nodes:
   speaker_id_node:
     owner: voice
     package: rob_box_voice
-    source: [src/rob_box_voice/rob_box_voice/speaker_id_node.py]
+    # #3781 этап 9: обмен кличками с лицом (core/epithet_exchange.py, install) публикует /voice/speaker/epithets
+    source:
+      - src/rob_box_voice/rob_box_voice/speaker_id_node.py
+      - src/rob_box_voice/rob_box_voice/core/epithet_exchange.py
   command_node:
     owner: voice
     package: rob_box_voice
@@ -206,6 +209,15 @@ topics:
     # PR-15 15p (#3711)
     writers_allowed: [mcp_server]
     readers: [speaker_id_node]
+  /voice/speaker/epithets:
+    owner: speaker_id_node
+    type: std_msgs/String
+    status: live
+    introduced_by: "#3781"
+    # клички голосовых профилей (JSON, latched, ADR-0164 §4.1): лицо не даёт занятых и по речи связанного голоса рождает
+    # общую кличку пары; ответная тема лица - /perception/people/epithets
+    writers_allowed: [speaker_id_node]
+    readers: [vision_face_node]
   # /voice/speaker/{merge,observe,epithet}: единственный писатель — нода v1, удалена в PR-15 15p (#3711); записи сняты.
   # Подписки speaker_id_node на observe/epithet, писатель epithet_request и /voice/stt/speaker сняты в #4354 A2;
   # /voice/speaker/merge остаётся ручным входом оператора.
