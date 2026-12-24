@@ -28,10 +28,10 @@ from rob_box_music.arrange.choir_parts import arrange_choir, choir_style
 from rob_box_music.material import from_json
 from rob_box_music.render.chimera import VoiceJob, plan_jobs
 
-from ...chimera_host.invoke import ChimeraHost
+from ...chimera_host.invoke import FAST, ChimeraHost
 from .choir_mix import RATE, mix_choir
 
-SECONDS = 45.0  # длина песни хора: слушают целиком, счёт — около минуты
+SECONDS = 45.0  # длина песни хора: слушают целиком, счёт — около 20 с
 THREADS = 3  # одно ядро Pi остаётся звуку и речи
 NICE = 19
 JOB_TIMEOUT_S = 90.0  # одна партия поётся за секунды; дольше — движок завис
@@ -77,7 +77,7 @@ def sing(jobs: Sequence[VoiceJob], folder: Path, engine: str, threads: int) -> T
     def one(job: VoiceJob) -> None:
         if job.spec:
             (folder / f"{job.key}.json").write_text(job.spec, encoding="utf-8")
-        done = subprocess.run([engine, *job.command()], cwd=folder, stdin=subprocess.DEVNULL, capture_output=True,
+        done = subprocess.run([engine, *job.command(), FAST], cwd=folder, stdin=subprocess.DEVNULL, capture_output=True,
                               timeout=JOB_TIMEOUT_S, check=False)
         if done.returncode or not (folder / job.wav).is_file():
             tail = done.stderr.decode("utf-8", "replace").strip()[-200:]

@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 from rob_box_dialog_host import tts_voice_registry as registry
-from rob_box_mcp_tools.chimera_host.invoke import TIMBRES
+from rob_box_mcp_tools.chimera_host.invoke import FAST, TIMBRES
 from rob_box_voice.tts_providers import ChimeraTTSProvider
 from rob_box_voice.tts_providers.chimera import (ACUTE, SAMPLE_RATE, SENTENCE_PAUSE_S, TARGET_PEAK, ChimeraError,
                                                  body_of, ipa_of, own_stressed, sentences, stressed,
@@ -203,7 +203,7 @@ def test_synthesis_asks_syllables_per_sentence_and_renders_once_with_the_voice_b
     render = engine.calls[2]
     assert render[:2] == ["render", "speech"] and len(engine.calls) == 3
     assert render[3] == "pɾʲivʲˈet, jˈa ɾˈobot / bataɾʲˈeja vˈosʲemʲdʲesʲat sʲˈemʲ pɾotsˈentof"
-    assert render[4] == "child"
+    assert render[4:] == ["child", FAST]
     assert audio.dtype == np.float32 and audio.ndim == 1 and len(audio) == 4800
 
 
@@ -297,12 +297,12 @@ def test_pieces_render_each_sentence_on_its_own_and_only_when_asked():
 
     first = next(pieces)
     assert [call[0] for call in engine.calls] == ["syllables", "render"]
-    assert engine.calls[1][3:] == ["pɾʲivʲˈet, jˈa ɾˈobot", "child"]
+    assert engine.calls[1][3:5] == ["pɾʲivʲˈet, jˈa ɾˈobot", "child"]
     assert first.dtype == np.float32 and len(first) == 4800
 
     second = next(pieces)
     assert engine.calls[2] == ["syllables", "Батарея восемьдесят семь процентов"]
-    assert engine.calls[3][3:] == ["bataɾʲˈeja vˈosʲemʲdʲesʲat sʲˈemʲ pɾotsˈentof", "child"]
+    assert engine.calls[3][3:5] == ["bataɾʲˈeja vˈosʲemʲdʲesʲat sʲˈemʲ pɾotsˈentof", "child"]
     assert len(second) == 4800 and next(pieces, None) is None and len(engine.calls) == 4
 
 
