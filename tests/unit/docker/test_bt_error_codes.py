@@ -16,12 +16,13 @@ bt_navigator 1.5.4 кладёт в итог ``NavigateToPose``/``NavigateThrough
 
 from __future__ import annotations
 
-import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
 import yaml
+
+from tests.unit.pinned_source import pinned_text
 
 REPO = Path(__file__).resolve().parents[3]
 TREES_DIR = REPO / "docker" / "main" / "config" / "nav2" / "behavior_trees"
@@ -94,7 +95,6 @@ def test_navigator_reads_every_prefix_the_trees_write():
 
 def test_pinned_nav2_declares_the_ports_and_reads_the_blackboard():
     """Сверка с закреплённым Nav2 1.5.4 (нужна сеть)."""
-    sources: dict[str, str] = {}
     relatives = [
         "nav2_behavior_tree/include/nav2_behavior_tree/bt_action_node.hpp",
         "nav2_behavior_tree/include/nav2_behavior_tree/bt_action_server_impl.hpp",
@@ -103,12 +103,7 @@ def test_pinned_nav2_declares_the_ports_and_reads_the_blackboard():
             for header in ACTION_HEADER.values()
         ],
     ]
-    for rel in relatives:
-        try:
-            with urllib.request.urlopen(UPSTREAM + rel, timeout=30) as resp:
-                sources[rel] = resp.read().decode("utf-8")
-        except Exception as exc:  # noqa: BLE001 — честный отказ, если upstream недоступен
-            pytest.fail(f"could not fetch pinned Nav2 source {rel}: {exc}")
+    sources = {rel: pinned_text(UPSTREAM + rel) for rel in relatives}
 
     basic = sources["nav2_behavior_tree/include/nav2_behavior_tree/bt_action_node.hpp"]
     ports = basic[basic.index("static BT::PortsList providedBasicPorts"):]
