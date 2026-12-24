@@ -8,7 +8,8 @@ Executor → respond``, :class:`rob_box_dialog.turn.TurnEngine`); транспо
 * подписки: ``/voice/stt/utterance`` (реплика → адресация → ход), ``/voice/speaker/result`` (собеседник),
   ``/voice/speech/event`` (окно озвученного, план, «говорю»), ``/voice/sound/event`` (план), ``/voice/music/state`` и
   ``/voice/music/event`` (снимок плеера, подложка выступления), ``/voice/providers/state`` (доска провайдеров),
-  ``/dialog/interrupt_request`` (ясный стоп рвёт речь эпохи и ход в полёте), сервис ``/dialog/control``
+  ``/dialog/interrupt_request`` (ясный стоп рвёт речь эпохи и ход в полёте), ``/dialog/chat/stop`` (кнопка чата) и
+  ``/dialog/intent`` (движение остановили не отсюда) — ``core.chat_stop``; сервис ``/dialog/control``
   (hold/resume/reset), ``/vision/hailo/events`` (встреча лицом и ``FaceSightings``, ``core.dialog_v2_parity``, #3912);
 * публикации: latched ``/dialog/session``, ``/dialog/turn_event`` и рефлексы, ``/dialog/intent``, ``/dialog/plan_event``
   (через ``plan_host``), речь — ``speech_client``; ``ActionRequest`` не публикуется (подписчика нет, см. ports);
@@ -26,7 +27,8 @@ Executor → respond``, :class:`rob_box_dialog.turn.TurnEngine`); транспо
 Ответ-цитата и «стоп» чата (#4243, договор — ``core.chat_reply``): реплика из чата несёт в ``utterance_id`` ссылку
 на сообщение человека, и каждый ``DialogOutput`` её хода уходит с этой ссылкой в ``speech_id``; конец хода —
 ``DialogOutput kind=turn_end``. Подписка ``/dialog/chat/stop`` (кнопка «стоп» в чате) отменяет идущий и ждущие ходы
-чата тем же путём, что перебивание отменяет ход Личности, и отвечает фразой кода ``kind=stopped``. Ясный стоп словами
+чата тем же путём, что перебивание отменяет ход Личности, и отвечает фразой кода ``kind=stopped``; вместе с ходами
+гаснут озвучки и вереницы чата и поездка, которую он начал (#3868, ``core.chat_stop``). Ясный стоп словами
 («стоп», «стой»; их же шлют ``/stop`` и кнопка меню) делает то же и ставит ход стопа: движение гасит он (#7002).
 
 Перебивание (PR-9 #3703, ``rob_box_dialog.interrupt``): ясный стоп — с ``/dialog/interrupt_request`` (ранний
@@ -66,7 +68,6 @@ from rob_box_core.speaker_wire import speaker_result_to_payload
 from rob_box_core.tools_db import TOOLS_E2E_DB_DEFAULT, tools_db_path
 from rob_box_dialog import face_group
 from rob_box_dialog import knowledge as kn
-from rob_box_dialog import phrases
 from rob_box_dialog import stop_talk
 from rob_box_dialog.address import (
     BARE_WAKE,
@@ -80,7 +81,7 @@ from rob_box_dialog.address import (
 )
 from rob_box_dialog.backlog import Backlog
 from rob_box_dialog.chats import LOG_MARK as CHAT_LOG_MARK
-from rob_box_dialog.chats import PROGRESS_KIND, ChatPorts, ChatTurns, channel_ref, chat_of
+from rob_box_dialog.chats import PROGRESS_KIND, ChatPorts, ChatTurns, channel_ref
 from rob_box_dialog.e2e_events import open_events
 from rob_box_dialog.execute import transport_timeouts
 from rob_box_dialog.interrupt import TurnsInFlight, on_interrupt
@@ -118,6 +119,7 @@ from rob_box_dialog_msgs.srv import DialogControl
 from rob_box_llm.provider import LLMSettings
 from rob_box_mcp_tools.voice_request import REQUEST_TOPIC as VOICE_REQUEST_TOPIC
 from rob_box_voice.core import alone_feed, call_response, long_speech_face
+from rob_box_voice.core.known_piece_port import robot_knows
 from rob_box_voice.core.sound_answer import (
     ModeOutcome,
     SpeechAsClip,
@@ -134,6 +136,7 @@ from .core import dialog_v2_parity as parity
 from .core import echo_window, greeting_window, identity_question, mind_feed, plan_host, task_board
 from .core import registry_feeds
 from .core.backlog_voice import note_backlog_voice
+from .core.chat_stop import TurnSteps, interrupt_chat, on_chat_stop, on_motion_stop
 from .core.dialog_metrics import llm_metrics, record_interrupt
 from .core.provider_reporter import ProviderStateReporter, on_provider_states, reporter_context
 from .core.turn_context import tts_voices
@@ -450,12 +453,14 @@ def build_tools(node: Any) -> Any:
 def build_sing(node: Any, states: Callable[[], Any]) -> Any:
     """Путь пения хода Личности до основной модели (#4079): ``SingRouteHost`` — решение ``rob_box_music.source``,
     выбиратель — тот же, что у пути музыки: режим ``music_chooser`` (значение ``mcp_server.music_chooser``,
-    ``chooser_from_env``: цепочка Jev → LLM → кубик при неясном разрыве или детерминированный)."""
+    ``chooser_from_env``: цепочка Jev → LLM → кубик при неясном разрыве или детерминированный). «Сыграй калинку» хост
+    узнаёт через :func:`robot_knows` (#3609)."""
     from rob_box_mcp_tools.engine.chooser_model import chooser_from_env  # noqa: PLC0415
     from rob_box_mcp_tools.engine.sing_route import SingRouteHost  # noqa: PLC0415
 
     mode = str(node.get_parameter("music_chooser").value or "")
-    return SingRouteHost(chooser_from_env(mode, log=node.get_logger), states, node.get_logger().info)
+    return SingRouteHost(chooser_from_env(mode, log=node.get_logger), states, node.get_logger().info,
+                         known=functools.partial(robot_knows, node))
 
 
 def build_chat_tools(node: Any, personality_tools: Any) -> Any:
@@ -539,7 +544,7 @@ def build_chats(
             on_ask=llm_metrics(llm),
         )
         ports = ChatPorts(base, chat_id, send, log, hold, robot, progress)
-        chats.adopt(base.executor)
+        chats.adopt(base.executor, chat_id)  # по чату - чьи озвучки снимает его стоп (#3868)
         engine = TurnEngine(
             session,
             ports,
@@ -563,32 +568,28 @@ class ChatOutput:
     (``chat_reply.REPLY_REF``): чат привязывает ответ к вопросу цитатой. Поле для текста в чат раньше несло
     случайный id, который никто не читал, — речи у этого текста нет. Вывод вне хода идёт с прежним id.
 
-    Заодно здесь видно, успел ли ход что-то начать делать: подпись шага, отличная от «Думаю…», значит, что
-    действие уже отдано владельцу (:attr:`acted`). От этого зависит фраза кнопки «стоп».
+    Подписи шагов заодно идут в :attr:`steps`: по ним «стоп» чата знает, начал ли ход действие и едет ли робот.
     """
 
     def __init__(self, node: Any) -> None:
         self._pub = node.create_publisher(DialogOutput, "/dialog/output", 10)
-        self._thinking = phrases.text("chat.progress.thinking")
-        #: Ссылки ходов, в которых шаг действия уже начат.
-        self.acted: set = set()
+        self.steps = TurnSteps()
 
     def __call__(self, ref: str, text: str, speech_id: str, role: str = "", kind: str = "") -> None:
         msg = DialogOutput()
         msg.agent, msg.channel_ref, msg.text = kn.TEXT_CHANNEL_AGENT, ref, text
         msg.speech_id = chat_reply.output_id(speech_id)
         msg.role, msg.kind = role, kind
-        if kind == PROGRESS_KIND and text != self._thinking:
-            self.acted.add(chat_reply.REPLY_REF.get())
+        if kind == PROGRESS_KIND:
+            self.steps.note(ref, chat_reply.REPLY_REF.get(), text)
         self._pub.publish(msg)
 
 
 def chat_turn_end(node: Any, chat_id: int, ref: str) -> chat_reply.TurnEnd:
-    """«Конец хода» чата для сообщения ``ref``: вывод ``turn_end`` и снятие отметки «действие начато»."""
+    """«Конец хода» чата для сообщения ``ref``: вывод ``turn_end``."""
 
     def send() -> None:
         node._chat_send(channel_ref(chat_id), "", ref, kind=chat_reply.TURN_END_KIND)
-        node._chat_send.acted.discard(ref)
 
     return chat_reply.TurnEnd(send)
 
@@ -605,51 +606,10 @@ async def chat_turn(node: Any, chat_id: int, decision: Addressed, ref: str, end:
     if not end.begin():
         raise asyncio.CancelledError
     try:
-        return await node._chats.run(chat_id, decision)
+        with node._chat_send.steps.turn(channel_ref(chat_id), ref):
+            return await node._chats.run(chat_id, decision)
     finally:
         end.finish()
-
-
-def stop_chat_turns(node: Any, chat_id: int) -> bool:
-    """Отменить идущий и ждущие ходы чата и сказать об этом фразой кода; ``False`` — отменять нечего (молчим).
-
-    Отмена задачи хода — тот же путь, что у перебивания голосом: движок закрывает ход как ``cancelled``. Действие,
-    уже отданное владельцу, отменить нельзя; если ход успел его начать, фраза говорит об этом прямо.
-    """
-    running = node._chat_turns.take(chat_id)
-    if not running:
-        return False
-    acted = any(ref in node._chat_send.acted for ref, _future in running)
-    # Сначала снять очередь с хвоста, последним — ход, держащий замок чата. Между двумя cancel()
-    # цикл asyncio может отработать отмену: отпусти замок первым — следующий ход уже уйдёт к модели.
-    for _ref, future in reversed(running):
-        future.cancel()
-    said = chat_reply.STOPPED_AFTER_ACTION_TEXT if acted else chat_reply.STOPPED_TEXT
-    node._chat_send(channel_ref(chat_id), said, running[0][0] or uuid.uuid4().hex, kind=chat_reply.STOPPED_KIND)
-    node.get_logger().info(
-        f"{CHAT_LOG_MARK} {channel_ref(chat_id)} стоп: отменено ходов {len(running)}, действие начато: {acted}"
-    )
-    return True
-
-
-def on_chat_stop(node: Any, msg: Any) -> None:
-    """Кнопка «стоп» под индикатором хода (#4243): снять ходы этого чата. Ходов нет (ответ уже ушёл) — молчим:
-    человек и так видит ответ."""
-    chat_id = chat_of(str(getattr(msg, "data", "") or ""))
-    if chat_id is not None and not stop_chat_turns(node, chat_id):
-        node.get_logger().info(f"{CHAT_LOG_MARK} {channel_ref(chat_id)} стоп: ходов нет, останавливать нечего")
-
-
-def interrupt_chat(node: Any, chat_id: int, text: str) -> None:
-    """«Стоп» словами в чате (#7002) перебивает ходы этого чата до постановки хода стопа — как голосом у Личности.
-
-    Ходы одного чата идут по очереди. Без перебивания «стоп», написанный, пока чат думает или ждёт действия, сам ждал
-    конца того хода, и робот всё это время ехал. Что считать ясным стопом, решает то же правило, что у голоса
-    (``interrupt.on_interrupt``); спорный стоп («спой песню про стоп») и обычная реплика ход не рвут. Снимок — сессии
-    Личности: движок чата живёт в цикле ноды, создавать его отсюда (поток ROS) нельзя, а вейки и музыка робота общие.
-    """
-    if on_interrupt(text, node._session.snapshot, node._wake).interrupts:
-        stop_chat_turns(node, chat_id)
 
 
 class DialogNode(Node):
@@ -814,8 +774,9 @@ class DialogNode(Node):
             _LATCHED,
         )
         self.create_subscription(InterruptRequest, "/dialog/interrupt_request", self._on_interrupt, 10)
-        # Кнопка «стоп» чата (#4243).
+        # Кнопка «стоп» чата (#4243); стоп движения от кого угодно гасит вереницы всех разговоров (#3868).
         self.create_subscription(String, chat_reply.STOP_TOPIC, functools.partial(on_chat_stop, self), 10)
+        self.create_subscription(IntentMsg, "/dialog/intent", functools.partial(on_motion_stop, self), 10)
 
     # -- вход ---------------------------------------------------------------------------------------------------
 

@@ -262,7 +262,8 @@ def test_made_up_speech_is_rejected(tmp_path):
 
 def test_voice_epithets_count_as_taken(tmp_path):
     store = _store(tmp_path)
-    namer, log = _namer(store, Describer(), foreign_taken=lambda: ['тёмный бородач'])
+    namer, log = _namer(store, Describer())
+    namer.voices.feed(json.dumps({'version': 1, 'speakers': [{'speaker_id': 'v', 'epithet': 'тёмный бородач'}]}))
     pid, label = _new_face(store, namer)
     assert _ep(store, pid) == label
     assert 'taken' in log.text()
@@ -353,10 +354,10 @@ class _Resp(io.BytesIO):
         return False
 
 
-def test_describer_from_env_without_key_is_dictionary_only_with_honest_reason():
+def test_describer_from_env_without_key_is_none_with_honest_reason():
     for env in ({}, {vl.ENV_PROVIDER: 'deepseek'}, {'DEEPSEEK_API_KEY': 'k', vl.ENV_PROVIDER: 'minimax'}):
         describer, note = vl.describer_from_env(env)
-        assert 'словарные клички' in note
+        assert describer is None and 'нет ключа' in note
     assert 'MINIMAX_API_KEY' in vl.describer_from_env({})[1]
 
 
@@ -669,6 +670,11 @@ def test_deed_is_not_kept_outside_workshop_or_for_unknown_person(tmp_path):
 ])
 def test_budget_from_env(raw, expected):
     assert vl.budget_from_env({vl.ENV_MAX_PER_HOUR: raw}).per_window == expected
+
+
+def test_budget_of_another_caller_has_its_own_name_and_default():
+    assert vl.budget_from_env({vl.ENV_MAX_PER_HOUR: '5'}, 'OTHER', 10).per_window == 10
+    assert vl.budget_from_env({'OTHER': '3'}, 'OTHER', 10).per_window == 3
 
 
 def _priced(payload, model_env=None, on_usage=None):

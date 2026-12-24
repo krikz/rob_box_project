@@ -70,5 +70,6 @@ class Lap:
     @classmethod
     def load(cls, path: Path) -> "Lap":
         body = json.loads(path.read_text(encoding="utf-8"))
-        samples = [Sample(**sample) for sample in body.pop("samples")]
+        rows = [(row["t"], row["truth"], row["estimate"]) for row in body.pop("samples")]
+        samples = [Sample(t, *(pose and tuple(pose) for pose in poses)) for t, *poses in rows]
         return cls(samples=samples, **body)

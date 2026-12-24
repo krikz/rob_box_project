@@ -57,6 +57,44 @@ def test_score_timestamps_and_note_parameters_follow_program_events():
     assert notes[-1][0] == pytest.approx(max(e.beat for e in events) * beat_dur + nrt.NOTE_OFFSET_S)
 
 
+def _note_args(ev, buffers=None):
+    """Имя синта и его аргументы из ``/s_new`` ноты."""
+    message = nrt.note_messages(ev, 0, 2000, 0.5, buffers or {})[2]
+    keys = message[5::2]
+    assert len(keys) == len(set(keys)), "аргумент послан дважды"
+    return message[1], dict(zip(keys, message[6::2]))
+
+
+def test_synth_note_carries_the_arguments_renardo_sends():
+    """#6884: Renardo кладёт в ``/s_new`` синта свои умолчания. Без них SynthDef играет своей огибающей и своим
+    ``rate``, и замер расходится с роботом (``ambi`` — на 5.5 дБ)."""
+    _program, events = _events("pad")
+    ev = next(e for e in events if not e.fx.get("lpf"))
+    _name, args = _note_args(ev)
+    unset = {key: value for key, value in nrt.NOTE_ARGS.items() if key not in ev.fx}
+    assert {key: args[key] for key in unset} == unset
+    assert args["rate"] == 1.0
+    assert args["atk"] == args["decay"] == args["rel"] == 0.01
+    assert args["dur"] == ev.sus_beats
+    assert all(isinstance(value, float) for value in nrt.NOTE_ARGS.values()), "целое уйдёт в OSC другим типом"
+
+
+def test_effect_of_the_note_overrides_the_renardo_default_on_the_synth():
+    _program, events = _events("lead")
+    ev = next(e for e in events if e.fx.get("hpf") and e.fx.get("lpf"))
+    _name, args = _note_args(ev)
+    assert (args["hpf"], args["lpf"]) == (ev.fx["hpf"], ev.fx["lpf"])
+    assert nrt.NOTE_ARGS["hpf"] == nrt.NOTE_ARGS["lpf"] == 0.0
+
+
+def test_sample_note_keeps_its_own_short_argument_list():
+    _program, events = _events("kick")
+    name, args = _note_args(events[0], {events[0].sample: (7, 2)})
+    assert name == "play2"
+    assert set(args) == {"buf", "bus", "amp", "sus", "pan", "fmod", "blur", "beat_dur"}
+    assert args["buf"] == 7
+
+
 def test_score_head_loads_defs_buffers_and_master_without_dynamics():
     program, events = _events("kick")
     bundles = nrt.score(events, program.bpm, "/d", {"X0": (1, 1)}, {"X0": "/s/x.wav"}, 66.0)
@@ -96,7 +134,8 @@ def test_frame_code_swaps_synth_and_constant_amp():
 
 
 @pytest.mark.parametrize(
-    ("synth", "octaves", "step"), [("bass", 2, 0), ("jbass", 2, 0), ("subbass", 0, 7), ("wobblebass", 0, 0)]
+    ("synth", "octaves", "step"),
+    [("bass", 2, 0), ("jbass", 2, 0), ("wsawbass", 1, 0), ("subbass", 0, 7), ("wobblebass", 0, 0)],
 )
 def test_frame_code_lifts_a_note_dropping_synth_like_the_render(synth, octaves, step):
     """rob_box_project#6593: ``bass``/``jbass`` (``freq / 4``) рендер поднимает на две октавы, ``subbass``
@@ -197,3 +236,71 @@ def test_missing_renardo_package_is_reported_before_anything_is_written(tmp_path
     with pytest.raises(SystemExit, match="--renardo"):
         nrt._rig(_rig_args(tmp_path))
     assert not (tmp_path / "out").exists()
+
+
+# ── Файлы стилей (--files, #3550) ────────────────────────────────────────────────────────────────────────────
+
+
+def _file_events(role: str, name: str):
+    code, beats = nrt.file_code(role, name, 0.85)
+    program, events = nrt.program_events(code, beats, loops=True)
+    return program, sorted(events, key=lambda e: e.beat), beats
+
+
+def test_loop_note_reads_its_slice_of_the_file_at_the_speed_of_the_file():
+    program, events, beats = _file_events("loop", "sonicpi_loop_amen")
+    info = nrt.kn.SAMPLE_CATALOG["sonicpi_loop_amen"]
+    assert program.bpm == pytest.approx(info.bpm) and beats == info.beats
+    assert len(events) == round(beats / nrt.FILE_SLICE_BEATS)
+    name, args = _note_args(events[3], {events[3].sample: (5, 2)})
+    assert name == "loop" and args["buf"] == 5 and args["rate"] == 1.0
+    assert args["pos"] == pytest.approx(3 * nrt.FILE_SLICE_BEATS * 0.5)  # секунды: доля в ``_note_args`` — 0.5 с
+    assert (args["atk"], args["rel"]) == nrt.kn.SAMPLE_EDGE_S
+
+
+@pytest.mark.parametrize("role", sorted(nrt.kn.PACK_DRUM_FRAME))
+def test_hits_of_a_file_follow_the_frame_of_its_role(role):
+    name = next(n for r, n in nrt.style_files() if r == role and (role != "kick" or nrt.kn.KICK_SOUNDS[n].pack))
+    program, events, beats = _file_events(role, name)
+    hits, gap = nrt.kn.PACK_DRUM_FRAME[role]
+    assert program.bpm == nrt.kn.LOUDNESS_FRAME_BPM and beats == nrt.FILE_BARS * 4.0
+    assert [e.beat for e in events] == [bar * 4.0 + k * gap for bar in range(nrt.FILE_BARS) for k in range(hits)]
+    assert {e.synth for e in events} == {"loop"}
+
+
+def test_kick_of_the_default_pack_plays_its_own_symbol():
+    _program, events, _beats = _file_events("kick", "hardtechno")
+    kick = nrt.kn.KICK_SOUNDS["hardtechno"]
+    assert [e.beat for e in events] == [float(k) for k in range(nrt.FILE_BARS * 4)]
+    assert {(e.synth, e.sample) for e in events} == {(nrt.kn.PLAY_SYNTH, f"{kick.symbol}{kick.sample}")}
+
+
+def test_loop_file_is_resolved_from_the_default_pack_like_renardo_does():
+    argument = nrt.kn.SAMPLE_CATALOG["sonicpi_loop_amen"].loop_arg
+    found = nrt.loop_file(Path("samples") / "0_foxdot_default", argument)
+    assert found == Path("samples") / nrt.kn.SAMPLE_CATALOG["sonicpi_loop_amen"].path
+
+
+def test_core_table_has_every_file_the_styles_play_except_the_club_kicks():
+    """Новый файл в пуле стиля без замера — громкость наугад: ядро на таком падает, а строку для него даёт ``--files``."""
+    table = {(role, name) for role, rows in nrt.kn.FILE_LOUDNESS_DB.items() for name in rows}
+    club = {("kick", name) for name in nrt.kn.STYLES["club"].kick_pool}
+    assert set(nrt.style_files()) - table == club
+    assert not table - set(nrt.style_files()), "замер файла, который никто не играет"
+
+
+def test_kick_from_an_incomplete_folder_is_refused(tmp_path):
+    """Renardo берёт файл по остатку номера от числа файлов: в неполной папке играл бы другой удар."""
+    folder = tmp_path / "samples" / "a" / "upper"
+    folder.mkdir(parents=True)
+    for number in range(3):
+        (folder / f"{number:03d}_other.wav").write_bytes(b"")
+    rig = nrt.Rig(tmp_path, tmp_path / "samples", tmp_path / "out", "sclang", "scsynth", 1.0)
+    with pytest.raises(SystemExit, match="неполная"):
+        nrt.file_level(rig, "kick", "hardtechno")
+
+
+def test_unknown_name_in_files_mode_is_reported(tmp_path):
+    rig = nrt.Rig(tmp_path, tmp_path, tmp_path, "sclang", "scsynth", 1.0)
+    with pytest.raises(SystemExit, match="нет: no_such_file"):
+        nrt.files(rig, ["no_such_file"])

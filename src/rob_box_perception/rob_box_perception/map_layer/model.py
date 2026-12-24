@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from rob_box_nav_common import map_layer_status
 
@@ -26,6 +26,14 @@ MERGED = "merged"
 SUSPICION = "suspicion"
 #: Подозрение снято.
 TRUSTED = "trusted"
+#: Предмету дали кличку или описали его.
+NAMED = "named"
+#: Рассмотреть пробовали, а портрет не готов: почему — в ``detail``.
+UNNAMED = "unnamed"
+
+#: Кто дал Предмету кличку (ADR-0169 §3): последнее слово за человеком.
+ROBOT = "robot"
+HUMAN = "human"
 
 
 @dataclass(frozen=True)
@@ -85,6 +93,24 @@ class MapFrame:
 
 
 @dataclass(frozen=True)
+class Portrait:
+    """Каков Предмет на вид и как его зовут (ADR-0169 §3)."""
+
+    #: Приметы, которые увидела облачная модель: «рыжая обивка».
+    features: Tuple[str, ...] = ()
+    nickname: str = ""
+    #: ``robot`` или ``human``; клички нет — пусто.
+    nickname_source: str = ""
+    #: Прежние клички, от старой к новой: по ним о Предмете ещё спросят.
+    former: Tuple[str, ...] = ()
+    #: Сколько раз подряд модель сказала, что это другая вещь.
+    rejections: int = 0
+    #: Сколько раз модель ответила и когда её спрашивали последний раз.
+    tries: int = 0
+    asked_at: Optional[float] = None
+
+
+@dataclass(frozen=True)
 class MapItem:
     """Предмет карты: что стоит, где, и откуда это известно."""
 
@@ -102,6 +128,23 @@ class MapItem:
     #: Промахи при Ожидаемой видимости в нынешнем состоянии.
     misses: int = 0
     last_missed: Optional[float] = None
+    portrait: Portrait = Portrait()
+
+
+def item_from(body: Dict[str, Any]) -> MapItem:
+    """Предмет из ``asdict(MapItem)``, прошедшего через JSON: так он лежит в файле слоя и едет в его теме.
+
+    Записан до кличек — портрета у него нет. Не те поля — ``AttributeError``, ``KeyError`` или ``TypeError``.
+    """
+    portrait = dict(body.get("portrait", {}))
+    portrait.update((field, tuple(portrait.get(field, ()))) for field in ("features", "former"))
+    return MapItem(
+        **{
+            **body,
+            "seen_from": tuple(Pose(**pose) for pose in body["seen_from"]),
+            "portrait": Portrait(**portrait),
+        }
+    )
 
 
 @dataclass(frozen=True)

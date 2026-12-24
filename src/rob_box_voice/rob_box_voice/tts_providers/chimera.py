@@ -11,7 +11,7 @@
 2. :func:`ipa_of` — слоги в строку IPA: мягкость знаком ``ʲ``, ударение ``ˈ`` перед гласной, запятая — пауза;
 3. ``chimera render speech <файл> "<фраза> / <фраза>" <тело>`` — WAV 48 кГц, предложения через ``/`` (пауза 0,35 с).
 
-Замер 11.12.2026 на Sound Pi: 3,28 с звука за 2,2 с, WAV побайтно равен рендеру на ПК (движок детерминирован).
+Замер 24.12.2026 на Sound Pi: 3,7 с звука за 0,6 с быстрым рендером (``FAST``), полным было 2,4 с.
 
 В динамик реплика идёт по предложениям (:meth:`ChimeraTTSProvider.pieces`): каждое — свой рендер, первое звучит,
 пока движок читает следующие. Реплика одним рендером (:meth:`ChimeraTTSProvider.synthesize_np`) молчала всё время
@@ -45,7 +45,7 @@ import numpy as np
 
 from rob_box_llm.tts import TTSAudio, TTSChunk, TTSFormat, TTSSettings
 from rob_box_llm.tts_provider_base import BaseTTSProvider, TTSCapabilities, TTSVoice
-from rob_box_mcp_tools.chimera_host.invoke import TIMBRES, ChimeraHost
+from rob_box_mcp_tools.chimera_host.invoke import FAST, TIMBRES, ChimeraHost
 
 from ..tts_normalizer import spell_out
 from .beat import without_beat
@@ -328,7 +328,7 @@ class ChimeraTTSProvider(BaseTTSProvider):
         """Один рендер движка: фразы IPA → float32 mono 48 кГц."""
         with tempfile.TemporaryDirectory(prefix="chimera-tts-") as folder:
             stem = os.path.join(folder, "speech")
-            self._engine("render", "speech", stem, ipa, body)
+            self._engine("render", "speech", stem, ipa, body, FAST)
             return read_wav(f"{stem}.wav")
 
     def synthesize_np(self, text: str, *, voice: Optional[str] = None) -> np.ndarray:

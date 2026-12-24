@@ -50,6 +50,8 @@ class LiveRecipe:
     #: Ход человека со слоями («убери бас», «оставь одни барабаны») и роли собранного трека (:meth:`built`).
     cut: LayerCut = LayerCut()
     roles: Tuple[str, ...] = ()
+    #: Трек открывает сет: до него музыки не было, сводить не с чем — вырезка слоёв действует с первого такта.
+    opens: bool = False
 
     @property
     def in_set(self) -> bool:
@@ -70,7 +72,7 @@ class LiveRecipe:
             variation=variation,
             live_s=self.live_s,
         )
-        return with_layers(with_bass(track, self.bass_db), self.cut, blends=self.in_set)
+        return with_layers(with_bass(track, self.bass_db), self.cut, blends=self.in_set and not self.opens)
 
     def built(self, track: Track, code: str = "") -> "LiveRecipe":
         """Рецепт собранного по нему трека ``track``: его роли и программа ``code``."""

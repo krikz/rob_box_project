@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-speaker_id_node.py — Real-time speaker identification using resemblyzer d-vectors.
+speaker_id_node.py — кто говорит: голос фразы → вектор (``core/voice_model.py``) → профиль в базе голосов.
 
 Subscribes:
     /audio/speech_audio  (AudioData)  — full speech utterance from audio_node
@@ -14,7 +14,9 @@ Subscribes:
                                          фразе рядом с речью робота (#4145,
                                          core/echo_window.listen): опознание
                                          уходит сразу; человек — профили как
-                                         раньше, эхо или нет вердикта — не трогать
+                                         раньше, эхо или нет вердикта — не трогать;
+                                         текст фразы — ещё и материал клички голоса
+                                         (#3781, core/voice_epithet.py)
 
 Publishes:
     /voice/speaker/result (rob_box_dialog_msgs/SpeakerResult) — результат
@@ -53,6 +55,11 @@ Parameters:
     identify_min_voiced_sec    (float) — issue #2863: меньше речи — «не узнал»
                                         публикуется как inconclusive и не
                                         сбрасывает узнанного диктора [1.0]
+    name_tie_gap               (float) — #4156: второй профиль отстал меньше чем
+                                        на столько — голос между двумя людьми не
+                                        выбирает, имени нет [0.05]
+    voice_model_profile        (str)   — #3999: JSON с моделью голоса и её шкалой;
+                                        пусто или не открылся — resemblyzer [""]
     register_match_threshold   (float) — порог слияния при регистрации (issue
                                         W5-4 + #2348; строже identify_threshold —
                                         см. speaker_embeddings.REGISTER_MATCH_THRESHOLD) [0.75]
@@ -76,6 +83,9 @@ Parameters:
     voice_facts_db_path         (str)   — БД инструментов, второй писатель
                                         фактов (issue #2751)
                                         [rob_box_core.tools_db.tools_db_path(), #4082]
+    epithet_review_enabled     (bool)  — кличка голоса пересматривается по его
+                                        речи, вопросом к модели (#3781) [true]
+    epithet_calls_per_hour     (int)   — потолок таких вопросов в час [6]
     sample_rate                (int)   — PCM sample rate         [16000]
     enabled                    (bool)  — enable/disable node     [true]
 """
@@ -120,7 +130,7 @@ from rob_box_voice.observability import (
     start_metrics_server,
 )
 
-from .core import addressed_voice, echo_window, unnamed_voice
+from .core import addressed_voice, echo_window, epithet_exchange, unnamed_voice, voice_epithet, voice_model
 from .core.utterance_id import compute_utterance_id
 from .utils import speaker_embeddings as _se_mod
 from .utils.speaker_embeddings import SpeakerDatabase, SpeakerMatch
@@ -164,6 +174,23 @@ def _gap_to_other_name(
     return None
 
 
+# #4156 — ничья: второй профиль отстал меньше чем на столько, и какой из двух людей говорит, голос не решает.
+# Живой случай: «Литвин» 0,845 назван вслух при безымянном профиле того же человека на 0,844. Цена правила — не больше
+# 1 % верных имён у CAM++; у resemblyzer чужих имён в 7–13 раз меньше, но теряется и четверть–треть своих
+# (docs/dialog/voice_models_2026-12-24.md).
+NAME_TIE_GAP: float = 0.05
+
+
+def _near_tie(best: SpeakerMatch, candidates: Sequence[SpeakerMatch], tie_gap: float) -> bool:
+    """Есть ли профиль ДРУГОГО человека вплотную к лучшему. Безымянный считается: кто он, неизвестно; тёзка — нет."""
+    best_name = (best.name or "").strip().casefold()
+    return any(
+        best.confidence - other.confidence < tie_gap
+        for other in candidates
+        if other.speaker_id != best.speaker_id and (other.name or "").strip().casefold() != best_name
+    )
+
+
 # Issue #2809 (продолжение) — три исхода "зоны сомнения", а не просто
 # да/нет. Нужно координатору для переспроса: "single" (в базе один
 # похожий кандидат, конкурента с другим именем нет — живой "Дэнчик")
@@ -184,6 +211,7 @@ def classify_name_confidence(
     *,
     band_high: float,
     min_gap: float,
+    tie_gap: float = NAME_TIE_GAP,
 ) -> str:
     """Issue #2809 — «зона сомнения + разрыв до другого человека».
 
@@ -193,7 +221,9 @@ def classify_name_confidence(
     выше 0.72 — с плоским 0.85 имя не звучало бы НИКОГДА.
 
     ``match`` уже прошёл ``identify_threshold`` (0.72) — сюда попадают
-    только is_known=True. Возвращает один из трёх исходов:
+    только is_known=True. Ничья (:func:`_near_tie`, #4156) — всегда
+    ``NAME_TENTATIVE_CONTESTED``, каким бы высоким ни был счёт. Без ничьей —
+    один из трёх исходов:
 
     * ``NAME_CONFIDENT`` — ``match.confidence >= band_high`` (по
       умолчанию 0.80), похоже уверенно, имя озвучиваем независимо от
@@ -219,6 +249,8 @@ def classify_name_confidence(
     """
     if match is None:
         return NAME_TENTATIVE_CONTESTED  # не должно вызываться без match
+    if _near_tie(match, candidates, tie_gap):
+        return NAME_TENTATIVE_CONTESTED
     if match.confidence >= band_high:
         return NAME_CONFIDENT
     # Issue #2889 — разрыв до другого имени больше НЕ делает имя
@@ -240,6 +272,7 @@ def is_name_confident(
     *,
     band_high: float,
     min_gap: float,
+    tie_gap: float = NAME_TIE_GAP,
 ) -> bool:
     """Обёртка над :func:`classify_name_confidence` — просто да/нет.
 
@@ -252,9 +285,7 @@ def is_name_confident(
     if match is None:
         return False
     return (
-        classify_name_confidence(
-            match, candidates, band_high=band_high, min_gap=min_gap
-        )
+        classify_name_confidence(match, candidates, band_high=band_high, min_gap=min_gap, tie_gap=tie_gap)
         == NAME_CONFIDENT
     )
 
@@ -284,7 +315,23 @@ def _name_decision(
         node._db.identify_candidates(embedding, top_n=5),
         band_high=getattr(node, "_name_confidence_band_high", 0.80),
         min_gap=getattr(node, "_name_confidence_min_gap", 0.15),
+        tie_gap=getattr(node, "_name_tie_gap", NAME_TIE_GAP),
     )
+
+
+def _activate_voice_model(node: "SpeakerIdNode") -> str:
+    """#3999 — включить модель голоса из параметра ``voice_model_profile``; вернуть имя той, что работает.
+
+    Отказ узел не роняет: голоса узнаёт resemblyzer. В журнал он идёт ошибкой — векторы у моделей разные, и кто
+    представился новой модели, прежней незнаком.
+    """
+    profile = str(node.get_parameter("voice_model_profile").value or "")
+    refusal = voice_model.activate(profile)
+    if refusal:
+        node.get_logger().error(
+            f"❌ [issue #3999] модель голоса {profile} не включилась, голоса узнаёт resemblyzer: {refusal}"
+        )
+    return voice_model.active().name
 
 
 def _label(match: SpeakerMatch) -> str:
@@ -1015,6 +1062,7 @@ class SpeakerIdNode(Node):
         # Вместо порога -- "зона сомнения + разрыв до другого человека":
         #   score >= identify_threshold И
         #     score >= name_confidence_band_high -> имя (уверенно похоже);
+        #       кроме ничьей: второй профиль ближе name_tie_gap (#4156);
         #     (issue #2889: правило "gap >= name_confidence_min_gap ->
         #       имя" снято -- незнакомец Гена 0.777 vs 0.611, gap 0.166,
         #       был назван "Борисом"; ни одна живая точка на него не
@@ -1069,6 +1117,8 @@ class SpeakerIdNode(Node):
         #   0.88 -- https://github.com/resemble-ai/Resemblyzer/issues/42).
         self.declare_parameter("name_confidence_band_high", 0.80)
         self.declare_parameter("name_confidence_min_gap", 0.15)
+        self.declare_parameter("name_tie_gap", NAME_TIE_GAP)
+        self.declare_parameter("voice_model_profile", "")
         # Issue #2829 (ADR-0131 PR-2, координатор-ревью) -- нижний порог
         # для решения "эта реплика похожа на владельца growth-сессии
         # достаточно, чтобы дописать её в галерею". Калибровка 23.09:
@@ -1124,6 +1174,11 @@ class SpeakerIdNode(Node):
         # #6122 (вариант Б) — профиль без имени только голосу, который звал робота: решение ждёт текста фразы
         # (core/addressed_voice.py). false — любому незнакомому голосу, как раньше.
         self.declare_parameter("unnamed_profiles_addressed_only", True)
+        # #3781 (ADR-0164 этап 8) — кличка голоса меняется по тому, что человек говорит: раз за встречу вопрос к
+        # модели, не больше epithet_calls_per_hour в час (core/voice_epithet.py). Речь уходит в облако — это режим
+        # мастерской; false — клички остаются словарными.
+        self.declare_parameter("epithet_review_enabled", True)
+        self.declare_parameter("epithet_calls_per_hour", 6)
         self.declare_parameter("sample_rate", 16000)
         self.declare_parameter("enabled", True)
         # Issue #1160 — Prometheus metrics endpoint. 9112 — speaker_id_node.
@@ -1183,6 +1238,7 @@ class SpeakerIdNode(Node):
         self._name_confidence_min_gap: float = float(
             self.get_parameter("name_confidence_min_gap").value
         )
+        self._name_tie_gap: float = float(self.get_parameter("name_tie_gap").value)
         # Issue #2829 -- см. declare_parameter выше.
         self._growth_owner_min_score: float = float(
             self.get_parameter("growth_owner_min_score").value
@@ -1221,6 +1277,7 @@ class SpeakerIdNode(Node):
         )
         self._e2e_mode_active: bool = False
         self._db_lock = threading.Lock()
+        voice_model_name = _activate_voice_model(self)
         self._db = SpeakerDatabase(db_path)
         # Patch thresholds from parameters (модуль импортирован один раз на
         # уровне файла — как ``_se_mod``, так и ``SpeakerDatabase`` /
@@ -1230,7 +1287,7 @@ class SpeakerIdNode(Node):
         # Issue #2747 — см. declare_parameter выше.
         _se_mod.GALLERY_WARMUP_SIZE = gallery_warmup_size
         self.get_logger().info(
-            f"✅ SpeakerDatabase opened: {db_path} "
+            f"✅ SpeakerDatabase opened: {db_path} voice_model={voice_model_name} "
             f"identify_threshold={threshold} register_match_threshold={register_threshold} "
             f"gallery_warmup_size={gallery_warmup_size} "
             f"gallery_growth_session_gap_sec={self._growth_session_gap_sec}"
@@ -1311,12 +1368,10 @@ class SpeakerIdNode(Node):
             # Форма ``self._executor.submit(self._warmup)`` обязательна: приёмка #2609 ищет её
             # в AST ``__init__``. Колбэк — тот же лог необработанной ошибки, что у ``_submit`` (#5019).
             _watch_pool_task(self._executor.submit(self._warmup), self.get_logger())
-            self.get_logger().info(
-                "🔥 resemblyzer warmup started in background (issue #2885)"
-            )
+            self.get_logger().info("🔥 voice model warmup started in background (issue #2885)")
         else:
             self.get_logger().info(
-                "🪶 resemblyzer warmup deferred to first embed_audio "
+                "🪶 voice model warmup deferred to first embed_audio "
                 "(resemblyzer_warmup_on_start=false: first phrase after "
                 "restart will take ~40 s, issue #2885)"
             )
@@ -1407,12 +1462,13 @@ class SpeakerIdNode(Node):
         addressed_voice.install(
             self, enabled=bool(self.get_parameter("unnamed_profiles_addressed_only").value), submit=self._submit
         )
+        voice_epithet.install(self, submit=self._submit)
         self.get_logger().info("🎙️ speaker_id_node ready")
 
     # ── Callbacks ─────────────────────────────────────────────────────────────
 
     def _warmup(self) -> None:
-        """Pre-load the resemblyzer GE2E model so first real inference is fast."""
+        """Прогнать через модель голоса шум, чтобы первая настоящая фраза не ждала холодного старта."""
         import time as _time
 
         t0 = _time.monotonic()
@@ -1427,7 +1483,7 @@ class SpeakerIdNode(Node):
         warmup = rng.normal(0, 0.05, 16000).clip(-1, 1).astype(np.float32)
         pcm16 = (warmup * 32767).astype(np.int16).tobytes()
         # Issue #2885 — прогрев обязан пройти ВЕСЬ путь реальной фразы
-        # (librosa → VAD → мел → LSTM): главные ~40 с холодного старта —
+        # (librosa → VAD → модель голоса): главные ~40 с холодного старта —
         # первый вызов librosa/numba, а не загрузка модели. Замер: этот
         # буфер доходит до энкодера (речь=0.99s), следующая 9-с фраза —
         # 315 ms. Если когда-нибудь перестанет (None) — warning в логе,
@@ -1436,12 +1492,12 @@ class SpeakerIdNode(Node):
         elapsed_ms = int((_time.monotonic() - t0) * 1000)
         if result is None:
             self.get_logger().warning(
-                f"⚠️ Resemblyzer warmup did NOT reach the encoder ({elapsed_ms} ms) — "
+                f"⚠️ voice model warmup did NOT reach the model ({elapsed_ms} ms) — "
                 "first phrase may still pay the cold start (issue #2885)"
             )
             return
         self.get_logger().info(
-            f"🔥 Resemblyzer warmup done ({elapsed_ms} ms, "
+            f"🔥 voice model warmup done: {voice_model.active().name} ({elapsed_ms} ms, "
             f"речь={result.voiced_sec:.2f}s)"
         )
 
@@ -2249,8 +2305,7 @@ class SpeakerIdNode(Node):
         (``declare_parameter``) — тот же приём, что ``e2e_session_reset_token``
         у dialog_node (``ros2 param set`` из E2E-харнесса).
 
-        Только ``e2e_mode``, ``name_confidence_band_high`` и
-        ``name_confidence_min_gap`` имеют побочный эффект; остальные
+        Только ``e2e_mode`` и числа из ``_LIVE_FLOAT_PARAMS`` имеют побочный эффект; остальные
         параметры узла (``identify_threshold`` и т. п.) читаются один раз в
         ``__init__`` и здесь не перехватываются — ``ros2 param set`` на
         них молча проходит валидацию (значение в реестре параметров
@@ -2292,6 +2347,7 @@ class SpeakerIdNode(Node):
     _LIVE_FLOAT_PARAMS = {
         "name_confidence_band_high": "_name_confidence_band_high",
         "name_confidence_min_gap": "_name_confidence_min_gap",
+        "name_tie_gap": "_name_tie_gap",
         "register_match_threshold": None,
         # Issue #2829 -- growth-гейт форсируется на время E2E-акта тем же
         # путём (ros2 param set), что остальные калибровки этой семьи.
@@ -2573,16 +2629,16 @@ class SpeakerIdNode(Node):
     ) -> Optional[str]:
         """Подобрать свободную кличку из словаря и записать её в профиль.
 
-        ``taken_epithets(exclude_speaker_id=…)`` — то самое место, где
-        закрывается коллизия тёзок: кандидат не может совпасть ни с одной
-        уже выданной кличкой. Кличку от LLM (слой 2, топики
+        ``epithet_exchange.taken`` — то самое место, где закрывается
+        коллизия тёзок: кандидат не может совпасть ни с одной уже выданной
+        кличкой — ни голоса, ни лица (#3781). Кличку от LLM (слой 2, топики
         ``/voice/speaker/{epithet_request,epithet}``) просил и присылал только
         ``dialog_node`` v1 — цепочка удалена (#4354 A2).
         """
         candidate = epithets.choose_epithet(
             tags,
             speaker_id=speaker_id,
-            taken=self._db.taken_epithets(exclude_speaker_id=speaker_id),
+            taken=epithet_exchange.taken(self._db, getattr(self, "_face_epithets", None), speaker_id),
             sentiment=sentiment,
         )
         if not self._db.set_epithet(speaker_id, candidate.label, reason):
@@ -2679,6 +2735,7 @@ class SpeakerIdNode(Node):
             )
         self.get_logger().info(line)
         _publish_speaker_result(self._result_pub, payload)
+        voice_epithet.heard(self, payload)
 
     # ── Lifecycle ─────────────────────────────────────────────────────────────
 

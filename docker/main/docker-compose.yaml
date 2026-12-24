@@ -34,7 +34,8 @@ x-container-logs: &container-logs
 x-stop-process-group: &stop-process-group "TINI_KILL_PROCESS_GROUP=1"
 
 services:
-  # Zenoh Router - центральный роутер для связи между Pi и облаком
+  # Zenoh Router - центральный роутер робота: к нему подключаются роутеры Vision Pi и Sound Pi и шлюз площадки
+  # (compose.site-gateway.yaml). Сам он наружу не ходит (#3672).
   zenoh-router:
     # Свой образ: штатный eclipse/zenoh 1.10.2 с исправлением возврата ExprId (ADR-0179, #5242). Его собирает
     # workflow "L: Build Zenoh Router" из docker/common/zenoh-router. Тег постоянный: пина в .image-versions нет.
@@ -46,10 +47,11 @@ services:
     network_mode: host
     environment:
       - RUST_LOG=zenoh=info
-      - ROBOT_ID=${ROBOT_ID}  # ID робота для namespace при публикации в облако
+      - ROBOT_ID=${ROBOT_ID}
       - *zenoh_listen_ip  # listen tcp/<IP>:7447
-      # Куда подключается роутер (через запятую): облачный Zenoh router
-      - ZENOH_CONNECT_ENDPOINTS=${ZENOH_CONNECT_ENDPOINTS:-tcp/zenoh.robbox.online:7447}
+      # Роутер Main Pi ни к кому не подключается: за пределы робота ходит только шлюз с белым списком (ADR-0178).
+      # Скрипт старта требует хотя бы один адрес, поэтому здесь закрытый порт петли (#3672).
+      - ZENOH_CONNECT_ENDPOINTS=${ZENOH_CONNECT_ENDPOINTS:-tcp/127.0.0.1:1}
     volumes:
       - ../common/config:/common_config:ro
       - ../common/scripts/zenoh-router:/scripts:ro

@@ -123,6 +123,8 @@ def test_wiring_v2_topics_and_no_v1_dialogue_topics(node):
         "/voice/music/event",
         "/voice/providers/state",
         "/dialog/interrupt_request",
+        "/dialog/chat/stop",
+        "/dialog/intent",
     } <= subs
     pubs = set(_topics(node, "_publishers"))
     assert {"/dialog/session", "/dialog/intent"} <= pubs  # /dialog/plan_event — plan_host в build_tools (подменён)
@@ -812,6 +814,20 @@ def test_sing_route_takes_the_chooser_mode_of_the_music_path_4079(monkeypatch, m
     host = dn.build_sing(node, lambda: [])
     assert seen == [mode] and (host._chooser._model is not None) is model  # noqa: SLF001
     assert host("Робот, спой вживую", (), False) == "live:song"
+
+
+def test_the_sing_route_asks_the_music_process_whether_the_piece_is_known_3609(monkeypatch):
+    """«Сыграй калинку»: хост спрашивает библиотеки музыки через исполнитель тулов ноды и отдаёт заказ коду."""
+    import logging
+
+    asked = []
+    monkeypatch.setattr(dn, "robot_knows", lambda node, text: asked.append((node, text)) or True)
+    node = types.SimpleNamespace(
+        get_parameter=lambda name: types.SimpleNamespace(value="deterministic"),
+        get_logger=lambda: logging.getLogger("dialog_node_test"),
+    )
+    host = dn.build_sing(node, lambda: [])
+    assert host("сыграй калинку", (), False) == "play:named" and asked == [(node, "сыграй калинку")]
 
 
 def test_dialog_node_declares_the_music_chooser_parameter(node):

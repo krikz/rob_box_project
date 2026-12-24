@@ -272,6 +272,10 @@ class VisionFaceNode(VisionHailoNode):
             from rob_box_perception import face_deeds
 
             self._deed_sub = face_deeds.attach(self, self._namer.on_deed)
+            # У лица и связанного с ним голоса кличка одна (#3781): список кличек голосу, его клички и речь - сюда.
+            from rob_box_perception import epithet_exchange
+
+            self._epithet_exchange = epithet_exchange.attach(self, self._face_store, self._namer)
             self._stats_timer = self.create_timer(
                 STATS_LOG_PERIOD_SEC, self._log_stats
             )
@@ -460,6 +464,8 @@ class VisionFaceNode(VisionHailoNode):
         from rob_box_perception.vision_llm import budget_from_env, describer_from_env
 
         describer, note = describer_from_env(os.environ, on_usage=self.get_logger().info)  # расход каждого вызова
+        if describer is None:
+            note += ' — только словарные'
         budget = budget_from_env(os.environ)
         self.get_logger().info(
             f'[лицо] клички: режим={store.epithet_policy}, {note}, '
@@ -538,16 +544,18 @@ class VisionFaceNode(VisionHailoNode):
             return
         speaker_id = str(msg.speaker_id or '')
         name = str(msg.name or '')
-        if not speaker_id or not name:
+        # Без имени и без сомнений - человек ещё не представился: лицу нужна связь с его голосом (#3781). Без имени
+        # из-за сомнений (tentative_kind) - чей это голос, неизвестно: связывать нечего.
+        if not speaker_id or (not name and getattr(msg, 'tentative_kind', '')):
             return
         # Issue #3876 — профиль из E2E-БД дикторов (синтетические «Саша»,
-        # «Борис») не имя живого человека: в боевую галерею /data/faces его
-        # не копируем. Метку ставит единственная точка выхода speaker_id_node.
+        # «Борис») не живой человек: в боевую галерею /data/faces его не
+        # копируем. Метку ставит единственная точка выхода speaker_id_node.
         if bool(getattr(msg, 'e2e_db', False)):
             self._e2e_voice_skip_total += 1
             self.get_logger().info(
-                f'[face] имя из e2e-голоса не копирую: {name!r} '
-                f'(speaker_id={speaker_id[:8]}, E2E-БД дикторов)'
+                f'[face] голос из e2e-БД дикторов с лицом не связываю: {name or "без имени"} '
+                f'(speaker_id={speaker_id[:8]})'
             )
             return
         # Issue #2748 / #4538 — источник ``source="register"`` (speaker_id_node,

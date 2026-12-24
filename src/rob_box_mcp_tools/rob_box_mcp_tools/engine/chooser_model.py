@@ -11,8 +11,10 @@ decision layer (спайк #3084: оркестратор — один дедла
 как цепочки провайдеров LLM/STT/TTS в yaml. Цепочка (решение Шифу 13.10 «Jev > LLM со спец-промптом > код с
 коэффициентом и кубиком»): выбор ИСПОЛНЯЕТ :class:`ChainModel` — ``jev`` → ``llm_harness`` (тот же промпт V1) → код ``choice.dice``
 (вероятность ∝ ``exp(score/T)``). У каждой модельной ступени свой дедлайн (Jev ``CHOOSER_DEADLINE_MS`` 900 мс, LLM
-``CHOOSER_LLM_DEADLINE_MS`` 2 с) и свой circuit breaker (свой оркестратор); таймаут, ошибка, ответ вне кандидатов — ступень провалилась, дальше следующая. Одна строка
-на выбор: ``[chooser] q=… stage=jev|llm|code choice=… ms_jev=… ms_llm=… reason_fallback=…``. Однозначный вопрос
+``CHOOSER_LLM_DEADLINE_MS`` 2 с) и свой circuit breaker (свой оркестратор); таймаут, ошибка, ответ вне кандидатов — ступень провалилась, дальше следующая.
+Порядок — чей ответ берём; спрашивают обе ступени сразу (#3609): опоздал Jev — ответ LLM уже в пути. Одна строка
+на выбор: ``[chooser] q=… stage=jev|llm|code choice=… ms_jev=… ms_llm=… reason_fallback=…`` (``ms_*`` — от начала
+выбора, поэтому они не складываются). Однозначный вопрос
 (разрыв ≥ ``CHOOSER_CLEAR_GAP``) цепочка не видит — отвечает ``DeterministicChooser`` сразу (§3.3).
 
 Shadow (``MUSIC_CHOOSER_SHADOW=jev|llm_harness``): исполняется ДЕТЕРМИНИРОВАННЫЙ выбор, модель спрашивается на тех же
@@ -204,14 +206,18 @@ class ModelChooser:
         return RoutingConfig({c: route for c in DecisionClass})
 
     def choose(self, question: ChoiceQuestion, *, deadline_ms: int = CHOOSER_DEADLINE_MS) -> Choice:
+        return run_sync(self.ask(question, deadline_ms=deadline_ms))
+
+    async def ask(self, question: ChoiceQuestion, *, deadline_ms: int = CHOOSER_DEADLINE_MS) -> Choice:
+        """Тот же выбор корутиной: ступени цепочки спрашиваются разом в одной петле (:class:`ChainModel`)."""
         asked = to_model_question(question)
         if deadline_ms != self._deadline_ms:
             self._deadline_ms = deadline_ms
             self.orchestrator.set_routing(self._routing(deadline_ms))
         ids = question.ids()
-        decision = run_sync(self.orchestrator.decide(
+        decision = await self.orchestrator.decide(
             DecisionClass.QUALITY_CRITICAL, self._state(question), {QUESTION_ID: asked},
-            fallback=lambda: {QUESTION_ID: ChoiceAnswer(ids[0], {ids[0]: 1.0}, 0.0)}))
+            fallback=lambda: {QUESTION_ID: ChoiceAnswer(ids[0], {ids[0]: 1.0}, 0.0)})
         if decision.fallback_used:
             raise ModelUnavailable(decision.fallback_reason or "fallback")
         answer = decision.answers[QUESTION_ID]
@@ -243,9 +249,14 @@ class ShadowModel:
 
 
 class ChainModel:
-    """Цепочка исполнения: модельные ступени по порядку, затем кубик кода (всегда отвечает, не бросает)."""
+    """Цепочка исполнения: модельные ступени, затем кубик кода (всегда отвечает, не бросает).
 
-    def __init__(self, stages: Sequence[Tuple[str, Chooser]], log: Callable[[], Any] = lambda: _LOG,
+    Спрашивают все ступени сразу, а ответ берут по порядку (#3609). Когда спрашивали по очереди, опоздавший Jev стоил
+    своего срока поверх ответа LLM: живьём 19-23.12 так вышло в 14 выборах из 54, медиана - 2,6 с. Теперь ждём Jev до
+    его срока, а ответ LLM к этому времени готов или почти готов. Ответил Jev - вызов LLM снимается
+    (:func:`run_sync` отменяет незаконченное)."""
+
+    def __init__(self, stages: Sequence[Tuple[str, ModelChooser]], log: Callable[[], Any] = lambda: _LOG,
                  clock: Callable[[], float] = time.perf_counter, rng: Any = None,
                  deadlines: Optional[Mapping[str, int]] = None) -> None:
         self._stages = list(stages)
@@ -255,26 +266,35 @@ class ChainModel:
         self._rng = rng if rng is not None else random.Random()
 
     def choose(self, question: ChoiceQuestion, *, deadline_ms: int = CHOOSER_DEADLINE_MS) -> Choice:
+        if not self._stages:
+            return self._note(question, "code", dice(question, self._rng), [], [])
+        return run_sync(self._race(question, deadline_ms))
+
+    async def _race(self, question: ChoiceQuestion, deadline_ms: int) -> Choice:
+        started = self._clock()
+        asked = [(label, asyncio.ensure_future(self._ask(stage, question, self._deadlines.get(label, deadline_ms),
+                                                         started))) for label, stage in self._stages]
         timings: List[str] = []
         reasons: List[str] = []
-        for label, stage in self._stages:
-            started = self._clock()
-            answer, why = self._ask(stage, question, self._deadlines.get(label, deadline_ms))
-            timings.append(f"ms_{label}={(self._clock() - started) * 1000.0:.0f}")
+        for label, task in asked:
+            answer, why, spent_ms = await task
+            timings.append(f"ms_{label}={spent_ms:.0f}")
             if answer is not None:
                 return self._note(question, label, answer, timings, reasons)
             reasons.append(f"{label}:{why}")
         return self._note(question, "code", dice(question, self._rng), timings, reasons)
 
-    @staticmethod
-    def _ask(stage: Chooser, question: ChoiceQuestion, deadline_ms: int) -> Tuple[Optional[Choice], str]:
+    async def _ask(self, stage: ModelChooser, question: ChoiceQuestion, deadline_ms: int,
+                   started: float) -> Tuple[Optional[Choice], str, float]:
+        """Ответ ступени, причина провала и миллисекунды от начала выбора; исключение ступени наружу не идёт."""
+        answer: Optional[Choice] = None
         try:
-            answer = stage.choose(question, deadline_ms=deadline_ms)
+            answer = await stage.ask(question, deadline_ms=deadline_ms)
+            known = answer is not None and answer.id in question.ids()
+            why = "" if known else f"out({answer.id if answer else None})"
         except Exception as exc:  # noqa: BLE001 — ступень не держит выбор: дальше следующая
-            return None, str(exc) or type(exc).__name__
-        if answer is None or answer.id not in question.ids():
-            return None, f"out({answer.id if answer else None})"
-        return answer, ""
+            known, why = False, str(exc) or type(exc).__name__
+        return (answer if known else None), why, (self._clock() - started) * 1000.0
 
     def _note(self, question: ChoiceQuestion, stage: str, answer: Choice, timings: List[str],
               reasons: List[str]) -> Choice:

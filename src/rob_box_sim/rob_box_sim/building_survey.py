@@ -17,7 +17,8 @@
     мебелью остаются тени — серые клинья «не снято» на карте (первая съёмка 08.12, замечание Шифу). Код
     выбирает точки обзора, откуда лидар увидит всё свободное место, и путь корпуса между ними;
   * **зазор корпуса** на всём маршруте (:func:`route_clearance`): отрезки и развороты на месте;
-  * **закон руления** по отрезку (:func:`steer`) и доворот на месте (:func:`turn_to`).
+  * **закон руления** по отрезку (:func:`steer`) и доворот на месте (:func:`turn_to`);
+  * **проезд отрезка целиком** (:class:`LegRun`): команда на каждый такт и что делать, если корпус встал.
 
 По ломаной маршрута идёт **центр вращения** корпуса, а не ``base_footprint``. У сим-шасси он на задней
 оси, в ``PIVOT_M`` за центром корпуса (CONTEXT.md, «Центр вращения»): на развороте на месте эта точка стоит,
@@ -353,6 +354,86 @@ class StallPolicy:
 
     def give_up(self, retries: int) -> bool:
         return retries > self.retries
+
+
+class LegRun:
+    """Проезд одного отрезка «оператором»: на каждый такт — команда стику. Часов и ROS не знает.
+
+    Куда рулить, решают :func:`steer` и :func:`turn_to`, что делать, когда корпус встал, —
+    :class:`StallPolicy`. Один и тот же проезд ведут съёмка карты на стенде (``building_step.py``) и прогон
+    слоя карты (``map_layer_bench``).
+    """
+
+    def __init__(
+        self,
+        leg: Leg,
+        a: tuple[float, float],
+        now: float,
+        pose: Pose2D,
+        drive: Drive = Drive(),
+        stall: StallPolicy = StallPolicy(),
+    ):
+        self.leg = leg
+        #: None — едем; True — отрезок пройден; False — корпус стоит, повторы кончились
+        self.passed: bool | None = None
+        #: наибольший боковой уход от линии на ходу (разворот на месте не считается)
+        self.cross_max_m = 0.0
+        self.retries = 0
+        self._a = a
+        self._drive = drive
+        self._stall = stall
+        self._turning = False
+        self._line_done = False
+        self._mark = (now, pose)
+        self._released_till: float | None = None
+
+    def command(self, now: float, pose: Pose2D) -> tuple[float, float]:
+        """Команда на такт ``now``: ``(vx, wz)``. Стик отпущен или отрезок кончился — нули."""
+        if self.passed is not None or self._released(now, pose):
+            return 0.0, 0.0
+        command = self._aim(pose)
+        if self.passed is None and self._stuck(now, pose):
+            return 0.0, 0.0
+        return command
+
+    def _aim(self, pose: Pose2D) -> tuple[float, float]:
+        """Ход по линии отрезка, потом доворот в его курс."""
+        if not self._line_done:
+            cmd = steer(pose, self._a, (self.leg.x, self.leg.y), self._turning, self.leg.slow, self._drive)
+            self._turning = cmd.turning
+            if not cmd.turning:
+                self.cross_max_m = max(self.cross_max_m, abs(cmd.cross))
+            if not cmd.done:
+                return cmd.vx, cmd.wz
+            self._line_done = True
+        wz, turned = (0.0, True) if self.leg.yaw is None else turn_to(pose.yaw, self.leg.yaw, self._drive)
+        if turned:
+            self.passed = True
+        return 0.0, wz
+
+    def _released(self, now: float, pose: Pose2D) -> bool:
+        """Стик отпущен после остановки. Выждали — отсчёт «стоит» начинается заново."""
+        if self._released_till is None:
+            return False
+        if now < self._released_till:
+            return True
+        self._released_till, self._mark = None, (now, pose)
+        return False
+
+    def _stuck(self, now: float, pose: Pose2D) -> bool:
+        """Корпус встал: отпустить стик и попробовать ещё раз, а после последнего повтора — бросить отрезок."""
+        since, was = self._mark
+        if self._stall.moved(was, pose):
+            self._mark = (now, pose)
+            return False
+        if not self._stall.stalled(now - since):
+            return False
+        self.retries += 1
+        if self._stall.give_up(self.retries):
+            self.passed = False
+        else:
+            self._released_till = now + self._stall.release_s
+        return True
 
 
 def estimate_s(legs: Sequence[Leg], drive: Drive = Drive(), start: Pose2D = SPAWN) -> float:

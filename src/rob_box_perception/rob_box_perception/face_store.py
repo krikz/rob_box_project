@@ -56,7 +56,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -244,6 +244,9 @@ class _Record:
     epithet: Optional[str] = None
     epithet_history: List[Dict[str, Any]] = field(default_factory=list)
     persona: Optional[Dict[str, Any]] = None
+    # Голос без имени, который доказанно говорит этим лицом (ADR-0164 §4.2, #3781); ``speaker_id`` - только за
+    # голосом с именем. Поле тоже аддитивное.
+    unnamed_voice: Optional[str] = None
 
 
 def _normalize(vec: np.ndarray) -> np.ndarray:
@@ -409,18 +412,54 @@ def _fold_all_into_one_centroid(rec: _Record) -> None:
 
 
 def _epithet_fields(data: Dict[str, Any]) -> Dict[str, Any]:
-    """Аддитивные поля клички из meta.json; у старых записей их нет — пустые значения."""
+    """Аддитивные поля клички и голоса без имени из meta.json; у старых записей их нет — пустые значения."""
     raw_persona = data.get('persona')
     return {
         'epithet': data.get('epithet') or None,
         'epithet_history': list(data.get('epithet_history') or []),
         'persona': raw_persona if isinstance(raw_persona, dict) else None,
+        'unnamed_voice': data.get('unnamed_voice') or None,
     }
 
 
 def last_epithet_reason(history: List[Dict[str, Any]]) -> Optional[str]:
     """Причина последней смены клички из ``epithet_history`` (``None`` — клички не меняли)."""
     return next((entry.get('reason') for entry in reversed(history or []) if isinstance(entry, dict)), None)
+
+
+#: Поле описания (``persona``) записи: с каким голосом (``speaker_id``) у неё общая кличка (ADR-0164 §4.1 п.2, этап 9).
+PAIR_KEY = 'voice'
+
+
+class EpithetRow(NamedTuple):
+    """Запись глазами клички: кто это, с каким голосом связан, какая кличка и откуда она."""
+
+    person_id: str
+    name: Optional[str]
+    #: Связанный голос, с именем или без.
+    speaker_id: Optional[str]
+    epithet: Optional[str]
+    #: Причина последней смены клички (:func:`last_epithet_reason`).
+    reason: Optional[str]
+    #: Голос, с которым кличка общая (:data:`PAIR_KEY`); от ``speaker_id`` отстаёт, пока кличка пары не родилась.
+    paired_with: Optional[str]
+    encounter_count: int
+
+
+def epithet_rows(store: 'FaceStore') -> List[EpithetRow]:
+    """Клички и связи всех записей, старые первыми. Не ``people()``: та считает сплочённость каждой галереи."""
+    with store._lock:
+        records = sorted(store._records.values(), key=lambda rec: (rec.created_at, rec.person_id))
+        # Оба голоса сразу - только когда голос с именем удалён (link_voice): человек говорит безымянным.
+        return [
+            EpithetRow(
+                person_id=rec.person_id, name=rec.name, speaker_id=rec.unnamed_voice or rec.speaker_id,
+                epithet=rec.epithet,
+                reason=last_epithet_reason(rec.epithet_history), paired_with=(rec.persona or {}).get(PAIR_KEY),
+                encounter_count=rec.encounter_count,
+            )
+            for rec in records
+        ]
 
 
 #: Приметы лица для чужих глаз (слово владельца 18.12.2026: «описать его, как он выглядит: приметы, во что одет,
@@ -503,10 +542,55 @@ def _apply_epithet(
 
 
 def _inherit_epithet(keep: _Record, drop: _Record) -> None:
-    """Слияние записей: у ``keep`` нет клички — берёт кличку ``drop``. Пересборка — ADR-0164 этап 9."""
+    """Слияние записей: у ``keep`` нет клички — берёт кличку ``drop`` вместе с описанием. Достался от ``drop`` и голос —
+    общую с ним кличку даст ``epithet_exchange.PairEpithets``."""
     if keep.epithet is None:
         keep.epithet = drop.epithet
         keep.persona = keep.persona or drop.persona
+
+
+# ── Голос записи (ADR-0164 §4.2, #3781) — вне класса (ADR-0145) ──────────────
+
+
+def link_voice(store: 'FaceStore', person_id: str, speaker_id: str, name: str) -> bool:
+    """Записать доказанную пару «голос - лицо». Можно ли её писать, решает ``face_voice_binding.store_veto``.
+
+    С именем - имя и ``speaker_id`` (:meth:`FaceStore.attach_name`). Без имени (``name`` пустое) - голос ложится в
+    ``unnamed_voice``, а у прежней записи снимается: верим последнему доказательству. ``False`` - записи нет или
+    голос без имени с ней уже связан."""
+    if name:
+        return store.attach_name(person_id, name, speaker_id=speaker_id)
+    with store._lock:
+        rec = store._records.get(person_id)
+        if rec is None or speaker_id in (rec.speaker_id, rec.unnamed_voice):
+            return False
+        _drop_unnamed_voice(store, speaker_id)
+        _put_unnamed_voice(store, rec, speaker_id)
+        return True
+
+
+def _put_unnamed_voice(store: 'FaceStore', rec: _Record, speaker_id: Optional[str]) -> None:
+    """Голос без имени - в запись и на диск, если она там живёт. Замок держит вызывающий."""
+    rec.unnamed_voice = speaker_id
+    if rec.persisted:
+        store._persist_record(rec)
+
+
+def _drop_unnamed_voice(store: 'FaceStore', speaker_id: str) -> None:
+    """Голос переехал или получил имя - снять его со всех записей. Замок держит вызывающий."""
+    for rec in store._records.values():
+        if rec.unnamed_voice == speaker_id:
+            _put_unnamed_voice(store, rec, None)
+
+
+def _inherit_voice(keep: _Record, drop: _Record) -> None:
+    """Слияние записей: у ``keep`` нет голоса с именем - голос достаётся от ``drop``, с именем раньше безымянного."""
+    if keep.speaker_id is not None:
+        return
+    if drop.speaker_id is not None:
+        keep.speaker_id, keep.unnamed_voice = drop.speaker_id, drop.unnamed_voice
+    else:
+        keep.unnamed_voice = keep.unnamed_voice or drop.unnamed_voice
 
 
 class FaceStore:
@@ -1218,6 +1302,7 @@ class FaceStore:
             'person_id': rec.person_id,
             'name': rec.name,
             'speaker_id': rec.speaker_id,
+            'unnamed_voice': rec.unnamed_voice,
             'created_at': rec.created_at,
             'encounter_count': rec.encounter_count,
             'last_encounter_ts': rec.last_encounter_ts,
@@ -1279,7 +1364,9 @@ class FaceStore:
                 return False
             rec.name = name
             if speaker_id is not None:
-                rec.speaker_id = speaker_id
+                # Голос с именем главнее связи с безымянным (ADR-0164 §4.2) - и у этой записи, и у чужих.
+                rec.speaker_id, rec.unnamed_voice = speaker_id, None
+                _drop_unnamed_voice(self, speaker_id)
             if not rec.persisted:
                 rec.persisted = True
             self._persist_record(rec)
@@ -1317,8 +1404,7 @@ class FaceStore:
                 self._rotate_encounter_snapshots(keep)
 
             keep.encounter_count += drop.encounter_count
-            if keep.speaker_id is None:
-                keep.speaker_id = drop.speaker_id
+            _inherit_voice(keep, drop)
             _inherit_epithet(keep, drop)
             keep.last_encounter_ts = max(keep.last_encounter_ts, drop.last_encounter_ts)
 
@@ -1382,6 +1468,8 @@ class FaceStore:
                     'name': rec.name,
                     # issue #4357: слияние с голосом не перетирает чужую привязку (face_voice_binding.store_veto).
                     'speaker_id': rec.speaker_id,
+                    # #3781: голос без имени связан мягко, его правила - там же.
+                    'unnamed_voice': rec.unnamed_voice,
                     'encounter_count': rec.encounter_count,
                     # issue #4469: «последняя встреча по лицу» (не last_seen шва «Знакомый»); пульт TG показывает
                     # её с этой оговоркой. 0.0 - встреч с отметкой времени нет.

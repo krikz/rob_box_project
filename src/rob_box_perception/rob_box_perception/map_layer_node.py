@@ -8,9 +8,12 @@
   ``/rtabmap/map``                     nav_msgs/OccupancyGrid, защёлкнутая: не заслоняет ли Предмет стена;
   ``/rtabmap/initialpose``             позу роботу задали со стороны;
   ``/navigation/localization_guard``   std_msgs/String, защёлкнутая: живы ли одометрия и поза;
+  ``/map_layer/portraits``             std_msgs/String: что облачная модель сказала о Предмете (``portraits``);
+  ``/perception/people/names``         std_msgs/String, защёлкнутая: имена людей — Предмету такой клички не даём;
   ``/rtabmap/rtabmap/get_parameters``  режим rtabmap: слой копит только при локализации;
   ``/maps/.active_db`` и сама база     какая карта активна (только чтение).
 Выход: ``/map_layer/items`` (std_msgs/String, защёлкнутая) и файлы слоёв в ``/map_layer``, свой у каждой карты.
+Сервис: ``/map_layer/rename`` (rob_box_perception_msgs/RenameMapItem) — человек назвал предмет.
 
 Время — часы ноды: на стенде HIL это время сима (``use_sim_time``).
 """
@@ -22,8 +25,9 @@ from typing import Any, Optional
 
 from rob_box_nav_common import localization_guard_status, map_layer_status
 from rob_box_nav_common.rtabmap_stats import map_update
-from rob_box_perception import camera_frame
+from rob_box_perception import camera_frame, people_names_topic
 from rob_box_perception.active_map import DEFAULT_DB, DEFAULT_STATE, MAPS_ROOT, active_map
+from rob_box_perception.map_layer import portraits
 from rob_box_perception.map_layer.runner import MapLayerRunner
 from rob_box_perception.map_layer.visibility import GridView
 from rob_box_perception.ros_exit import shutdown_rclpy
@@ -56,6 +60,7 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover - нужен R
     from rclpy.executors import ExternalShutdownException
     from rclpy.node import Node
     from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+    from rob_box_perception_msgs.srv import RenameMapItem
     from rtabmap_msgs.msg import Info
     from std_msgs.msg import String
 
@@ -86,6 +91,12 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover - нужен R
         runner.on_mode(rtabmap.mode(at), at)
         runner.tick(at)
 
+    def rename(request: Any, response: Any) -> Any:
+        outcome = runner.rename(request.item_id, request.class_name, request.nickname, now())
+        for field, value in outcome._asdict().items():
+            setattr(response, field, value)
+        return response
+
     def listen(kind: Any, topic: str, callback: Any, qos: Any = 10) -> None:
         node.create_subscription(kind, topic, callback, qos)
 
@@ -94,6 +105,9 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover - нужен R
     listen(PoseWithCovarianceStamped, POSE_SET_TOPIC, lambda _message: runner.on_pose_set(now()))
     listen(OccupancyGrid, GRID_TOPIC, lambda message: runner.on_grid(grid_view(message)), latched)
     listen(String, localization_guard_status.TOPIC, lambda message: runner.on_guard(message.data, now()), latched)
+    listen(String, portraits.TOPIC, lambda message: runner.on_portrait(message.data))
+    listen(String, people_names_topic.TOPIC, lambda message: runner.on_people(message.data), latched)
+    node.create_service(RenameMapItem, map_layer_status.RENAME_SERVICE, rename)
     node.create_timer(_MODE_POLL_SEC, rtabmap.poll)
     node.create_timer(_TICK_SEC, tick)
     try:

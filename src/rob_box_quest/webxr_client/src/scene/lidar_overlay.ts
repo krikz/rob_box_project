@@ -1,16 +1,17 @@
 // LiDAR-overlay: облако точек скана, построенное В ПРОСТРАНСТВЕ вокруг
 // точки, которую мостик считает центром робота.
 //
-// Где центр. Начало координат сцены (0, 0, 0) — это `base_link` робота,
-// то есть пол ровно под оператором (камера стоит в (0, 1.6, 0)). Скан
+// Где центр. Начало координат сцены (0, 0, 0) — это пол под центром
+// робота, он же пол под оператором (камера стоит в (0, 1.6, 0)). Скан
 // строится от этой точки, а не «где-то на полу»: оператор физически
 // стоит там, где робот, и видит вокруг себя ту же геометрию, что видит
 // лидар.
 //
-// Высота. Луч N10 идёт не по полу, а по плоскости на 0.4765 м выше
-// base_link (`rob_box.xacro:338`), сам лидар смещён на 0.17 м назад.
+// Высота. Луч N10 идёт не по полу, а по плоскости в 0,56 м над ним.
 // Рисуем точки именно на этой высоте — иначе это уже не «показания в
 // пространстве», а проекция на пол, и стены комнаты читаются неверно.
+// Сдвиг лидара назад от центра робота уже внутри точек
+// (`lidar_payload.ts: scanToFloorPoints`).
 //
 // Видимость (почему не просто THREE.Points на y=0):
 //   1. `fog: false` — у сцены туман 6→16 м, а лидар видит до 10 м:
@@ -37,10 +38,8 @@ import { parseLidar2d, scanToFloorPoints } from "./lidar_payload";
 
 const MAX_POINTS = 4096; // 360° LiDAR × 2 не нужно; ограничиваем для VRAM.
 
-/** Высота плоскости луча N10 над base_link (`rob_box.xacro:338`). */
-export const LIDAR_HEIGHT_M = 0.4765;
-/** Смещение лидара назад от центра робота (там же, x = −0.170806). */
-export const LIDAR_OFFSET_Z_M = 0.170806;
+/** Высота плоскости луча N10 над полом, м: base_link на 0,0854, лидар над ним на 0,4765 (`rob_box.xacro`). */
+export const LIDAR_HEIGHT_M = 0.5619;
 /** Дальность N10 (`lsx10_custom.yaml: max_range`) — потолок цветовой шкалы. */
 export const LIDAR_MAX_RANGE_M = 10.0;
 /** Размер точки скана, м. */
@@ -160,13 +159,11 @@ export class LidarOverlay {
       const colArr = this.colorAttr.array as Float32Array;
       const cPos = this.curtainPositionAttr?.array as Float32Array | undefined;
       const cCol = this.curtainColorAttr?.array as Float32Array | undefined;
-      // Плоскость луча выше пола; сам лидар сдвинут назад от центра робота.
-      const y = this.beamHeight;
-      const zOff = LIDAR_OFFSET_Z_M;
+      const y = this.beamHeight; // плоскость луча выше пола
       for (let i = 0; i < count; i += 1) {
         const p = points[i];
         const px = p.x;
-        const pz = p.z + zOff;
+        const pz = p.z;
         posArr[i * 3] = px;
         posArr[i * 3 + 1] = y;
         posArr[i * 3 + 2] = pz;

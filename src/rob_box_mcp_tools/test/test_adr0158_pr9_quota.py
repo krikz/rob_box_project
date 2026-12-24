@@ -34,7 +34,7 @@ def titles(lib):
 
 
 def test_default_quota_is_a_knowledge_constant():
-    assert kn.GEN_LIBRARY_QUOTA_MB == 2048 and quota.MIB == 1024 * 1024
+    assert kn.GEN_LIBRARY_QUOTA_MB == 8192 and quota.MIB == 1024 * 1024
 
 
 def test_measures_mp3_wav_and_meta(lib):

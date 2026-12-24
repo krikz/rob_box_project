@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-speaker_embeddings.py — Speaker identification via resemblyzer d-vectors.
+speaker_embeddings.py — Speaker identification: база голосов и решение «чей это голос».
 
 Stores per-speaker embeddings in a SQLite database at /data/speakers.db.
 Each speaker can have multiple reference embeddings (one per registration),
@@ -46,6 +46,12 @@ Issue #2769: у ``identify()`` и у ``register()``/``register_or_merge()``
 надёжности. См. evidence/duration-vs-score-2026-09-22/ — измерение на
 логах робота, подтверждающее чувствительность score к длительности на этом
 самом пайплайне.
+
+Issue #3999/#4156: каким вектором голос описан и как два вектора сравнить, решает
+``core/voice_model.py`` (resemblyzer или модель из профиля). У каждого эталона в БД
+записано, чьей он модели (``embeddings.model``); сравниваются и считаются в галерее
+только эталоны активной — векторы разных моделей между собой ничего не значат.
+Прежние эталоны при смене модели остаются лежать: откат модели возвращает и их.
 """
 
 from __future__ import annotations
@@ -59,11 +65,12 @@ import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterator, List, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
 import numpy as np
 
 from rob_box_core.speaker_names import INVALID_SPEAKER_NAMES
+from rob_box_voice.core import voice_model
 
 logger = logging.getLogger(__name__)
 
@@ -266,7 +273,48 @@ _EPITHET_COLUMNS: Tuple[Tuple[str, str], ...] = (
     ("tags", "TEXT"),                 # CSV кластеров: «шахматы,техно»
     ("sentiment_score", "REAL"),      # лексическая валентность [-1, 1]
     ("last_epithet_review", "REAL"),  # unix ts последнего пересмотра
+    # #3781 (ADR-0164 этап 8): описание из речи и встречи — чтение и запись в utils/speaker_persona.py
+    ("persona", "TEXT"),              # JSON: описание последнего пересмотра (persona.PersonaDescription)
+    ("visits", "INTEGER"),            # сколько раз человек приходил (встреча — после долгого молчания)
+    ("last_heard_at", "REAL"),        # unix ts: когда этот голос слышали последний раз
 )
+
+
+def _migrate_embedding_model(conn: sqlite3.Connection) -> None:
+    """Колонка ``embeddings.model`` (#4156): чьей модели эталон. Всё, что записано до неё, — resemblyzer."""
+    if "model" in {row[1] for row in conn.execute("PRAGMA table_info(embeddings)")}:
+        return
+    conn.execute(f"ALTER TABLE embeddings ADD COLUMN model TEXT NOT NULL DEFAULT '{voice_model.RESEMBLYZER}'")
+    conn.commit()
+
+
+def _insert_embedding(tx: sqlite3.Connection, speaker_id: str, blob: bytes, now: float) -> None:
+    """Эталон голоса — с именем модели, которая его посчитала."""
+    tx.execute(
+        "INSERT INTO embeddings (speaker_id, embedding, created_at, model) VALUES (?, ?, ?, ?)",
+        (speaker_id, blob, now, voice_model.active().name),
+    )
+
+
+def _rank_profiles(
+    rows: Sequence[Tuple[str, str, bytes]], query: np.ndarray, similarity: Callable[[np.ndarray, np.ndarray], float]
+) -> List[Tuple[str, str, float, int]]:
+    """``(speaker_id, name, лучшая похожесть, сколько эталонов)`` по строкам ``(speaker_id, name, blob)``.
+
+    Эталон другой размерности в счёт галереи идёт, но не сравнивается; профиль из одних таких в список не попадает.
+    """
+    best: dict[str, Tuple[str, float]] = {}
+    counts: dict[str, int] = {}
+    for speaker_id, name, blob in rows:
+        counts[speaker_id] = counts.get(speaker_id, 0) + 1
+        reference = np.frombuffer(blob, dtype=np.float32)
+        if query.size == 0 or reference.size != query.size:
+            continue
+        score = similarity(query, reference)
+        if speaker_id not in best or score > best[speaker_id][1]:
+            best[speaker_id] = (name, score)
+    ranked = [(speaker_id, name, score, counts[speaker_id]) for speaker_id, (name, score) in best.items()]
+    return sorted(ranked, key=lambda row: -row[2])
 
 
 # Issue #2348 / AC3 / issue #1101 — валидатор имени спикера для
@@ -550,10 +598,7 @@ class UnnamedProfiles:
             tx.execute(
                 "INSERT INTO speakers (speaker_id, name, created_at) VALUES (?, ?, ?)", (speaker_id, UNNAMED, now)
             )
-            tx.execute(
-                "INSERT INTO embeddings (speaker_id, embedding, created_at) VALUES (?, ?, ?)",
-                (speaker_id, self._db._ndarray_to_blob(embedding), now),
-            )
+            _insert_embedding(tx, speaker_id, self._db._ndarray_to_blob(embedding), now)
         evicted = self._evict_over(max_unnamed, keep=speaker_id)
         logger.info(f"🆕 безымянный профиль id={speaker_id[:8]} (речь {duration_sec:.2f}с), вытеснено: {len(evicted)}")
         return UnnamedOutcome(speaker_id, tuple(evicted))
@@ -653,6 +698,7 @@ class SpeakerDatabase:
         self._conn.executescript(_CREATE_SQL)
         self._conn.commit()
         self._migrate_epithet_columns()
+        _migrate_embedding_model(self._conn)
         self.unnamed = UnnamedProfiles(self)  # #3858: профили без имени
         logger.info(f"SpeakerDatabase opened: {db_path}")
 
@@ -685,16 +731,12 @@ class SpeakerDatabase:
     def _ndarray_to_blob(arr: np.ndarray) -> bytes:
         return arr.astype(np.float32).tobytes()
 
-    @staticmethod
-    def _blob_to_ndarray(blob: bytes) -> np.ndarray:
-        return np.frombuffer(blob, dtype=np.float32)
-
     # ── Core API ──────────────────────────────────────────────────────────────
 
     def embed_audio_ex(
         self, pcm_bytes: bytes, sample_rate: int = 16000
     ) -> Optional["EmbedResult"]:
-        """PCM int16 → d-vector ВМЕСТЕ с длительностью речи (issue #2747).
+        """PCM int16 → вектор голоса ВМЕСТЕ с длительностью речи (issue #2747).
 
         Зачем отдельно от :meth:`embed_audio`: длительность, по которой
         судят о пригодности реплики, обязана мериться ПОСЛЕ ``preprocess_
@@ -719,7 +761,8 @@ class SpeakerDatabase:
 
         Возвращает ``None`` по тем же причинам, что и раньше
         (resemblyzer недоступен, аудио короче ``MIN_AUDIO_DURATION_SEC``,
-        ошибка) — чтобы вызывающий код не пришлось переписывать.
+        ошибка) — чтобы вызывающий код не пришлось переписывать; с #4156 ещё
+        и когда самой речи меньше, чем нужно включённой модели.
         """
         if not _load_resemblyzer():
             return None
@@ -745,7 +788,10 @@ class SpeakerDatabase:
 
             wav = preprocess_wav(pcm, source_sr=SAMPLE_RATE)
             voiced = len(wav) / SAMPLE_RATE
-            embedding = _encoder.embed_utterance(wav)
+            embedding = voice_model.active().embed(wav, _encoder.embed_utterance)
+            if embedding is None:
+                logger.info(f"⏭️ Речи мало для вектора: окно={duration:.2f}s речь={voiced:.2f}s — пропуск")
+                return None
             ratio = (voiced / duration * 100.0) if duration else 0.0
             logger.info(
                 f"✅ embed_audio: {len(pcm_bytes)} bytes → "
@@ -763,7 +809,7 @@ class SpeakerDatabase:
             return None
 
     def embed_audio(self, pcm_bytes: bytes, sample_rate: int = 16000) -> Optional[np.ndarray]:
-        """Convert raw PCM int16 bytes → 256-dim d-vector (numpy float32 array).
+        """Raw PCM int16 bytes → вектор голоса активной модели (numpy float32).
 
         Returns None if resemblyzer is unavailable or the audio is too short.
 
@@ -777,7 +823,7 @@ class SpeakerDatabase:
         return result.embedding if result is not None else None
 
     def _score_all(self, embedding: np.ndarray) -> List[Tuple[str, str, float, int]]:
-        """Посчитать best-of-pool cosine similarity для КАЖДОГО известного спикера.
+        """Посчитать best-of-pool похожесть для КАЖДОГО спикера с эталонами активной модели.
 
         Возвращает список ``(speaker_id, name, score, gallery_size)``,
         отсортированный по убыванию score. ``score`` — MAX косинусной
@@ -791,40 +837,13 @@ class SpeakerDatabase:
         Общий метод для ``identify()`` (порог IDENTIFY_THRESHOLD) и
         ``identify_candidates()`` (диагностика без порога, issue W5-4 п.4).
         """
+        model = voice_model.active()
         rows = self._conn.execute(
             "SELECT s.speaker_id, s.name, e.embedding "
-            "FROM embeddings e JOIN speakers s USING (speaker_id)"
+            "FROM embeddings e JOIN speakers s USING (speaker_id) WHERE e.model=?",
+            (model.name,),
         ).fetchall()
-        if not rows:
-            return []
-
-        query = embedding.reshape(1, -1)
-        if query.shape[1] == 0:
-            return []
-
-        # numpy-only cosine similarity — не тянем sklearn как обязательную
-        # зависимость (issue #1077).
-        speaker_scores: dict[str, Tuple[str, float]] = {}
-        speaker_counts: dict[str, int] = {}
-        for speaker_id, name, blob in rows:
-            speaker_counts[speaker_id] = speaker_counts.get(speaker_id, 0) + 1
-            ref = self._blob_to_ndarray(blob).reshape(1, -1)
-            if ref.shape[1] != query.shape[1]:
-                continue
-            q_norm = query / (np.linalg.norm(query) + 1e-9)
-            r_norm = ref / (np.linalg.norm(ref) + 1e-9)
-            sim = float(np.dot(q_norm, r_norm.T)[0][0])
-            if speaker_id not in speaker_scores or sim > speaker_scores[speaker_id][1]:
-                speaker_scores[speaker_id] = (name, sim)
-
-        ranked = sorted(
-            (
-                (sid, name, score, speaker_counts[sid])
-                for sid, (name, score) in speaker_scores.items()
-            ),
-            key=lambda t: -t[2],
-        )
-        return ranked
+        return _rank_profiles(rows, embedding.reshape(-1), model.similarity)
 
     def identify(
         self, embedding: np.ndarray, threshold: Optional[float] = None
@@ -878,9 +897,10 @@ class SpeakerDatabase:
         ]
 
     def gallery_size(self, speaker_id: str) -> int:
-        """Сколько эмбеддингов сейчас в профиле ``speaker_id`` (issue #2747)."""
+        """Сколько эталонов активной модели сейчас в профиле ``speaker_id`` (issue #2747)."""
         row = self._conn.execute(
-            "SELECT COUNT(*) FROM embeddings WHERE speaker_id=?", (speaker_id,)
+            "SELECT COUNT(*) FROM embeddings WHERE speaker_id=? AND model=?",
+            (speaker_id, voice_model.active().name),
         ).fetchone()
         return int(row[0]) if row else 0
 
@@ -973,10 +993,7 @@ class SpeakerDatabase:
         # общего соединения видят профиль целиком после ``commit`` или не видят вовсе (``_isolated_write``).
         with _isolated_write(self._conn) as tx:
             speaker_id = _write_profile_row(tx, speaker_id, clean_name, now)
-            tx.execute(
-                "INSERT INTO embeddings (speaker_id, embedding, created_at) VALUES (?, ?, ?)",
-                (speaker_id, self._ndarray_to_blob(embedding), now),
-            )
+            _insert_embedding(tx, speaker_id, self._ndarray_to_blob(embedding), now)
         logger.info(f"Registered speaker '{clean_name}' id={speaker_id[:8]}")
         return speaker_id
 
@@ -1528,10 +1545,7 @@ def _append_embedding_row(conn: Any, speaker_id: str, blob: bytes) -> bool:
         ).fetchone()
         if row is None:
             return False
-        tx.execute(
-            "INSERT INTO embeddings (speaker_id, embedding, created_at) VALUES (?, ?, ?)",
-            (speaker_id, blob, now),
-        )
+        _insert_embedding(tx, speaker_id, blob, now)
     return True
 
 

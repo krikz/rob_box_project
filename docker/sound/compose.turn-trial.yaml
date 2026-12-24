@@ -28,7 +28,8 @@
 # Обязательные переменные (умолчаний нет):
 #   TURN_TRIAL_VOICE_IMAGE       образ voice-assistant под архитектуру этой машины
 #   TURN_TRIAL_ROUTER_IMAGE      образ роутера (тот же zenoh-router-1.10.2-pr2835, что на роботе)
-#   TURN_TRIAL_MODELS            каталог моделей: запасной синтез Silero и Vosk (на роботе это /opt/rob_box/models)
+#   TURN_TRIAL_MODELS            каталог моделей: запасной синтез Silero и Vosk (на роботе это /opt/rob_box/models);
+#                                файла модели голоса CAM++ (#3999) проба не требует: без него узел берёт resemblyzer
 #   TURN_TRIAL_OUT               каталог следов пробы; проба стирает в нём свои прошлые журналы
 # Для профилей tars и telegram (run.sh без --voice-only включает оба и требует обе переменные; у compose они с
 # умолчанием-пустышкой, потому что compose подставляет переменные и в службы выключенных профилей):
@@ -91,11 +92,8 @@ services:
       TTS_CACHE_DIR: /cache/tts
       TZ: Europe/Moscow
       ROBOT_TIMEZONE: Europe/Moscow
-      USE_SKILLS: "true"
       OPENAI_LOG: info
       MCP_SPIN_DIAG: "0"
-      RENARDO_REF_PATH: /renardo_ref/RENARDO_REFERENCE.md
-      RENARDO_SAMPLES_PATH: /root/.config/renardo/samples
       ROB_BOX_MCP_TOKEN_FILE: /data/.mcp_token
       # Адреса мониторинга и Ollama — боевые умолчания: в пробе они недостижимы, как на роботе без площадки.
       OLLAMA_BASE_URL: http://10.1.1.11:11434
@@ -111,7 +109,6 @@ services:
       - ./scripts/turn_trial:/trial:ro
       - ./scripts/turn_trial/asound.null.conf:/etc/asound.conf:ro
       - ../../sound_pack:/ws/sound_pack:ro
-      - ./config/RENARDO_REFERENCE.md:/renardo_ref/RENARDO_REFERENCE.md:ro
       - ${TURN_TRIAL_MODELS:?задай каталог моделей}:/models:ro
       - turn-data:/data
       - ${TURN_TRIAL_OUT:?задай каталог следов пробы}:/out

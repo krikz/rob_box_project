@@ -155,6 +155,8 @@ COPY src/rob_box_dialog_msgs/package.xml /ws/src/rob_box_dialog_msgs/
 # rob_box_perception объявляет exec_depend на rob_box_core (#4001/#4002): ядро здесь не собирается colcon'ом,
 # а ставится pip'ом по пину в конце builder-стадии (#4932 шаг 2, шаг 7 ниже). Ключа rob_box_core в
 # рабочем пространстве нет — rosdep его пропускает (-r), colcon считает зависимость внешней.
+# ADR-0169 (#4369): описания Предметов карты (item_portrait) берут из rob_box_nav_common темы слоя и слова классов.
+COPY src/rob_box_nav_common/package.xml /ws/src/rob_box_nav_common/
 COPY src/rob_box_perception/package.xml /ws/src/rob_box_perception/
 
 # 2. rosdep (best-effort — apt-зависимости явно установлены выше)
@@ -209,9 +211,10 @@ COPY src/rob_box_perception/prompts /ws/src/rob_box_perception/prompts
 COPY src/rob_box_perception/launch /ws/src/rob_box_perception/launch
 
 # 5. весь исходный код (горячий слой). SOURCE_HASH инвалидирует кэш
-# при изменении src/rob_box_perception* (issue #2314 pattern).
+# при изменении src/rob_box_perception* и src/rob_box_nav_common (issue #2314 pattern).
 ARG SOURCE_HASH=unknown
 RUN echo "Source hash: ${SOURCE_HASH}" > /tmp/.source_hash
+COPY src/rob_box_nav_common /ws/src/rob_box_nav_common
 COPY src/rob_box_perception /ws/src/rob_box_perception
 
 # 6. сборка ноды (msgs уже собраны слоем выше)
@@ -224,7 +227,7 @@ COPY src/rob_box_perception /ws/src/rob_box_perception
 # В одностадийном образе это не проявлялось: /ws/src и /ws/build лежали рядом.
 RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
     colcon build \
-    --packages-select rob_box_perception \
+    --packages-select rob_box_nav_common rob_box_perception \
     --cmake-args -DCMAKE_BUILD_TYPE=Release
 
 # 7. Ядро диалога из публичного пакета по пину (#4932 шаг 2, ADR-0167 Ш3) — тот же тег, что у voice-assistant и
@@ -240,7 +243,7 @@ RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
 # led_matrix. Установка ядра ниже идёт с --prefix — там проверка PEP 668 не действует.
 RUN pip3 install --break-system-packages --no-cache-dir --upgrade pip && \
     pip3 install --no-cache-dir --no-deps --prefix=/pyinstall \
-        "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.233" && \
+        "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.241" && \
     if [ -d /pyinstall/local ]; then \
         cp -a /pyinstall/local/. /pyinstall/ && rm -r /pyinstall/local; \
     fi && \
@@ -365,10 +368,12 @@ RUN if [ "${HAILO_INSTALL_BINDING}" = "whl" ]; then \
 # (start_vision_hailo.sh → rob_box_perception vision_hailo.launch.py) и vision-face в compose
 # (start_vision_face.sh → rob_box_perception vision_face.launch.py). Файлы запуска и общая фабрика launch_factory
 # читаются тем `ros2`, которым пойдёт старт, со всеми импортами: иначе образ собирается зелёным, а контейнер падает
-# на старте. --show-args узлы не запускает.
+# на старте. --show-args узлы не запускает, поэтому узел детектора ещё и импортируется: ему нужны и ядро из pip, и
+# rob_box_nav_common из /ws (#4369).
 RUN . /opt/ros/${ROS_DISTRO}/setup.sh && . /ws/install/setup.sh && \
     ros2 launch rob_box_perception vision_hailo.launch.py --show-args > /dev/null && \
-    ros2 launch rob_box_perception vision_face.launch.py --show-args > /dev/null
+    ros2 launch rob_box_perception vision_face.launch.py --show-args > /dev/null && \
+    python3 -c "import rob_box_perception.vision_hailo_node"
 
 WORKDIR /ws
 

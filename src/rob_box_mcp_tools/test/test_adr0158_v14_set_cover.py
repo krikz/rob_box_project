@@ -16,9 +16,9 @@ import pytest
 from rob_box_mcp_tools.engine import piece_cover
 from rob_box_mcp_tools.engine.gen import gen_session as gs
 from rob_box_mcp_tools.engine.gen.cover import CoverResult
-from rob_box_mcp_tools.engine.source_route import SourceRouter
-from rob_box_music.choice import DeterministicChooser
-from rob_box_music.source import CoverWork, SourceAsk
+from rob_box_mcp_tools.engine.source_route import SetChooser, SourceRouter, cache_tracks
+from rob_box_music.choice import ChoiceQuestion, DeterministicChooser, Option
+from rob_box_music.source import CoverWork, SourceAsk, SourceContext, set_cache
 
 from .test_adr0158_pr8_gen_set import Kie, _dj, _lib
 
@@ -80,6 +80,45 @@ def test_theme_without_material_stays_tag_instrumental(tmp_path):
     assert [r.id for r in _router(tmp_path, Sets()).route_slots(CLUB, works=[])] == [GEN] * 4
 
 
+class Asked(DeterministicChooser):
+    """Чойсер, который запоминает вопросы."""
+
+    def __init__(self):
+        super().__init__()
+        self.questions = []
+
+    def choose(self, question, *, deadline_ms=0):
+        self.questions.append(question)
+        return super().choose(question, deadline_ms=deadline_ms)
+
+
+def test_ten_slots_with_the_same_question_ask_the_chooser_once(tmp_path):
+    """Заход 23.12 (#3609): путь каждого из десяти треков спрашивали одинаковым вопросом — 3,8 с подряд."""
+    chooser = Asked()
+    routes = SourceRouter(chooser, lambda: _lib(tmp_path), sets=Sets()).route_slots(CLUB[:1] * 10)
+    assert [r.id for r in routes] == [GEN] * 10 and len(chooser.questions) == 1
+
+
+def test_ready_tracks_go_in_the_cache_order_without_the_chooser(tmp_path):
+    """Заход 24.12 (#3609): девять из десяти треков сета готовы, а музыка началась через 10,5 с — модель выбирала
+    из равных на каждый трек."""
+    lib, chooser = _lib(tmp_path), Asked()
+    for no in range(5):
+        lib.save_track(b"MP3:90.0", prompt="club", title=f"Club {no}", is_instrumental=True, kind="instrumental",
+                       style_key="club", task_id=f"T{no}", variant=0, duration_ms=90000)
+    ready = set_cache(CLUB[0], SourceContext(cache=cache_tracks(lib)))
+    routes = SourceRouter(chooser, lambda: lib, sets=Sets()).route_slots(CLUB)
+    assert [r.id for r in routes] == [f"cache:{track.id}" for track in ready[:4]] and not chooser.questions
+
+
+def test_ready_track_against_a_new_one_is_still_a_question():
+    chooser = Asked()
+    question = ChoiceQuestion("путь", (Option("cache:a", {"asked": 1.0}), Option(GEN, {"asked": 0.9})),
+                              weights={"asked": 1.0})
+    SetChooser(chooser).choose(question)
+    assert chooser.questions == [question]
+
+
 def test_no_money_no_cover_synth_is_the_fallback(tmp_path):
     routes = _router(tmp_path, Sets(balance=0.0)).route_slots(CLUB, works=[A])
     assert [r.id for r in routes] == ["synth:club"] * 4 and routes[0].gen_reason == "no_credits"
@@ -105,13 +144,13 @@ def test_gen_set_orders_cover_tasks_through_the_same_cover_maker(tmp_path):
     """Исполнитель трека сета — тот же ``CoverMaker.make``: материал по кругу, стиль слота, лимит сета, оба варианта
     в сет одним ключом слота (соседями варианты не ставит ``pick_item``)."""
     maker, track = Maker(), object()
-    plan = gs.SetRoutes(("club", "club"), tuple(_router(tmp_path, Sets()).route_slots(CLUB[:2], works=[A])),
+    plan = gs.SetRoutes(("club",) * 3, tuple(_router(tmp_path, Sets()).route_slots(CLUB[:3], works=[A])),
                         theme_covers=((A, ((A.material, track),)),))
     key = "cover|club|starwars"
-    assert plan.keys() == [key, key] and plan.covers() == {key: A}
+    assert plan.keys() == [key, "club", key] and plan.covers() == {key: A}  # между каверами одной пьесы — трек стиля
     run = gs.GenSetMaker(Kie(), lambda: _lib(tmp_path), DeterministicChooser(), cover=maker)._set_cover(plan)
     gen = gs.GenSet(provider=Kie(), library=_lib(tmp_path), ask=SourceAsk(genre="club"), genre="club", theme="",
-                    set_id="gen1", bpm=120, tracks=2, cache=[], keys=plan.keys(),
+                    set_id="gen1", bpm=120, tracks=3, cache=[], keys=plan.keys(),
                     covers=gs.SetCovers(plan.covers(), run), spawn=lambda fn: fn())
     gen.order_more()
     assert maker.made == [(track, A, "club", 0.0, False)] and gen.task_ids == ["T1"] and gen.spent == 12.0
@@ -252,7 +291,8 @@ def test_cache_played_an_hour_ago_loses_to_a_new_order_with_money(tmp_path, hour
 
 
 def test_star_wars_set_through_dj_set_routes_covers(tmp_path, monkeypatch):
-    """«сет на тему звёздных войн» при деньгах: одна задача кавера даёт два трека, остальные — путь стиля (#4009)."""
+    """«сет на тему звёздных войн» при деньгах: одна задача кавера даёт два трека, остальные — путь стиля (#4009);
+    каверы одной пьесы не соседи — между ними трек стиля (Шифу 23.12)."""
     monkeypatch.setattr("rob_box_mcp_tools.engine.engine_tools.theme_covers",
                         lambda dj, theme, seed, log, records: [(A, ((A.material, object()),))])
     lib, maker = _lib(tmp_path), Maker()
@@ -261,7 +301,7 @@ def test_star_wars_set_through_dj_set_routes_covers(tmp_path, monkeypatch):
     out = dj.execute(action="start", theme="звёздные войны", style="club", tracks=4,
                      heard_text="сыграй сет на тему звёздных войн на 4 трека")
     assert out.success, out.error
-    assert out.data["routes"] == [COVER] * 2 + [GEN] * 2 and out.data["source"] == "generated"
+    assert out.data["routes"] == [COVER, GEN] * 2 and out.data["source"] == "generated"
     dj.execute(action="stop")
 
 

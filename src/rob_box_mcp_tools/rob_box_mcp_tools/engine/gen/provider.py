@@ -108,6 +108,7 @@ class GenJob:
     model: str = DEFAULT_MODEL
     audio_weight: Optional[float] = None
     vocal_gender: str = ""         # "m" / "f"
+    mark: str = ""                 # метка темы для кэша; провайдеру не уходит (имена людей в заказ не ставим)
 
 
 @dataclass(frozen=True)

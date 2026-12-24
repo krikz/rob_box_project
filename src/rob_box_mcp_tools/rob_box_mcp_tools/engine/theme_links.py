@@ -8,7 +8,8 @@
 3. связи нет — LLM (тот же провайдер и circuit breaker, что у ризонера сета) предлагает строки поиска по
    англоязычному архиву (``rob_box_music.theme_queries``); **каждую строку проверяет код** поиском по каталогу:
    берутся только записи, в опознавательных полях которых есть все слова строки; строка, совпавшая со слишком
-   многими записями («dance», «love»), — не название, отбрасывается. Вердикт пишется в хранилище;
+   многими записями («dance», «love»), — не название, отбрасывается. Часть, которую LLM сочла не темой, мелодий не
+   даёт, даже если она предложила к ней строки. Вердикт пишется в хранилище;
 4. LLM недоступна или не уложилась в ``knowledge.THEME_ASK_WAIT_S`` — сет решает без неё (как до #3493), фраза — в
    журнал непонятого (``missed``); опоздавший ответ дописывается в хранилище в фоне — следующий заказ найдёт сразу.
    Одиночный трек (``knowledge.THEME_ASK_WAIT_TRACK_S`` = 0) не ждёт вовсе: LLM спрашивается только фоном.
@@ -44,6 +45,8 @@ ASK_MAX_TOKENS = 600
 GENERIC_MATCHES = 40
 #: Записей на одну проверенную строку (версии одной мелодии — одна строка).
 PER_QUERY = 4
+#: Вердикт «это не тема» (``theme_queries.KINDS``): повод, обращение, обрывок названия.
+NOT_THEME = "not_theme"
 
 #: ``(system, user, tool, deadline_s, max_tokens) -> (outcome, response, detail)`` — ``SetReasoner.ask``.
 Ask = Callable[..., Tuple[str, Any, str]]
@@ -55,6 +58,11 @@ def verify(library: Any, query: str) -> Tuple[str, ...]:
     query_terms = terms(library, query)
     pool = _pool(library, query, query_terms, 1.0) if query_terms else []
     return ordered(pool, query, PER_QUERY).names if 0 < len(pool) < GENERIC_MATCHES else ()
+
+
+def _playable(kind: str, queries: Sequence[str]) -> Tuple[str, ...]:
+    """Строки, по которым части темы ищутся мелодии; часть :data:`NOT_THEME` мелодий не даёт."""
+    return () if kind == NOT_THEME else tuple(queries)
 
 
 def tool_payload(response: Any, name: str = tq.SUBMIT_TOOL) -> Any:
@@ -127,8 +135,8 @@ class ThemeLinks:
                 ask_parts.append(part)
                 continue
             kinds[part] = link.kind
-            queries[part] = link.queries
-            found[part] = self._names(library, link.queries)
+            queries[part] = _playable(link.kind, link.queries)
+            found[part] = self._names(library, queries[part])
             self._log.info(f"🔎 [theme-links] «{part}»: связь {link.source}/{link.status} {list(link.queries)} → "
                            f"{list(found[part])}")
         if ask_parts and ask:
@@ -186,10 +194,10 @@ class ThemeLinks:
             return {}
         out = {}
         for s in suggestions:
-            checked = {q: verify(library, q) for q in s.queries}
+            checked = {q: verify(library, q) for q in _playable(s.kind, s.queries)}
             ok = tuple(q for q, names in checked.items() if names)
             names = tuple(round_robin([checked[q] for q in ok], THEME_HOOKS))
-            status = "not_theme" if s.kind == "not_theme" else "found" if ok else "not_found"
+            status = NOT_THEME if s.kind == NOT_THEME else "found" if ok else "not_found"
             link = ThemeLink(theme_phrase(s.part), status, "llm", s.kind, ok, names,
                              tuple(q for q in s.queries if q not in ok))
             with self._lock, closing(sqlite3.connect(path)) as conn:
@@ -213,7 +221,7 @@ class ThemeLinks:
             return hits
         lists = list(hits.parts) or ([hits.names] if hits.names else [])
         lists += [found[p] for p in unresolved if found.get(p)]
-        missing = tuple(p for p in unresolved if not found.get(p) and kinds.get(p) != "not_theme")
+        missing = tuple(p for p in unresolved if not found.get(p) and kinds.get(p) != NOT_THEME)
         names = tuple(round_robin(lists, THEME_LIST_HOOKS))
         named = hits.named or any(kinds.get(p) == "work" for p in missing)
         return replace(hits, names=names, missing=missing, parts=by_part(lists, names) if len(lists) > 1 else (),

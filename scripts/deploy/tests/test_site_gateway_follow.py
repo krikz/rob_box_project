@@ -84,6 +84,18 @@ case "$1" in
 esac
 """
 
+# Подставной curl — /healthz консоли. FAKE_SESSIONS — что она отвечает раз за разом («0 0 1», down — молчит), дальше —
+# последнее; не задано — консоль молчит. Сколько раз спросили — в $FAKE_STATE/asked.
+FAKE_CURL = r"""#!/usr/bin/env bash
+[ -n "${FAKE_SESSIONS:-}" ] || exit 7
+read -ra answers <<< "$FAKE_SESSIONS"
+asked="$(cat "$FAKE_STATE/asked" 2> /dev/null || echo 0)"
+echo $((asked + 1)) > "$FAKE_STATE/asked"
+[ "$asked" -lt "${#answers[@]}" ] || asked=$((${#answers[@]} - 1))
+[ "${answers[$asked]}" != down ] || exit 7
+echo "{\"status\": \"ok\", \"sessions_active\": ${answers[$asked]}, \"robot\": {\"age_ms\": 62}}"
+"""
+
 
 def _render(out: Path) -> bytes:
     """Конфиг шлюза из чекаута — как его собирает контейнер при старте."""
@@ -110,8 +122,9 @@ class Gateway:
         self.log = tmp_path / "calls.log"
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir()
-        (bin_dir / "docker").write_text(FAKE_DOCKER, encoding="utf-8")
-        (bin_dir / "docker").chmod(0o755)
+        for name, text in (("docker", FAKE_DOCKER), ("curl", FAKE_CURL)):
+            (bin_dir / name).write_text(text, encoding="utf-8")
+            (bin_dir / name).chmod(0o755)
         self.env = {
             **os.environ,
             "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
@@ -119,6 +132,7 @@ class Gateway:
             "FAKE_LOG": str(self.log),
             "SITE_GATEWAY_HEALTH_TIMEOUT_S": "0",
             "SITE_GATEWAY_POLL_S": "0",
+            "SITE_SESSIONS_POLL_S": "0",
             "FAKE_COMPOSE_IMAGE": IMAGE,
         }
         self.current = _render(tmp_path / "current.json5")
@@ -312,6 +326,29 @@ def test_no_connections_is_zero_sessions(tmp_path, gateway):
     rc, output, _ = gateway.run("sessions", SITE_SESSIONS_PROC_FILES=f"{tcp} {tmp_path / 'missing'}")
     assert rc == 0, output
     assert output.strip() == "0"
+
+
+HELMET = _tcp_row("7A02A8C0:01BB", "AD02A8C0:E2FE", "01")
+
+
+@pytest.mark.parametrize(
+    ("connection", "answers", "expected", "asked"),
+    [
+        (HELMET, "0", "0", 3),  # страница отпустила связь и сверяет сборку (#6221): соединение есть, сеанса нет
+        (HELMET, "0 0 1", "1", 3),  # связь шлема оборвалась на секунды: страница вернулась — сеанс
+        (HELMET, "2", "2", 1),
+        (HELMET, "0 down", "1", 2),  # консоль замолчала — верим соединениям
+        ("", "0", "0", 1),  # никого: переспрашивать незачем
+        ("", "1", "1", 1),  # сеанс через туннель на самой машине: снаружи соединений нет
+    ],
+)
+def test_sessions_are_what_the_console_says(tmp_path, gateway, connection, answers, expected, asked):
+    tcp = tmp_path / "tcp"
+    tcp.write_text(TCP_HEADER + connection, encoding="utf-8")
+    rc, output, _ = gateway.run("sessions", SITE_SESSIONS_PROC_FILES=str(tcp), FAKE_SESSIONS=answers)
+    assert rc == 0, output
+    assert output.strip() == expected
+    assert (gateway.state / "asked").read_text(encoding="utf-8").strip() == str(asked)
 
 
 def test_no_proc_files_is_unknown(tmp_path, gateway):

@@ -38,20 +38,23 @@ ssh-истории оператора). Этот скрипт — не нова�
 ----------
 ``list``
     Таблица: ``speaker_id``, имя, эпитет, дата создания, число
-    эмбеддингов. Плюс — БЕСПЛАТНАЯ попарная диагностика: максимальный
-    косинус между галереями ЛЮБЫХ двух профилей (используя уже
-    сохранённые в БД эмбеддинги — никакого resemblyzer считать не нужно,
+    эмбеддингов. Плюс — БЕСПЛАТНАЯ попарная диагностика: максимальная
+    похожесть между галереями ЛЮБЫХ двух профилей (используя уже
+    сохранённые в БД эмбеддинги — саму модель голоса запускать не нужно,
     сравниваются готовые float32-векторы, которые и так лежат в таблице
     ``embeddings``; на типичном размере галереи робота — единицы
     профилей, до ``GALLERY_WARMUP_SIZE=5`` эмбеддингов на профиль — это
     O(n²·k²) с крошечными n/k, то есть буквально бесплатно, поэтому
     считается ВСЕГДА, без отдельного флага «--slow-mode»; ``--no-similarity``
     даёт просто пропустить его, если БД неожиданно огромная). Пары с
-    максимальным косинусом ``>= IDENTIFY_THRESHOLD`` (тот же порог, что
+    похожестью ``>= IDENTIFY_THRESHOLD`` (тот же порог, что
     ``identify()`` использует в проде, реэкспортирован из
     ``speaker_embeddings.py``, а не изобретён заново) помечаются как
     вероятные дубли одного человека — ровно то, что 22.09.2026 бросалось
-    в глаза только числом, без инструмента.
+    в глаза только числом, без инструмента. Векторы разных моделей
+    (``embeddings.model``, issue #4156) между собой не сравниваются: у
+    каждой модели свой список пар и своя мера — у resemblyzer косинус, у
+    остальных шкала из профиля ``--voice-model-profile``.
 
 ``merge --src <id> --dst <id>``
     Слить профиль ``src`` в ``dst`` (имя ``dst`` считается основным и
@@ -193,7 +196,7 @@ journal_mode=WAL``, у ``speakers.db`` их обычно нет, но прове
 Тестируемость без ROS/resemblyzer/pyaudio
 --------------------------------------------
 ``SpeakerDatabase``/``VoiceIdentitySeam`` целиком на чистом Python +
-sqlite3 + numpy — resemblyzer нужен только для ``embed_audio()``
+sqlite3 + numpy — модель голоса нужна только для ``embed_audio()``
 (превращение сырого звука в вектор), которым этот CLI не пользуется
 вообще: он работает с уже сохранёнными эмбеддингами. Единственная
 реальная преграда — ``rob_box_voice.utils.__init__`` импортирует
@@ -384,6 +387,10 @@ DEFAULT_DB_PATH = '/data/speakers.db'
 DEFAULT_MEMORY_DB_PATH = '/data/harness_voice.db'
 #: Тот же дефолт, что ROS-параметр ``voice_facts_db_path`` (issue #2751).
 DEFAULT_LEGACY_FACTS_DB_PATH = '/data/voice_memory.db'
+#: Тот же файл, что в параметре ``voice_model_profile`` боевого speaker_id_node.yaml (issue #3999).
+DEFAULT_VOICE_MODEL_PROFILE = '/config/voice_assistant/voice_model_campplus_zh_en.json'
+#: Имя модели, которой посчитаны все векторы до колонки ``embeddings.model`` (``core/voice_model.RESEMBLYZER``).
+_RESEMBLYZER = 'resemblyzer'
 #: Entry point из src/rob_box_voice/setup.py — `speaker_id_node = ...:main`.
 DEFAULT_NODE_PROCESS_PATTERN = 'speaker_id_node'
 #: НЕ '.bak-...Z' — см. докстринг модуля §«Бэкап перед записью».
@@ -495,34 +502,47 @@ def _cosine(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.dot(a, b) / (an * bn))
 
 
-def _read_embeddings_by_speaker(db_path: str) -> Dict[str, List[np.ndarray]]:
-    """Прочитать все эмбеддинги из ``embeddings`` НАПРЯМУЮ, в обход
+def _read_embeddings_by_model(db_path: str) -> Dict[str, Dict[str, List[np.ndarray]]]:
+    """``{модель: {speaker_id: [векторы]}}`` из ``embeddings`` НАПРЯМУЮ, в обход
     ``SpeakerDatabase`` (у которой нет публичного метода "дай мне все
     векторы всех спикеров") — только на чтение (``mode=ro`` в URI —
     гарантия, что диагностика ``list`` физически не может ничего
-    изменить, даже случайно). Формат blob — тот же, что
-    ``SpeakerDatabase._blob_to_ndarray``: ``np.frombuffer(blob,
-    dtype=np.float32)`` — задокументированный, стабильный формат
-    (``_ndarray_to_blob`` = ``arr.astype(np.float32).tobytes()``), не
-    приватная деталь реализации, которая может измениться без объявления.
+    изменить, даже случайно). Формат blob — ``np.frombuffer(blob,
+    dtype=np.float32)``, обратный к ``SpeakerDatabase._ndarray_to_blob``.
+    База, которую новая сборка ещё не открывала, колонки ``model`` не
+    имеет: в ней всё посчитал resemblyzer.
     """
     uri = f'file:{Path(db_path).resolve().as_posix()}?mode=ro'
     conn = sqlite3.connect(uri, uri=True, timeout=2.0)
     try:
-        rows = conn.execute('SELECT speaker_id, embedding FROM embeddings').fetchall()
+        columns = {row[1] for row in conn.execute('PRAGMA table_info(embeddings)')}
+        model_column = 'model' if 'model' in columns else f"'{_RESEMBLYZER}'"
+        rows = conn.execute(f'SELECT {model_column}, speaker_id, embedding FROM embeddings').fetchall()
     finally:
         conn.close()
-    out: Dict[str, List[np.ndarray]] = {}
-    for speaker_id, blob in rows:
-        out.setdefault(speaker_id, []).append(np.frombuffer(blob, dtype=np.float32))
+    out: Dict[str, Dict[str, List[np.ndarray]]] = {}
+    for model, speaker_id, blob in rows:
+        out.setdefault(model, {}).setdefault(speaker_id, []).append(np.frombuffer(blob, dtype=np.float32))
     return out
 
 
+def _similarity_for(se: Any, model: str, profile_path: str) -> Optional[Callable[[np.ndarray, np.ndarray], float]]:
+    """Чем сравнивать векторы модели ``model``; ``None`` — нечем: нет её профиля или сборка про модели не знает."""
+    if model == _RESEMBLYZER:
+        return _cosine
+    try:
+        profile = se.voice_model.load_profile(profile_path)
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
+    return profile.similarity if profile.name == model else None
+
+
 def _pairwise_speaker_similarity(
-    embeddings_by_speaker: Dict[str, List[np.ndarray]]
+    embeddings_by_speaker: Dict[str, List[np.ndarray]],
+    similarity: Callable[[np.ndarray, np.ndarray], float] = _cosine,
 ) -> List[Tuple[str, str, float]]:
-    """Для каждой пары РАЗНЫХ спикеров — максимальный косинус между ЛЮБОЙ
-    парой их эмбеддингов (тот же MAX-of-cosine принцип, что
+    """Для каждой пары РАЗНЫХ спикеров — максимальная похожесть между ЛЮБОЙ
+    парой их эмбеддингов (тот же принцип MAX, что
     ``SpeakerDatabase._score_all`` использует для identify() — «лучший
     матч важнее среднего»: если хоть один эмбеддинг одного профиля похож
     на хоть один эмбеддинг другого, это уже повод присмотреться).
@@ -535,7 +555,7 @@ def _pairwise_speaker_similarity(
             best = None
             for a in embeddings_by_speaker[a_id]:
                 for b in embeddings_by_speaker[b_id]:
-                    score = _cosine(a, b)
+                    score = similarity(a, b)
                     if best is None or score > best:
                         best = score
             if best is not None:
@@ -586,6 +606,23 @@ def _preview_fact_count(db_path: Optional[str], table: str, column: str, value: 
 
 def _format_created_at(ts: float) -> str:
     return datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%SZ')
+
+
+def _print_suspects(pairs: List[Tuple[str, str, float]], threshold: float, names: Dict[str, str]) -> None:
+    """Пары профилей не ниже порога — вероятные дубли одного человека."""
+    suspects = [(a, b, score) for a, b, score in pairs if score >= threshold]
+    if not suspects:
+        print(f'Пар с похожестью >= {threshold:.2f} не найдено — явных дублей не видно.')
+        return
+    print(
+        f'⚠ Возможные дубли одного человека (похожесть галерей >= {threshold:.2f}, '
+        'тот же порог, что identify() в проде):'
+    )
+    for a, b, score in suspects:
+        print(
+            f"  {names.get(a, a)!r} ({a}) ~ {names.get(b, b)!r} ({b}): score={score:.3f}  "
+            f"→ merge --src {a} --dst {b}  (или наоборот — реши, чьё имя основное)"
+        )
 
 
 def cmd_list(args: argparse.Namespace) -> int:
@@ -647,24 +684,14 @@ def cmd_list(args: argparse.Namespace) -> int:
         return 0
 
     threshold = args.similarity_threshold if args.similarity_threshold is not None else se.IDENTIFY_THRESHOLD
-    embeddings = _read_embeddings_by_speaker(args.db_path)
-    pairs = _pairwise_speaker_similarity(embeddings)
     names = {s['id']: s['name'] for s in speakers}
-    suspects = [(a, b, score) for a, b, score in pairs if score >= threshold]
-
-    print()
-    if suspects:
-        print(
-            f'⚠ Возможные дубли одного человека (макс. косинус галерей >= {threshold:.2f}, '
-            'тот же порог, что identify() в проде):'
-        )
-        for a, b, score in suspects:
-            print(
-                f"  {names.get(a, a)!r} ({a}) ~ {names.get(b, b)!r} ({b}): score={score:.3f}  "
-                f"→ merge --src {a} --dst {b}  (или наоборот — реши, чьё имя основное)"
-            )
-    else:
-        print(f'Пар с косинусом >= {threshold:.2f} не найдено — явных дублей не видно.')
+    for model, embeddings in sorted(_read_embeddings_by_model(args.db_path).items()):
+        print(f'\nМодель голоса {model}: профилей с её векторами — {len(embeddings)}.')
+        similarity = _similarity_for(se, model, args.voice_model_profile)
+        if similarity is None:
+            print(f'Не сравниваю: в {args.voice_model_profile!r} нет профиля этой модели (--voice-model-profile).')
+            continue
+        _print_suspects(_pairwise_speaker_similarity(embeddings, similarity), threshold, names)
     return 0
 
 
@@ -890,6 +917,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_list.add_argument(
         '--similarity-threshold', type=float, default=None,
         help='Порог для пометки пары как вероятного дубля (по умолчанию — IDENTIFY_THRESHOLD из speaker_embeddings.py).',
+    )
+    p_list.add_argument(
+        '--voice-model-profile', default=DEFAULT_VOICE_MODEL_PROFILE,
+        help=(
+            'JSON с моделью голоса и её шкалой, issue #3999 (тот же файл, что параметр voice_model_profile узла). '
+            f'По умолчанию {DEFAULT_VOICE_MODEL_PROFILE!r}.'
+        ),
     )
     p_list.set_defaults(func=cmd_list)
 

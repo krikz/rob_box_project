@@ -150,7 +150,7 @@ def generate_launch_description():
     # инициализацией tts_node (фраза терялась). dialog_node сам
     # говорит приветствие через startup_greeting_sec / startup_greeting_text.
 
-    # === Speaker ID Node (issue #1077 — голосовая биометрия resemblyzer) ===
+    # === Speaker ID Node (issue #1077 — голосовая биометрия; модель — voice_model_profile, #3999) ===
     speaker_id_node = Node(
         package='rob_box_voice',
         executable='speaker_id_node',

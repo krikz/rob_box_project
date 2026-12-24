@@ -123,7 +123,9 @@ pis:
         source_hash:
           arg: SOURCE_HASH
           groups:
-            - paths: [src/rob_box_perception/rob_box_perception]
+            - paths:
+                - src/rob_box_perception/rob_box_perception
+                - src/rob_box_nav_common/rob_box_nav_common
               extensions: [".py"]
             # rob_box_core в хеше нет: ядро ставится pip'ом по пину (литерал в Dockerfile), копию src/ образ не
             # берёт (#4932 шаг 2).

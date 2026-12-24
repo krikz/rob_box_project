@@ -24,7 +24,9 @@ from rob_box_music.knowledge import TITLE_EXACT, TITLE_PARTIAL
 from rob_box_music.rtttl import CONTOUR_NOTES, contour
 from rob_box_music.works import RTTTL, SCORE, WorkCandidate, WorkRef, WorkWord, hook_words
 
-from .classic import ClassicPick, PieceMemory, pick_piece, pick_record, pick_score
+from ..core.rtttl_library import spoken_title
+from .classic import ClassicPick, PieceMemory, pick_piece, pick_record, pick_score, rank_scores
+from .same_piece import exactly_named, rivals, same_piece
 from .score_library import PlanMaterials
 from .search import Term, ThemeHits, part_query
 
@@ -35,6 +37,10 @@ RecordLookup = Callable[[Iterable[str]], Dict[str, Tuple[Dict[str, Any], str]]]
 COMPOSER_MISSING = "composer_missing"
 #: Кандидатов в строке лога выбора.
 _LOG_CANDIDATES = 8
+#: Столько секунд помнится последний поиск кандидатов: вопрос «знаешь пьесу?» и её заказ — один поиск (#3609).
+_FOUND_S = 10.0
+#: Сколько подходящих пьес пробовать собрать синтом, прежде чем петь без него (:meth:`PieceChain.asked`).
+ASKED_TRIES = 6
 
 
 def _played_mark(option: Option) -> str:
@@ -129,7 +135,7 @@ def chosen_of(pick: Optional[ClassicPick], candidates: Sequence[WorkCandidate]) 
 def named_pick(ref: WorkRef, chosen: Optional[WorkCandidate], confirmed: bool = False, whole: bool = False) -> bool:
     """Пьесу назвал человек (#4015, ``played["named"]``): каталог подтвердил произведение заказа (``confirmed`` —
     ``RequestSlots.work_confirmed``: LLM или кэш её разборов, #3609; находка на слух — нет, её «названо» ставит
-    ``engine_tools._classic_outcome``, #4016), слово названия заказа, которое архив знает, стоит в названии выбранной
+    ``engine_tools.classic_outcome``, #4016), слово названия заказа, которое архив знает, стоит в названии выбранной
     (``WorkWord.named_in``), или она нашлась поиском по названию целиком (``whole``).
     ``title_match`` для этого не годится: слово без написания в архиве ``WorkRef.rtttl`` засчитывает найденным (запись
     нашёл поиск). Пьеса, подобранная по жанру, автору или «ближайшему» («спой что-нибудь классическое»), — не
@@ -137,6 +143,62 @@ def named_pick(ref: WorkRef, chosen: Optional[WorkCandidate], confirmed: bool = 
     if whole:
         return ref.named or confirmed
     return chosen is not None and (confirmed or any(word.named_in(chosen.title) for word in ref.title))
+
+
+def played_facts(work: str, pick: ClassicPick, failed: Sequence[Tuple[WorkCandidate, str]], named: bool,
+                 replacement: Optional[str] = None) -> Dict[str, Any]:
+    """``played`` — что играет заказ: пьеса, названа ли она, вместо чего и сколько партитур не собралось."""
+    return {"work": work, "title": pick.title, "composer": pick.composer, "source": pick.source,
+            "replacement_for": replacement, "scores_failed": sum(c.kind == SCORE for c, _why in failed),
+            "named": named}
+
+
+def asked_for(ref: WorkRef, candidate: WorkCandidate) -> bool:
+    """Кандидат — то, о чём просили, а не похожее (#5542): названо произведение — партитура со всеми словами названия
+    или запись рингтона, в чьём заголовке стоит слово названия; назван один автор («спой хором нирвану») — его
+    сочинение."""
+    if not ref.named:
+        return bool(candidate.composer_match)
+    if candidate.kind == SCORE:
+        return candidate.title_match >= TITLE_EXACT
+    return any(word.named_in(candidate.title) for word in ref.title)
+
+
+def reference_tunes(candidates: Iterable[WorkCandidate],
+                    records: Mapping[str, Tuple[Dict[str, Any], str]]) -> List[str]:
+    """Эталоны мелодии партитур — рингтоны того же произведения."""
+    return [records[c.id][0]["rtttl"] for c in candidates if c.kind == RTTTL and c.title_match]
+
+
+def score_ids(candidates: Iterable[WorkCandidate]) -> List[str]:
+    """Партитуры среди кандидатов: их ноты читаются с диска."""
+    return [c.id for c in candidates if c.kind == SCORE]
+
+
+def notes_only(work: str, asked: Sequence[WorkCandidate], materials: Any, refs: Sequence[str], why: str) -> ClassicPick:
+    """Пьеса, которую синт не собрал (``why``): песни нет, ноты есть (#5542). Партитура, чей голос ближе к эталонам;
+    партитур нет — первая запись."""
+    scores = score_ids(asked)
+    best = rank_scores(materials, scores, refs)[0][0] if scores else asked[0].id
+    chosen = next(c for c in asked if c.id == best)
+    title, composer = spoken_title(chosen.title, chosen.composer)
+    return ClassicPick(work, False, why, melody_id=chosen.id, title=title, composer=composer, source=chosen.kind,
+                       work=chosen.title)
+
+
+def keep_last(find: Callable[[str, str], Any], seconds: float,
+              clock: Callable[[], float] = time.monotonic) -> Callable[[str, str], Any]:
+    """``find`` с памятью последнего вопроса: тот же вопрос не позже ``seconds`` — тот же ответ без поиска."""
+    last: Tuple[Any, float, Any] = (None, 0.0, None)
+
+    def ask(work: str, key: str) -> Any:
+        nonlocal last  # один кортеж — одно присваивание: замок не нужен
+        question, asked, answer = last
+        if question != (work, key) or clock() - asked > seconds:
+            answer = find(work, key)
+            last = ((work, key), clock(), answer)
+        return answer
+    return ask
 
 
 class PieceChain:
@@ -155,6 +217,7 @@ class PieceChain:
         self._plain = DeterministicChooser()  # запасные уровни перебора — без модели
         self._log = log
         self._clock = clock
+        self._found = keep_last(self._search, _FOUND_S)
 
     def warm(self, word: str = "бах") -> Dict[str, float]:
         """Прогрев (#3577) — то, что первый заказ иначе строит сам: индекс партитур (~3 с на Pi, 138 тыс. строк),
@@ -195,10 +258,7 @@ class PieceChain:
         reasons = [why for _c, why in failed]
         if pick is None:
             return None, composer_gap(ref, count), reasons, count
-        played = {"work": work, "title": pick.title, "composer": pick.composer, "source": pick.source,
-                  "replacement_for": replacement, "scores_failed": sum(c.kind == SCORE for c, _why in failed),
-                  "named": named}
-        return pick, played, reasons, count
+        return pick, played_facts(work, pick, failed, named, replacement), reasons, count
 
     def _play_fresh(self, work: str, key: str, seed: int, lead: Optional[LeadChoice], confirmed: bool = False):
         """Следующая пьеса, которой нет в недавно сыгранном (:meth:`play` с ``fresh``)."""
@@ -207,21 +267,50 @@ class PieceChain:
         fresh = [c for c in candidates if not recency(c.id, recent, same)]
         repeats = [c.title for c in sorted((c for c in candidates if recency(c.id, recent, same)),
                                            key=lambda c: -recency(c.id, recent, same))]
-        refs = [records[c.id][0]["rtttl"] for c in candidates if c.kind == RTTTL and c.title_match]
-        materials = PlanMaterials(self._dj._scores, [c.id for c in fresh if c.kind == SCORE], self._log())
+        refs = reference_tunes(candidates, records)
+        materials = PlanMaterials(self._dj._scores, score_ids(fresh), self._log())
         pick, failed = pick_piece(self._order(work, ref, fresh, records, confirmed),
                                   self._builder(records, materials, refs, work, seed, lead))
         reasons = [why for _c, why in failed]
         if pick is None:
             return None, ({"repeats": repeats} if repeats else {}), reasons, len(candidates)
-        played = {"work": work, "title": pick.title, "composer": pick.composer, "source": pick.source,
-                  "replacement_for": None, "scores_failed": sum(c.kind == SCORE for c, _why in failed),
-                  "named": named_pick(ref, chosen_of(pick, fresh), confirmed)}
-        return pick, played, reasons, len(candidates)
+        named = named_pick(ref, chosen_of(pick, fresh), confirmed)
+        return pick, played_facts(work, pick, failed, named), reasons, len(candidates)
+
+    def record(self, melody_id: str) -> Dict[str, Any]:
+        """Запись каталога рингтонов: ноты выбранной пьесы для хора (#5542). Нет такой — ``KeyError``."""
+        return self._records([melody_id])[melody_id][0]
+
+    def asked(self, work: str, key: str, seed: int,
+              confirmed: bool = False) -> Optional[Tuple[ClassicPick, Dict[str, Any]]]:
+        """Пьеса, о которой просили (:func:`asked_for`), без подмены похожей (#5542, хор) и её ``played``; нет такой —
+        ``None``. Первой берётся та, которую собирает и синт: она звучит, пока хор раскладывают. Синту не по силам ни
+        одна (вальс, «Лакримоза» на 12/8) — ``found=False``, без песни, но с нотами: хор поёт в любом размере."""
+        ref, candidates, records = self.candidates(work, key)
+        order = self._order(work, ref, candidates, records, confirmed)
+        asked = [c for c in order if asked_for(ref, c)][:ASKED_TRIES]
+        refs = reference_tunes(candidates, records)
+        materials = PlanMaterials(self._dj._scores, score_ids(asked), self._log())
+        pick, failed = pick_piece(asked, self._builder(records, materials, refs, work, seed, None))
+        self._log().info(f"🎼 [classic] просили «{work}»: подходит {len(asked)} из {len(order)}, синт собирает "
+                         f"{pick.melody_id if pick else '—'}; отказы: {'; '.join(why for _c, why in failed) or '—'}")
+        if not asked:
+            return None
+        pick = pick or notes_only(work, asked, materials, refs, failed[0][1])
+        return pick, played_facts(work, pick, failed, True)
+
+    def knows(self, work: str, key: str = "", music: bool = False) -> bool:
+        """Заказ назвал пьесу точно (:func:`.same_piece.exactly_named`); ничего не играет."""
+        ref, candidates, _records = self.candidates(work, key)
+        return exactly_named(ref, candidates, music)
 
     def candidates(self, work: str, key: str = "") -> Tuple[WorkRef, List[WorkCandidate], Dict[str, Any]]:
         """``(WorkRef, кандидаты: партитуры и RTTTL, записи RTTTL)`` по словам произведения — без звука (их же
-        читает офлайн-оценка ``scripts/research/jev_eval.py --domain music``)."""
+        читает офлайн-оценка ``scripts/research/jev_eval.py --domain music``); повтор вопроса — из памяти
+        (:func:`keep_last`)."""
+        return self._found(work, key)
+
+    def _search(self, work: str, key: str) -> Tuple[WorkRef, List[WorkCandidate], Dict[str, Any]]:
         marks = [time.perf_counter()]
         hits = self._dj.work_hits(work)
         marks.append(time.perf_counter())
@@ -242,8 +331,8 @@ class PieceChain:
         marks = [time.perf_counter()]
         ref, candidates, records = self.candidates(work, key)
         marks.append(time.perf_counter())
-        refs = [records[c.id][0]["rtttl"] for c in candidates if c.kind == RTTTL and c.title_match]  # эталоны
-        materials = PlanMaterials(self._dj._scores, [c.id for c in candidates if c.kind == SCORE], self._log())
+        refs = reference_tunes(candidates, records)
+        materials = PlanMaterials(self._dj._scores, score_ids(candidates), self._log())
         build = self._builder(records, materials, refs, work, seed, lead)
         order = self._order(work, ref, candidates, records, confirmed)
         marks.append(time.perf_counter())
@@ -294,11 +383,13 @@ class PieceChain:
                records: Mapping[str, Tuple[Dict[str, Any], str]], confirmed: bool = False) -> List[WorkCandidate]:
         """Очередь перебора: по уровням, внутри уровня — ``Chooser``; выбор и признаки — в лог. Модель (цепочка/тень,
         #3564) спрашивается только на первом уровне — он и решает, что играть; запасные уровни упорядочивает код, иначе
-        каждый уровень добавлял бы свои дедлайны к бюджету старта."""
+        каждый уровень добавлял бы свои дедлайны к бюджету старта. Спорят версии одной пьесы — код решает и первый
+        (:func:`same_piece`, #3609)."""
         by_id = {c.id: c for c in candidates}
         order: List[WorkCandidate] = []
         for question in self.questions(work, ref, candidates, records, confirmed):
-            choice, ids = (self._chooser if not order else self._plain).order(question)
+            asks = not order and not same_piece(ref, [by_id[i] for i in rivals(self._plain.rank(question))])
+            choice, ids = (self._chooser if asks else self._plain).order(question)
             if not order:
                 self._log_choice(work, ref, question, choice)
             order += [by_id[i] for i in ids]

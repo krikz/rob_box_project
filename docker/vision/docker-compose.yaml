@@ -427,6 +427,17 @@ services:
       - HAILO_ENABLED=${HAILO_ENABLED:-false}
       - HEF_PATH=${HEF_PATH:-}
       - HAILO_MODELS_YAML=/config/hailo_models.yaml
+      # Приметы и клички Предметов карты (ADR-0169 §3, #4369): вырезку показывает облаку этот узел. Модель и ключ —
+      # те же, что у клички лица в vision-face ниже; снимки уходят только при FACE_PRIVACY_MODE=workshop.
+      - FACE_PRIVACY_MODE=${FACE_PRIVACY_MODE:-}
+      - FACE_PERSONA_VLM_PROVIDER=${FACE_PERSONA_VLM_PROVIDER:-}
+      - FACE_PERSONA_VLM_API_KEY=${FACE_PERSONA_VLM_API_KEY:-}
+      - FACE_PERSONA_VLM_BASE_URL=${FACE_PERSONA_VLM_BASE_URL:-}
+      - FACE_PERSONA_VLM_MODEL=${FACE_PERSONA_VLM_MODEL:-}
+      - MAP_LAYER_VLM_MAX_PER_HOUR=${MAP_LAYER_VLM_MAX_PER_HOUR:-}
+    env_file:
+      - path: .env.secrets
+        required: false
     volumes:
       - ./config:/config:ro
       - ../common/scripts:/ros_scripts:ro
@@ -517,8 +528,8 @@ services:
       - ARCFACE_HEF_PATH=${FACE_ARCFACE_HEF_PATH:-}
       # Хранилище лиц и режим приватности (ADR-0123 §2/§4-5). Имена
       # хостовых и контейнерных переменных совпадают: коллизии с
-      # vision-hailo нет (тот их не читает вовсе), namespacing ADR-0120 §8
-      # тут не нужен.
+      # vision-hailo нет (из них он читает только FACE_PRIVACY_MODE, и
+      # значит она там то же), namespacing ADR-0120 §8 тут не нужен.
       - FACE_STORE_ROOT=${FACE_STORE_ROOT:-}
       - FACE_PRIVACY_MODE=${FACE_PRIVACY_MODE:-}
       - FACE_IDENTIFY_THRESHOLD=${FACE_IDENTIFY_THRESHOLD:-}
@@ -528,7 +539,7 @@ services:
       - FACE_ENROLL_THRESHOLD=${FACE_ENROLL_THRESHOLD:-}
       # ADR-0164 этап 6: кличка нового лица по внешности (vision-LLM, только режим workshop).
       # Пусто → облака нет, лицо получает словарную кличку, и лог говорит почему.
-      # Провайдер minimax (по умолчанию, MiniMax-M3) | deepseek; ключ пресета берётся из
+      # Провайдер minimax (по умолчанию, MiniMax-M4) | deepseek; ключ пресета берётся из
       # MINIMAX_API_KEY / DEEPSEEK_API_KEY (хостовый .env.secrets), явные FACE_PERSONA_VLM_* перекрывают.
       - FACE_PERSONA_VLM_PROVIDER=${FACE_PERSONA_VLM_PROVIDER:-}
       - FACE_PERSONA_VLM_API_KEY=${FACE_PERSONA_VLM_API_KEY:-}

@@ -26,9 +26,10 @@
 flowchart TD
   MIC["ReSpeaker (Sound Pi)"] --> AN["audio_node<br/>VAD микрофона, нарезка фраз"]
   AN -- "/audio/speech_audio" --> STT["stt_node<br/>yandex → minimax → vosk<br/>эхо-окно, вейк оператора"]
-  AN -- "/audio/speech_audio" --> SID["speaker_id_node<br/>голос (resemblyzer)"]
+  AN -- "/audio/speech_audio" --> SID["speaker_id_node<br/>голос (CAM++)"]
   QW["шлем: /audio/quest_wake"] --> STT
-  TG["telegram_node"] -- "Utterance source=telegram" --> DN
+  TG["telegram_node"] -- "Utterance source=telegram,<br/>/dialog/chat/stop" --> DN
+  HALT["«СТОП» мостика, ТАРС"] -- "/dialog/intent (стоп)" --> DN
   STT -- "/voice/stt/utterance" --> DN
   STT -- "/dialog/interrupt_request<br/>(сегмент с вейком)" --> DN
   SID -- "/voice/speaker/result" --> DN
@@ -93,8 +94,9 @@ flowchart TD
   Открытое окно ответа приходит от `dialog_node` в `/dialog/reply_window` (`echo_window.py:156`).
 - Ранний сигнал перебивания: на сегмент с вейком нода публикует `/dialog/interrupt_request` и сама речь не глушит —
   решает диалог (`stt_node.py:526-537`, `src/rob_box_voice/rob_box_voice/core/interrupt_request.py:1-10`, `:31`).
-- Голос фразы параллельно оценивает `speaker_id_node` (resemblyzer, `src/rob_box_voice/rob_box_voice/speaker_id_node.py:3`)
-  и публикует `/voice/speaker/result` с тем же `utterance_id` (`speaker_id_node.py:945`). Порядок STT и биометрии не
+- Голос фразы параллельно оценивает `speaker_id_node` (CAM++, запасная модель — resemblyzer;
+  `src/rob_box_voice/rob_box_voice/speaker_id_node.py:3`, `docs/dialog/voice_models_2026-12-24.md`) и публикует
+  `/voice/speaker/result` с тем же `utterance_id` (`speaker_id_node.py:615`). Порядок STT и биометрии не
   гарантирован: диалог ждёт её по `utterance_id` (`src/rob_box_voice/rob_box_voice/dialog_node.py:215-233`).
 
 ### 1.3. Адресация — `dialog_node` + `rob_box_dialog.address`
@@ -195,7 +197,9 @@ flowchart TD
   идущие вызовы тулов движения целиком: поиск человека, который в эту секунду смотрит, а не едет, следующей цели уже не
   пошлёт. Там же правило новой команды: взяв руль, она вытесняет вызовы, начатые раньше
   (`src/rob_box_mcp_tools/rob_box_mcp_tools/motion_calls.py`, #7025). Тем же намерением и прямой отменой целей Nav2
-  робота останавливают «СТОП» и «ОТМЕНА» мостика (`src/rob_box_quest/rob_box_quest/robot_halt.py`).
+  робота останавливают «СТОП» и «ОТМЕНА» мостика (`src/rob_box_quest/rob_box_quest/robot_halt.py`). Третий
+  слушатель — сам `dialog_node`: кто бы ни остановил робота, вереницы, в которых он едет, гаснут у Личности и у
+  всех чатов (`on_motion_stop`, `src/rob_box_voice/rob_box_voice/core/chat_stop.py`, #3868).
 
 ### 1.7. Речь — приёмник, адаптер провайдера, динамик
 
@@ -283,10 +287,16 @@ flowchart TD
   (`telegram_node.py:140`).
 - Чат — **пульт робота**: выступление и лицо исполняет Личность в своей эпохе (`RobotRemote`, `dialog_node.py:305-328`),
   тулы — под общим планировщиком ресурсов Личности (`build_chat_tools`, `dialog_node.py:296-302`).
-- Ходы одного чата идут по очереди. Ясный стоп словами снимает идущий и ждущие ходы своего чата и сразу ставит
-  ход стопа: движение и музыка гаснут, речь вслух — нет (`interrupt_chat` в `dialog_node.py`). `/stop` и кнопку
-  «Стоп навиг.» бот шлёт такими же словами, модель их не решает (#7002). Кнопка «⏹ Стоп» под индикатором —
-  `/dialog/chat/stop` — снимает только ходы.
+- Ходы одного чата идут по очереди. Ясный стоп словами снимает идущий и ждущие ходы своего чата и его озвучки
+  (`say_aloud`) и сразу ставит ход стопа: гаснут вереницы чата, движение и музыка. `/stop` и кнопку «Стоп навиг.»
+  бот шлёт такими же словами, модель их не решает (#7002). Кнопка «⏹ Стоп» под индикатором — `/dialog/chat/stop` —
+  снимает ходы, озвучки и вереницы чата и останавливает робота, если его вёз этот чат; музыка играет дальше.
+  Реплику Личности стоп из чата не обрывает. Всё это — `src/rob_box_voice/rob_box_voice/core/chat_stop.py`
+  (#4243, #3868).
+- Маршрут (две поездки и больше) по просьбе из чата сразу не начинается: диалог перечисляет точки и спрашивает
+  «Поехали?» (`TurnEngine`, `route_asked`; `DialogOutput.kind=ask`), бот ставит под вопросом кнопки «Поехали» и
+  «Отменить», нажатие шлёт те же слова репликой (`src/rob_box_telegram/rob_box_telegram/route_ask.py`). Вопрос живёт
+  пять минут. Оператор держит движение — вместо вопроса отказ; шагов больше восьми — фраза о длине (#3868).
 - `/say` — вслух ровно написанный текст, без LLM: `speech_client.say` прямо из `telegram_node`
   (`telegram_node.py:454`).
 
@@ -331,7 +341,7 @@ flowchart TD
 | `🛑 [interrupt] …` | ясный стоп (`dialog_node.py:583-585`) |
 | `🎭 [turn-v2] лицо …` | лицо команды и очередь сцен (`dialog_v2_ports.py:271-273`) |
 | чойсер вайба | эксперимент, не ход: `vibe_chooser.vibe_context` собирает плеер, окно реплик, снимок сессии, текущий и предыдущий вайб и момент включения из события смены; `choose` судит по критериям Шифу 21.10 и списку слотов `bg`/`fx`. В бою не вызывается (Шифу 17.11, #3780). Боевой вайб — код, шар (#4799) |
-| Prometheus | порты нод на Sound Pi: `dialog_node` 9100, `tts_node` 9110, `stt_node` 9111, `speaker_id_node` 9112, `audio_node` 9113 (`dialog_node.py:114`, `tts_node.py:898`, `stt_node.py:399`, `speaker_id_node.py:750`, `audio_node.py:282`; сбор — `docker/monitoring/config/prometheus.yml:33-43`) |
+| Prometheus | порты нод на Sound Pi: `dialog_node` 9100, `tts_node` 9110, `stt_node` 9111, `speaker_id_node` 9112, `audio_node` 9113 (`dialog_node.py:114`, `tts_node.py:898`, `stt_node.py:399`, `speaker_id_node.py:1187`, `audio_node.py:282`; сбор — `docker/monitoring/config/prometheus.yml:33-43`) |
 | метрики хода | `voice_llm_request_total`, `voice_llm_request_duration_seconds`, `voice_llm_fallback_total`, `voice_barge_in_total` (`src/rob_box_voice/rob_box_voice/core/dialog_metrics.py:1-7`) |
 | e2e-БД | текст ходов на диск — только в e2e-БД вне `/data`, если задан `e2e_db_path` (`dialog_node.py:31`, `:620-642`); разбор — `scripts/dialog/turn_metrics.py --db` |
 
@@ -345,15 +355,15 @@ flowchart TD
 |---|---|---|---|
 | `audio_node` | `src/rob_box_voice/rob_box_voice/audio_node.py` | ReSpeaker (PyAudio), `/voice/music/state` | `/audio/speech_audio`, `/audio/audio`, `/audio/vad`, `/audio/direction`, `/audio/state` (`:146-150`) |
 | `stt_node` | `src/rob_box_voice/rob_box_voice/stt_node.py` | `/audio/speech_audio`, `/audio/quest_in`, `/audio/quest_wake`, `/audio/vad`, `/audio/direction`, `SpeechEvent`, `/dialog/reply_window` | `/voice/stt/utterance`, `/dialog/interrupt_request`, `/avatar/stt/result`, `/avatar/ptt/result`, `/voice/stt/state` (`:500-550`) |
-| `speaker_id_node` | `src/rob_box_voice/rob_box_voice/speaker_id_node.py` | `/audio/speech_audio`, `/voice/speaker/register`, `/voice/speaker/rename`, `/voice/speaker/merge`, `SpeechEvent` | `/voice/speaker/result` (`:945-1010`) |
-| `dialog_node` | `src/rob_box_voice/rob_box_voice/dialog_node.py` | `/voice/stt/utterance`, `/voice/speaker/result`, `/voice/speech/event`, `/voice/sound/event`, `/voice/music/state`, `/voice/music/event`, `/voice/tts/provider_state`, `/voice/providers/state`, `/dialog/interrupt_request`, `/vision/hailo/events` (`:444-455`) | `/dialog/session` (latched), `/dialog/turn_event`, `/voice/expression/request`, `/dialog/intent`, `/dialog/output`, `/dialog/reply_window`, `/voice/speech/request`, `/voice/speech/cancel`, `/mcp/execute`, `/voice/tts/voice_request`, `/voice/llm_status`, `/voice/wake_words`; сервис `/dialog/control` |
+| `speaker_id_node` | `src/rob_box_voice/rob_box_voice/speaker_id_node.py` | `/audio/speech_audio`, `/voice/speaker/register`, `/voice/speaker/rename`, `/voice/speaker/merge`, `SpeechEvent` | `/voice/speaker/result` (`:615`) |
+| `dialog_node` | `src/rob_box_voice/rob_box_voice/dialog_node.py` | `/voice/stt/utterance`, `/voice/speaker/result`, `/voice/speech/event`, `/voice/sound/event`, `/voice/music/state`, `/voice/music/event`, `/voice/tts/provider_state`, `/voice/providers/state`, `/dialog/interrupt_request`, `/vision/hailo/events` (`:444-455`), `/dialog/chat/stop`, `/dialog/intent` — только «стой» (`core/chat_stop.py`) | `/dialog/session` (latched), `/dialog/turn_event`, `/voice/expression/request`, `/dialog/intent`, `/dialog/output`, `/dialog/reply_window`, `/voice/speech/request`, `/voice/speech/cancel`, `/mcp/execute`, `/voice/tts/voice_request`, `/voice/llm_status`, `/voice/wake_words`; сервис `/dialog/control` |
 | `mcp_server` | `src/rob_box_mcp_tools/rob_box_mcp_tools/mcp_server.py` | `/mcp/execute` (`:641`), `/dialog/intent` — только «стой» (`motion_calls.py`) | `/mcp/result`, `/voice/music/state`, `/voice/music/event` (ADR-0149) |
 | `tts_node` | `src/rob_box_voice/rob_box_voice/tts_node.py` (+ `core/speech_owner.py`, `core/voice_owner.py`) | `/voice/speech/request`, `/voice/speech/cancel` (`speech_owner.py:282-283`), `/voice/tts/voice_request` (`voice_owner.py:48`), `/voice/tts/set_voice` (`tts_node.py:1323`), `/avatar/tts/request` — только образец голоса (`tts_node.py:846`) | `/voice/speech/event`, `/voice/speech/envelope`, `/voice/audio/speech`, `/avatar/tts/audio`, состояние провайдеров; звук — `sounddevice` |
 | `command_node` | `src/rob_box_voice/rob_box_voice/command_node.py` | `/dialog/intent` (`:52`) | отмена целей Nav2 (`<действие>/_action/cancel_goal`), `/voice/command/intent`, `/voice/command/feedback` (`:55-56`); издатель `/cmd_vel_voice` (`:61`) заведён, но никто в него не пишет |
 | `led_node` | `src/rob_box_voice/rob_box_voice/led_node.py` | `/dialog/turn_event`, `/dialog/session`, `/audio/direction` (`:169-177`) | `/voice/expression/event` (`:164`) |
 | `sound_node` | `src/rob_box_voice/rob_box_voice/sound_node.py` | `/voice/expression/request`, `/voice/sound/trigger`, `/dialog/session` (`:67-88`) | `/voice/sound/event`, `/voice/expression/event` (`:99-101`) |
 | `face_node` (Vision Pi, `led-matrix`) | `src/rob_box_animations/rob_box_animations/face_node.py` | `/voice/expression/request`, `/voice/speech/envelope`, `/dialog/session` (`:143-149`) | `ExpressionEvent{executor=face}` |
-| `telegram_node` (контейнер `telegram-bot`) | `src/rob_box_telegram/rob_box_telegram/telegram_node.py` | `/dialog/output` (`:140`) | `/voice/stt/utterance` (`:257`), `/voice/speech/request` для `/say` (`:454`) |
+| `telegram_node` (контейнер `telegram-bot`) | `src/rob_box_telegram/rob_box_telegram/telegram_node.py` | `/dialog/output` (`:140`) | `/voice/stt/utterance` (`:257`), `/dialog/chat/stop` (`chat_refs.py`), `/voice/speech/request` для `/say` (`:454`) |
 | `supervisor_node` (ТАРС, контейнер `avatar-supervisor`) | `src/rob_box_supervisor/rob_box_supervisor/supervisor_node.py`, `operator_turns.py` | `/avatar/command`, `/avatar/stt/result`, `/voice/speech/event` | `/avatar/command_result`, `/voice/speech/request` (`sink=headset`), `/dialog/intent`; клиент `/dialog/control` |
 
 Публикации `dialog_node` через клиенты: речь — `speech_client` (`src/rob_box_core/rob_box_core/speech_client.py:31-33`),
@@ -364,8 +374,9 @@ flowchart TD
 
 - **Вереница действий** (ADR-0165) — этапы 1–4 в коде: план, шаги по одному, итог; стоп Tier-1 (голосом и из чата)
   гасит вереницу и говорит итог «Остановился. …», «замолчи» — вереница идёт молча (`turn.steer_chains`,
-  `turn.close_chain`). Нет: сопровождение по ходу (4б), раздел «выполняю» в снимке и отказ на занятый ресурс (5),
-  «Поехали?» и маршрут из нескольких поездок (5б: пока в команде одна поездка, `SINGLE_ACTION_CLASSES`).
+  `turn.close_chain`). Маршрут из нескольких поездок тоже есть (5б, #5756); «Поехали?» перед ним спрашивает чат
+  Telegram (#3868), голосом маршрут едет сразу. Нет: сопровождение по ходу (4б), раздел «выполняю» в снимке и отказ
+  на занятый ресурс (5), «Поехали?» голосом и в шлеме. По этапам — таблица ADR-0165 §13.
 - **Идентичность человека** (ADR-0164: кличка лица, связь лица и голоса) — в шапке ADR «кода нет»; что из этапов
   ADR-0164 §6 уже влито — здесь не сверено **[не проверено]**.
 - **Отдельный репозиторий ядра** `krikz/rob_box_dialog_core` — есть (ADR-0167 Ш2); копия ядра в `src/` этого репо

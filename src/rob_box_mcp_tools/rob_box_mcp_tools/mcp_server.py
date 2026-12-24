@@ -71,6 +71,8 @@ from .engine.speech_duck import TICK_S, SpeechDuck, VoiceSource, duck_controls
 from .engine.reasoner import DEADLINE_S as V2_REASONER_DEADLINE_S, SetReasoner
 from .engine.request_slots import harness_ask
 from .engine.engine_tools import DjSetTool, EditMusicTool, GenerateMusicTool, RequestMusicTool, music_busy
+from .engine.set_intro import Spoken
+from .engine.set_research import build_research
 from .registry import MCPToolRegistry
 from .topic_publish import execute_as
 from .tools import (
@@ -81,6 +83,7 @@ from .tools import (
     FaceGroupTool,
     GoToMapItemTool,
     MapItemsTool,
+    RenameMapItemTool,
     FollowPersonTool,
     NavigateToWaypointTool,
     NavigateToCoordinatesTool,
@@ -236,6 +239,17 @@ def _speaker(node: Any) -> Callable[[str], None]:
     return lambda line: node.registry.execute("speak_text", text=line)
 
 
+def _speech_teller(node: Any) -> Callable[[str], Optional[Spoken]]:
+    """Речь начала сета (#3609) — тем же ``speak_text``; известно, договорена ли она, и её можно оборвать."""
+    def say(text: str) -> Optional[Spoken]:
+        speech_ids = (node.registry.execute("speak_text", text=text).data or {}).get("speech_ids", ())
+        tool = node.registry.get_tool("speak_text")
+        if not speech_ids:
+            return None
+        return Spoken(lambda: bool(tool.unfinished(speech_ids)), lambda: tool.hush(speech_ids))
+    return say
+
+
 def _tts_provider(node: Any) -> str:
     """Провайдер TTS, как у ``speak_text``: фактический от tts_node, пока его нет — параметр ``tts_provider``."""
     from .tools.dialogue import _active_tts_provider
@@ -288,6 +302,16 @@ def _instrumental_maker(node: Any, cover: Any) -> Any:
 
     return InstrumentalMaker(KieSunoProvider(), lambda: getattr(node, "_generated_music_library", None),
                              balance=cover.balance, log=node.get_logger)
+
+
+def _choir_order(node: Any) -> Any:
+    """«Спой хором …» (#5542): ноты каталога и библиотеки партитур голосами Химеры. Денег не стоит: счёт на самом
+    роботе; готовое лежит в том же кэше (поднимается позже движка — читаем лениво)."""
+    from .engine.choir_order import ChoirOrder
+    from .engine.gen.choir import ChoirMaker
+
+    maker = ChoirMaker(lambda: getattr(node, "_generated_music_library", None), log=node.get_logger)
+    return ChoirOrder(maker, _play_cached(node), _speaker(node), log=node.get_logger)
 
 
 def _gen_set_maker(node: Any, cover: Any) -> Any:
@@ -370,6 +394,7 @@ def _attach_player_owner(node: Any, runtime: Any) -> Optional[PlayerOwner]:
                                cover=cover, speak=_speaker(node),  # PR-4: кавер пьесы
                                songs=_song_studio(node, events),  # PR-7: песня голосом робота
                                instrumental=_instrumental_maker(node, cover))  # «сгенерируй рок»
+    request.choir = _choir_order(node)
     # ADR-0150 PR-7c: подложка выступления — request_music(intent=backing); outro — stop_music(boundary=bar)
     request.backing = BackingDeck(owner, adapter, lambda mood: request._stage_club("", mood),  # noqa: SLF001
                                   confirm, lambda: music_busy(owner, dj_set), log=node.get_logger())
@@ -377,6 +402,9 @@ def _attach_player_owner(node: Any, runtime: Any) -> Optional[PlayerOwner]:
     request.editor.adapter = adapter  # #4029: правка играющего — в слоты деки на такте клока Renardo
     dj_set.adapter = adapter  # #6949: живой сет — вариации трека сета той же правкой на такте
     dj_set.publish_code = _string_publisher(node.music_code_pub)  # #6949 Ж4: код живого сета на /voice/music/code
+    # #3609: образ названного диджея — поиск в интернете тем же тулом, что у LLM (он создаётся позже, читаем лениво)
+    dj_set.research = build_research(dj_set._reasoner, lambda: node._search_web_tool, node.get_logger())  # noqa: SLF001
+    dj_set.say = _speech_teller(node)
     dj_set.level = request.level = _music_level_step(node)  # «только негромко» в заказе — шаг фейдера музыки (#4136)
     node.registry.register(request)
     node.registry.register(GenerateMusicTool(node, request))  # ADR-0158 §3.3: просьба, тот же путь
@@ -941,11 +969,14 @@ class MCPServer(Node):
         self.registry.register(FollowObjectTool(self, self.map_pose_source))
         # #6270: повернуться к людям рядом (гид); ядро знает тул с 0.7.169
         self.registry.register(FaceGroupTool(self, self.map_pose_source))
-        # #4369: предметы карты - что где стоит и подъехать; ядро этих тулов пока не знает - личности скрыты,
-        # исполняются по /mcp/execute
+        # #4369: предметы карты - что где стоит, подъехать, назвать словом человека; ядро этих тулов пока
+        # не знает - личности скрыты, исполняются по /mcp/execute
         self.registry.register(MapItemsTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source))
         self.registry.register(
             GoToMapItemTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source)
+        )
+        self.registry.register(
+            RenameMapItemTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source)
         )
 
         # System tools

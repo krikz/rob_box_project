@@ -40,6 +40,23 @@ def test_the_stage_builds_the_sha_the_host_accepts() -> None:
     assert "printf '%s\\n' \"${CHIMERA_SHA}\" > /out/SOURCE_SHA" in _stage()
 
 
+def test_the_engine_is_built_with_the_named_patch_of_the_station() -> None:
+    """Быстрый рендер даёт заплата станции: её файл сверен по sha256 и наложен до сборки, иначе в образ молча
+    уезжает другой движок."""
+    stage = _stage()
+    assert re.search(r"^ARG ENGINE_PATCH_COMMIT=[0-9a-f]{40}$", stage, re.MULTILINE), "заплата не закреплена коммитом"
+    assert re.search(r"^ARG ENGINE_PATCH_SHA256=[0-9a-f]{64}$", stage, re.MULTILINE)
+    steps = [
+        'test "$(git rev-parse HEAD)" = "${CHIMERA_SHA}"',
+        "krikz/rob_box_station/${ENGINE_PATCH_COMMIT}/tools/chimera_live/engine.patch",
+        "sha256sum -c /tmp/engine.patch.sha256",
+        "git apply /tmp/engine.patch",
+        "cargo build --release",
+    ]
+    places = [stage.find(step) for step in steps]
+    assert -1 not in places and places == sorted(places), dict(zip(steps, places))
+
+
 def test_the_stage_cross_compiles_on_the_build_machine_not_under_qemu() -> None:
     """Сборка Rust под qemu — десятки минут; стадия идёт на платформе сборочной машины и линкуется статически."""
     assert re.search(r"^FROM --platform=\$BUILDPLATFORM rust:[\d.]+ AS chimera$", DOCKERFILE, re.MULTILINE)
@@ -49,20 +66,22 @@ def test_the_stage_cross_compiles_on_the_build_machine_not_under_qemu() -> None:
 
 
 def test_the_image_layout_is_the_one_the_host_reads() -> None:
-    host_dir, data_dir, mount = _constant("HOST_DIR"), _constant("DATA_DIR"), _constant("DATA_MOUNT")
+    host_dir, data_dir = _constant("HOST_DIR"), _constant("DATA_DIR")
     assert f"COPY --from=chimera /out {host_dir}" in DOCKERFILE
     stage = _stage()
     assert f"/out/{_constant('BINARY_NAME')}" in stage
     assert f"cp public/data/cmudict.txt.gz public/data/mandarin.txt.gz /out/{data_dir}/" in stage
     # путь, зашитый сборкой: <исходники>/crates/chimera-cli/../../public/data при исходниках в /opt/chimera/src
-    assert "WORKDIR /opt/chimera/src" in stage and "git init -q ." in stage
-    assert mount == f"{host_dir}/src/public/data"
+    assert f"WORKDIR {host_dir}/src" in stage and "git init -q ." in stage
     assert "/out/src/crates/chimera-cli" in stage, "без этого каталога «..» в зашитом пути не разрешаются"
     assert f"ln -s ../../{data_dir} /out/src/public/data" in stage
 
 
 def test_the_image_proves_the_engine_starts_on_its_own_platform() -> None:
-    assert re.search(r"^RUN /opt/chimera/chimera syllables \"[^\"]+\" > /dev/null", DOCKERFILE, re.MULTILINE)
+    found = re.search(r'^RUN /opt/chimera/chimera syllables "[^"]+" > /dev/null(?:.*\\\n)+', DOCKERFILE, re.MULTILINE)
+    assert found, "образ не пробует запустить движок"
+    # незнакомый ключ движок пропускает молча: без этой пробы хор и речь считались бы полным рендером
+    assert f'case "$(/opt/chimera/chimera help)" in *{_constant("FAST")}*) ;;' in found.group(0)
 
 
 def test_the_licenses_travel_with_the_binary_and_the_dictionaries() -> None:

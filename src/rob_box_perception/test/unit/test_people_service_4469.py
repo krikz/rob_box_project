@@ -18,7 +18,13 @@ if str(_PKG_ROOT) not in sys.path:
     sys.path.insert(0, str(_PKG_ROOT))
 
 from rob_box_perception import people_service as ps  # noqa: E402
-from rob_box_perception.face_store import MODE_EXHIBITION, MODE_STRICT, MODE_WORKSHOP, FaceStore  # noqa: E402
+from rob_box_perception.face_store import (  # noqa: E402
+    MODE_EXHIBITION,
+    MODE_STRICT,
+    MODE_WORKSHOP,
+    FaceStore,
+    link_voice,
+)
 
 DIM = 512
 DAY = 86400.0
@@ -66,6 +72,16 @@ def test_list_returns_the_fields_the_operator_asked_for(tmp_path):
     assert named["last_encounter"].endswith("Z") and named["last_encounter_ts"] == NOON
     stranger = next(r for r in reply.data["people"] if r["name"] is None)
     assert stranger["voice_linked"] is False
+
+
+def test_stranger_with_a_voice_is_shown_as_linked(tmp_path):
+    """#3781: голос человека, который не представился, - тоже связь."""
+    store = _store(tmp_path)
+    link_voice(store, _met(store, 0), "spk-guest", "")
+
+    [stranger] = ps.PeopleService(store).handle(ps.OP_LIST).data["people"]
+
+    assert stranger["name"] is None and stranger["voice_linked"] is True
 
 
 def test_unnamed_filter_keeps_only_strangers(tmp_path):

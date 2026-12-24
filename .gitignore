@@ -148,6 +148,8 @@ docker/sim/video/
 docker/sim/coverage/
 # Слежение за человеком (run_follow_bench.sh): карты миров, журналы и числа прогонов
 docker/sim/follow/
+# Слой карты (run_map_layer_bench.sh): карта этажа, ядро диалога, журналы и проезды
+docker/sim/map_layer/
 # Карты rtabmap Main Pi (bind-mount ./maps:/maps, rtabmap.db) — данные робота, не репо (#4371)
 docker/main/maps/
 

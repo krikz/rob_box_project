@@ -138,6 +138,30 @@ def test_same_content_under_a_new_id_keeps_the_old_tag():
     )
 
 
+def test_twin_of_the_running_image_gives_up_the_set_tag():
+    """Набор №15, 24.12.2026: `ros2-control` под тегом набора — близнец работающего образа. Уборка образов удалила
+    близнеца вместе с тегом набора, и проверка набора на плате дала ложный отказ. Тег набора — работающему образу.
+    """
+    state = _state()
+    assert _plan(state).retag == [], "тот же ID — переставлять нечего, сменившийся образ не трогаем"
+    state.image_contents = {"sha256:va-new": "same", "sha256:va-old": "same"}
+    plan = _plan(state)
+    assert plan.retag == [("sha256:va-old", _ref("voice-assistant", "dev-new"))]
+    assert plan.restore == []
+
+
+def test_removed_old_tag_of_a_twin_returns_to_the_running_image():
+    """Прежний тег на близнеце — для compose другой образ: контейнер пересоздался бы зря."""
+    state = _state()
+    state.image_contents = {"sha256:va-new": "same", "sha256:va-old": "same"}
+    state.image_ids[_ref("voice-assistant", "dev-old")] = None
+    state.image_ids[_ref("nav2", "dev-old")] = None
+    assert _plan(state).restore == [
+        (_ref("nav2", "dev-new"), _ref("nav2", "dev-old")),
+        ("sha256:va-old", _ref("voice-assistant", "dev-old")),
+    ]
+
+
 @pytest.mark.parametrize(
     "contents",
     [{"sha256:va-new": "a", "sha256:va-old": "b"}, {"sha256:va-new": "a"}, {"sha256:va-old": "a"}, {}],
@@ -500,7 +524,7 @@ case "$*" in
     case "$ref" in *voice-assistant*dev-new) echo sha256:va-new ;; *voice-assistant*) echo sha256:va-old ;; *) echo sha256:nav2 ;; esac ;;
   "image inspect sha256:"*)
     if [ -f "$FAKE_DIR/images.json" ]; then cat "$FAKE_DIR/images.json"; else echo "[]"; echo "Error: No such image" >&2; exit 1; fi ;;
-  "tag "*) ;;
+  "tag "*) if [ -f "$FAKE_DIR/tag_fails" ]; then echo "no such image" >&2; exit 1; fi ;;
   "pull --quiet "*)
     ref="${*: -1}"
     if grep -qxF "$ref" "$FAKE_DIR/unpullable" 2>/dev/null; then echo "manifest unknown" >&2; exit 1; fi
@@ -764,6 +788,27 @@ def test_board_read_keeps_a_rebuilt_image_with_the_same_content(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "export VOICE_ASSISTANT_TAG" not in result.stdout
     assert "VOICE_ASSISTANT_TAG: образ сменился (dev-old → dev-new)" in result.stdout
+    assert "docker tag" not in (tmp_path / "docker.log").read_text(encoding="utf-8"), "без --restore-tags теги целы"
+
+
+@needs_posix
+@pytest.mark.parametrize("tag_fails", [False, True])
+def test_board_read_moves_the_set_tag_to_the_running_image(tmp_path, tag_fails):
+    """Тег набора переставляется с близнеца на работающий образ; не вышло — план тот же, причина в отчёте."""
+    project, env = _board(tmp_path, nav2_created=datetime.now(timezone.utc) - timedelta(hours=1))
+    same = {"RootFS": {"Type": "layers", "Layers": ["sha256:l1"]}, "Config": {"Cmd": ["run"]}, "Os": "linux"}
+    images = [{"Id": "sha256:va-old", **same}, {"Id": "sha256:va-new", **same}]
+    (tmp_path / "fake" / "images.json").write_text(json.dumps(images), encoding="utf-8")
+    if tag_fails:
+        (tmp_path / "fake" / "tag_fails").touch()
+    result = _run_planner(project, env, "--restore-tags")
+    assert result.returncode == 0, result.stderr
+    assert "export VOICE_ASSISTANT_TAG=dev-old" in result.stdout
+    set_tag = _ref("voice-assistant", "dev-new")
+    calls = (tmp_path / "docker.log").read_text(encoding="utf-8").splitlines()
+    assert [call for call in calls if call.startswith("docker tag")] == [f"docker tag sha256:va-old {set_tag}"]
+    outcome = "остался на близнеце" if tag_fails else "переставлен на работающий образ va-old"
+    assert f"# тег {set_tag} {outcome}" in result.stdout
 
 
 @needs_posix

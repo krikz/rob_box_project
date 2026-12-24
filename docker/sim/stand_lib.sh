@@ -1,6 +1,7 @@
 # shellcheck shell=bash
-# Общее у стендов сима одной командой (run_coverage.sh, run_follow_bench.sh): свой compose-проект, карта rtabmap между
-# фазами, посадка робота на неё, журналы. Подключается через source, сам ничего не запускает.
+# Общее у стендов сима одной командой (run_coverage.sh, run_follow_bench.sh, run_map_layer_bench.sh): свой
+# compose-проект, карта rtabmap между фазами, посадка робота на неё, журналы. Подключается через source, сам ничего не
+# запускает.
 #
 # Скрипт задаёт до source:
 #   project              compose-проект
@@ -28,7 +29,7 @@ take_lock() {  # <файл замка> <что уже идёт>
 
 # Журналы фазы. Контейнера уже нет — записанное раньше не трогаем: ошибка после down зовёт save_logs второй раз.
 save_logs() {
-    for service in gazebo rtabmap nav2 followpath-watchdog proximity-guard twist-mux; do
+    for service in gazebo rtabmap nav2 followpath-watchdog proximity-guard twist-mux map-layer; do
         docker inspect "$SIM_PREFIX-$service" > /dev/null 2>&1 || continue
         docker logs -t "$SIM_PREFIX-$service" > "$out/logs/$phase-$service.log" 2>&1 || true
     done
@@ -48,10 +49,11 @@ in_stand() {
         bash -c "PYTHONPATH=$runner_path:\$PYTHONPATH exec \"\$@\"" _ "$@"
 }
 
-up() {  # <mapping|localization>
-    phase="$1"
+# Журналы фазы называются её именем: стек, который за прогон поднимают в одном режиме не раз, даёт каждому своё.
+up() {  # <mapping|localization> [имя фазы]
+    phase="${2:-$1}"
     echo "=== $phase ($(stamp)) → $out"
-    SIM_RTABMAP_MODE="$phase" dc up -d --no-build > "$out/logs/$phase-up.log" 2>&1 \
+    SIM_RTABMAP_MODE="$1" dc up -d --no-build > "$out/logs/$phase-up.log" 2>&1 \
         || { tail -n 20 "$out/logs/$phase-up.log" >&2; die "стек не поднялся ($out/logs/$phase-up.log)"; }
     local dead health
     for _ in $(seq 1 "$(( ${SIM_UP_TIMEOUT:-240} / 5 ))"); do

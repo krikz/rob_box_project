@@ -10,6 +10,11 @@
 2 раза в секунду, ``FollowPath`` без конца. Тул 4 раза в секунду находит человека в новых кадрах (``core.follow``)
 и шлёт цель в тему ``goal_update`` (``GoalUpdater`` Nav2): точка за дистанцию до человека, курсом на него; по прямой
 мешает стена - точка на его следе. Скрылся за углом - робот едет туда, где его видел, и осматривается (#7023).
+
+Где он в кадре. Кадр приходит позже, чем снят, а робот в это время поворачивается: точка считается по скану и
+позе на момент кадра (``FollowFeed.scan_at``, ``pose_at``). Без глубины дальность - до него самого
+(``core.box_range``), а не до ближайшего предмета в его боксе, как у подъезда (#7023).
+
 Конец:
 * «стой» / ``stop_navigation`` / кнопка - цель снята (CANCELED) - исход ``stopped``, успех;
 * человека не видно, а робот доехал и не нашёл его (``core.follow.lost``) - цель снимает тул, контроллер гасится -
@@ -39,6 +44,7 @@ from rob_box_dialog import knowledge as kn
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType, shared_publisher, wait_future
 from ..core import action_outcome as ao
 from ..core import approach as ap
+from ..core import box_range
 from ..core import follow as fl
 from ..core.follow_journal import FollowJournal
 from ..map_pose import BASE_FRAME, MAP_FRAME, MapPose, POSE_STATUS_OK, OnDemandTf
@@ -62,6 +68,10 @@ GOAL_ACCEPT_TIMEOUT_S = 10.0
 FEED_DEPTH = 64
 #: Скан лидара старше - не скан, с (лидар шлёт 10 в секунду).
 SCAN_MAX_AGE_S = 1.0
+#: Сколько последних сканов помнить: кадр зрения приходит позже своего скана (:meth:`FollowFeed.scan_at`).
+SCAN_DEPTH = 30
+#: Скан дальше от кадра по штампам - не его момент, с: часы датчиков разошлись, берётся последний.
+SCAN_MATCH_S = 0.3
 #: Как часто смотреть, пришёл ли первый скан, с: подписка на лидар появляется вместе со слежением.
 SCAN_POLL_S = 0.05
 
@@ -109,8 +119,8 @@ class FollowFeed:
         self._node = node
         self._lock = threading.Lock()
         self._sightings: Deque[ap.Sighting] = collections.deque(maxlen=FEED_DEPTH)
-        self._scan: Optional[ap.Scan] = None
-        self._scan_at = -math.inf
+        self._scans: Deque[ap.Scan] = collections.deque(maxlen=SCAN_DEPTH)
+        self._scan_came = -math.inf
         self._static: Dict[str, Any] = {}
         #: Сколько пришло и сколько обратных вызовов упало - в данные исхода (почему потеряли человека).
         self.counts = collections.Counter(observations=0, scans=0, callback_errors=0)
@@ -140,7 +150,8 @@ class FollowFeed:
             self.counts["callback_errors"] += 1
             return
         with self._lock:
-            self._scan, self._scan_at = scan, time.monotonic()
+            self._scans.append(scan)
+            self._scan_came = time.monotonic()
             self.counts["scans"] += 1
 
     def drain(self) -> List[ap.Sighting]:
@@ -153,12 +164,32 @@ class FollowFeed:
     def scan(self) -> Optional[ap.Scan]:
         """Последний скан, если он свежий (:data:`SCAN_MAX_AGE_S`)."""
         with self._lock:
-            return self._scan if time.monotonic() - self._scan_at <= SCAN_MAX_AGE_S else None
+            return self._scans[-1] if time.monotonic() - self._scan_came <= SCAN_MAX_AGE_S else None
+
+    def scan_at(self, stamp: float) -> Optional[ap.Scan]:
+        """Скан на момент кадра ``stamp`` - ближайший по штампу; на этот момент скана нет - последний.
+
+        Кадр проходит детектор и приходит на 0.15-0.38 с позже скана, снятого вместе с ним (стенд 23.12.2026), а
+        робот за это время поворачивается: с последним сканом бокс показывал бы мимо человека (#7023).
+        """
+        with self._lock:
+            scans = list(self._scans)
+        nearest = min(scans, key=lambda scan: abs(scan.stamp - stamp), default=None)
+        if nearest is not None and abs(nearest.stamp - stamp) <= SCAN_MATCH_S:
+            return nearest
+        return self.scan()
 
     def robot_pose(self) -> MapPose:
         """Поза робота в карте сейчас; нет трансформа - отказ со статусом (как ``MapPoseSource``)."""
+        return self._pose(lambda: self._tf.latest(MAP_FRAME, BASE_FRAME, POSE_WAIT_S))
+
+    def pose_at(self, stamp: float) -> MapPose:
+        """Поза робота в карте на момент ``stamp``; TF на этот момент (ещё) нет - отказ."""
+        return self._pose(lambda: self._tf.at(MAP_FRAME, BASE_FRAME, stamp))
+
+    def _pose(self, lookup: Callable[[], Any]) -> MapPose:
         try:
-            transform = self._tf.latest(MAP_FRAME, BASE_FRAME, POSE_WAIT_S)
+            transform = lookup()
         except Exception as exc:  # noqa: BLE001 - нет позы = шаг без цели, а не падение тула
             return MapPose("no_transform", MAP_FRAME, detail=str(exc))
         x, y, _z = transform.translation
@@ -187,11 +218,20 @@ def _first_scan(feed: Any, clock: Callable[[], float], sleep: Callable[[float], 
         sleep(SCAN_POLL_S)
 
 
-def _obstacles(feed: Any, robot: ap.Vec2, yaw: float) -> Optional[List[ap.Vec2]]:
+def _pose_then(feed: Any, stamp: float, now: MapPose) -> MapPose:
+    """Где робот был в момент ``stamp``; TF этого момента нет - где он сейчас (``now``)."""
+    then = feed.pose_at(stamp)
+    return then if then.ok else now
+
+
+def _obstacles(feed: Any, now: MapPose) -> Optional[List[ap.Vec2]]:
     """Что видит лидар, в карте; ``None`` - нет свежего скана или места лидара на роботе."""
     scan = feed.scan()
     laser_tf = feed.static(scan.frame_id) if scan is not None else None
-    return None if laser_tf is None else fl.obstacle_points(scan, laser_tf, robot, yaw)
+    if laser_tf is None:
+        return None
+    pose = _pose_then(feed, scan.stamp, now)
+    return fl.obstacle_points(scan, laser_tf, (pose.x, pose.y), pose.theta or 0.0)
 
 
 # ============================================================
@@ -345,13 +385,13 @@ class FollowPersonTool(approach_tools.ApproachPersonTool, MCPTool):
         """Кадр того, за кем едем: человек передней камеры (``follow_object`` - свой предмет)."""
         return ap.is_person(sighting)
 
-    def _candidates(self, feed, sightings: List[ap.Sighting], pose: MapPose) -> List[fl.Candidate]:
-        """Точки людей в карте из новых кадров (глубина, иначе бокс + лидар)."""
+    def _candidates(self, feed, sightings: List[ap.Sighting], now: MapPose) -> List[fl.Candidate]:
+        """Точки людей в карте из новых кадров (глубина, иначе бокс + лидар) - по позе робота в момент кадра."""
         people = [s for s in sightings if self._wanted(s)]
-        robot, yaw = (pose.x, pose.y), pose.theta or 0.0
         candidates = []
         for sighting in people:
-            point = self._point_of(feed, sighting, people, robot, yaw)
+            pose = _pose_then(feed, sighting.stamp, now)
+            point = self._point_of(feed, sighting, people, (pose.x, pose.y), pose.theta or 0.0)
             if point is not None:
                 candidates.append(fl.Candidate(point, sighting.stamp, sighting.candidate_id))
         return candidates
@@ -362,16 +402,15 @@ class FollowPersonTool(approach_tools.ApproachPersonTool, MCPTool):
         if sighting.base is not None:
             return ap.base_to_map((sighting.base[0], sighting.base[1]), robot, yaw)
         body = ap.body_box(sighting, people)
-        scan = feed.scan()
+        scan = feed.scan_at(sighting.stamp)
         camera = self._camera_intrinsics()
         if scan is None or camera is None:
             return None
         camera_tf, laser_tf = feed.static(body.frame_id), feed.static(scan.frame_id)
         if camera_tf is None or laser_tf is None:
             return None
-        bearing = ap.bbox_bearing(body, camera, camera_tf)
-        distance = ap.lidar_range(scan, laser_tf, bearing)
-        return None if distance is None else ap.base_to_map(ap.point_on_bearing(bearing, distance), robot, yaw)
+        point = box_range.person_point(body, camera, camera_tf, scan, laser_tf)
+        return None if point is None else ap.base_to_map(point, robot, yaw)
 
     def _camera_intrinsics(self) -> Optional[ap.Intrinsics]:
         if self._camera is None:
@@ -382,8 +421,7 @@ class FollowPersonTool(approach_tools.ApproachPersonTool, MCPTool):
         """Первая цель - по тому же правилу, что следующие: в стену или в стол перед человеком Nav2 пути не построит,
         и слежение кончилось бы, не начавшись. Скан так и не пришёл - на прямой."""
         _first_scan(feed, self._clock, self._sleep)
-        robot, yaw = (pose.x, pose.y), pose.theta or 0.0
-        return fl.aim(track, robot, yaw, stop_m, _obstacles(feed, robot, yaw))
+        return fl.aim(track, (pose.x, pose.y), pose.theta or 0.0, stop_m, _obstacles(feed, pose))
 
     def _update(self, feed, track: fl.Track, stop_m: float, publisher, journal: FollowJournal) -> fl.Track:
         """Шаг: новые кадры и лидар → где человек и куда ехать (``core.follow.step``) → цель в ``goal_update``."""
@@ -395,7 +433,7 @@ class FollowPersonTool(approach_tools.ApproachPersonTool, MCPTool):
             return track
         robot, yaw, before = (pose.x, pose.y), pose.theta or 0.0, track
         candidates = self._candidates(feed, sightings, pose)
-        track, plan = fl.step(before, candidates, robot, yaw, stop_m, _obstacles(feed, robot, yaw), self._clock())
+        track, plan = fl.step(before, candidates, robot, yaw, stop_m, _obstacles(feed, pose), self._clock())
         journal.step(before, track, len(sightings), candidates)
         if plan is not None:
             publisher.publish(self._goal_message(plan, pose.frame_id))

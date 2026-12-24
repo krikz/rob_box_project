@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from dataclasses import replace
 from datetime import datetime, timezone
 
 import pytest
@@ -263,6 +264,14 @@ class TestPipeline:
         assert (t0["task_id"], t0["gen_provider"], t0["kind"], t0["pool_key"], t0["meta_source"]) == (
             "TASK9", "kie_suno", "instrumental", "instrumental|grunge|inst", "live")
         assert lib.ledger.spent_since("2000-01-01T00:00:00+00:00") == 12.0
+
+    def test_the_mark_of_a_theme_is_kept_with_the_track(self, tmp_path):
+        """Дорожка сета в образе диджея помнит, чей это образ: такой же сет потом найдёт её по этим словам."""
+        lib, budget = self._env(tmp_path)
+        job = replace(self.JOB, mark="paul oakenfold swordfish")
+        res = generate_into_cache(FakeProvider(), lib, budget, job, sleep=lambda s: None)
+        tracks = lib.find_by_request_key(res.request_key)["tracks"]
+        assert [t["prompt"] for t in tracks] == ["grunge, paul oakenfold swordfish"] * 2
 
     def test_repeat_job_does_not_duplicate_tracks(self, tmp_path):
         lib, budget = self._env(tmp_path)

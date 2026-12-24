@@ -160,6 +160,11 @@ class OnDemandTf:
     def latest(self, target: str, source: str, timeout_sec: float) -> RigidTransform:
         return self._lookup.latest(target, source, timeout_sec)
 
+    def at(self, target: str, source: str, stamp_sec: float) -> RigidTransform:
+        """Трансформ на момент ``stamp_sec``, без ожидания: буфер хранит последние 10 с. Этого момента в нём нет -
+        :class:`TransformStale`."""
+        return self._lookup(target, source, stamp_sec, 0.0)
+
     def close(self) -> None:
         """Снять подписки ``/tf`` и ``/tf_static`` слушателя (иначе вернётся CPU-петля)."""
         unregister = getattr(self._listener, "unregister", None)

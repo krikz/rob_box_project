@@ -13,20 +13,30 @@
 (``knowledge.EDIT_OTHER_OWNER_STEMS``: «читай быстрее» — голос, «иди быстрее» — движение) — id ``edit:<вид>+…``:
 форма хода закрывает заказ нового и требует ``edit_music``. Иначе («иди быстрее к двери», «продолжай рассказывать»,
 «это тот же трек?») пути нет: ход отвечает как обычно.
+
+Третий путь — «заказ пьесы по имени» (#3609): вся реплика — «сыграй калинку» (:func:`.known_piece.named_order`), и пьеса
+с этим именем есть в библиотеках робота. Есть ли она, знает процесс музыки: его спрашивает порт ``known``. Id
+``play:named`` — форма хода собирает заказ кодом, без модели. Реплика, где просят ещё что-то
+(``code_order.asks_more``), и пьеса, которую робот не узнал, идут модели.
 """
 
 from __future__ import annotations
 
 from typing import Any, Callable, Sequence
 
-from rob_box_dialog.knowledge import EDIT_OTHER_OWNER_STEMS, PROVIDER_USABLE_HEALTH
+from rob_box_dialog.code_order import asks_more
+from rob_box_dialog.knowledge import EDIT_OTHER_OWNER_STEMS, PLAY_ROUTE, PROVIDER_USABLE_HEALTH
 from rob_box_dialog.words import has_word
 from rob_box_music.choice import Chooser
 from rob_box_music.source import SingContext, choose_sing
 from rob_box_music.track_edit import edit_route
 
+from .known_piece import named_order
+
 #: Вид провайдера генерации музыки на доске (``rob_box_dialog.knowledge.PROVIDER_KINDS``).
 GEN_KIND = "music_gen"
+#: Id пути «заказ пьесы по имени».
+NAMED_ROUTE = f"{PLAY_ROUTE}:named"
 
 
 def gen_health(states: Sequence[Any]) -> str:
@@ -39,24 +49,33 @@ def gen_health(states: Sequence[Any]) -> str:
 MARK = "🎚️"
 
 
+def knows_nothing(text: str) -> bool:
+    """Процесс без порта к библиотекам музыки: заказ пьесы по имени идёт модели."""
+    return False
+
+
 class SingRouteHost:
     """``(реплика, прошлые реплики, играет ли музыка, назван ли голос реестра) -> id пути пения``: контекст процесса
     диалога → ``choose_sing`` → строка лога ``<метка> [source] пение … кандидаты=[…] → <id> (code|chooser:…)``.
     ``states`` — состояния провайдеров (доска ``ProviderStateReporter``), ``chooser`` — тот же выбиратель, что у пути
     музыки (``chooser_from_env``); ``mark`` — метка строки лога: у Личности :data:`MARK`, у чата Telegram — своя
-    (:meth:`for_log`, ревью #4153: ход чата не принимается за голосовой путь)."""
+    (:meth:`for_log`, ревью #4153: ход чата не принимается за голосовой путь); ``known`` — порт к библиотекам музыки:
+    ``реплика -> назвала ли она пьесу, которую робот знает``."""
 
     def __init__(
-        self, chooser: Chooser, states: Callable[[], Sequence[Any]], log: Callable[[str], Any], mark: str = MARK
+        self, chooser: Chooser, states: Callable[[], Sequence[Any]], log: Callable[[str], Any], mark: str = MARK,
+        known: Callable[[str], bool] = knows_nothing,
     ) -> None:
         self._chooser = chooser
         self._states = states
         self._log = log
         self._mark = mark
+        self._known = known
 
     def for_log(self, mark: str) -> "SingRouteHost":
-        """Тот же путь пения (выбиратель и доска провайдеров — одни), строки лога — с другой меткой: хост чата."""
-        return SingRouteHost(self._chooser, self._states, self._log, mark)
+        """Тот же путь пения (выбиратель, доска провайдеров и порт к музыке — одни), строки лога — с другой меткой:
+        хост чата."""
+        return SingRouteHost(self._chooser, self._states, self._log, mark, self._known)
 
     def __call__(self, text: str, recent: Sequence[str], playing: bool, voiced: bool = False) -> str:
         health = gen_health(self._states())
@@ -70,7 +89,16 @@ class SingRouteHost:
             self._log(
                 f"{self._mark} [edit] путь хода {edit}: играет музыка, реплика её правит — новый трек не заказываем"
             )
-        return edit
+            return edit
+        return self._named_piece(text)
+
+    def _named_piece(self, text: str) -> str:
+        """Путь ``play:named``: реплика назвала пьесу, и робот её знает; иначе — «», выбирает модель."""
+        order = named_order(text)
+        if order is None or asks_more(text) or not self._known(text):
+            return ""
+        self._log(f"{self._mark} [named] путь хода {NAMED_ROUTE}: пьесу «{order.name}» робот знает, заказ — кодом")
+        return NAMED_ROUTE
 
 
-__all__ = ["GEN_KIND", "MARK", "SingRouteHost", "gen_health"]
+__all__ = ["GEN_KIND", "MARK", "NAMED_ROUTE", "SingRouteHost", "gen_health", "knows_nothing"]

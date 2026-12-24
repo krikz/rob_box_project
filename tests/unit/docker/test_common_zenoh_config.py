@@ -9,7 +9,7 @@
 шаблонами с дефолтами, вычитанными из compose, и сверяют endpoint'ы с
 адресами, на которых робот работал до PR-2a (develop @ d79692c15):
 
-* Main Pi:   listen ``tcp/10.1.1.10:7447``, connect ``tcp/zenoh.robbox.online:7447``
+* Main Pi:   listen ``tcp/10.1.1.10:7447``, наружу не подключается (#3672): connect - закрытый порт петли
 * Vision Pi: listen ``tcp/10.1.1.11:7447``, connect ``tcp/10.1.1.10:7447#iface=eth0``
 * сессии нод: ``tcp/<IP узла>:7447`` (до #5417 - с хвостом ``#so_sndbuf=16777216;so_rcvbuf=16777216``)
 
@@ -22,6 +22,7 @@ Docker не нужен.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 import shutil
@@ -43,7 +44,7 @@ NS_SCRIPT = COMMON / "scripts" / "ros_with_namespace.sh"
 EXPECTED = {
     "main": {
         "ip": "10.1.1.10",
-        "connect": ["tcp/zenoh.robbox.online:7447"],
+        "connect": ["tcp/127.0.0.1:1"],
     },
     "vision": {
         "ip": "10.1.1.11",
@@ -133,6 +134,26 @@ def test_router_connect_list_with_two_endpoints(tmp_path: Path) -> None:
     assert _endpoints(text, "connect") == [
         "tcp/10.1.1.10:7447#iface=eth0", "tcp/10.1.1.11:7447#iface=eth0",
     ]
+
+
+# Провод робота: здесь стоят роутеры трёх плат.
+ROBOT_WIRE = ipaddress.ip_network("10.1.1.0/24")
+ENDPOINT = re.compile(r"tcp/(?P<host>[^:/#]+):\d+(?:#.*)?")
+
+
+@pytest.mark.parametrize("pi", sorted(EXPECTED))
+def test_router_never_dials_outside_the_robot(pi: str) -> None:
+    """Роутер платы подключается только к соседям по проводу или никуда (#3672).
+
+    Наружу ходит только отдельный шлюз: правила доступа живут в нём, а не в роутере платы (ADR-0178 §2.2).
+    Имя вместо IP - тоже отказ: адреса соседей по проводу постоянны, разрешать здесь нечего.
+    """
+    endpoints = _env(_compose(pi)["services"]["zenoh-router"])["ZENOH_CONNECT_ENDPOINTS"].split(",")
+    for endpoint in endpoints:
+        match = ENDPOINT.fullmatch(endpoint)
+        assert match, f"{pi}: {endpoint!r} - не tcp/<IP>:<порт>"
+        address = ipaddress.ip_address(match["host"])
+        assert address.is_loopback or address in ROBOT_WIRE, f"{pi}: роутер платы подключается наружу: {endpoint}"
 
 
 @needs_sh

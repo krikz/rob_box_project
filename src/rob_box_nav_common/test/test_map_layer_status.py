@@ -18,12 +18,14 @@ def test_message_carries_the_map_the_reason_and_the_items():
         "collecting": False,
         "why": "режим rtabmap — mapping",
         "items": [CHAIR],
+        "wanted": [],
     }
 
 
 def test_payload_survives_its_own_parse():
-    data = status.parse(status.payload(5.0, "place-a", True, "", (item for item in [CHAIR])))
+    data = status.parse(status.payload(5.0, "place-a", True, "", (item for item in [CHAIR]), ["a1"]))
     assert data["collecting"] is True and data["items"] == [CHAIR]
+    assert data["wanted"] == ["a1"]
 
 
 def test_reason_stays_readable_in_topic_echo():
@@ -46,5 +48,5 @@ def test_foreign_or_broken_messages_are_ignored(text):
     assert status.parse(text) is None
 
 
-def test_topic_name_is_the_one_in_the_docs():
-    assert status.TOPIC == "/map_layer/items"
+def test_names_are_the_ones_in_the_docs():
+    assert (status.TOPIC, status.RENAME_SERVICE) == ("/map_layer/items", "/map_layer/rename")

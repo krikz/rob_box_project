@@ -803,7 +803,7 @@ jobs:
           # старый пак поверх нового — её сняли руками через минуту. Недоставленный пак без маркера `.complete`
           # ставится следующей выкаткой заново.
           sshpass -p 'open' ssh -tt $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
-            "echo 'open' | sudo -S bash $RESOURCE_PACK --only vosk-ru-small,silero-tts-v5-ru" || rp_rc=$?
+            "echo 'open' | sudo -S bash $RESOURCE_PACK --only vosk-ru-small,silero-tts-v5-ru,voice-id-campplus-zh-en" || rp_rc=$?
 
           # Проверяем ФАКТ наличия, а не только код возврата (§11.5 плана):
           # sentinel-файлы те же, что проверял Dockerfile до переезда.
@@ -818,6 +818,14 @@ jobs:
               echo "::error title=Model missing::$probe не встал на Sound Pi — stt_node/tts_node не поднимутся"
             fi
           done
+
+          # Модель голоса (#3999) — soft: без неё говорящих узнаёт прежняя модель, выкатку это не роняет.
+          VOICE_ID_MODEL="/opt/rob_box/models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
+          if sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} "test -f $VOICE_ID_MODEL"; then
+            echo "✅ $VOICE_ID_MODEL на месте"
+          else
+            echo "::warning title=Voice ID model missing::$VOICE_ID_MODEL не встал на Sound Pi — голоса узнаёт resemblyzer"
+          fi
 
           if [ "$rp_rc" -ne 0 ] || [ -n "$MODELS_MISSING" ]; then
             echo "::error title=Resource pack failed::STT/TTS модели не разложены (exit=$rp_rc, missing:$MODELS_MISSING)"
@@ -1359,7 +1367,7 @@ jobs:
           case "$sessions" in
             '' | *[!0-9]*) sessions=unknown ;;
           esac
-          echo "сеансов в консоли площадки (порты 443 и 8443 сборочной машины): $sessions"
+          echo "сеансов в консоли площадки: $sessions"
           sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
             "bash ~/rob_box_project/scripts/deploy/site_gateway_follow.sh follow --headset-sessions $sessions" \
             || echo "::warning title=Шлюз площадки (#6207)::шаг на Main Pi не выполнен (ssh или скрипт) — проверьте шлюз руками"
@@ -1386,7 +1394,7 @@ jobs:
           case "$sessions" in
             '' | *[!0-9]*) sessions=unknown ;;
           esac
-          echo "сеансов в консоли площадки (порты 443 и 8443 сборочной машины): $sessions"
+          echo "сеансов в консоли площадки: $sessions"
           python3 scripts/deploy/site_console_follow.py follow --commit "$GITHUB_SHA" --headset-sessions "$sessions" \
             || echo "::warning title=Консоль площадки (#6302)::шаг не выполнен (скрипт вернул ошибку) — проверьте консоль руками"
 

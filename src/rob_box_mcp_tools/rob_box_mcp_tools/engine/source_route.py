@@ -25,10 +25,12 @@ from dataclasses import replace
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from rob_box_music import knowledge as kn
-from rob_box_music.choice import Chooser
+from rob_box_music.choice import Choice, Chooser, ChoiceQuestion, DeterministicChooser
 from rob_box_music.source import (CACHE, GENERATE, CacheTrack, CoverWork, Route, SourceAsk, SourceContext,
                                   choose_route, choose_with_fallback, cover_slot, gen_block, gen_kind, route_seconds,
                                   set_cache, set_candidates, source_candidates, theme_cache, theme_fit)
+
+from .gen.choir import KIND as CHOIR
 
 _LOG = logging.getLogger(__name__)
 #: Причина «генерации нет» у трека сета, которому хватило кэша по теме (``source.REASON_WORDS``).
@@ -36,7 +38,7 @@ THEME_CACHE = "theme_cache"
 #: Причина «генерации нет» у трека сета темы, которому взят трек кэша стиля: по теме в кэше нет ничего (29.10).
 STYLE_CACHE = "style_cache"
 #: Сколько треков кэша читать в контекст: весь кэш. Его размер держит квота диска (``GEN_LIBRARY_QUOTA_MB``, около
-#: трёхсот треков), а не это число. Было 200 «с запасом» при девяти треках 13.10; 11.12 в кэше 267, каверы от 13.10 в
+#: тысячи треков), а не это число. Было 200 «с запасом» при девяти треках 13.10; 11.12 в кэше 267, каверы от 13.10 в
 #: двести последних по дате создания не попали - и путь заказал лежащий на диске кавер заново за 12 кредитов.
 CACHE_LIMIT = 100000
 
@@ -67,14 +69,15 @@ def cache_track(row: Any, now: datetime) -> CacheTrack:
 
 def cache_tracks(library: Any, now: Optional[datetime] = None) -> Tuple[CacheTrack, ...]:
     """Треки кэша, файл которых есть на диске, - все, а не последние по дате создания: кавер, которого путь не
-    видит, робот закажет заново за деньги. Библиотеки нет или SQLite упал — пусто."""
+    видит, робот закажет заново за деньги. Библиотеки нет или SQLite упал — пусто. Хор по нотам (#5542) — мимо: его
+    ставит только своя просьба (``choir_order``), в сет и под «включи музыку» голоса не идут."""
     if library is None:
         return ()
     listed = library.list_tracks(limit=CACHE_LIMIT, sort_by="recent")
     now = now or datetime.now(timezone.utc)
     root = library.root_dir
     return tuple(cache_track(row, now) for row in listed.get("tracks", ())
-                 if (root / str(row["id"]) / "track.mp3").exists())
+                 if row.get("kind") != CHOIR and (root / str(row["id"]) / "track.mp3").exists())
 
 
 def day_left(library: Any) -> float:
@@ -90,6 +93,36 @@ def _named(work: Optional[CoverWork]) -> str:
     """Пьеса заказа — в строку лога ``[source]`` (#4015: причину отказа видно без чтения кода): названная человеком —
     `` work=«…»``, подобранная кодом (жанр, «что-нибудь», ``CoverWork.named``) — `` piece=«…»``; пьесы нет — «»."""
     return f" {'work' if work.named else 'piece'}=«{work.title}»" if work is not None else ""
+
+
+class SetChooser:
+    """Чойсер пути треков одного сета: без вопроса там, где решать нечего (#3609).
+
+    * Лучший по очкам и все, кто к нему ближе ``CHOOSER_CLEAR_GAP``, — готовые треки: отвечает код, при равных
+      очках — первый в перечне (``theme_cache``/``set_cache``: ближе к теме, давно не игранные). Модель выбирала
+      из них по названию на каждый трек, и сет, у которого всё готово, начинался через 10,5 с (заход 24.12).
+    * Тот же вопрос — тот же ответ: сет без кэша спрашивал о каждом из десяти треков одинаково, 3,8 с подряд
+      (заход 23.12)."""
+
+    def __init__(self, chooser: Chooser) -> None:
+        self._chooser = chooser
+        self._code = DeterministicChooser()
+        self._answers: List[Tuple[ChoiceQuestion, Choice]] = []
+
+    def _only_ready_tracks(self, question: ChoiceQuestion) -> bool:
+        ranked = self._code.rank(question)
+        return all(option.id.startswith(f"{CACHE}:") for points, option in ranked
+                   if ranked[0][0] - points < kn.CHOOSER_CLEAR_GAP)
+
+    def choose(self, question: ChoiceQuestion, *, deadline_ms: int = kn.CHOOSER_DEADLINE_MS) -> Choice:
+        if self._only_ready_tracks(question):
+            return self._code.choose(question)
+        for asked, answer in self._answers:
+            if asked == question:
+                return answer
+        answer = self._chooser.choose(question, deadline_ms=deadline_ms)
+        self._answers.append((question, answer))
+        return answer
 
 
 def _set_attempt(_route: Route) -> str:
@@ -180,6 +213,7 @@ class SourceRouter:
         ничего — заказ темы; не назвал (догадка кода/модели, тема LLM без опоры) — сначала кэш стиля (:class:`SetLedger`)."""
         base = self.context(asks[0] if asks else None, for_set=True)
         ledger = SetLedger(base.without_generate(gen_failed) if gen_failed else base, theme_tags, works, theme_named)
+        chooser = SetChooser(self._chooser)
         out = []
         body = end = 0.0  # секунды сета: треки до этого (без кроссфейда) и конец, если этот трек последний
         for no, ask in enumerate(asks, 1):
@@ -188,7 +222,7 @@ class SourceRouter:
             work = ledger.work_for(ask)
             ctx, free = ledger.context(ask, work)
             options, reason = set_candidates(ask, ctx, work)
-            route = choose_route(ask, ctx, self._chooser, work=work, for_set=True)
+            route = choose_route(ask, ctx, chooser, work=work, for_set=True)
             ledger.take(ask, route, free)
             end, body = body + route_seconds(route, True), body + route_seconds(route)
             of = no if seconds else f"{no}/{len(asks)}"
@@ -239,15 +273,13 @@ class SetLedger:
         return round(self.spent / self._cost) >= kn.GEN_SET_MAX_TASKS and not any(self._spare.values())
 
     def work_for(self, ask: SourceAsk) -> Optional[CoverWork]:
-        """Произведение кавера трека: реже всех сыгранное в сете (ничья — порядок темы), не сосед — пока есть другое.
-        Его задача в этом стиле заказывается один раз; когда израсходован и второй вариант, произведение больше не
-        выбирается (#4009: M<N не превращается в новые круги A/B). Доступных произведений нет — ``None``, путь стиля."""
-        available = [w for w in self._works
-                     if self._spare.get(self._key(ask, w), 0) > 0 or self._key(ask, w) not in self._spare]
-        if not available:
-            return None
-        others = [w for w in available if w != self._last] or available
-        return min(others, key=lambda w: (self._plays[w], self._works.index(w)))
+        """Произведение кавера трека: реже всех сыгранное в сете (ничья — порядок темы), никогда не сосед: осталось
+        только оно — между ним встаёт трек стиля (Шифу 23.12: «Марио» и сразу «Марио»). Его задача в этом стиле
+        заказывается один раз; когда израсходован и второй вариант, произведение больше не выбирается (#4009: M<N не
+        превращается в новые круги A/B). Доступных произведений нет — ``None``, путь стиля."""
+        others = [w for w in self._works if w != self._last
+                  and (self._spare.get(self._key(ask, w), 0) > 0 or self._key(ask, w) not in self._spare)]
+        return min(others, key=lambda w: (self._plays[w], self._works.index(w))) if others else None
 
     def _key(self, ask: SourceAsk, work: Optional[CoverWork]) -> str:
         return cover_slot(ask.genre, work.title) if work is not None else ask.genre
@@ -309,5 +341,5 @@ class SetLedger:
             self._spare[key] = self._spare.get(key, 0) + 1
 
 
-__all__ = ["CACHE_LIMIT", "STYLE_CACHE", "THEME_CACHE", "SetLedger", "SourceRouter", "cache_track", "cache_tracks",
-           "day_left"]
+__all__ = ["CACHE_LIMIT", "STYLE_CACHE", "THEME_CACHE", "SetChooser", "SetLedger", "SourceRouter", "cache_track",
+           "cache_tracks", "day_left"]

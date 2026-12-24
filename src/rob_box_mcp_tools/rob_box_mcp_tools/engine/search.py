@@ -21,11 +21,11 @@ import functools
 import re
 from collections import deque
 from dataclasses import dataclass, replace
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from rob_box_music import knowledge as kn
 from rob_box_music.instruments import edit_distance, instrument_word
-from rob_box_music.works import word_links
+from rob_box_music.works import ru_phrase_by_query, word_links
 from rob_box_music.rtttl import CONTOUR_NOTES, THEME_HOOKS, consensus_order, contour  # noqa: F401
 
 from ..core.rtttl_library import _alias_normalize, melody_quality, tagged
@@ -452,6 +452,28 @@ def names_itself(term: Term) -> bool:
     if not _CYR_RE.search(term.word):
         return term.word.isalpha()  # алиас реестра; «4» из «на 4 трека» — не имя
     return bool(word_links(term.word) or word_links(stem(term.word))) or any(a in kn.COMPOSER_RU for a in term.alts)
+
+
+@functools.lru_cache(maxsize=1)  # семена реестра читаются один раз
+def _alias_words() -> FrozenSet[str]:
+    """Слова, которыми библиотека пишет русские алиасы: «тетрис» → tetris, «имперский марш» → imperial, march."""
+    return frozenset(word for query in ru_phrase_by_query() for word in query.split())
+
+
+def names_music(term: Term) -> bool:
+    """Слово называет только музыку: алиас библиотеки («тетрис», «имперский марш») или композитор. Строже
+    :func:`names_itself`: понятие («космос») и слово латиницей («bluetooth») после «включи» — ещё не музыка (#3609)."""
+    return term.word in _alias_words() or any(a in kn.COMPOSER_RU for a in term.alts)
+
+
+def names_alias(words: Sequence[Term]) -> bool:
+    """Слова — русский алиас библиотеки целиком («имперский марш» → imperial march): какая это мелодия, она знает."""
+    return " ".join(term.word for term in words) in ru_phrase_by_query()
+
+
+def names_theme(term: Term) -> bool:
+    """Слово — понятие («космос», «денди»): под него подбирают музыку, а не ставят пьесу с таким названием (#3609)."""
+    return bool(word_links(term.word) or word_links(stem(term.word))) and not names_music(term)
 
 
 def _said_words(text: str) -> Tuple[str, ...]:
@@ -928,8 +950,8 @@ def theme_hooks(library: Any, theme: str, limit: int = THEME_HOOKS) -> Tuple[str
 
 __all__ = ["CONTOUR_NOTES", "FOUND_MIN", "Found", "HEARD_ALTS", "HEARD_ANCHOR_MIN", "HEARD_COVER_MIN", "HEARD_GAP",
            "HEARD_EVIDENCE_MIN", "HEARD_FAR_MIN", "HEARD_GAP_FROM", "HEARD_PARTNER_MIN", "HEARD_QUERIES",
-           "HEARD_SLACK_FROM", "HEARD_SLACK_WORD", "Heard", "RARE_MAX", "heard_title", "names_itself", "phonetic_key",
-           "rarely_named", "warm_heard", "PartQuery", "SEARCH_LIMIT",
+           "HEARD_SLACK_FROM", "HEARD_SLACK_WORD", "Heard", "RARE_MAX", "heard_title", "names_alias", "names_itself",
+           "names_music", "names_theme", "phonetic_key", "rarely_named", "warm_heard", "PartQuery", "SEARCH_LIMIT",
            "THEME_HOOKS", "THEME_LIST_HOOKS",
            "Term", "ThemeHits", "ThemeQuery", "blank_style", "by_part", "consensus_order", "coverage", "find",
            "genre_hooks", "genre_of", "part_query", "ranked", "round_robin", "sound_key", "stem", "terms",

@@ -1,4 +1,4 @@
-# speaker_id_node.yaml — голосовая биометрия (issue #1077, resemblyzer d-vectors)
+# speaker_id_node.yaml — узнавание говорящего по голосу (issue #1077)
 #
 # ЖИВОЙ конфиг для docker-деплоя (см. audio_node.yaml).
 # Все ключи соответствуют declare_parameter() в speaker_id_node.py 1:1.
@@ -20,6 +20,12 @@ speaker_id_node:
     # dialogue_node._apply_speaker_identity.
     name_confidence_band_high: 0.80
     name_confidence_min_gap: 0.15
+    # Issue #4156 — ничья: второй профиль (в том числе безымянный) отстал меньше чем на столько — имени нет.
+    name_tie_gap: 0.05
+    # Issue #3999 — модель голоса: CAM++ (3D-Speaker) вместо resemblyzer. Веса кладёт Ресурсный пак, пороги выше для
+    # обеих моделей одни: шкала — в профиле. Пусто — вернуться на resemblyzer; его векторы в базе лежат рядом.
+    # Числа — docs/dialog/voice_models_2026-12-24.md.
+    voice_model_profile: "/config/voice_assistant/voice_model_campplus_zh_en.json"
     register_match_threshold: 0.75
     # Issue #2747 — растущая галерея по непрерывности сессии (НЕ по
     # акустическому порогу — отклонён на реальных данных робота).
@@ -35,6 +41,11 @@ speaker_id_node:
     # Issue #6122 (вариант Б) — профиль без имени только голосу, который звал робота (слово вызова в фразе; в длинной
     # фразе — в начале или конце): голоса из видео и разговоры рядом профилей не заводят. false — любому, как раньше.
     unnamed_profiles_addressed_only: true
+    # Issue #3781 (ADR-0164 этап 8) — кличка голоса пересматривается по тому, что человек говорит: раз за встречу
+    # вопрос к модели (фразы встречи и факты памяти), не больше epithet_calls_per_hour в час. Речь людей уходит в
+    # облако — это режим мастерской: на выставке выключить вместе с unnamed_profiles_enabled.
+    epithet_review_enabled: true
+    epithet_calls_per_hour: 6
     # Issue #2440 — harness-БД фактов для склейки профилей через шов
     # идентичности (тот же файл, что sqlite_db_path у dialogue_node).
     memory_db_path: "/data/harness_voice.db"

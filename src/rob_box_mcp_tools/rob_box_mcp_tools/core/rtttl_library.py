@@ -3,8 +3,10 @@
 Мелодии лежат в ``data/rtttl_melodies.jsonl.gz`` (сжато, ~0.7 MB в репо).
 Мигратор (``RtttlLibrary.__init__``) при первом запуске читает архив и
 разворачивает его в таблицу ``rtttl_melodies`` (SQLite, на диске) одной
-транзакцией. Дальше поиск идёт SQL-запросами — в ОЗУ держится только
-результат запроса, а не все 10460 записей (на Raspberry Pi ОЗУ мало).
+транзакцией. Ноты читаются из БД по найденным записям — в ОЗУ (на Raspberry
+Pi его мало) лежат только слова названий, по ним отбираются кандидаты
+(:mod:`.rtttl_names`: ``LIKE`` по всей таблице на каждое слово стоил 0,6 с
+на заказ, #3609).
 
 Формат строки JSONL в архиве:
     {"name": slug, "title": "...", "artist": "...", "source": "...",
@@ -31,6 +33,7 @@ from rob_box_core.tools_db import tools_db_path
 from rob_box_music import knowledge as kn
 from rob_box_music.works import alias_pairs, ru_phrase_by_query
 
+from .rtttl_names import ArchiveNames
 from .translit_ru import strip_version_tail, transliterate_ru
 
 __all__ = [
@@ -60,6 +63,7 @@ CREATE TABLE IF NOT EXISTS rtttl_melodies (
 CREATE INDEX IF NOT EXISTS idx_rtttl_melodies_name  ON rtttl_melodies(name);
 CREATE INDEX IF NOT EXISTS idx_rtttl_melodies_title ON rtttl_melodies(title);
 CREATE INDEX IF NOT EXISTS idx_rtttl_melodies_artist ON rtttl_melodies(artist);
+CREATE INDEX IF NOT EXISTS idx_rtttl_melodies_lname ON rtttl_melodies(lower(name));
 """
 
 #: Русские/жаргонные названия → канонический англ. запрос (архив англоязычный) и обратная связка «канонический
@@ -681,6 +685,7 @@ class RtttlLibrary:
         self._ru_alias_cache: Dict[str, Optional[str]] = {}
         # #3399 — слова архива для разбора русских слов запроса (``engine.search``), см. _ArchiveWords.
         self.vocabulary = _ArchiveWords(self)
+        self._names = ArchiveNames()
 
         os.makedirs(os.path.dirname(self._db_path) or ".", exist_ok=True)
         self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
@@ -776,21 +781,10 @@ class RtttlLibrary:
             return self._conn.execute("SELECT COUNT(*) FROM rtttl_melodies").fetchone()[0]
 
     def document_frequency(self, token: str) -> int:
-        """В скольких записях архива *token* встречается подстрокой.
-
-        Основа IDF-веса (issue #2964, :class:`_TokenWeights`) — без
-        отдельного индекса: колонки уже покрыты индексами по
-        name/title/artist (см. ``_SCHEMA``), а сам счёт по 10К строк на
-        ``LIKE`` укладывается в единицы миллисекунд.
-        """
-        like = f"%{token}%"
+        """В скольких записях архива *token* встречается подстрокой (основа IDF-веса, issue #2964,
+        :class:`_TokenWeights`)."""
         with self._lock:
-            return self._conn.execute(
-                "SELECT COUNT(*) FROM rtttl_melodies WHERE "
-                "lower(name) LIKE ? OR lower(title) LIKE ? "
-                "OR lower(artist) LIKE ? OR lower(rtttl_name) LIKE ?",
-                (like, like, like, like),
-            ).fetchone()[0]
+            return self._names.count(self._conn, token)
 
     def token_weights(self) -> "_TokenWeights":
         """Взвешиватель токенов (issue #2964) — с кэшем на этом инстансе."""
@@ -857,64 +851,13 @@ class RtttlLibrary:
     def _candidates(self, tokens: List[str], cap: int) -> List[sqlite3.Row]:
         """Строки-кандидаты для скоринга: полные совпадения + capped-пул частичных.
 
-        🔴 FIX (issue #2941): раньше был один SQL-запрос — «хотя бы один
-        токен встречается в поле» (``OR`` по токенам) с ``LIMIT cap``
-        ПРИМЕНЁННЫМ В SQL, ДО скоринга в Python. На частых словах («dre»,
-        «anthem», «hot» — по полсотне-сотне совпадений каждое) запись,
-        реально совпадающая по ВСЕМ токенам запроса (``stilldre_2`` для
-        «still dre», ``national_2`` для «russia anthem»), могла просто не
-        попасть в первые ``cap`` строк, которые SQLite отдаёт без
-        ``ORDER BY`` (порядок физического хранения/id) — скоринг такую
-        запись никогда не видел, хотя :meth:`get` (``cap=2000``, почти
-        весь архив) её находил.
-
-        Фикс: запись, где встретились ВСЕ значимые токены запроса (AND по
-        токенам), гарантированно входит в выборку — без лимита, потому что
-        полное совпадение уже само по себе сильный фильтр (пересечение, не
-        объединение). Частичные совпадения (``OR`` хотя бы по одному
-        токену) остаются как раньше, но только как дополняющий пул —
-        capped, для случаев, когда полного совпадения нет вовсе, и для
-        участия в ранжировании тай-брейков. Лимит на итоговое число
-        результатов применяется в :meth:`search` уже ПОСЛЕ скоринга — эта
-        функция отдаёт весь пул кандидатов, а не финальный топ-N.
+        🔴 issue #2941: запись, где встретились ВСЕ значимые токены запроса, входит в выборку всегда — без лимита:
+        на частых словах («dre», «anthem», «hot» — по полсотне-сотне совпадений) ``stilldre_2`` для «still dre» и
+        ``national_2`` для «russia anthem» не попадали в первые ``cap`` строк, и скоринг их не видел. Частичные
+        совпадения (хотя бы один токен) — дополняющий пул на ``cap`` записей. Лимит на число результатов применяет
+        :meth:`search` уже ПОСЛЕ скоринга. Отбор — по строкам в памяти (:mod:`.rtttl_names`, #3609).
         """
-        if not tokens:
-            return []
-
-        def _clause_params() -> tuple:
-            clauses: List[str] = []
-            params: List[str] = []
-            for token in tokens:
-                like = f"%{token}%"
-                clauses.append(
-                    "(lower(name) LIKE ? OR lower(title) LIKE ? "
-                    "OR lower(artist) LIKE ? OR lower(tags) LIKE ? "
-                    "OR lower(rtttl_name) LIKE ?)"
-                )
-                params += [like, like, like, like, like]
-            return clauses, params
-
-        clauses, params = _clause_params()
-        select = (
-            "SELECT id, name, title, artist, source, tags, rtttl_name, rtttl "
-            "FROM rtttl_melodies WHERE "
-        )
-
-        full_rows: List[sqlite3.Row] = []
-        if len(tokens) > 1:
-            # AND по всем токенам — без LIMIT: гарантированное включение
-            # полных совпадений в выборку для скоринга.
-            and_sql = select + " AND ".join(clauses)
-            full_rows = self._conn.execute(and_sql, params).fetchall()
-
-        or_sql = select + " OR ".join(clauses) + " LIMIT ?"
-        or_rows = self._conn.execute(or_sql, params + [cap]).fetchall()
-
-        if not full_rows:
-            return or_rows
-        seen = {row["id"] for row in full_rows}
-        merged = list(full_rows) + [row for row in or_rows if row["id"] not in seen]
-        return merged
+        return self._names.rows(self._conn, tokens, cap) if tokens else []
 
     def get(self, name: str) -> Optional[Dict[str, Any]]:
         """Найти одну мелодию (точное имя → лучший по токенам запроса).

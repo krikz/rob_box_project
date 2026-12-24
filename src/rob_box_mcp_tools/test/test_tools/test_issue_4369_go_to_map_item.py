@@ -3,7 +3,8 @@
 Контракт:
   1. Цель Nav2 - свободное место перед предметом, не за стеной от него, курсом на него; данные говорят, к чему поехал
      и куда. Там, где Nav2 остановит робота, он может повернуться.
-  2. Подходят несколько - не едет и возвращает их: какой, решает человек. Назвал место рядом или «ближайший» - едет.
+  2. Подходят несколько - не едет и возвращает их: какой, решает человек. Назвал место рядом, «ближайший» или
+     кличку - едет.
   3. Уже у предмета - только повернуться, планировщик не нужен.
   4. Отказ - до цели Nav2, своим видом исхода: руль занят, слой молчит, другая карта, позы нет, такого не отмечено,
      негде встать, не проехать, Nav2 молчит.
@@ -21,6 +22,7 @@ import pytest
 from rob_box_dialog import knowledge as kn
 from rob_box_mcp_tools.base import ToolExecutionType
 from rob_box_mcp_tools.core import action_outcome as ao
+from rob_box_mcp_tools.core import map_items
 from rob_box_mcp_tools.core.map_item_approach import Body
 from rob_box_mcp_tools.map_pose import MapPose
 from rob_box_mcp_tools.waypoint_store import WaypointStore
@@ -58,6 +60,8 @@ def an_item(class_name, x, y, state=map_layer_status.CONFIRMED, seen_from=(0.0, 
 
 
 COUCH = an_item("couch", 4.0, 0.0)
+BARSIK = {**COUCH, "portrait": {"nickname": "Барсик", "features": ["рыжая обивка"]}}
+OTHER_COUCH = an_item("couch", 0.0, 2.0)
 CHAIR = an_item("chair", 0.0, 3.0)
 FAR_CHAIR = an_item("chair", 0.0, -5.0)
 
@@ -197,6 +201,7 @@ def test_data_say_what_it_drove_to_and_where(robot):
     }
     assert data["goal"] == {"x": 3.4, "y": 0.0, "theta": pytest.approx(0.0)}
     assert (data["frame_id"], data["gap_m"], data["path_m"], data["goal_checks"]) == ("map", 0.1, 3.4, 1)
+    assert data["summary"] == "Подъехал к предмету «диван»."
 
 
 def test_taken_place_gives_way_to_the_next_free_one(robot):
@@ -311,6 +316,7 @@ def test_failed_trip_keeps_the_words_of_the_navigation(robot):
     assert (result.error, result.message) == (outcome.error, outcome.message)
     assert result.data[kn.NAV_OUTCOME_FIELD] == ao.NAV_ABORTED
     assert result.data["item"]["name"] == "диван"
+    assert "summary" not in result.data
 
 
 @pytest.fixture
@@ -359,12 +365,13 @@ def test_several_items_are_named_and_the_robot_stays(robot):
     result = tool.execute(target="стул")
     assert result.success is False
     assert tool.nav_client.goals == []
-    assert result.data[kn.NAV_OUTCOME_FIELD] == trip.SEVERAL
+    assert result.data[kn.NAV_OUTCOME_FIELD] == map_items.SEVERAL
     assert [option["distance_m"] for option in result.data["options"]] == [3.0, 5.0]
     assert result.message == (
         "На карте «дом» несколько: стул — от меня 3.0 м слева; "
         "стул — 0.5 м от точки «кухня», от меня 5.0 м справа. К какому ехать?"
     )
+    assert result.data["summary"] == result.message
 
 
 @pytest.mark.parametrize("said, y", [({"near": "кухни"}, -5.0), ({"nearest": True}, 3.0)])
@@ -374,6 +381,17 @@ def test_the_place_or_the_nearest_settles_which_one(robot, said, y):
     assert result.success is True
     assert result.data["item"]["y"] == y
     assert len(tool.nav_client.goals) == 1
+
+
+def test_nickname_settles_which_one(robot):
+    """Диванов два, и другой ближе: Барсик - один."""
+    tool = robot(the_layer(OTHER_COUCH, BARSIK))
+    result = tool.execute(target="к Барсику")
+    assert result.message == "Подъехал к предмету «диван Барсик»"
+    assert result.data[kn.NAV_TARGET_FIELD] == "диван Барсик"
+    assert result.data["item"]["nickname"] == "Барсик"
+    ((_frame, x, _y, _heading),) = tool.nav_client.goals
+    assert x == pytest.approx(4.0 - BODY.radius_m - 0.10)
 
 
 def test_nearest_is_the_nearest_to_the_robot_beside_a_landmark_too(robot):
@@ -409,9 +427,15 @@ def test_held_wheel_refuses_first(robot, lock):
 def test_silent_layer(robot):
     result = refusal(robot(None))
     assert (kind_of(result), result.message) == (
-        trip.LAYER_SILENT,
+        map_items.LAYER_SILENT,
         "Не поехал: слой карты молчит, не знаю, что где стоит",
     )
+
+
+def test_core_gets_the_words_of_the_tool_but_not_of_the_navigation(robot):
+    """``summary`` ядро диалога говорит как есть; про замок руля у него есть своя фраза, та же, что у точек."""
+    assert refusal(robot(None)).data["summary"] == "Не поехал: слой карты молчит, не знаю, что где стоит."
+    assert "summary" not in refusal(robot(the_layer(COUCH), lock=ao.NAV_LOCK_HELD)).data
 
 
 def test_items_of_another_map_are_not_a_goal(robot):
@@ -441,6 +465,20 @@ def test_item_that_is_not_on_the_map(robot, target, message):
     assert kind_of(result) == kn.NAV_UNKNOWN_TARGET
     assert result.message.startswith(message)
     assert result.data[kn.NAV_TARGET_FIELD] == target
+
+
+def test_lost_item_is_not_replaced_by_another_one(robot):
+    """Барсика с места унесли. Второй диван - не он: ехать к нему вместо Барсика незачем."""
+    lost = {**BARSIK, "state": map_layer_status.GONE}
+    result = refusal(robot(the_layer(lost, OTHER_COUCH)), target="диван Барсик")
+    assert kind_of(result) == kn.NAV_UNKNOWN_TARGET
+    assert result.message == "На карте «дом» больше нет: диван Барсик. Видел 10 минут назад, потом на месте не нашёл"
+    assert result.data[kn.NAV_TARGET_FIELD] == "диван Барсик"
+
+
+def test_held_wheel_names_the_item_the_person_meant(robot):
+    result = refusal(robot(the_layer(BARSIK), lock=ao.NAV_LOCK_HELD), target="Барсику")
+    assert result.data[kn.NAV_TARGET_FIELD] == "диван Барсик"
 
 
 def test_nothing_of_the_kind_at_that_place(robot):

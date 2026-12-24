@@ -191,7 +191,7 @@ RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
 # новый тег, которому понадобится зависимость, уронит сборку, а не узел на роботе. Отдельный слой в конце
 # стадии: подъём пина не пересобирает pip-зависимости и colcon. Раскладка /pyinstall нормализуется, как в шаге 4.
 RUN pip3 install --break-system-packages --no-cache-dir --no-deps --retries 5 --timeout 120 --prefix=/pyinstall \
-        "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.233" && \
+        "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.241" && \
     if [ -d /pyinstall/local ]; then \
         cp -a /pyinstall/local/. /pyinstall/ && rm -r /pyinstall/local; \
     fi && \
@@ -279,7 +279,7 @@ RUN echo "source /opt/ros/${ROS_DISTRO}/setup.bash" >> /root/.bashrc && \
 # map_layer ставит в образ то, чего у остальных узлов нет: rob_box_nav_common из /ws и rtabmap_msgs из apt (#4369).
 RUN . /opt/ros/${ROS_DISTRO}/setup.sh && . /ws/install/setup.sh && \
     ros2 launch rob_box_perception internal_dialogue_docker.launch.py --show-args > /dev/null && \
-    python3 -c "import rtabmap_msgs.msg, rob_box_perception.map_layer_node" && \
+    python3 -c "import rtabmap_msgs.msg, rob_box_perception.map_layer_node; from rob_box_perception_msgs.srv import RenameMapItem" && \
     python3 -c "import rob_box_core.battery as b, rob_box_core.persona; assert b.__file__.startswith('/usr/local/'), b.__file__" && \
     test ! -e /ws/install/rob_box_core
 

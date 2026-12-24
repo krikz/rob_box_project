@@ -5,7 +5,7 @@ import * as THREE from "three";
 import { PLAIN_VIEW, toView } from "../src/nav/world_view";
 import { encodeLidar2d } from "../src/dev/sim_encoders";
 import type { SimScan } from "../src/dev/sim_world";
-import { LIDAR_HEIGHT_M, LIDAR_OFFSET_Z_M, LidarOverlay } from "../src/scene/lidar_overlay";
+import { LIDAR_HEIGHT_M, LidarOverlay } from "../src/scene/lidar_overlay";
 import { parseLidar2d, scanToFloorPoints } from "../src/scene/lidar_payload";
 import { robotEyesView } from "../src/scene/robot_eyes";
 
@@ -23,9 +23,9 @@ const SCAN: SimScan = {
   intensities: new Float32Array(RANGES.map(() => 100))
 };
 
-/** Где точки скана на полу робота, м: лидар стоит чуть позади центра. */
+/** Где точки скана на полу робота, м. */
 function robotPoints(): Array<{ x: number; z: number }> {
-  return scanToFloorPoints(parseLidar2d(encodeLidar2d(SCAN))).map((p) => ({ x: p.x, z: p.z + LIDAR_OFFSET_Z_M }));
+  return scanToFloorPoints(parseLidar2d(encodeLidar2d(SCAN)));
 }
 
 /** Точка скана в координатах сцены. */

@@ -39,6 +39,7 @@ import threading
 import time
 import zlib
 from dataclasses import dataclass, replace
+from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from rob_box_music import knowledge as kn
@@ -70,7 +71,9 @@ class SetItem:
     """Трек сета из кэша: ``group`` — задача (варианты одной задачи — одна группа), ``origin`` — cache/generated.
     ``hook`` — название мелодии трека для реплики диджея (#4006): у кавера — произведение; у инструментала «» —
     его название лишь метка заказа (``theme_title`` темы, иначе «RoBBox <стиль> set»), одна у всех вариантов и
-    задач темы: на каждом переходе она звучала бы одной и той же связкой, а мелодии не называет."""
+    задач темы: на каждом переходе она звучала бы одной и той же связкой, а мелодии не называет.
+    ``piece`` — произведение кавера (каталожное название в виде ``works.norm``): по нему сет не ставит одну мелодию
+    дважды, пока есть другие; у инструментала «»."""
 
     id: str
     group: str
@@ -78,12 +81,23 @@ class SetItem:
     origin: str = "cache"
     genre: str = ""
     hook: str = ""
+    piece: str = ""
+
+
+#: До первого трека сета соседа нет.
+NOTHING = SetItem("", "", "")
 
 
 def cache_item(track: CacheTrack, genre: str) -> SetItem:
     """Трек кэша → трек сета: кавер несёт мелодию своего произведения (``work_id`` — каталожное название)."""
     hook = track.work_id if track.kind == "cover" else ""
-    return SetItem(track.id, track.group or track.id, track.title, genre=genre, hook=hook)
+    return SetItem(track.id, track.group or track.id, track.title, genre=genre, hook=hook, piece=norm(hook))
+
+
+def same_work(one: SetItem, other: SetItem) -> bool:
+    """Каверы одной мелодии: то же произведение или то же название вслух (в каталоге одну тему пишут по-разному, а
+    зритель слышит «Марио» и снова «Марио», сет ``gen21351`` 23.12)."""
+    return bool(one.piece and other.piece) and (one.piece == other.piece or norm(one.title) == norm(other.title))
 
 
 def item_facts(item: SetItem) -> Dict[str, str]:
@@ -93,15 +107,20 @@ def item_facts(item: SetItem) -> Dict[str, str]:
     return {k: v for k, v in facts.items() if v}
 
 
-def pick_item(ready: Sequence[SetItem], used: Set[str], prev_group: str) -> Tuple[Optional[SetItem], str]:
-    """Следующий трек из готовых: не сосед по задаче — ``ok`` (из задачи, у которой несыгранных больше: её второй
-    вариант не останется последним без разделителя); иначе вариант той же задачи — ``sibling``; нет — None."""
+def pick_item(ready: Sequence[SetItem], used: Set[str], prev_group: str, prev: SetItem = NOTHING,
+              plays: Mapping[str, int] = MappingProxyType({})) -> Tuple[Optional[SetItem], str]:
+    """Следующий трек из готовых: не сосед ни по задаче, ни по мелодии (``prev`` — предыдущий трек) — ``ok``: реже
+    игранное в сете произведение (``plays``), не тёзка соседа, из задачи, у которой несыгранных больше (её второй
+    вариант не останется последним без разделителя); иначе та же мелодия — ``sibling`` (сначала другая задача);
+    нет — None."""
     fresh = [item for item in ready if item.id not in used]
     left = {group: sum(item.group == group for item in fresh) for group in {item.group for item in fresh}}
-    other = sorted((item for item in fresh if item.group != prev_group), key=lambda item: -left[item.group])
-    if other:
-        return other[0], "ok"
-    return (fresh[0], "sibling") if fresh else (None, "")
+    apart = [item for item in fresh if item.group != prev_group and not same_work(item, prev)]
+    if apart:
+        return min(apart, key=lambda item: (plays.get(item.piece, 0), bool(item.title) and item.title == prev.title,
+                                            -left[item.group])), "ok"
+    twins = sorted(fresh, key=lambda item: (item.group == prev_group, -left[item.group]))
+    return (twins[0], "sibling") if twins else (None, "")
 
 
 def supply_of(ready: Sequence[SetItem], used: Set[str], inflight: int) -> int:
@@ -360,8 +379,8 @@ class SetCovers:
         if result.reason:
             raise GenUnavailable(result.reason, f"кавер «{work.title}»")
         name = work.spoken or work.title
-        return ([SetItem(t, result.task_id, f"{name} (кавер)", "generated", key, name) for t in result.track_ids],
-                result.task_id, result.credits)
+        return ([SetItem(t, result.task_id, f"{name} (кавер)", "generated", key, name, norm(work.title))
+                 for t in result.track_ids], result.task_id, result.credits)
 
 
 def _say(speak: Optional[Callable[[str], Any]], text: str) -> None:
@@ -421,30 +440,37 @@ class Take:
 
 class SetPool:
     """Треки сета и выбор следующего — кодом, по лестнице (#4009): свой слот (:func:`pick_item`) → готовый трек другого
-    слота → запас библиотеки (:func:`set_reserve`, сначала свой ключ слота) → повтор сыгранного — последним. ``ready``
-    — готовые (кэш плана и сгенерированные; взятый запас переходит сюда), ``used`` — сыгранные, ``prev`` — задача
-    предыдущего трека."""
+    слота → запас библиотеки (:func:`set_reserve`, сначала свой ключ слота) → повтор сыгранного — последним. Сосед с
+    той же мелодией — после всех чужих (Шифу 23.12: «Марио» и сразу «Марио»). ``ready`` — готовые (кэш плана и
+    сгенерированные; взятый запас переходит сюда), ``used`` — сыгранные."""
 
     def __init__(self, ready: Sequence[SetItem] = (), reserve: Sequence[SetItem] = ()) -> None:
         self.ready: List[SetItem] = list(ready)
         self._reserve: List[SetItem] = list(reserve)
         self.used: Set[str] = set()
-        self.prev = ""
+        self._last = NOTHING  # предыдущий трек
+        self._plays: Dict[str, int] = {}  # произведение → сколько раз звучало в этом сете
         self._said = ""  # причина повтора, уже названная в этой серии повторов
 
-    def own(self, genre: str) -> Tuple[Optional[SetItem], str]:
-        """Свой трек слота ``genre``: ``ok``, вариант-сосед ``sibling``, нет — ``(None, "")``."""
-        return pick_item([i for i in self.ready if i.genre == genre], self.used, self.prev)
+    def _pick(self, pool: Sequence[SetItem]) -> Tuple[Optional[SetItem], str]:
+        return pick_item(pool, self.used, self._last.group, self._last, self._plays)
 
-    def spare(self, genre: str) -> Tuple[Optional[SetItem], str]:
+    def own(self, genre: str) -> Tuple[Optional[SetItem], str]:
+        """Свой трек слота ``genre``: ``ok``, сосед с той же мелодией ``sibling``, нет — ``(None, "")``."""
+        return self._pick([i for i in self.ready if i.genre == genre])
+
+    def spare(self, genre: str, own: Tuple[Optional[SetItem], str] = (None, "")) -> Tuple[Optional[SetItem], str]:
         """Своего трека к сроку нет: готовый трек другого слота (``other``), запас библиотеки (``reserve``), повтор
-        сыгранного (``repeat``); нечего — ``(None, "")``. Сначала треки ДРУГИХ задач (готовые, запас своего ключа слота,
-        весь запас), и только когда их нет — вариант-близнец только что сыгранной (§1.4: подряд — вариация одного
-        трека): раньше запас своего слота с одним близнецом перебивал запас другого слота с чужой задачей (ревью #4119)."""
+        сыгранного (``repeat``); нечего — ``(None, "")``. Сначала ДРУГИЕ мелодии (готовые, запас своего ключа слота,
+        весь запас), и только когда их нет — близнец только что сыгранной (§1.4: подряд — вариация одного трека): свой
+        (``own``), затем чужие. Раньше запас своего слота с одним близнецом перебивал запас другого слота с чужой
+        задачей (ревью #4119)."""
         mine = [i for i in self._reserve if i.genre == genre]
         for neighbour in ("ok", "sibling"):
+            if neighbour == "sibling" and own[0] is not None:
+                return own
             for pool, how in ((self.ready, "other"), (mine, "reserve"), (self._reserve, "reserve")):
-                item, kind = pick_item(pool, self.used, self.prev)
+                item, kind = self._pick(pool)
                 if kind == neighbour:
                     if how == "reserve":
                         self._reserve.remove(item)
@@ -453,8 +479,9 @@ class SetPool:
         return self._repeat()
 
     def _repeat(self) -> Tuple[Optional[SetItem], str]:
-        """Нового нет и не будет к сроку: давнее сыгранное (не сосед по задаче) — в конец очереди."""
-        played = [item for item in self.ready if item.group != self.prev] or list(self.ready)
+        """Нового нет и не будет к сроку: давнее сыгранное (не сосед по мелодии и задаче) — в конец очереди."""
+        apart = [item for item in self.ready if item.group != self._last.group]
+        played = [item for item in apart if not same_work(item, self._last)] or apart or list(self.ready)
         if not played:
             return None, ""
         self.used.discard(played[0].id)
@@ -465,7 +492,9 @@ class SetPool:
         """Трек взят: сыгран, сосед следующего. ``True`` — повтор с причиной, не названной в этой серии повторов:
         фраза кода нужна (серия кончается любым не-повтором)."""
         self.used.add(item.id)
-        self.prev = item.group
+        self._last = item
+        if item.piece:
+            self._plays[item.piece] = self._plays.get(item.piece, 0) + 1
         say = how == "repeat" and why != self._said
         self._said = why if how == "repeat" else ""
         return say
@@ -476,7 +505,8 @@ class GenSet:
     None; ``gen_reason`` — почему генерировать нельзя («» — можно); ``speak`` — фразы провала генерации и повтора;
     ``lines`` — реплики диджея на переходах и факты играющего трека (``engine.dj_lines.TransitionLines``, тот же
     объект, что у сета синтезом; ``None`` — ни реплик, ни фактов); ``reserve`` — запас библиотеки (:func:`set_reserve`):
-    им сет добирает до повтора сыгранного (#4009)."""
+    им сет добирает до повтора сыгранного (#4009); ``look`` — образ диджея (``engine.set_look.SetLook``): звук и пометка
+    заказов, название сета."""
 
     def __init__(self, *, provider: Any, library: Any, ask: SourceAsk, genre: str, theme: str, set_id: str, bpm: int,
                  tracks: int, cache: Sequence[CacheTrack], bridge: Optional[Callable[[str], Any]] = None,
@@ -485,11 +515,11 @@ class GenSet:
                  clock: Callable[[], float] = time.monotonic,
                  publish: Optional[Callable[[str, Dict[str, Any]], Any]] = None, genres: Sequence[str] = (),
                  theme_tags: str = "", keys: Sequence[str] = (), covers: Optional["SetCovers"] = None,
-                 lines: Any = None, reserve: Sequence[CacheTrack] = ()) -> None:
+                 lines: Any = None, reserve: Sequence[CacheTrack] = (), look: Any = None) -> None:
         self._provider, self._library, self._ask, self._theme = provider, library, ask, theme
         self.set_id, self.bpm, self.slots = set_id, int(bpm), int(tracks)
         self.genres = tuple(dict.fromkeys(genres)) or (genre,)
-        self.genre, self._tags = self.genres[0], theme_tags
+        self.genre, self._tags, self._look = self.genres[0], theme_tags, look
         #: ``publish`` — ``PlayerOwner.update_dj``: название и номер играющего трека — в снимок («что играет»)
         self.talk = SetTalk(lines, publish, label=set_label(theme, self.genre), slots=self.slots,
                             bridged=bridge is not None, seed=zlib.crc32(set_id.encode()))
@@ -558,9 +588,9 @@ class GenSet:
         return max(1.0, self._playing_s - lead_s - WAIT_MARGIN_S)
 
     def _take(self, wait_s: float) -> Take:
-        """Трек стиля этого слота; пишется его задача — ждать до срока; иначе лестница :meth:`SetPool.spare` (другой
-        слот, запас библиотеки, повтор — последним). Повтор — с причиной (:func:`repeat_why`) и фразой кода в начале
-        серии повторов или при новой причине (#4009: не молча)."""
+        """Трек стиля этого слота; пишется его задача — ждать до срока; иначе (и когда свой — та же мелодия, что
+        сейчас звучит) лестница :meth:`SetPool.spare` (другой слот, запас библиотеки, повтор — последним). Повтор — с
+        причиной (:func:`repeat_why`) и фразой кода в начале серии повторов или при новой причине (#4009: не молча)."""
         end = self._clock() + wait_s
         with self._cond:
             while True:
@@ -570,8 +600,8 @@ class GenSet:
                 if how == "ok" or not (self._inflight and self._inflight_genre == genre) or left <= 0:
                     break
                 self._cond.wait(left)
-            if item is None:
-                item, how = self._pool.spare(genre)
+            if how != "ok":
+                item, how = self._pool.spare(genre, (item, how))
             why = repeat_why(self.gen_reason, bool(self._inflight), self.ordered) if how == "repeat" else ""
             say = item is not None and self._pool.take(item, how, why)
             self._taken += item is not None
@@ -593,6 +623,8 @@ class GenSet:
         self._items[track_id] = (item, how)
         self._log.info(f"🎧 [gen set] {self.set_id} трек {track_no}: {item.genre} {item.origin} {item.id} "
                        f"«{item.title}» ({how}, задача {item.group}) {track.duration_s:.0f} с")
+        if self._look is not None:  # точные имена образа приходят, когда сет уже играет
+            self.talk.label = self._look.title
         self.talk.prepared(track_id, item, track_no)
         return track
 
@@ -620,9 +652,13 @@ class GenSet:
         self._spawn(lambda: self._generate(model, genre))
 
     def _job(self, model: str, genre: str) -> GenJob:
-        tags = ", ".join(t for t in (kn.GEN_STYLES[genre].tags, self._tags) if t)
-        return GenJob(kind="instrumental", style_key=genre, title=theme_title(self._theme) or f"RoBBox {genre} set",
-                      style_tags=tags, duration_s=kn.GEN_SET_DURATION_S, model=model)
+        """Заказ инструментала: теги стиля и темы; у сета в образе — звук образа и пометка дорожки, без имени диджея."""
+        title, sound, mark = self._theme, self._tags, ""
+        if self._look is not None:
+            title, (sound, mark) = self._look.track_title, self._look.order(genre)
+        tags = ", ".join(t for t in (kn.GEN_STYLES[genre].tags, sound) if t)
+        return GenJob(kind="instrumental", style_key=genre, title=theme_title(title) or f"RoBBox {genre} set",
+                      style_tags=tags, duration_s=kn.GEN_SET_DURATION_S, model=model, mark=mark)
 
     def _task(self, model: str, genre: str) -> Tuple[List[SetItem], str, float]:
         """Задача инструментала стиля (теги стиля и темы) → ``(варианты, task_id, кредиты)``."""
@@ -891,11 +927,12 @@ class GenSetMaker:
 
     def start(self, plan: "SetRoutes", owner: Any, *, theme: str, persona: Optional[str], set_id: str,
               bridge: Bridge, speak: Optional[Callable[[str], Any]] = None,
-              replace_set: Callable[[], None] = lambda: None, lines: Any = None) -> Dict[str, Any]:
+              replace_set: Callable[[], None] = lambda: None, lines: Any = None, look: Any = None) -> Dict[str, Any]:
         """Запустить сет по путям треков ``plan`` (кэш и генерация): ``{ok, …, source_message, session}`` — фраза от
         кода (:func:`start_words`). Треков с путём нет — отказ с фразой кода, идущий сет не трогается (синтез-запас
         решает ``dj_set``); иначе ``replace_set`` снимает идущий сет до старта нового. ``lines`` — реплики диджея на
-        переходах и факты трека (``TransitionLines`` от ``DjSetTool``, те же правила, что у сета синтезом; #4006)."""
+        переходах и факты трека (``TransitionLines`` от ``DjSetTool``, те же правила, что у сета синтезом; #4006);
+        ``look`` — образ диджея (``engine.set_look``)."""
         from rob_box_music.source import decline_text
 
         played = plan.played()
@@ -905,14 +942,14 @@ class GenSetMaker:
         genres, reason, cache = [plan.genres[i] for i in played], plan.gen_reason(), plan.cache()
         first = plan.routes[played[0]]
         logger = self._log()
-        made, wait = self._waiting(plan, first.kind != CACHE and not reason, bridge, genres[0], set_id, logger)
+        made, wait = self._waiting(plan, first.kind != CACHE and not reason, bridge, genres[0], set_id, logger, look)
         keys, reserve = plan.keys(), self._reserve(plan, genres, len(played), logger)
         gen = GenSet(provider=self._provider, library=self._library(), ask=first.ask, genre=genres[0], theme=theme,
                      set_id=set_id, bpm=made[1] if made else kn.AUDIO_DEFAULT_BPM, tracks=len(played), cache=cache,
                      bridge=made[0] if made else None, gen_reason=reason, speak=speak, log=logger,
                      publish=getattr(owner, "update_dj", None), genres=genres, theme_tags=plan.theme_tags,
                      keys=[keys[i] for i in played], reserve=reserve,
-                     covers=SetCovers(plan.covers(), self._set_cover(plan), plan.pieces()), lines=lines)
+                     covers=SetCovers(plan.covers(), self._set_cover(plan), plan.pieces()), lines=lines, look=look)
         session = _gen_session(owner, gen, persona, logger)
         result = session.start()
         cached = min(len(cache), gen.slots)
@@ -948,9 +985,12 @@ class GenSetMaker:
         return self.router.style_cache(asks[0])
 
     def _waiting(self, plan: "SetRoutes", waits: bool, bridge: Bridge, genre: str, set_id: str,
-                 log: Any) -> Tuple[Optional[Tuple[Callable[[str], Any], int]], str]:
+                 log: Any, look: Any = None) -> Tuple[Optional[Tuple[Callable[[str], Any], int]], str]:
         """Что играет, пока пишется первый трек (кэш его не закрыл, ``waits``): тихий фон кэша стиля (сет темы,
-        K = 0) — «фон», иначе мост синтезом — «да»; ждать нечего — ``(None, "—")``."""
+        K = 0) — «фон», иначе мост синтезом — «да»; ждать нечего — ``(None, "—")``. Сет начинается речью диджея —
+        всегда мост: она идёт поверх мотива без бита, готовый трек её дождётся."""
+        if look is not None and look.intro:
+            return bridge(synth_key(genre)), "вступление"
         if not waits:
             return None, "—"
         quiet = self._background(plan.background, set_id, log) if plan.background is not None else None
@@ -1038,7 +1078,7 @@ def start_words(plan: "SetRoutes", wait: str, theme: str, genres: Sequence[str],
 def _gen_session(owner: Any, gen: GenSet, persona: Optional[str], logger: Any) -> Any:
     from ..session import SetSession
 
-    return SetSession(owner, gen.next_track, set_id=gen.set_id, bpm=gen.bpm, logger=logger,
+    return SetSession(owner, gen.next_track, set_id=gen.set_id, bpm=gen.bpm, logger=logger, energy_wave=False,
                       tracks=gen.slots + gen.bridged, on_track_started=gen.on_started,
                       dj={"theme": gen.talk.label, "persona": persona, "style": gen.genre,
                           "styles": list(gen.genres), "source": "generated"})

@@ -93,15 +93,6 @@ print(f"{x:.4f} {y:.4f} {math.atan2(math.sin(yaw), math.cos(yaw)):.4f}")
 PY
 }
 
-teleport() {  # <мир> <x> <y> <yaw>
-    local qz qw
-    qz=$(python3 -c "import math; print(f'{math.sin($4 / 2):.6f}')")
-    qw=$(python3 -c "import math; print(f'{math.cos($4 / 2):.6f}')")
-    docker exec "$SIM_PREFIX-gazebo" bash -c "source /opt/ros/lyrical/setup.bash && gz service -s /world/$1/set_pose \
-        --reqtype gz.msgs.Pose --reptype gz.msgs.Boolean --timeout 5000 \
-        --req 'name: \"rob_box\", position: {x: $2, y: $3, z: 0.05}, orientation: {z: $qz, w: $qw}'"
-}
-
 cmd_map() {  # <метка> <мир>
     local label="$1" world="$2" run="$root/runs/$1"
     mkdir -p "$run/maps" "$run/results"
@@ -146,7 +137,7 @@ cmd_loc() {  # <метка> <мир> <база> <сценарий>
         if [ -f "$kid" ]; then
             read -r kx ky kyaw < "$kid"
             echo "teleport → ($kx, $ky, $kyaw)"
-            teleport "$world" "$kx" "$ky" "$kyaw" || echo "⚠️  teleport rc≠0"
+            bash "$here/teleport.sh" "$SIM_PREFIX-gazebo" "$world" "$kx" "$ky" "$kyaw" || echo "⚠️  teleport rc≠0"
             mv "$kid" "$kid.done"
         fi
         sleep 1

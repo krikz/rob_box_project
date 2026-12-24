@@ -1,34 +1,26 @@
 {
   "version": 1,
-  "created": "2026-12-22",
-  "base_sha": "f12156cc6a6c5e342d85e7e6cddcdff06ff1466f",
+  "created": "2026-12-24",
+  "base_sha": "1b1b404c3782c8fb7365e0ed2fdc755ea18b9465",
   "limits": {
     "wmc": 80,
     "methods": 40
   },
   "classes": {
-    "src/rob_box_mcp_tools/rob_box_mcp_tools/core/rtttl_library.py:RtttlLibrary": {
-      "wmc": 86,
-      "methods": 15
-    },
     "src/rob_box_mcp_tools/rob_box_mcp_tools/mcp_server.py:MCPServer": {
       "wmc": 91,
       "methods": 17
     },
-    "src/rob_box_perception/rob_box_perception/face_recognition.py:FaceRecognizer": {
-      "wmc": 81,
-      "methods": 15
-    },
     "src/rob_box_perception/rob_box_perception/face_store.py:FaceStore": {
-      "wmc": 168,
+      "wmc": 167,
       "methods": 34
     },
     "src/rob_box_quest/rob_box_quest/quest_node.py:QuestBridge": {
-      "wmc": 154,
+      "wmc": 152,
       "methods": 59
     },
     "src/rob_box_quest/rob_box_quest/quest_node.py:QuestNode": {
-      "wmc": 158,
+      "wmc": 157,
       "methods": 33
     },
     "src/rob_box_quest/rob_box_quest/server/ws_server.py:WSSServer": {
@@ -64,8 +56,8 @@
       "methods": 88
     },
     "src/rob_box_voice/rob_box_voice/utils/speaker_embeddings.py:SpeakerDatabase": {
-      "wmc": 97,
-      "methods": 27
+      "wmc": 90,
+      "methods": 26
     }
   }
 }

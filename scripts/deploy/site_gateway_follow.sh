@@ -10,10 +10,15 @@
 #
 # Подкоманды:
 #   sessions
-#       На сборочной машине, в шаге раннера (раннер в сети хоста): число
-#       установленных TCP-соединений на локальных портах 443 и 8443 — сеансы
-#       консоли площадки (шлем, браузер). Соединения с 127.0.0.0/8 и ::1 не
-#       считаются. Файлов /proc/net/tcp* нет — печатает unknown.
+#       На сборочной машине, в шаге раннера (раннер в сети хоста): сколько
+#       сеансов открыто в консоли площадки (шлем, браузер) — по её же
+#       /healthz, поле sessions_active. По соединениям считать нельзя:
+#       страница, отпустившая связь (шлем снят, #6221), раз в минуту сверяет
+#       сборку и держит TCP на 443 — выкатка 23.12 ждала такую вместо сеанса.
+#       Соединения есть, а сеансов 0 — спрашивает ещё дважды: связь шлема
+#       могла оборваться на секунды. Консоль не ответила — число установленных
+#       TCP-соединений на портах 443 и 8443 (127.0.0.0/8 и ::1 не в счёт), а
+#       нет и файлов /proc/net/tcp* — unknown.
 #   follow --headset-sessions <N|unknown>
 #       На Main Pi. Конфиг из чекаута собирается тем же стартовым скриптом
 #       шлюза (ZENOH_RENDER_ONLY=1) с окружением работающего контейнера и
@@ -31,8 +36,9 @@
 # Шлюза нет или он остановлен — ничего. Итог выкатки скрипт не красит: сбой —
 # строка `::warning`, код 0. Код 2 — неверные аргументы.
 #
-# Тесты подставляют docker через PATH, файлы /proc/net/tcp* — через
-# SITE_SESSIONS_PROC_FILES, ожидание healthy — через SITE_GATEWAY_HEALTH_TIMEOUT_S
+# Тесты подставляют docker и curl через PATH, файлы /proc/net/tcp* — через
+# SITE_SESSIONS_PROC_FILES, паузу между вопросами консоли — через
+# SITE_SESSIONS_POLL_S, ожидание healthy — через SITE_GATEWAY_HEALTH_TIMEOUT_S
 # и SITE_GATEWAY_POLL_S.
 # ============================================================================
 
@@ -42,6 +48,8 @@ CONTAINER="zenoh-site-gateway"
 COMPOSE_PROJECT="site-gateway"
 COMPOSE_FILE="compose.site-gateway.yaml"
 RUNNING_CONFIG="/tmp/zenoh_site_gateway.json5"
+# Узел консоли на петлевом адресе машины (docker/site/compose.site.yaml, QUEST_WS_PORT).
+CONSOLE_HEALTH_URL="http://127.0.0.1:8766/healthz"
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
@@ -50,6 +58,7 @@ render_script="$repo/docker/common/scripts/zenoh-router/start_zenoh_site_gateway
 config_src="$project_dir/config/site_gateway/zenoh_site_gateway.json5"
 health_timeout_s="${SITE_GATEWAY_HEALTH_TIMEOUT_S:-90}"
 poll_s="${SITE_GATEWAY_POLL_S:-5}"
+sessions_poll_s="${SITE_SESSIONS_POLL_S:-5}"
 
 note() {
     echo "шлюз площадки: $*"
@@ -60,12 +69,33 @@ warn() {
 }
 
 usage() {
-    sed -n '2,33p' "$0"
+    sed -n '2,38p' "$0"
+}
+
+# Сколько сеансов открыто по словам самой консоли; пусто — не ответила.
+console_sessions() {
+    curl -fsS --max-time 5 "$CONSOLE_HEALTH_URL" 2> /dev/null \
+        | sed -n 's/.*"sessions_active": *\([0-9][0-9]*\).*/\1/p'
+}
+
+count_sessions() {
+    local connections open attempt
+    connections="$(count_connections)"
+    for attempt in 1 2 3; do
+        [ "$attempt" = 1 ] || sleep "$sessions_poll_s"
+        open="$(console_sessions)"
+        if [ "$open" != 0 ]; then
+            echo "${open:-$connections}"
+            return 0
+        fi
+        [ "$connections" != 0 ] || break
+    done
+    echo 0
 }
 
 # Число соединений ESTABLISHED (состояние 01) с локальным портом 443 (01BB) или 8443 (20FB).
 # Адреса в /proc/net/tcp* — шестнадцатеричные слова в порядке байтов машины: 127.0.0.1 — 0100007F.
-count_sessions() {
+count_connections() {
     local files=() file out
     for file in ${SITE_SESSIONS_PROC_FILES:-/proc/net/tcp /proc/net/tcp6}; do
         [ -r "$file" ] && files+=("$file")

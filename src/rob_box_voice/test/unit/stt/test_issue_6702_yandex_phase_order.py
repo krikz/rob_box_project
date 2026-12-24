@@ -1,9 +1,9 @@
 """#6702 — порядок проходов Yandex STT по готовой фразе задаётся параметром ``yandex_phase_order``.
 
-По умолчанию — как до #6702: ``REAL_TIME`` (+ ``speech_analysis``), при пустом ответе — ``FULL_DATA``. Опыт «FULL_DATA
-первым» (в 3–5 раз быстрее на готовой фразе по журналу робота) — одной строкой YAML. Проверяем: разбор параметра (опечатка
-не оставляет робота без распознавания), порядок и остановку на первом тексте, ``speaker_tag`` только от ``REAL_TIME``,
-настоящий ``_recognize_yandex`` узла с подменённым проходом.
+На роботе первым ``FULL_DATA`` (замер 24.12.2026: ошибок столько же, ответ за 0,45 с вместо 2,25), при пустом ответе —
+``REAL_TIME`` (+ ``speech_analysis``). Запасной порядок узла без параметра — прежний, до #6702. Проверяем: порядок в
+конфиге робота, разбор параметра (опечатка не оставляет робота без распознавания), остановку на первом тексте,
+``speaker_tag`` только от ``REAL_TIME``, настоящий ``_recognize_yandex`` узла с подменённым проходом.
 
 Без ROS: rclpy/std_msgs/vosk/grpc — заглушки, как в ``test_issue_4175_yandex_deadline_keeps_final.py``.
 """
@@ -13,10 +13,12 @@ from __future__ import annotations
 import importlib
 import logging
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+import yaml
 
 from rob_box_core.msg_stub import install_dialog_msgs_stub
 from rob_box_voice.core import yandex_phases
@@ -25,6 +27,17 @@ from rob_box_voice.core.yandex_phases import DEFAULT_ORDER, FULL_DATA, REAL_TIME
 install_dialog_msgs_stub()
 
 AUDIO = b"\x10\x00" * 16000
+ROBOT_CONFIG = "docker/sound/config/voice_assistant/stt_node.yaml"
+
+
+# ── конфиг робота ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+def test_robot_asks_full_data_first_and_real_time_only_after_an_empty_answer():
+    root = next(parent for parent in Path(__file__).resolve().parents if (parent / ROBOT_CONFIG).is_file())
+    config = yaml.safe_load((root / ROBOT_CONFIG).read_text(encoding="utf-8"))
+    order = parse_order(config["stt_node"]["ros__parameters"]["yandex_phase_order"])
+    assert order == (FULL_DATA, REAL_TIME)
 
 
 # ── разбор параметра ──────────────────────────────────────────────────────────────────────────────────────────────

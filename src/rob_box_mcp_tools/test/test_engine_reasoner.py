@@ -238,3 +238,24 @@ def test_a_transition_line_stays_on_the_default_model():
     outcome, _response, _detail = r.ask("система", "реплика", rz.tool("club", PLAN.profile), 5.0)
     (_messages, _tools, settings), = provider.calls
     assert outcome == "ok" and settings.model is None and dict(settings.extra) == {}
+
+
+def test_a_question_carries_its_own_model_and_depth():
+    """Точные имена образа сета - тяжёлая модель на малой глубине: обе уходят в этот вызов."""
+    provider = Provider(_tool_reply(GOOD))
+    r, _built, _log = _reasoner(provider)
+    r.ask("система", "кто это", rz.tool("club", PLAN.profile), 5.0, model="тяжёлая", extra={"reasoning_effort": "low"})
+    (_messages, _tools, settings), = provider.calls
+    assert settings.model == "тяжёлая" and dict(settings.extra) == {"reasoning_effort": "low"}
+
+
+def test_the_second_provider_answers_for_itself_in_metrics_and_in_the_skip():
+    provider = Provider(_tool_reply(GOOD))
+    r, _built, _log = _reasoner(provider, name="deepseek")
+    tool = rz.tool("club", PLAN.profile)
+    assert r.ask("система", "кто это", tool, 5.0)[0] == "ok"
+    assert r.metrics.latency("deepseek").count == 1 and r.metrics.latency("minimax").count == 0
+    provider.error = ConnectionError("down")
+    for _ in range(3):
+        assert r.ask("система", "кто это", tool, 5.0)[0] == "error"
+    assert r.ask("система", "кто это", tool, 5.0) == ("circuit_open", None, "deepseek пропускается после ошибок подряд")

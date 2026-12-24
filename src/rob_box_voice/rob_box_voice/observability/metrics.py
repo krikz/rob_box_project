@@ -467,7 +467,7 @@ def record_speaker_recognize(
 ) -> None:
     """Учёт одного speaker-recognition вызова.
 
-    :param known: ``True`` если resemblyzer/Yandex определил спикера
+    :param known: ``True`` если модель голоса или Yandex определили спикера
         из профиля; ``False`` если вернул ``unknown``.
     :param confidence: опционально — наблюдаем как histogram для тюнинга
         порогов (см. issue #1160 §speaker-recognition).

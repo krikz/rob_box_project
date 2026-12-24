@@ -24,8 +24,10 @@
 рассуждением. Измеренный разброс рта пишется в причину отказа (:attr:`BindingVerdict.detail`), по логу
 ``vision-face`` его можно сверить с живыми людьми и с фото.
 
-Чистый модуль: ни ROS, ни хранилища; время передаёт вызывающий. Что делать с вердиктом (запись имени, запрет
-перезаписи чужого имени) решает ``FaceRecognizer.note_voice_identification``.
+Голосу без имени (ADR-0164 §4.2, #3781) нужно то же доказательство; имени лицу он не даёт, только связь.
+
+Чистый модуль: ни ROS, ни хранилища; время передаёт вызывающий. Можно ли записать доказанную пару, решает
+:func:`store_veto`, пишет ``face_store.link_voice``; зовёт их ``FaceRecognizer.note_voice_identification``.
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ from __future__ import annotations
 import math
 from collections import deque
 from dataclasses import dataclass
-from typing import Any, Deque, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Deque, Dict, List, Optional, Sequence, Tuple
 
 #: Сколько кадров окна должно содержать то самое лицо: тик ноды ~0.5 с, окно 6 с — до 12 кадров.
 DEFAULT_MIN_FRAMES = 4
@@ -231,21 +233,44 @@ class VoiceFaceBinding:
         return BindingVerdict(BIND, person_id, detail)
 
 
+def _voice_label(speaker_id: str, name: str) -> str:
+    """Голос в строке лога: ``5ecfb277 «Михаил»`` или ``5ecfb277 без имени``."""
+    return f'{speaker_id[:8]} «{name}»' if name else f'{speaker_id[:8]} без имени'
+
+
 def skip_note(verdict: BindingVerdict, speaker_id: str, name: str) -> Optional[str]:
     """Строка лога для отказа с числами (рот, подтверждения) — по ней калибруются пороги; прочим — ``None``."""
     if verdict.kind not in (NOT_SPEAKING, PENDING) or not verdict.person_id:
         return None
-    what = 'имя не привязано — лицо не говорило' if verdict.kind == NOT_SPEAKING else 'ждём ещё фраз'
-    return (f'[слияние] голос {speaker_id[:8]} «{name}» и лицо {verdict.person_id[:8]}: {what} '
+    what = 'не связаны — лицо не говорило' if verdict.kind == NOT_SPEAKING else 'ждём ещё фраз'
+    return (f'[слияние] голос {_voice_label(speaker_id, name)} и лицо {verdict.person_id[:8]}: {what} '
             f'({verdict.detail}).')
 
 
-def store_veto(store: Any, person_id: str, speaker_id: str, name: str) -> Optional[Tuple[str, str]]:
+def bound_note(verdict: BindingVerdict, speaker_id: str, name: str) -> str:
+    """Строка лога о записанной паре: у голоса с именем лицо получило имя, у голоса без имени - только связь."""
+    face, proof = str(verdict.person_id)[:8], f'одно лицо всё окно, рот двигался, {verdict.detail}'
+    if name:
+        return f'🔗 Лицо {face} = «{name}» (по голосу {speaker_id[:8]}: {proof}).'
+    return f'🔗 Лицо {face} и голос {_voice_label(speaker_id, name)} — один человек ({proof}).'
+
+
+def _rival_voice(record: Dict[str, Any], speaker_id: str, name: str, gone: Callable[[str], bool]) -> Optional[str]:
+    """Другой живой голос лица, которому этот уступает: голосу с именем помеха только голос с именем."""
+    voices = [record.get('speaker_id')] if name else [record.get('speaker_id'), record.get('unnamed_voice')]
+    return next((voice for voice in voices if voice and voice != speaker_id and not gone(voice)), None)
+
+
+def store_veto(store: Any, person_id: str, speaker_id: str, name: str,
+               gone: Callable[[str], bool]) -> Optional[Tuple[str, str]]:
     """Почему доказанную пару нельзя записать в галерею: ``(причина, строка лога)`` или ``None`` — можно.
 
-    Голос уже привязан к другому лицу — разбор дублей голосовых профилей живёт отдельно (ADR-0123 §9.1). У лица уже
-    другое имя или другой голос — не перетираем (issue #4357: имя «Литвин», поставленное Шифу руками, голос Дэнчика
-    перетёр бы при следующей фразе). Записи нет — тоже нельзя.
+    Голос уже привязан к другому лицу — разбор дублей голосовых профилей живёт отдельно (ADR-0123 §9.1). Записи нет —
+    тоже нельзя. У лица уже другое имя или другой голос с именем — не перетираем (issue #4357: имя «Литвин»,
+    поставленное Шифу руками, голос Дэнчика перетёр бы при следующей фразе).
+
+    Связь с голосом без имени (#3781) мягкая: голосу с именем она не помеха, а сам он (``name`` пустое) уступает любому
+    другому голосу лица. Удалённый голос (``gone(speaker_id)``) места не держит.
     """
     existing = store.find_by_speaker(speaker_id)
     if existing is not None and existing != person_id:
@@ -253,16 +278,18 @@ def store_veto(store: Any, person_id: str, speaker_id: str, name: str) -> Option
                           f'слияние пропущено (дубли профилей, ADR-0123 §9.1).')
     record = next((p for p in store.people() if p.get('person_id') == person_id), None)
     if record is None:
-        return NAMED_OTHER, f'Лица {person_id[:8]} нет в галерее — имя «{name}» не привязано.'
-    face_name, face_speaker = record.get('name'), record.get('speaker_id')
-    other_name = bool(face_name) and str(face_name).strip().lower() != name.strip().lower()
-    if other_name or (face_speaker and face_speaker != speaker_id):
-        return NAMED_OTHER, (f'Лицо {person_id[:8]} уже «{face_name or "?"}» (голос {str(face_speaker or "-")[:8]}) — '
-                             f'имя «{name}» голосом не перетираю (issue #4357).')
-    return None
+        return NAMED_OTHER, f'Лица {person_id[:8]} нет в галерее — голос {_voice_label(speaker_id, name)} не привязан.'
+    face_name = str(record.get('name') or '')
+    rival = _rival_voice(record, speaker_id, name, gone)
+    other_name = bool(name and face_name) and face_name.strip().lower() != name.strip().lower()
+    if rival is None and not other_name:
+        return None
+    refusal = (f'имя «{name}» голосом не перетираю (issue #4357)' if name
+               else f'голос {_voice_label(speaker_id, name)} не связываю')
+    return NAMED_OTHER, f'Лицо {person_id[:8]} уже «{face_name or "?"}» (голос {str(rival or "-")[:8]}) — {refusal}.'
 
 
 __all__ = [
     'BIND', 'BindingVerdict', 'CONFLICT', 'MULTI_FACE', 'NAMED_OTHER', 'NOT_SPEAKING', 'NO_FACE', 'PENDING',
-    'STALE', 'STAT_KEYS', 'VoiceFaceBinding', 'mouth_ratio', 'mouth_spread', 'skip_note', 'store_veto',
+    'STALE', 'STAT_KEYS', 'VoiceFaceBinding', 'bound_note', 'mouth_ratio', 'mouth_spread', 'skip_note', 'store_veto',
 ]
