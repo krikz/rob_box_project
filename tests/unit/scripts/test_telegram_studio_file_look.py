@@ -8,6 +8,7 @@ whisper — подставки.
 import json
 import subprocess
 import sys
+from array import array
 from pathlib import Path
 
 import pytest
@@ -122,6 +123,140 @@ def test_only_the_speech_goes_to_the_text_and_shifu_sees_the_frames():
     assert look.summary(result) == f"на кадрах: {SEEN['seen']}; людей нет; слышу: «Привет»"
     assert look.privacy_note(dict(result, people=True)).startswith("модель студии видит в кадре людей")
     assert look.privacy_note(dict(result, people=None)) == "", "не ясно — обычная пометка студии"
+
+
+# --------------------------------------------------------------------------- для агента студии (разбор 24.12)
+
+ASKED = {"text": " Робот, спой Нирвану хором", "avg_logprob": -0.62, "no_speech_prob": 0.05, "start": 0.0, "end": 3.48}
+MUSIC = {"text": " Продолжение следует", "avg_logprob": -0.5, "no_speech_prob": 0.55, "start": 20.0, "end": 24.0}
+ONE_WORD = {"text": " Хором", "avg_logprob": -0.3, "no_speech_prob": 0.01, "start": 25.0, "end": 26.0}
+LOUD_LINE = "звучит: 0–3, 10–30 с; громче всего 20–30 с"
+
+
+def tone(seconds, swing):
+    """Дорожка, как её отдаёт ffmpeg: ``seconds`` секунд меандра с размахом ``swing``."""
+    return array("h", [swing, -swing] * (int(look.RATE * seconds) // 2)).tobytes()
+
+
+def heard(*segments):
+    return lambda cmd, timeout, env=None: done(json.dumps(segments, ensure_ascii=False))
+
+
+def nobody_listens(*args):
+    pytest.fail("слушать нечего")
+
+
+@pytest.fixture
+def recording(tmp_path, monkeypatch):
+    """Видео с хором, 30 с: просьба 0–3 с, тишина, хор с 10-й секунды, громче всего последние десять."""
+    clip, python = tmp_path / "440-file_23.mp4", tmp_path / "python"
+    clip.write_bytes(b"\x00" * 64)
+    python.write_text("", encoding="utf-8")
+    track = tone(3, 6000) + tone(7, 0) + tone(10, 6000) + tone(10, 9000)
+    monkeypatch.setattr(look, "WHISPER_PYTHON", python)
+    monkeypatch.setattr(look, "sheet", lambda path, out_dir: path)
+    monkeypatch.setattr(look.lib, "video_meta", lambda path: {"duration": 30.02, "width": 480, "height": 852})
+    monkeypatch.setattr(look.subprocess, "run", lambda cmd, **kwargs: done(track))
+    return clip
+
+
+def test_the_agent_learns_where_they_speak_and_where_it_sounds(recording, tmp_path):
+    asked = []
+
+    def call(prompt, image=None):
+        asked.append(prompt)
+        return dict(SEEN)
+
+    result = look.describe(recording, tmp_path / "look", call=call, run=heard(ASKED, MUSIC, ONE_WORD))
+    facts = {"what": "видео", "bytes": 64, "seconds": 30.02, "size": [480, 852], "sound": True, "errors": []}
+    seen = {"seen": SEEN["seen"], "people": False, "screen_text": ""}
+    sounds = {"loud": [[0, 3], [10, 30]], "peak": [20, 30], "speech": [[0.0, 3.48, "Робот, спой Нирвану хором"]]}
+    assert result == {**facts, **seen, **sounds}, "выдуманное под музыку и обрывок в одно слово — не речь"
+    assert look.told(result) == [
+        "видео 30 с, 480×852, со звуком",
+        f"на кадрах (описала модель, может ошибаться): {SEEN['seen']} Людей не видно",
+        "речь (распознана автоматически, слова могут быть неверны): 0–3.5 с «Робот, спой Нирвану хором»",
+        LOUD_LINE,
+    ]
+    assert look.describe(recording, tmp_path / "look", call=None, run=nobody_listens) == result, "разбор запомнен"
+    recording.write_bytes(b"\x00" * 65)
+    look.describe(recording, tmp_path / "look", call=call, run=heard(ASKED))
+    assert len(asked) == 2, "под тем же именем другой файл — разбираем заново"
+
+
+@pytest.mark.parametrize("track", [b"", tone(5, 40)], ids=["дорожки нет", "дорожка пустая"])
+def test_a_mute_video_says_so_and_nobody_listens_to_it(recording, tmp_path, monkeypatch, track):
+    monkeypatch.setattr(look.subprocess, "run", lambda cmd, **kwargs: done(track))
+    result = look.describe(recording, tmp_path / "look", call=lambda p, image=None: dict(SEEN), run=nobody_listens)
+    assert result["sound"] is False and not result["errors"]
+    assert [line for line in look.told(result) if "на кадрах" not in line] == ["видео 30 с, 480×852, без звука"]
+
+
+def test_a_failed_part_is_told_and_done_again_next_time(recording, tmp_path, monkeypatch):
+    python = look.WHISPER_PYTHON
+    monkeypatch.setattr(look, "WHISPER_PYTHON", tmp_path / "missing")
+    failed = look.describe(recording, tmp_path / "look", call=lambda p, image=None: {"error": "HTTP 500"})
+    assert look.told(failed) == [
+        "видео 30 с, 480×852, со звуком",
+        LOUD_LINE,
+        "модель не описала кадры: HTTP 500",
+        "речь не распознал: whisper не установлен",
+    ]
+    monkeypatch.setattr(look, "WHISPER_PYTHON", python)
+    broken = look.describe(recording, tmp_path / "look", call=lambda p, image=None: dict(SEEN), run=lambda *args: None)
+    assert broken["errors"] == ["речь не распознал: whisper не запустился"] and broken["seen"] == SEEN["seen"]
+    whole = look.describe(recording, tmp_path / "look", call=lambda p, image=None: dict(SEEN), run=heard(ASKED))
+    assert whole["errors"] == [] and len(whole["speech"]) == 1
+
+
+def test_a_photo_is_not_listened_to_and_a_sound_is_not_looked_at(recording, tmp_path):
+    photo, sound = tmp_path / "350-photo.jpg", tmp_path / "421-audio.ogg"
+    photo.write_bytes(b"jpeg")
+    sound.write_bytes(b"ogg")
+    people = dict(SEEN, people="да", screen_text="DELL")
+    seen = look.describe(photo, tmp_path / "look", call=lambda p, image=None: people, run=nobody_listens)
+    assert look.told(seen) == [
+        "фото",
+        f"на кадрах (описала модель, может ошибаться): {SEEN['seen']} Видны люди; на экранах читается «DELL»",
+    ]
+    only = look.describe(sound, tmp_path / "look", call=lambda *args, **kwargs: pytest.fail("кадров нет"), run=heard())
+    assert look.told(only) == ["звук 30 с", LOUD_LINE]
+    assert look.told({}) == [], "разбор выключен — в задаче о файле только имя"
+
+
+@pytest.mark.parametrize(
+    "name, what",
+    [("a.MP4", "видео"), ("a.mov", "видео"), ("a.webm", "видео"), ("a.jpg", "фото"), ("a.ogg", "звук")]
+    + [("a.mp3", "звук"), ("scan.ply", ""), ("a.pdf", ""), ("a", "")],
+)
+def test_the_kind_of_a_file_is_known_by_its_name(name, what):
+    assert look.kind(Path(name)) == what
+
+
+def test_loudness_is_counted_by_seconds(tmp_path, monkeypatch):
+    def track(pcm):
+        monkeypatch.setattr(look.subprocess, "run", lambda cmd, **kwargs: done(pcm))
+        return look._levels(tmp_path / "a.ogg")
+
+    assert track(tone(2.4, 6000)) == [-14.7, -14.7], "обрывок короче полусекунды — не секунда"
+    assert track(tone(2.6, 6000)) == [-14.7] * 3
+    assert track(tone(0.2, 6000)) == [-14.7], "единственный обрывок остаётся"
+    assert track(tone(1, 0) + b"\x01") == [-90.3], "нечётный байт в конце не мешает"
+
+    def gone(cmd, **kwargs):
+        raise FileNotFoundError("ffmpeg")
+
+    monkeypatch.setattr(look.subprocess, "run", gone)
+    assert look._levels(tmp_path / "a.ogg") == []
+
+
+def test_short_pauses_do_not_tear_a_song_and_the_longest_places_are_told():
+    assert look._loud([-20, -60, -20, -60, -60, -20]) == [[0, 3], [5, 6]]
+    assert look._loud([-80, -57, -80]) == [], "вся запись тише предела — ничего не звучит"
+    assert look._peak([-20, -10, -30]) == [0, 3], "запись короче десяти секунд — вся"
+    spans = [[10 * number, 10 * number + 1 + number % 5] for number in range(10)]
+    (_facts, line) = look.told({"what": "звук", "errors": [], "loud": spans, "peak": [40, 50]})
+    assert line == "звучит: 10–12, 20–23, 30–34, 40–45, 60–62, 70–73, 80–84, 90–95 с; громче всего 40–50 с"
 
 
 # --------------------------------------------------------------------------- в посте по файлу

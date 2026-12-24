@@ -164,7 +164,7 @@ def test_a_reel_without_a_command_points_to_its_board_or_to_its_task(host):
     assert where in (root / "prompt.md").read_text("utf-8")
     feed_reel.board_of(Path(record["media_path"])).unlink()
     root = work(host, "a20261223-073003", target=POST_ID)
-    assert f"медиа сделано в задаче /jobs/{FIRST}" in (root / "prompt.md").read_text("utf-8")
+    assert f"сделан в задаче /jobs/{FIRST}: файлы Шифу — в её in/" in (root / "prompt.md").read_text("utf-8")
 
 
 @pytest.mark.parametrize("path", [

@@ -40,6 +40,8 @@ import studio_agent_boards as boards  # noqa: E402
 import studio_agent_check as check  # noqa: E402
 import studio_feed_ledger as feed_ledger  # noqa: E402
 import studio_feed_reel as feed_reel  # noqa: E402
+import studio_file_look as look  # noqa: E402
+import studio_inbox as inbox  # noqa: E402
 import studio_jobs as jobs  # noqa: E402
 import studio_media as smedia  # noqa: E402
 import studio_progress as sp  # noqa: E402
@@ -69,12 +71,15 @@ HISTORY = 8
 MEDIA_EXT = tuple(sorted(lib.VIDEO_EXT)) + (".jpg", ".jpeg", ".png", ".gif")
 
 QUEUE = "agent_queue"  # ключ состояния: просьбы агенту — id, notes, files, targets, at[, tries, message_id, after,
-# behind — id просьбы, над которой агент работал, когда пришла эта]
+# behind — id просьбы, над которой агент работал, когда пришла эта]; файлы — записи пачки (studio_pack.add)
 MAX_TRIES = 2  # столько раз перезапуск может оборвать одну просьбу — третий раз она сама не начинается
 STALE = 24 * 3600  # с: просьба старше суток без нового слова Шифу не начинается
 BUSY_NAME = "agent.lock"  # в run/ студии: взят, пока агент работает, — studio_sync.sh не обновляет код студии
 _LOCK = threading.Lock()
 _WORKER: dict = {"running": False, "timer": None}  # разбор очереди в этом процессе
+WITH_FILES = 60.0  # с: слова перед самыми файлами («сейчас пришлю видео») — об этих файлах
+APART = 30 * 60.0  # с: файлы пришли в разное время — в задаче сказано, какой когда
+FILES_KEPT = "Файлы остались у меня — присылать заново не нужно. Напиши «попробуй ещё», и начну снова."
 TITLE = 60  # знаков просьбы в индикаторе и ответах
 DRAFTS_SHOWN = 3  # черновиков на обсуждении в задаче агента: целевые и свежие
 DRAFT_MEDIA_MAX = 60 * 1024 * 1024  # байт: медиа черновика копируется в задачу, если не больше
@@ -94,27 +99,52 @@ def enabled() -> bool:
 # пропадала вместе с просьбой — индикатор навсегда оставался на «Работаю над ней» (#7045).
 
 
-def take(
-    bot, state_path: Path, runner, note: str = "", file: Optional[dict] = None, out=print, post_id: str = "",
-) -> None:
-    """Слова или файл Шифу — в очередь агента. Что пришло в течение ``SETTLE`` с, едет одной задачей.
+def take(bot, state_path: Path, runner, note: str = "", out=print, post_id: str = "") -> None:
+    """Слова Шифу — в очередь агента. Что пришло в течение ``SETTLE`` с, едет одной задачей.
 
-    ``file`` — {"path", "caption"}. ``post_id`` — черновик, о котором речь (код понял по reply или по единственному
-    свежему черновику). Пока агент работает, новое копится и уходит следующей задачей — Шифу узнаёт об этом сразу.
+    ``post_id`` — черновик, о котором речь (код понял по reply или по единственному свежему черновику). Файлы собирает
+    ``studio_pack`` и ставит сюда же, вместе со словами о них.
     """
     with cs.st.state_transaction(state_path) as state:
-        queue = state.setdefault(QUEUE, [])
-        fresh = [task for task in queue if not task.get("tries") and not task.get("after")]
-        ahead = next((item for item in queue if item.get("tries")), None)
-        task = fresh[0] if fresh else _new(queue)
-        _add(task, [note] if note else [], [file] if file else [], [post_id] if post_id else [])
-        task["at"] = time.time()
-        if ahead and not fresh:
-            task["behind"] = ahead["id"]
-    if ahead and not fresh:
+        ahead = enqueue(state, [note] if note else [], [], [post_id] if post_id else [])
+    follow(bot, state_path, runner, ahead, out)
+
+
+def enqueue(state: dict, notes: list, files: list, targets: list) -> Optional[dict]:
+    """Просьба — в очередь (под замком состояния) или к той, что ещё не начата.
+
+    Возвращает просьбу, над которой агент работает, если новая встала за ней; иначе None."""
+    queue = state.setdefault(QUEUE, [])
+    fresh = _not_started(queue)
+    ahead = next((item for item in queue if item.get("tries")), None)
+    task = fresh or _new(queue)
+    _add(task, notes, files, targets)
+    task["at"] = time.time()
+    if fresh or not ahead:
+        return None
+    task["behind"] = ahead["id"]
+    return dict(ahead)
+
+
+def follow(bot, state_path: Path, runner, ahead: Optional[dict], out=print) -> None:
+    """Просьба в очереди — начать разбор. Агент занят другой (``ahead``) — Шифу узнаёт об этом сразу."""
+    if ahead:
         said = f"Принял. Сейчас работаю над «{_title(ahead)}», это сделаю следующим. Допишешь до того — войдёт туда же."
         _submit(runner, "reply", cs._say, bot, said)
     _start(bot, state_path, runner, out)
+
+
+def recall(state: dict, now: Optional[float] = None) -> dict:
+    """Забрать из очереди просьбу, которую агент ещё не начал: пришли файлы, и она — о них (``studio_pack``).
+
+    «Сейчас пришлю видео» и сами файлы — одна задача. Слова старше ``WITH_FILES`` без файлов — о другом."""
+    now = time.time() if now is None else now
+    queue = state.get(QUEUE) or []
+    task = _not_started(queue)
+    if task is None or not (task["files"] or now - task["at"] <= WITH_FILES):
+        return {}
+    queue.remove(task)
+    return task
 
 
 def resume(bot, state_path: Path, runner, out=print) -> bool:
@@ -127,6 +157,10 @@ def resume(bot, state_path: Path, runner, out=print) -> bool:
     return True
 
 
+def _not_started(queue: list) -> Optional[dict]:
+    return next((task for task in queue if not task.get("tries") and not task.get("after")), None)
+
+
 def _new(queue: list) -> dict:
     task = {"id": uuid.uuid4().hex[:8], "notes": [], "files": [], "targets": [], "at": 0.0}
     queue.append(task)
@@ -134,9 +168,17 @@ def _new(queue: list) -> dict:
 
 
 def _title(task: dict) -> str:
-    """Просьба в одну строку; длинная кончается целым словом: проба 23.12 показала «обхода склада из меди»."""
-    title = " ".join((task["notes"][0] if task["notes"] else f"файл {Path(task['files'][0]['path']).name}").split())
+    """Просьба в одну строку: слова Шифу, подпись или сами файлы. Длинная кончается целым словом (проба 23.12)."""
+    files = task["files"]
+    said = [*task["notes"], *(item.get("caption") for item in files)]
+    title = " ".join((next(filter(None, said), "") or _files_title(files)).split())
     return title if len(title) <= TITLE else title[: TITLE + 1].rsplit(" ", 1)[0] + "…"
+
+
+def _files_title(files: list) -> str:
+    if len(files) == 1 and files[0].get("path"):
+        return f"файл {Path(files[0]['path']).name}"
+    return f"{len(files)} {smedia.plural(len(files), 'файл', 'файла', 'файлов')}" if files else "просьба"
 
 
 def _submit(runner, key: str, func: Callable, *args) -> None:
@@ -160,15 +202,30 @@ def _update(state_path: Path, task: dict, **fields) -> None:
                 item.update(fields)
 
 
-def _drop(state_path: Path, task: dict, draft: str = "") -> None:
-    """Просьба закрыта: черновик у Шифу, или он получил ответ либо причину.
+def _drop(state_path: Path, task: dict, draft: str = "") -> bool:
+    """Просьба закрыта: черновик у Шифу, или он получил ответ либо причину. True — её файлы снова ждут его слов.
 
-    ``draft`` — её черновик: «только покороче», сказанное во время работы, — о нём, а не новый пост рядом."""
+    ``draft`` — её черновик: «только покороче», сказанное во время работы, — о нём, а не новый пост рядом. Поста нет —
+    файлы не пропадают: их берёт просьба, сказанная во время работы, а без неё они возвращаются в пачку."""
     with cs.st.state_transaction(state_path) as state:
-        state[QUEUE] = [item for item in state.get(QUEUE) or [] if item["id"] != task.get("id")]
-        for item in state[QUEUE]:
-            if draft and item.get("behind") == task.get("id") and not item["targets"]:
-                item["targets"] = [draft]
+        queue = state.get(QUEUE) or []
+        gone = next((item for item in queue if item["id"] == task.get("id")), None)
+        if gone is None:
+            return False
+        queue.remove(gone)
+        behind = [item for item in queue if item.get("behind") == gone["id"]]
+        if draft:
+            for item in behind:
+                item["targets"] = item["targets"] or [draft]
+        elif gone["files"] and behind:
+            behind[0].update(files=gone["files"] + behind[0]["files"], notes=gone["notes"] + behind[0]["notes"])
+            _add(behind[0], [], [], gone["targets"])
+        elif gone["files"]:
+            import studio_pack  # здесь: studio_pack сам тянет studio_agent
+
+            studio_pack.back(state, gone["notes"], gone["files"], gone["targets"])
+            return True
+    return False
 
 
 def _postpone(state_path: Path, task: dict, notes: list, files: list, targets: list, seconds: float) -> None:
@@ -251,13 +308,17 @@ def _loop(bot, state_path: Path, out, sleep: Callable[[float], None] = time.slee
             if task is None:
                 _listen(bot, wait, sleep)
                 continue
+            done = False
             try:
                 with at_work():
-                    handle(bot, state_path, task["notes"], task["files"], out, targets=task["targets"], task=task)
+                    done = handle(
+                        bot, state_path, task["notes"], task["files"], out, targets=task["targets"], task=task
+                    )
             except Exception as exc:  # noqa: BLE001 — задача упала: Шифу узнаёт причину, следующая идёт
                 out(f"[studio-agent] задача упала: {type(exc).__name__}: {exc}")
                 cs._say(bot, f"Студия не справилась с задачей: {type(exc).__name__}: {str(exc)[:300]}")
-            _drop(state_path, task)
+            if _drop(state_path, task) and not done:
+                cs._say(bot, FILES_KEPT)
     except BaseException:
         with _LOCK:
             _WORKER["running"] = False
@@ -310,22 +371,38 @@ def open_drafts(state: dict, targets: list = ()) -> list:
 def prepare(job: str, notes: list, files: list, history: list, drafts: list = ()) -> Path:
     """Каталог задачи: in/ — файлы Шифу и медиа черновиков, work/ — черновые файлы агента, out/ — его итог.
 
-    Все три каталога бриф обещает готовыми, prompt.md — бриф и задача."""
+    Все три каталога бриф обещает готовыми, prompt.md — бриф и задача. Файл, который скачать не вышло, агенту назван:
+    «собери из всех» без этого звучит как пропажа."""
     root = JOBS / job
     (root / "in").mkdir(parents=True, exist_ok=True)
     for name in ("work", "out"):
         (root / name).mkdir(exist_ok=True)
-    listed = []
+    listed, lost = [], []
     for item in files:
-        source = Path(item["path"])
-        target = root / "in" / source.name
-        if source.is_file():
-            shutil.copy2(source, target)
-        size = target.stat().st_size if target.exists() else 0
-        listed.append({"name": source.name, "caption": item.get("caption") or "", "bytes": size})
+        source = Path(item.get("path") or "")
+        if not source.is_file():
+            lost.append(inbox.short_name(item.get("media") or {}))
+            continue
+        shutil.copy2(source, root / "in" / source.name)
+        listed.append({
+            "name": source.name, "caption": item.get("caption") or "", "bytes": source.stat().st_size,
+            "at": item.get("at"), "about": look.told(item.get("about") or {}),
+        })  # fmt: skip
     shown = [_show_draft(root, draft) for draft in drafts]
-    (root / "prompt.md").write_text(prompt(job, notes, listed, history, shown), encoding="utf-8")
+    (root / "prompt.md").write_text(prompt(job, notes, listed, history, shown, lost), encoding="utf-8")
     return root
+
+
+def _look(files: list, progress) -> bool:
+    """Кадры, речь и громкость файлов Шифу — словами в задачу: сам агент не видит и не слышит. True — видны люди."""
+    known = [item for item in files if item.get("path") and look.kind(Path(item["path"]))]
+    if not known or not look.enabled():
+        return False
+    progress.step("Смотрю кадры и слушаю звук")
+    for number, item in enumerate(known, start=1):
+        progress.note(f"Смотрю кадры и слушаю звук: {number} из {len(known)}")
+        item["about"] = look.describe(Path(item["path"]), run_dir() / "media" / "look")
+    return any(item["about"].get("people") for item in known)
 
 
 def _show_draft(root: Path, draft: dict) -> dict:
@@ -354,26 +431,54 @@ def _show_draft(root: Path, draft: dict) -> dict:
 
 
 def _how_made(draft: dict, home: str) -> list:
-    """Из чего сделано медиа черновика: поменять в ролике одно слово — не повод собирать его с нуля."""
+    """Из чего сделано медиа черновика: поменять в ролике одно слово — не повод собирать его с нуля.
+
+    Задача, где он сделан, названа всегда: «возьми другое видео» — о файлах, которые Шифу присылал в неё."""
+    lines = []
     if draft.get("command"):
-        return ["  ролик собран командой; другие слова, клипы, вид или музыка — повтори её с поправкой:",
-                f"  cd /engine && python3 -m feedstudio.cli {draft['command']}"]  # fmt: skip
-    if draft.get("board"):
-        return [f"  раскадровка ролика: {home}/in/{draft['board']} — поправь копию в out/ и собери `render`"]
+        lines = ["  ролик собран командой; другие слова, клипы, вид или музыка — повтори её с поправкой:",
+                 f"  cd /engine && python3 -m feedstudio.cli {draft['command']}"]  # fmt: skip
+    elif draft.get("board"):
+        lines = [f"  раскадровка ролика: {home}/in/{draft['board']} — поправь копию в out/ и собери `render`"]
     if draft.get("job"):
-        return [f"  медиа сделано в задаче {CONTAINER_JOBS}/{draft['job']}: исходники в её work/ и out/, только читай"]
-    return []
+        lines.append(f"  сделан в задаче {CONTAINER_JOBS}/{draft['job']}: файлы Шифу — в её in/, исходники — в work/"
+                     " и out/, слова Шифу тогда — в prompt.md; только читай")  # fmt: skip
+    return lines
 
 
-def prompt(job: str, notes: list, files: list, history: list, drafts: list = ()) -> str:
+def _ago(seconds: float) -> str:
+    minutes = max(1, round(seconds / 60))
+    return f"{minutes} мин" if minutes < 90 else f"{round(minutes / 60)} ч"
+
+
+def _files_said(files: list, home: str, lost: list = (), now: Optional[float] = None) -> list:
+    """Файлы Шифу в задаче: путь, подпись, что видно и слышно; пришли в разное время — ещё и когда."""
+    now = time.time() if now is None else now
+    times = [item["at"] for item in files if item.get("at")]
+    apart = bool(times) and max(times) - min(times) > APART
+    lines = ["Шифу прислал файлы:"] if files else []
+    for item in files:
+        age = f", прислан {_ago(now - item['at'])} назад" if apart and item.get("at") else ""
+        caption = f" — подпись: «{item['caption']}»" if item["caption"] else ""
+        lines.append(f"- {home}/in/{item['name']} ({item['bytes']} байт{age}){caption}")
+        lines += [f"  {line}" for line in item.get("about") or []]
+    if apart:
+        lines.append("Файлы пришли в разное время: слова Шифу — прежде всего о последних.")
+    if lost:
+        lines.append(f"Не скачались (боту доступны файлы до 20 МБ), Шифу об этом уже сказано: {', '.join(lost)}.")
+    return [*lines, ""] if lines else []
+
+
+def prompt(job: str, notes: list, files: list, history: list, drafts: list = (), lost: list = ()) -> str:
     home = f"{CONTAINER_JOBS}/{job}"
     lines = [BRIEF.read_text(encoding="utf-8").replace("{JOB}", home), "", "## Задача", ""]
     if history:
         lines += ["Ход разговора до этого (последние реплики):", *history, ""]
     if drafts:
         lines.append("Черновики на обсуждении (Шифу их видит в чате с кнопками):")
+        about = " — речь о нём, если слова Шифу не просят новый пост" if files else " — Шифу говорит о нём"
         for draft in drafts:
-            mark = " — Шифу говорит о нём" if draft["targeted"] else ""
+            mark = about if draft["targeted"] else ""
             media = f"; медиа: {home}/in/{draft['media']}" if draft.get("media") else "; без медиа"
             lines.append(f"- {draft['id']} «{draft['title']}»{mark}{media}")
             lines += _how_made(draft, home)
@@ -383,12 +488,7 @@ def prompt(job: str, notes: list, files: list, history: list, drafts: list = ())
                   " Без replaces — новый пост.", ""]  # fmt: skip
     if notes:
         lines += ["Шифу написал:", *[f"«{note}»" for note in notes], ""]
-    if files:
-        lines.append("Шифу прислал файлы:")
-        for item in files:
-            caption = f" — подпись: «{item['caption']}»" if item["caption"] else ""
-            lines.append(f"- {home}/in/{item['name']} ({item['bytes']} байт){caption}")
-        lines.append("")
+    lines += _files_said(files, home, lost)
     lines.append(f"Сделай задачу до конца. Итог — в {home}/out: answer.txt всегда, post.json — если сделал пост.")
     return "\n".join(lines)
 
@@ -714,6 +814,7 @@ def _work(
         out(f"[studio-agent] {engine_note}")
     # черновики — только те, о которых речь: проба 22.12 без цели листала все и чуть не заменила чужой
     drafts = [draft for draft in open_drafts(state, targets) if draft["targeted"]]
+    people = _look(files, progress)
     root = prepare(job, notes, files, history, drafts)
     out(f"[studio-agent] задача {job}: слов {len(notes)}, файлов {len(files)}")
     progress.step(f"Работаю над ней (до {RUN_BUDGET // 60} мин)")
@@ -745,7 +846,8 @@ def _work(
             progress.fail("черновик не отправился в Telegram")
             return False
         _drop(state_path, task, draft=post_id)  # черновик у Шифу: перезапуск до ответа не должен прислать второй
-    progress.finish("Готово: черновик выше, кнопки на нём" if post_id else "Готово")
+    done = "Готово: черновик выше, кнопки на нём" if post_id else "Готово"
+    progress.finish(f"{done}. {look.PEOPLE_LINES[True]}" if post_id and people else done)
     if answer:
         cs._say(bot, answer)
         with cs.st.state_transaction(state_path) as current:
