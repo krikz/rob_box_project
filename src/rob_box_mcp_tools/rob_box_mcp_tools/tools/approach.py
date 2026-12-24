@@ -186,13 +186,18 @@ def _point(point: Any, status: str) -> Optional[ap.Vec3]:
     return values if all(math.isfinite(v) for v in values) else None
 
 
+def _stamp_s(header: Any) -> float:
+    """Штамп сообщения, с."""
+    return float(header.stamp.sec) + float(header.stamp.nanosec) * 1e-9
+
+
 def sighting_from_message(message: Any) -> ap.Sighting:
     """``Observation`` -> :class:`core.approach.Sighting`."""
     header = message.header
     return ap.Sighting(
         class_name=str(message.class_name),
         source=str(message.source),
-        stamp=float(header.stamp.sec) + float(header.stamp.nanosec) * 1e-9,
+        stamp=_stamp_s(header),
         frame_id=str(header.frame_id),
         bbox=(float(message.bbox_cx_px), float(message.bbox_cy_px), float(message.bbox_w_px), float(message.bbox_h_px)),
         image=(int(message.image_width), int(message.image_height)),
@@ -220,6 +225,7 @@ def scan_from_message(message: Any) -> ap.Scan:
         range_min=float(message.range_min),
         range_max=float(message.range_max),
         ranges=[float(r) for r in message.ranges],
+        stamp=_stamp_s(message.header),
     )
 
 

@@ -9,7 +9,8 @@
 1. ``Observation.position_map`` - точка детекции в ``map`` на момент кадра (глубина OAK-D и TF);
 2. ``Observation.position_base_link`` - та же точка в базе робота; в ``map`` её переводит поза робота сейчас;
 3. глубины нет (HIL: ``DEPTH_ENABLED=false``; глубина не досчиталась) - направление из бокса и ``camera_info``
-   (:func:`bbox_bearing`), расстояние - лучи лидара в этом направлении (:func:`lidar_range`).
+   (:func:`bbox_bearing`), расстояние - ближайшее, что видит в этом направлении лидар (:func:`lidar_range`): стол,
+   за которым человек сидит, - тоже то, перед чем встать. Слежению нужен он сам - ``core.box_range``.
 
 Цель Nav2 - на прямой «робот - человек», за :data:`STOP_DISTANCE_M` до человека, курсом на него
 (:func:`plan_approach`). Ехать меньше :data:`TURN_ONLY_M` незачем - только поворот на месте. Назад робот не сдаёт:
@@ -139,7 +140,7 @@ class Intrinsics(NamedTuple):
 
 
 class Scan(NamedTuple):
-    """Скан лидара (``sensor_msgs/LaserScan``) в кадре ``frame_id``."""
+    """Скан лидара (``sensor_msgs/LaserScan``) в кадре ``frame_id``, снятый в ``stamp`` (с, часы датчиков)."""
 
     frame_id: str
     angle_min: float
@@ -147,6 +148,7 @@ class Scan(NamedTuple):
     range_min: float
     range_max: float
     ranges: Sequence[float]
+    stamp: float = 0.0
 
 
 class Bearing(NamedTuple):

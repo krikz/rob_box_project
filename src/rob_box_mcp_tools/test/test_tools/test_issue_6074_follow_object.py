@@ -180,6 +180,9 @@ class _Feed:
     def robot_pose(self):
         return self.pose
 
+    def pose_at(self, stamp):
+        return self.pose
+
     def static(self, source):
         return _OPTICAL
 
