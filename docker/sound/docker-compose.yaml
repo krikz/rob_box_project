@@ -571,6 +571,9 @@ services:
       # Без тома бот стартует, но Vosk-фолбэк недоступен: STT остаётся на
       # одном Yandex, и об этом есть строка в логе (не молчаливая деградация).
       - /opt/rob_box/models:/models:ro
+      # #5542: песню, спетую по просьбе из чата, бот шлёт файлом: берёт её из кэша музыки voice-assistant по id
+      # (song_file.py). :ro — кэш ведёт только voice-assistant.
+      - ./data/voice/music_library:/data/music_library:ro
       # issue #3655: ``/faces`` берёт список у владельца ``/perception/people``
       # (vision-face на Vision Pi). Том ``./data/faces`` боту не монтируем —
       # копия-снимок отставала от живой галереи и врала «лиц нет».

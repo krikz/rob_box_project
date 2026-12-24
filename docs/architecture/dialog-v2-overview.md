@@ -62,6 +62,7 @@ flowchart TD
   DN -- "/dialog/intent" --> CMD["command_node → отмена целей Nav2"]
   DN -- "/dialog/intent (стоп)" --> MCP
   DN -- "/dialog/output (DialogOutput)" --> TG
+  MCP -- "/dialog/output: готовая песня чату" --> TG
   SUP["avatar-supervisor: ТАРС<br/>тот же TurnEngine, agent=operator"] -- "SpeechRequest sink=headset" --> TTS
   DN -. "/dialog/session (latched)" .-> LED
 ```
@@ -285,6 +286,10 @@ flowchart TD
   `src/rob_box_dialog/rob_box_dialog/chats.py:314`). «Клод …» в чате — не роботу (`address.py:104`).
 - Ответ и фразы кода — `DialogOutput` в `/dialog/output` (`dialog_node.py:340-347`), его читает `telegram_node`
   (`telegram_node.py:140`).
+- Песня по просьбе из чата («спой хором … и пришли сюда файл») готовится минуту и приходит, когда ход уже
+  кончился, поэтому её шлёт владелец музыки: `mcp_server` пишет в `/dialog/output` с `kind=song` и id записи
+  (`src/rob_box_mcp_tools/rob_box_mcp_tools/engine/choir_order.py`), файл бот берёт из кэша музыки на том же
+  Sound Pi (`src/rob_box_telegram/rob_box_telegram/song_file.py`, #5542).
 - Чат — **пульт робота**: выступление и лицо исполняет Личность в своей эпохе (`RobotRemote`, `dialog_node.py:305-328`),
   тулы — под общим планировщиком ресурсов Личности (`build_chat_tools`, `dialog_node.py:296-302`).
 - Ходы одного чата идут по очереди. Ясный стоп словами снимает идущий и ждущие ходы своего чата и его озвучки
@@ -357,7 +362,7 @@ flowchart TD
 | `stt_node` | `src/rob_box_voice/rob_box_voice/stt_node.py` | `/audio/speech_audio`, `/audio/quest_in`, `/audio/quest_wake`, `/audio/vad`, `/audio/direction`, `SpeechEvent`, `/dialog/reply_window` | `/voice/stt/utterance`, `/dialog/interrupt_request`, `/avatar/stt/result`, `/avatar/ptt/result`, `/voice/stt/state` (`:500-550`) |
 | `speaker_id_node` | `src/rob_box_voice/rob_box_voice/speaker_id_node.py` | `/audio/speech_audio`, `/voice/speaker/register`, `/voice/speaker/rename`, `/voice/speaker/merge`, `SpeechEvent` | `/voice/speaker/result` (`:615`) |
 | `dialog_node` | `src/rob_box_voice/rob_box_voice/dialog_node.py` | `/voice/stt/utterance`, `/voice/speaker/result`, `/voice/speech/event`, `/voice/sound/event`, `/voice/music/state`, `/voice/music/event`, `/voice/tts/provider_state`, `/voice/providers/state`, `/dialog/interrupt_request`, `/vision/hailo/events` (`:444-455`), `/dialog/chat/stop`, `/dialog/intent` — только «стой» (`core/chat_stop.py`) | `/dialog/session` (latched), `/dialog/turn_event`, `/voice/expression/request`, `/dialog/intent`, `/dialog/output`, `/dialog/reply_window`, `/voice/speech/request`, `/voice/speech/cancel`, `/mcp/execute`, `/voice/tts/voice_request`, `/voice/llm_status`, `/voice/wake_words`; сервис `/dialog/control` |
-| `mcp_server` | `src/rob_box_mcp_tools/rob_box_mcp_tools/mcp_server.py` | `/mcp/execute` (`:641`), `/dialog/intent` — только «стой» (`motion_calls.py`) | `/mcp/result`, `/voice/music/state`, `/voice/music/event` (ADR-0149) |
+| `mcp_server` | `src/rob_box_mcp_tools/rob_box_mcp_tools/mcp_server.py` | `/mcp/execute` (`:641`), `/dialog/intent` — только «стой» (`motion_calls.py`) | `/mcp/result`, `/voice/music/state`, `/voice/music/event` (ADR-0149), `/dialog/output` — готовая песня чату, который её просил (#5542) |
 | `tts_node` | `src/rob_box_voice/rob_box_voice/tts_node.py` (+ `core/speech_owner.py`, `core/voice_owner.py`) | `/voice/speech/request`, `/voice/speech/cancel` (`speech_owner.py:282-283`), `/voice/tts/voice_request` (`voice_owner.py:48`), `/voice/tts/set_voice` (`tts_node.py:1323`), `/avatar/tts/request` — только образец голоса (`tts_node.py:846`) | `/voice/speech/event`, `/voice/speech/envelope`, `/voice/audio/speech`, `/avatar/tts/audio`, состояние провайдеров; звук — `sounddevice` |
 | `command_node` | `src/rob_box_voice/rob_box_voice/command_node.py` | `/dialog/intent` (`:52`) | отмена целей Nav2 (`<действие>/_action/cancel_goal`), `/voice/command/intent`, `/voice/command/feedback` (`:55-56`); издатель `/cmd_vel_voice` (`:61`) заведён, но никто в него не пишет |
 | `led_node` | `src/rob_box_voice/rob_box_voice/led_node.py` | `/dialog/turn_event`, `/dialog/session`, `/audio/direction` (`:169-177`) | `/voice/expression/event` (`:164`) |

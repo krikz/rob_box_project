@@ -18,6 +18,7 @@ import pytest
 
 from rob_box_mcp_tools.engine.gen import choir as gc
 from rob_box_music.arrange.choir import NA, Beat, ChoirPlan, ChoirSong, Clip, Voice
+from rob_box_music.arrange.verse import STRESS_MARK
 from rob_box_music.material import ScoreMaterial, to_json
 from rob_box_music.model import Key, PitchEvent
 from rob_box_music.render.chimera import BEAT_LEAD_S, VOICE_LEAD_S
@@ -36,6 +37,16 @@ SONG = ChoirSong(120.0, 4.0, 0, "major", ((60, 0.0, 8.0),))
 #: Гамма рингтоном: записи каталога хватает нот и темпа.
 SCALE = {"id": "scale", "name": "Scale", "title": "Scale", "artist": "",
          "rtttl": "Scale:d=4,o=5,b=120:c,d,e,f,g,a,b,c6,b,a,g,f,e,d,c,c"}
+VOWELS = "аеёиоуыэюя"
+#: Слова новой песни; ударение — знаком после гласной, как их отдаёт ``arrange.song_words``.
+WORDS = {"title": "Ёлка до небес", **{part: [line.replace("'", STRESS_MARK) for line in lines] for part, lines in {
+    "verse": ("На'ша ёлка до небе'с", "К не'й пришёл дрему'чий ле'с",
+              "Ку'рит тру'бку Де'д Моро'з", "Нам пода'рки он принёс"),
+    "chorus": ("Э'й ребя'та вы'ше но'с", "К на'м прие'хал Де'д Моро'з",
+               "Кто' не спря'тался тот на'ш", "Подпева'й весёлый ма'рш"),
+    "second": ("Снегови'к метёт поро'г", "За'яц е'ст большо'й пиро'г",
+               "Во'лк танцу'ет с фонарём", "Мы' сейча'с ещё споём"),
+}.items()}}
 
 
 def _tone(pitch, seconds, at=0.0, gain=0.5):
@@ -48,8 +59,8 @@ def _voice(group="voices", at=0.0, body="female"):
     return Voice(group, Clip(body, ((60, 0.0, 0.5, NA),)), at, group, 0.0)
 
 
-def _plan(*voices, beats=(), levels=(), bars=2):
-    return ChoirPlan(SONG, bars, voices, beats, levels)
+def _plan(*voices, beats=(), levels=(), bars=2, under=()):
+    return ChoirPlan(SONG, bars, voices, beats, levels, under)
 
 
 def _sung(job):
@@ -65,6 +76,30 @@ def _onset(sound):
 
 def _power(sound, first_s, last_s):
     return float((sound[int(first_s * cm.RATE): int(last_s * cm.RATE)] ** 2).mean())
+
+
+def _louder_db(sound, one, other):
+    """На сколько дБ отрезок ``one`` громче отрезка ``other``."""
+    return 10 * np.log10(_power(sound, *one) / _power(sound, *other))
+
+
+def _spoken(line):
+    """Ответ движка на ``syllables``: слог на гласную, предлог из одной согласной — со следующим словом."""
+    items, onset = [], []
+    for word in line.lower().split():
+        for letter in word:
+            if letter == STRESS_MARK:
+                items[-1]["nucleus"]["stress"] = 1
+            elif letter in VOWELS:
+                items.append({"text": letter, "onset": onset, "nucleus": {"ipa": letter, "stress": 0}, "coda": [],
+                              "wordEnd": False, "phraseEnd": False})
+                onset = []
+            else:
+                onset.append({"ipa": letter})
+        if len(word) > 1:
+            items[-1]["coda"], items[-1]["wordEnd"], onset = onset, True, []
+    items[-1]["phraseEnd"] = True
+    return items
 
 
 # ── сведение ──
@@ -133,6 +168,34 @@ def test_the_choir_without_a_beatbox_stands_in_a_hall():
     assert _power(hall, after, after + 0.5) > 100 * _power(room, after, after + 0.5)
 
 
+def test_under_the_words_the_choir_is_quieter_and_between_them_it_is_not():
+    """Пока поёт солист, хор тише; в паузе и после последнего такта — в полный голос. Низ не тише никогда: слов там
+    нет, а песню он держит."""
+    desk = cm.Desk(4.0)
+    for bus, tone in {"lead": _tone(440, 1.0), "voices": _tone(2000, 4.0), "bass": _tone(60, 4.0)}.items():
+        desk.add(bus, tone, 0.0, 0.0, 0.1)
+    desk.add("lead", _tone(440, 1.0), 3.0, 0.0, 0.1)
+    desk.under_lead({"voices": 12.0, "bass": 12.0, "hats": 12.0}, until_s=3.0)
+    sings, silent, after = (0.2, 0.8), (1.5, 2.5), (3.2, 3.8)
+    for lane in desk.buses["voices"]:
+        assert _louder_db(lane, silent, sings) == pytest.approx(12, abs=0.3)
+        assert _louder_db(lane, silent, after) == pytest.approx(0, abs=0.1)
+    assert _louder_db(desk.buses["bass"][0], silent, sings) == pytest.approx(0, abs=0.6)
+
+
+def test_the_last_chord_is_sung_by_everyone_in_full_voice():
+    """Слова кончаются с последним тактом: под последней нотой солиста хор уже не тише."""
+    parts = [_voice(group, at, body) for group, body in (("voices", "female"), ("lead", "male")) for at in (0.0, 4.0)]
+    levels = []
+    for under in ((), (("voices", 12.0),)):
+        sound = cm.mix_choir(_plan(*parts, bars=1, under=under),
+                             lambda job: _tone(2000 if job.args == ("female",) else 300, 0.5, VOICE_LEAD_S))
+        choir = cm.band_pass(sound, 1700, 2300)
+        first, last = ((cm.START_S + at_s + 0.1, cm.START_S + at_s + 0.4) for at_s in (0.0, 2.0))
+        levels.append(_louder_db(choir, last, first))
+    assert levels[1] - levels[0] == pytest.approx(12, abs=2)
+
+
 # ── процесс заказа ──
 
 class Studio:
@@ -141,21 +204,27 @@ class Studio:
     DEVNULL, SubprocessError = subprocess.DEVNULL, subprocess.SubprocessError
 
     def __init__(self, rate=48000, fault=""):
-        self.rate, self.fault, self.sung, self.encoded = rate, fault, [], None
+        self.rate, self.fault, self.sung, self.encoded, self.words = rate, fault, [], None, []
 
     def run(self, command, cwd=None, input=None, **_options):  # noqa: A002 — имя параметра subprocess.run
-        if command[0] == "ffmpeg":
+        heard = b""
+        if command[1] == "syllables":
+            heard = json.dumps(_spoken(command[2])).encode()
+        elif command[0] == "ffmpeg":
             self.encoded = np.frombuffer(input, "<f4").reshape(-1, 2)
             Path(command[-1]).write_bytes(b"ID3")
         elif not self.fault:
             self._sing(command, Path(cwd))
-        return SimpleNamespace(returncode=int(bool(self.fault)), stdout=b"", stderr=self.fault.encode())
+        return SimpleNamespace(returncode=int(bool(self.fault)), stdout=heard, stderr=self.fault.encode())
 
     def _sing(self, command, folder):
         assert command[-1] == cr.FAST, "полный рендер на Sound Pi вчетверо дольше"
         kind = command[2]
         key = command[4] if kind == "notes" else command[3]
-        assert kind == "beatbox" or json.loads((folder / command[3]).read_text(encoding="utf-8"))["notes"]
+        if kind == "notes":
+            spec = json.loads((folder / command[3]).read_text(encoding="utf-8"))
+            assert spec["notes"]
+            self.words.append("".join(syllable["text"] for syllable in spec["syllables"]))
         out = folder / (f"{key}.wav" if kind == "notes" else f"{key}/pattern.wav")
         out.parent.mkdir(exist_ok=True)
         wavfile.write(out, self.rate, _tone(220, 1.0, VOICE_LEAD_S).astype(np.float32))
@@ -198,8 +267,27 @@ def test_a_score_order_is_sung_in_its_own_meter(studio, tmp_path):
     assert answer["seconds"] == pytest.approx(cm.START_S + (answer["bars"] + 1) * bar_s + cm.TAIL_S, abs=0.06)
 
 
+def test_a_new_song_is_sung_with_the_words_of_the_order(studio, tmp_path):
+    """«Сочини и спой хором»: слова — из заказа, слоги и ударения — у движка, ноты код придумывает из зерна."""
+    engine, out = studio(), tmp_path / "choir.mp3"
+    answer = cr.render_order({"title": WORDS["title"], "words": WORDS, "seed": 4, "out": str(out)}, engine="chimera")
+    assert answer["ok"] and out.read_bytes() == b"ID3" and len(engine.sung) == answer["jobs"]
+    for part in ("verse", "chorus", "second"):
+        vowels = "".join(letter for line in WORDS[part] for letter in line.lower() if letter in VOWELS)
+        assert vowels in engine.words, part
+
+
+def test_the_seed_of_the_order_makes_the_melody(studio):
+    """То же зерно — та же песня слово в слово, другое — другая мелодия на те же слова."""
+    studio()
+    first, again, other = (cr.order_plan({"words": WORDS, "seed": seed}, "chimera") for seed in (4, 4, 5))
+    assert first == again != other
+    assert first.under_lead, "под словами остальные тише"
+
+
 @pytest.mark.parametrize("options, order, error", [
     ({"fault": "нет тела child"}, {"record": SCALE}, "движок не спел"),
+    ({"fault": "нет ударений"}, {"words": WORDS}, "движок не разобрал строку: нет ударений"),
     ({"rate": 44100}, {"record": SCALE}, "44100 Гц вместо 48000"),
     ({}, {}, "нет ни рингтона, ни партитуры"),
     ({}, {"score": "/нет/такой.json"}, "FileNotFoundError"),

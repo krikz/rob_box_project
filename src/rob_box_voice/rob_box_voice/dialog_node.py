@@ -826,7 +826,8 @@ class DialogNode(Node):
         if isinstance(decision, Addressed):
             interrupt_chat(self, chat_id, decision.text)
             end = chat_turn_end(self, chat_id, ref)
-            turn = in_tool_turn({"heard_text": decision.text}, chat_turn(self, chat_id, decision, ref, end))
+            context = {"heard_text": decision.text, "chat": channel_ref(chat_id)}  # чат — куда прислать песню (#5542)
+            turn = in_tool_turn(context, chat_turn(self, chat_id, decision, ref, end))
             future = asyncio.run_coroutine_threadsafe(turn, self._loop)
             future.add_done_callback(end.on_done)  # отмена до первого шага: тело хода и его finally не исполняются
             self.last_chat_turn = self._chat_turns.add(chat_id, ref, future)

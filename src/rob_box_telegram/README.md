@@ -43,7 +43,7 @@ LLM в боте нет: текст из чата уходит диалогу (`d
 
 | Топик | Тип | Что |
 |---|---|---|
-| `/dialog/output` | `rob_box_dialog_msgs/DialogOutput` | Ответы телеграм-агента в чат |
+| `/dialog/output` | `rob_box_dialog_msgs/DialogOutput` | Ответы телеграм-агента в чат; песня, готовая по просьбе из чата |
 | `/voice/speech/event` | `rob_box_dialog_msgs/SpeechEvent` | Итог `/say`: прозвучало или нет |
 | `/avatar/command_result` | `std_msgs/String` | Ответ супервизор-агента |
 | `/avatar/state` | `std_msgs/String` | Кто держит руль и голос; только `supervisor_mode: active` |
@@ -67,6 +67,7 @@ LLM в боте нет: текст из чата уходит диалогу (`d
 | просьба «стоп» | `std_msgs/String` `telegram:<chat_id>` в `/dialog/chat/stop` |
 | ответ на «стоп» | `DialogOutput kind=stopped`, фраза кода |
 | вопрос о маршруте | `DialogOutput kind=ask`, точки и «Поехали?» |
+| песня файлом | `DialogOutput kind=song`, `{"id", "title"}`; файл — в кэше музыки `/data/music_library` (`song_file.py`, #5542) |
 
 Кнопка «стоп» снимает всё, что начал этот чат: ход, озвучку вслух, маршрут, и останавливает робота, если его вёз
 этот чат. Прочее начатое действие (удаление точки, отправку музыки) робот доделает и скажет об этом. «Стоп»

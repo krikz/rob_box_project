@@ -9,14 +9,17 @@ mp3 кэша один раз декодируется ``ffmpeg`` в ``track.16k.
 
 from __future__ import annotations
 
+import math
 import os
 import subprocess
 import wave
+from dataclasses import replace
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Optional
 
 from rob_box_music import knowledge as kn
-from rob_box_music.model import AudioTrack
+from rob_box_music.model import BEATS_PER_BAR, AudioTrack
+from rob_box_music.render.audio import audio_bpm
 
 #: Имя декодированного файла рядом с ``track.mp3``.
 SERVER_WAV = f"track.{kn.SC_SERVER_RATE_HZ // 1000}k.wav"
@@ -72,4 +75,21 @@ def audio_track(info: Mapping[str, Any], track_id: str, run: Callable[..., Any] 
                       bpm_nominal=int(bpm) if bpm else None, loudness_lufs=float(lufs) if lufs is not None else None)
 
 
-__all__ = ["AudioUnavailable", "DECODE_TIMEOUT_S", "SERVER_WAV", "audio_track", "server_wav", "wav_seconds"]
+def pass_seconds(track: AudioTrack) -> float:
+    """Через сколько секунд файл зазвучит снова: проход — целые такты (``render_audio``)."""
+    bar_s = BEATS_PER_BAR * 60.0 / audio_bpm(track)
+    return math.ceil(track.duration_s / bar_s) * bar_s
+
+
+def repeated(track: AudioTrack, seconds: Optional[float]) -> AudioTrack:
+    """Тот же файл подряд столько раз, сколько ближе к названному сроку: «спой хором … на пять минут»."""
+    return replace(track, passes=max(1, round(seconds / pass_seconds(track)))) if seconds else track
+
+
+def play_seconds(track: AudioTrack) -> float:
+    """Сколько прозвучит: после последнего прохода паузы до такта нет."""
+    return (track.passes - 1) * pass_seconds(track) + track.duration_s
+
+
+__all__ = ["AudioUnavailable", "DECODE_TIMEOUT_S", "SERVER_WAV", "audio_track", "pass_seconds", "play_seconds",
+           "repeated", "server_wav", "wav_seconds"]

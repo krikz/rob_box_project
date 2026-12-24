@@ -19,9 +19,9 @@ import time
 from typing import Any, Callable, Dict, Mapping, Optional
 
 from ...base import MCPToolResult
-from .audio import AudioUnavailable, audio_track
+from .audio import AudioUnavailable, audio_track, pass_seconds, play_seconds, repeated
 from .choir import KIND as CHOIR_KIND
-from .choir_levels import choir_levels
+from .choir_levels import choir_levels, repeated_levels
 
 #: Запуск трека кэша мостом ожидания: ``(AudioTrack, Program петли, факты снимка) -> результат play``.
 HoldStart = Callable[[Any, Any, Mapping[str, Any]], Dict[str, Any]]
@@ -48,10 +48,12 @@ def content_fact(info: Mapping[str, Any]) -> Dict[str, str]:
 
 
 def play_library_track(node: Any, library: Any, track_id: str, clock: Callable[[], float] = time.time,
-                       run: Callable[..., Any] = subprocess.run, hold: Optional[HoldStart] = None) -> MCPToolResult:
+                       run: Callable[..., Any] = subprocess.run, hold: Optional[HoldStart] = None,
+                       seconds: Optional[float] = None) -> MCPToolResult:
     """Сыграть трек ``track_id`` кэша на деке владельца. ``node`` даёт ``_player_owner``, ``_dj_set_tool``
     (закрыть идущий сет) и ``_music_confirm`` (ожидание ``started``). ``hold`` — мост ожидания генерации: трек
-    петлёй с кроссфейдом запускает он (``engine_tools.hold_start``), а не ``play(once=True)``."""
+    петлёй с кроссфейдом запускает он (``engine_tools.hold_start``), а не ``play(once=True)``. ``seconds`` — сколько
+    звучать: файл подряд несколько раз."""
     from rob_box_music import knowledge as kn
     from rob_box_music.render.audio import render_audio
     from rob_box_dialog_host.media_phrases import library_play_text
@@ -66,7 +68,7 @@ def play_library_track(node: Any, library: Any, track_id: str, clock: Callable[[
         return MCPToolResult(success=False, error="музыкальный движок недоступен — трек не заиграл")
     deck_id = f"gen_{track_id[:8]}_{int(clock())}"
     try:
-        track = audio_track(info, deck_id, run=run)
+        track = repeated(audio_track(info, deck_id, run=run), seconds)
         program = render_audio(track, "A", xfade_s=kn.GEN_XFADE_S if hold else 0.0, once=hold is None)
     except AudioUnavailable as exc:
         return MCPToolResult(success=False, data={"reason": exc.reason}, error=f"трек не заиграл: {exc.reason}")
@@ -74,6 +76,7 @@ def play_library_track(node: Any, library: Any, track_id: str, clock: Callable[[
     facts = {"enabled": False, "title": title, "source": "generated", "library_id": track_id,
              "bpm": info.get("bpm_nominal") or None, **description_facts(info), **({} if hold else content_fact(info))}
     levels = choir_levels(track.path) if hold is None and info.get("kind") == CHOIR_KIND else ""
+    levels = repeated_levels(levels, track.passes, pass_seconds(track))
     dj_set = getattr(node, "_dj_set_tool", None)
     if dj_set is not None:
         dj_set.close_set("music_library")
@@ -84,11 +87,11 @@ def play_library_track(node: Any, library: Any, track_id: str, clock: Callable[[
     else:
         started = owner.play(program, dj=facts, once=True)
     result = confirmed(started, getattr(node, "_music_confirm", None))
-    data = {**result, "library_id": track_id, "title": title, "duration_s": round(track.duration_s, 1)}
+    data = {**result, "library_id": track_id, "title": title, "duration_s": round(play_seconds(track), 1)}
     if not result.get("ok"):
         return MCPToolResult(success=False, data=data, error=f"трек не заиграл: {result.get('reason')}")
     library.increment_play_count(track_id)
-    return MCPToolResult(success=True, data=data, message=library_play_text(title, track.duration_s))
+    return MCPToolResult(success=True, data=data, message=library_play_text(title, play_seconds(track)))
 
 
 __all__ = ["HoldStart", "play_library_track"]
