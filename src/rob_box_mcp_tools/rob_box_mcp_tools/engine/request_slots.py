@@ -365,11 +365,10 @@ def _merge(code: rs.RequestSlots, answer: Mapping[str, Any], words: Sequence[Ter
 
 
 def _left(code: rs.RequestSlots, answer: Mapping[str, Any], words: Sequence[Term]) -> str:
-    """Известные слова заказа, кроме обращения и слов имени: «мистер президент коко джамбо» — «коко». Спросили обо всех
-    словах, а назван один автор («что-нибудь из **доктора** дре») — это слова имени, а не названия."""
+    """Известные слова заказа, кроме обращения и слов имени: «мистер президент коко джамбо» — «коко»."""
     known = [t for t in words if t.word not in code.unknown and not address(t.word)]
     if answer["composer"]:
-        known = beyond(known, answer["composer"]) if answer["said"] or code.unknown else []
+        known = beyond(known, answer["composer"])
     return " ".join(t.word for t in known)
 
 

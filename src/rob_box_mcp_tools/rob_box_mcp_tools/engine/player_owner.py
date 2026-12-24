@@ -21,7 +21,8 @@ PR-5: очередь из одного подготовленного трека
 PR-11: конечный трек (``play(..., once=True)``, classic-песня) — один проход формы, на её конце дека
 снимается, событие ``finished`` и снимок ``idle`` с ``finished_track_id`` (как v1 ``repeat=False``). Последний трек
 сета — тот же конечный трек, только из очереди (``advance(..., once=True)``); о ``finished`` узнаёт ``SetSession``
-(``on_finished``) и закрывает сет.
+(``on_finished``) и закрывает сет. Человек назвал срок («сыграй чардаш на пять минут», #3609) — конец не через
+проход, а через столько долей, сколько дал ``play_time.play_beats`` (``play(..., beats=...)``).
 """
 
 from __future__ import annotations
@@ -63,14 +64,19 @@ def _choir_fields(once: bool, levels: str, beat: Mapping[str, Any]) -> Dict[str,
     return {}
 
 
+def _length_beats(snap: Mapping[str, Any], beats: Optional[float]) -> float:
+    """Сколько долей звучать конечному треку: срок человека (``beats``), а без него — один проход формы."""
+    return float(beats or snap["form_beats"])
+
+
 def _with_timing(facts: Dict[str, Any], current: Optional[Mapping[str, Any]], once: Optional[str]) -> Dict[str, Any]:
     """Факты снимка + время звучания играющего трека: ``started_at``, ``bpm``, у конечного — ``length_s`` (один проход
-    формы)."""
+    формы или срок, названный человеком)."""
     if current:
         facts["started_at"] = current["started_at"]
         facts.setdefault("bpm", current.get("bpm"))
         if current.get("track_id") == once:
-            facts["length_s"] = round(current["form_beats"] * 60.0 / current["bpm"], 1)
+            facts["length_s"] = round(current["length_beats"] * 60.0 / current["bpm"], 1)
     return facts
 
 
@@ -129,7 +135,7 @@ class PlayerOwner:
         self._rejected: set = set()
         self._queued: Optional[Tuple[Any, str]] = None  # (программа N+1, expected_previous)
         self._pending_dj: Optional[Dict[str, Any]] = None
-        self._once: Optional[str] = None  # track_id, который играет один проход формы
+        self._once: Optional[str] = None  # track_id конечного трека: доиграет и освободит деку
         #: Конечный трек, который доиграл сам (не стоп): кавер встаёт после моста только так (ADR-0158 PR-4).
         self.last_finished: Optional[str] = None
         #: Слушатель ``started`` (``SetSession``): зовётся из потока клока после публикации.
@@ -138,10 +144,11 @@ class PlayerOwner:
         self.on_finished: Optional[Callable[[str], None]] = None
 
     def play(self, program: Any, dj: Optional[Mapping[str, Any]] = None, *, once: bool = False,
-             choir_levels: str = "") -> Dict[str, Any]:
+             choir_levels: str = "", beats: Optional[float] = None) -> Dict[str, Any]:
         """Проверить ресурсы и запустить программу на деке. Звук — по событию ``started``.
 
-        ``once`` — один проход формы, потом ``finished`` (иначе форма повторяется до стопа или следующего трека).
+        ``once`` — конечный трек: один проход формы или ``beats`` долей (срок человека), потом ``finished``; иначе
+        форма повторяется до стопа или следующего трека.
         """
         problem = self._adapter.check(program)
         if problem is not None:
@@ -152,16 +159,18 @@ class PlayerOwner:
             self._queued, self._pending_dj = None, None
             self._once = program.track_id if once else None
         try:
-            self._adapter.start(program, partial(self.track_started, choir_levels=choir_levels))
+            self._adapter.start(program, partial(self.track_started, choir_levels=choir_levels, beats=beats))
         except Exception as exc:  # noqa: BLE001 — отказ громкий, а не тишина
             return self._reject(program.track_id, "exec_error", f"{type(exc).__name__}: {exc}")
         self._log.info(f"🎵 [music] exec track_id={program.track_id} deck={program.deck} "
                        f"bpm={program.bpm} — ждём started")
         return {"ok": True, "track_id": program.track_id}
 
-    def track_started(self, snap: Dict[str, Any], *, choir_levels: str = "") -> None:
-        """Колбэк адаптера из потока клока: трек реально встал на долю ``start_beat``."""
+    def track_started(self, snap: Dict[str, Any], *, choir_levels: str = "", beats: Optional[float] = None) -> None:
+        """Колбэк адаптера из потока клока: трек реально встал на долю ``start_beat``; конечному — ``beats`` долей
+        звучать (нет — один проход формы)."""
         track_id = snap.get("track_id")
+        length = _length_beats(snap, beats)
         with self._lock:
             if track_id != self._pending:
                 stale = True
@@ -170,7 +179,7 @@ class PlayerOwner:
                 self._pending = None
                 now = self._clock()
                 beat = beat_fields(snap, now)
-                self._current = dict(snap, started_at=now)
+                self._current = dict(snap, started_at=now, length_beats=length)
                 self._choir = _choir_fields(track_id == self._once, choir_levels, beat)
                 if self._pending_dj is not None:
                     self._dj, self._pending_dj = _at_clock_tempo(self._pending_dj, snap), None
@@ -188,11 +197,11 @@ class PlayerOwner:
         if listener is not None:
             listener(dict(snap))
         if track_id == self._once:
-            self._adapter.at(float(snap["start_beat"]) + float(snap["form_beats"]), lambda: self.finish(track_id))
+            self._adapter.at(float(snap["start_beat"]) + length, lambda: self.finish(track_id))
 
     def finish(self, track_id: str) -> None:
-        """Трек доиграл (поток клока): конечный — свою форму, подложка выступления — свои проходы или outro на такте
-        (``BackingDeck``). Дека свободна, ``finished`` и ``idle``; играет уже другой трек — ничего."""
+        """Трек доиграл (поток клока): конечный — свою форму или срок, подложка выступления — свои проходы или outro
+        на такте (``BackingDeck``). Дека свободна, ``finished`` и ``idle``; играет уже другой трек — ничего."""
         with self._lock:
             if (self._current or {}).get("track_id") != track_id:
                 return
@@ -317,9 +326,9 @@ class PlayerOwner:
 
     def _snapshot(self) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any], Dict[str, Any]]:
         """``(играющий трек, факты диалога, огибающая для лица)``: поля ``dj`` (название, источник, стиль, bpm,
-        инструмент), время звучания трека: ``started_at``, у конечного — ``length_s`` (один проход формы), и ``brief`` -
-        короткое описание трека из этих фактов (#4060, ``rob_box_music.track_brief``): его читает ``<music_state>`` хода
-        вместо номера и id; описывать нечем - поля нет."""
+        инструмент), время звучания трека: ``started_at``, у конечного — ``length_s`` (проход формы или срок
+        человека), и ``brief`` - короткое описание трека из этих фактов (#4060, ``rob_box_music.track_brief``): его
+        читает ``<music_state>`` хода вместо номера и id; описывать нечем - поля нет."""
         with self._lock:
             current = dict(self._current) if self._current else None
             facts = dict(self._dj)

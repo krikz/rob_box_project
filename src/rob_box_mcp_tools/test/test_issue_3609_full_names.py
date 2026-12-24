@@ -16,7 +16,9 @@ from rob_box_mcp_tools.core.rtttl_catalog import add_melody
 from rob_box_mcp_tools.core.rtttl_library import RtttlLibrary, artist_named, named_records
 from rob_box_mcp_tools.engine import request_slots, slot_answers
 from rob_box_mcp_tools.engine.engine_tools import theme_finders
-from rob_box_mcp_tools.engine.full_names import artist_only, every_word, same_artist
+from rob_box_mcp_tools.engine.full_names import (
+    artist_only, divided, every_word, named_in_full, same_artist, with_full_names,
+)
 from rob_box_mcp_tools.engine.piece import work_ref
 from rob_box_mcp_tools.engine.request_slots import Catalog, doubt_text
 from rob_box_mcp_tools.engine.search import terms
@@ -125,6 +127,24 @@ def test_words_of_the_order(archive, work, said, short):
 def test_only_the_artist_is_named(archive, work, letters):
     """Имя исполнителя и больше ничего — а не название («Doctor Jones») и не то, что зовётся и так, и так."""
     assert _letters(artist_only(archive, work)) == letters
+
+
+@pytest.mark.parametrize(("order", "signed"), [
+    ("доктор дре стил", (["доктор", "дре"], ["стил"])),
+    ("doctor jones", ([], ["doctor", "jones"])),  # так зовётся песня
+    ("deep purple", (["deep", "purple"], [])),  # так зовётся группа
+    ("star wars", None),  # и фильм, и его темы
+])
+def test_whose_name_and_whose_title(archive, order, signed):
+    words, _short = every_word(archive, order)
+    parts = divided(words, named_in_full(archive, words))
+    assert (parts and tuple([term.word for term in part] for part in parts)) == signed
+
+
+def test_long_words_that_are_not_a_name_are_found_as_before(archive):
+    """«Hotel California» обычный поиск знает и сам — порядок его находок не трогаем."""
+    hits = theme_finders(lambda: archive, None)[1]("hotel california")
+    assert with_full_names(archive, "hotel california", hits) is hits
 
 
 def test_only_the_single_piece_looks_for_every_word(archive):

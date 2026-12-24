@@ -67,6 +67,7 @@ from .dj_lines import TransitionLines, Titles, latin_fold, library_titles
 from .full_names import whole_order
 from .piece import COMPOSER_MISSING, PieceChain, RecordLookup, whole_title
 from .piece_cover import PieceCover, cover_work, theme_covers
+from .play_time import asked_time, play_length
 from .reasoner import SetPlanBox, SetReasoner
 from .renardo_adapter import ENGINE_BOOTING, ENGINE_BOOTING_TEXT
 from .request_slots import Catalog, RequestSlotParser, doubt_text
@@ -987,6 +988,8 @@ class RequestMusicTool(MCPTool):
         early = early_answer(self, self._dj.started_in_turn(turn_id), intent, text, heard_text, turn_id)
         if early is not None:
             return early
+        said = (intent, text, mood, genre, turn_id, heard_text)  # песне и инструменталу срок нужен словами заказа
+        seconds, text, heard_text = asked_time(text, heard_text)  # «на пять минут» — срок, а не название (#3609)
         classic = intent == "melody" or genre in CLASSIC_GENRES
         what = _NOT_PLAYING[classic]
         # пьеса собирается до выбора пути: кавер (ADR-0158 PR-4) — по её произведению, мост и фолбэк — она сама
@@ -1002,8 +1005,7 @@ class RequestMusicTool(MCPTool):
         route = self._source.route(ask, piece=classic, work=work, gen_failed=gen_failed)
         bridge = is_bridge(route, self._cover)
         if route.kind != SYNTH and not bridge:
-            return self._off_synth(route, what, ask, (intent, text, mood, genre, turn_id, heard_text),
-                                   gen_failed == "pending")
+            return self._off_synth(route, what, ask, said, gen_failed == "pending")
         staged = self._stage(route, piece, text, mood, heard_text, bridge_find(self._dj, gen_failed))
         if "program" not in staged:  # не нашлось / не собралось: идущий сет играет дальше
             return tool_result(staged, what)
@@ -1013,7 +1015,7 @@ class RequestMusicTool(MCPTool):
         held = bridge or gen_failed == "pending"
         live = live_candidate(program, staged, piece, held)  # #6949: свой синт-трек живёт
         # мост ожидания генерации (кавер — PR-4, песня — PR-7) держит звук до результата (BridgeHold, PR-8)
-        result, hold = play_bridged(self, program, staged, (model, once), held)
+        result, hold = play_bridged(self, program, staged, (model, once), held, seconds)
         if result.get("ok"):
             self._started(row, model, live)
             if bridge:  # мост звучит — кавер в фоне встанет вместо него кроссфейдом
@@ -1453,12 +1455,15 @@ def bridge_find(dj: Any, gen_failed: str) -> Optional[ThemeFinder]:
 
 
 def play_bridged(req: RequestMusicTool, program: Any, staged: Dict[str, Any], played: Tuple[Any, bool],
-                 held: bool) -> Tuple[Dict[str, Any], Any]:
+                 held: bool, seconds: Optional[float] = None) -> Tuple[Dict[str, Any], Any]:
     """Запуск собранного заказа: ``(результат, мост ожидания | None)``. Мост ожидания генерации (``held``) — сет из
-    двух треков ``BridgeHold``: мост держит звук до результата/провала, результат входит кроссфейдом (ADR-0158 PR-8)."""
+    двух треков ``BridgeHold``: мост держит звук до результата/провала, результат входит кроссфейдом (ADR-0158 PR-8).
+    Человек назвал срок (``seconds``, #3609) — трек звучит столько и кончается, и пьеса, и трек стиля; мосту конец —
+    то, чего он ждёт."""
     facts, bridge_model = track_facts(staged), staged.pop("bridge_model", None) or played[0]
     if not held or bridge_model is None:
-        return confirmed({**req._owner.play(program, dj=facts, once=played[1]), **staged}, req._confirm), None  # noqa: SLF001
+        length = play_length(program, played[1], seconds, req._log())  # noqa: SLF001
+        return confirmed({**req._owner.play(program, dj=facts, **length), **staged}, req._confirm), None  # noqa: SLF001
     result = confirmed({**hold_start(req)(bridge_model, program, facts), **staged}, req._confirm)  # noqa: SLF001
     if not result.get("ok"):
         req.hold = None

@@ -222,6 +222,14 @@ def _play_time(words: List[str]) -> Tuple[float, int, int]:
     return 0.0, 0, 0
 
 
+def play_time_span(words: Sequence[str]) -> Tuple[float, int, int]:
+    """``(секунды, начало, конец)`` срока звучания в словах вместе с оговоркой перед ним («примерно на пять минут»);
+    ``(0, 0, 0)`` — срока нет."""
+    seconds, start, end = _play_time(list(words))
+    hedged = (len(hedge) for hedge in _HEDGES if tuple(words[max(0, start - len(hedge)):start]) == hedge)
+    return seconds, start - next(hedged, 0), end
+
+
 def split_play_time(text: str) -> Tuple[Optional[float], str]:
     """``(секунды, реплика без слов о сроке)`` заказа песни: «спой хором Let It Snow на пять минут» → (300.0, «спой
     хором Let It Snow»). Владелец 24.12: названный срок — сколько звучать, а не слова названия. Срока нет —
@@ -230,16 +238,14 @@ def split_play_time(text: str) -> Tuple[Optional[float], str]:
     Срок — только со словами срока: «на …», «в течение …», «минут пять». Голое «пять минут» — название («сыграй пять
     минут», «спой тридцать минут тату»). Оговорка перед сроком («примерно на пять минут») уходит вместе с ним."""
     toks = tokens(text or "")
-    words = [token[0] for token in toks]
-    seconds, start, end = _play_time(words)
+    seconds, start, end = play_time_span([token[0] for token in toks])
     if not seconds:
         return None, text
-    start -= next((len(hedge) for hedge in _HEDGES if tuple(words[max(0, start - len(hedge)):start]) == hedge), 0)
     before, after = text[:toks[start][1]].rstrip(), text[toks[end - 1][2]:].lstrip()
     if before.endswith(",") and after[:1] in ("", ",", ".", "!", "?"):
         before = before[:-1]
     return seconds, (before + ("" if after[:1] in (",", ".", "!", "?") else " ") + after).strip()
 
 
-__all__ = ["LENGTH_WORDS", "Token", "find_set_length", "heard_set_length", "heard_set_seconds", "split_play_time",
-           "split_set_length", "tokens", "tracks_for"]
+__all__ = ["LENGTH_WORDS", "Token", "find_set_length", "heard_set_length", "heard_set_seconds", "play_time_span",
+           "split_play_time", "split_set_length", "tokens", "tracks_for"]
