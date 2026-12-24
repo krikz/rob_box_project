@@ -140,8 +140,8 @@ def test_multi_style_gen_set_orders_slot_styles_with_theme_tags(tmp_path):
     """Сет по стилям: задачи — по стилю ближайшего трека, теги — стиль + тема; трек слота — своего стиля."""
     lib, kie = _lib(tmp_path), Kie()
     gen = gs.GenSet(provider=kie, library=lib, ask=set_ask(), genre="club", genres=("club", "dnb", "jazz"),
-                    theme="патриотический", theme_tags=theme_tags("патриотический"), set_id="g", bpm=120, tracks=3,
-                    cache=(), spawn=lambda fn: fn(), run=None)
+                    theme="патриотический", set_id="g", bpm=120, tracks=3, cache=(), spawn=lambda fn: fn(),
+                    run=None)
     gen._audio = lambda item, how, no, deck: (item, how)  # noqa: SLF001 — звук не нужен: важен выбор трека
     picked = [gen.next_track(no, "AB"[no % 2]) for no in (1, 2, 3)]
     assert [j.style_key for j in kie.jobs] == ["club", "dnb", "jazz"]

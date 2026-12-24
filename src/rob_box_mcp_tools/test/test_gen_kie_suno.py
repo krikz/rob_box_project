@@ -81,11 +81,11 @@ class TestSubmit:
         assert headers["Authorization"] == f"Bearer {SECRET}"
         assert headers["User-Agent"] and "urllib" not in headers["User-Agent"].lower()
 
-    def test_the_mark_of_a_theme_stays_on_the_robot(self):
-        """Имя артиста в заказ не уходит (Suno такие отклоняет): метка нужна только кэшу."""
+    def test_the_theme_of_a_track_stays_on_the_robot(self):
+        """Имя артиста в заказ не уходит (Suno такие отклоняет): тема нужна только кэшу."""
         p, t = _provider({"createTask": (200, {"code": 200, "data": {"taskId": "task1"}})})
         p.submit(JOB)
-        p.submit(replace(JOB, mark="paul oakenfold swordfish"))
+        p.submit(replace(JOB, theme="Paul Oakenfold — Swordfish"))
         assert t.calls[0] == t.calls[1]
 
     def test_no_key_is_typed_error_before_any_request(self, monkeypatch):
