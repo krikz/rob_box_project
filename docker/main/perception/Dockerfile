@@ -191,7 +191,7 @@ RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
 # новый тег, которому понадобится зависимость, уронит сборку, а не узел на роботе. Отдельный слой в конце
 # стадии: подъём пина не пересобирает pip-зависимости и colcon. Раскладка /pyinstall нормализуется, как в шаге 4.
 RUN pip3 install --break-system-packages --no-cache-dir --no-deps --retries 5 --timeout 120 --prefix=/pyinstall \
-        "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.250" && \
+        "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.253" && \
     if [ -d /pyinstall/local ]; then \
         cp -a /pyinstall/local/. /pyinstall/ && rm -r /pyinstall/local; \
     fi && \

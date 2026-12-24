@@ -32,12 +32,16 @@ import time
 from functools import partial
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
+from rob_box_dialog.knowledge import MUSIC_PIECE
 from rob_box_dialog.plan.sync import beat_heard_at
 from rob_box_music.model import BEATS_PER_BAR
 from rob_box_music.track_brief import track_brief
 from rob_box_dialog_host.music_player_state import build_music_event_payload, build_music_state_payload
 
 _LOG = logging.getLogger(__name__)
+
+#: Источники названной пьесы в фактах заказа (``engine_tools.SOURCE_PIECE``, ``SOURCE_MELODY``).
+PIECE_SOURCES = ("piece", "melody")
 
 
 def beat_fields(snap: Mapping[str, Any], ts: float) -> Dict[str, Any]:
@@ -49,6 +53,16 @@ def beat_fields(snap: Mapping[str, Any], ts: float) -> Dict[str, Any]:
         return {}
     heard = beat_heard_at(ts, float(snap.get("late_beats") or 0.0), bpm, float(snap.get("latency_s") or 0.0))
     return {"beat_at": round(heard, 4), "bar_beats": float(BEATS_PER_BAR)}
+
+
+def content_field(dj: Mapping[str, Any]) -> Dict[str, str]:
+    """``content`` события ``started`` - что за музыка встала: песня (``knowledge.MUSIC_SONG``; у трека кэша факт
+    кладёт ``gen.library_play.content_fact``) или названная пьеса (``MUSIC_PIECE``). Чтение вслух уступает им
+    (ADR-0150 §5.6.4). Сет, подложка выступления, бит и трек под настроение - фон: поля нет."""
+    if dj.get("enabled") or dj.get("backing"):
+        return {}
+    content = MUSIC_PIECE if dj.get("source") in PIECE_SOURCES else dj.get("content")
+    return {"content": content} if content else {}
 
 
 def _missing_synth_fail(detail: str) -> bool:
@@ -174,12 +188,13 @@ class PlayerOwner:
                 self._choir = _choir_fields(track_id == self._once, choir_levels, beat)
                 if self._pending_dj is not None:
                     self._dj, self._pending_dj = _at_clock_tempo(self._pending_dj, snap), None
+                content = content_field(self._dj)
         if stale:
             self._log.warning(f"⚠️ [music] started track_id={track_id} устарел — заменён до старта")
             return
         fields = {k: snap.get(k) for k in ("clock_beat", "start_beat", "phase_in_form", "late_beats",
                                            "bpm", "deck", "form_beats", "players_aligned", "latency_s")}
-        fields.update(beat)
+        fields.update(beat, **content)
         _log_started(self._log, snap, f"🎵 [music] started track_id={track_id} "
                      + " ".join(f"{k}={v}" for k, v in fields.items()))
         self._publish_event(build_music_event_payload("started", track_id, ts=now, **fields))

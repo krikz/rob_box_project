@@ -233,11 +233,12 @@ def on_music(node: Any, snapshot: Any) -> None:
 
 
 def on_music_event(node: Any, msg: Any) -> None:
-    """``/voice/music/event``: ``nearly_finished``/``finished``/``idle`` подложки — выступлению."""
+    """``/voice/music/event`` — выступлению: события его подложки и ``started`` любой музыки. ``ts`` события идёт
+    вместе с полями: песня или пьеса, вставшая раньше чтения, чтению не помеха, позже — чтение ей уступает."""
     host = performer(node)
     event = parse_music_event(getattr(msg, "data", None))
     if host is not None and event is not None:
-        host.on_music_event(event.event, event.track_id, event.fields)
+        host.on_music_event(event.event, event.track_id, {"ts": event.ts, **event.fields})
 
 
 #: Род речи робота, когда пол голоса неизвестен (голос вне каталога) или средний: РОББОКС - «он» (фразы кода -

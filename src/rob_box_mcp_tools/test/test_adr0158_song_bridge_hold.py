@@ -89,6 +89,7 @@ def test_song_over_a_long_synth_bridge_enters_on_the_next_bar_with_a_crossfade(t
     assert live["track_id"] == hold.live_id and live["deck"] == "B"
     assert live["start_beat"] % BAR == 0 and live["start_beat"] - ready <= BAR + gs.CUT_IN_CUE_BEATS  # ≤ 1 такт
     assert live["start_beat"] < bridge["start_beat"] + bridge["form_beats"] - XFADE  # не на границе формы моста
+    assert "content" not in live  # запись без голоса - фон: чтение вслух ей не уступает
     rig.clock.run_until(ready + bridge["form_beats"])
     free = [m for _, m in rig.log.lines if "deck A free" in m]
     assert free, "мост не ушёл"
@@ -165,6 +166,7 @@ def test_cache_bridge_of_a_song_loops_until_the_song_then_crossfades(tmp_path, m
     rig.clock.run_until(ready + 3 * bridge["form_beats"])
     live = _events(rig, "started")[-1]
     assert live["track_id"] == hold.live_id and live["deck"] == "B"
+    assert "content" not in bridge and live["content"] == "song"  # чтение уступает песне, а не её мосту
     # мост — файл: вход на ближайшем такте, мост гаснет огибающей деки (14.10: ждал конца прохода файла, 52 с)
     assert live["start_beat"] - ready <= BAR + gs.CUT_IN_CUE_BEATS
     finished = _events(rig, "finished")
