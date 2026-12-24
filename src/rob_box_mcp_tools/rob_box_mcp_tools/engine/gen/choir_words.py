@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import zlib
 from typing import Any, Callable, List, Mapping, Optional, Sequence
 
@@ -22,24 +21,20 @@ _LOG = logging.getLogger(__name__)
 
 #: Песен просят несколько разом: кто не ответил за этот срок, в выборе не участвует.
 ASK_DEADLINE_S = 15.0
-#: Быстрая модель провайдера путает ударения в именах: слова пишет старшая, без рассуждения.
-WORD_MODELS: Mapping[str, str] = {"deepseek": "deepseek-v4-pro"}
 UNTITLED = "Песня хора"
 
 
 def harness_ask_all(env: Optional[Mapping[str, str]] = None, log: Callable[[], Any] = lambda: _LOG
                     ) -> Optional[AskAll]:
-    """Вопросы модели ``llm_harness`` разом; на какой она не ответила — ``None`` на его месте. Ключа нет — ``None``."""
-    from rob_box_harness.decision.chat_choice import DEFAULT_PROVIDER, PROVIDER_ENV
-
-    from ..chooser_model import build_provider, run_sync
+    """Вопросы модели ``llm_harness`` разом; на какой она не ответила — ``None`` на его месте. Ключа нет — ``None``.
+    Слова пишет старшая модель без рассуждения (``writer_model``): быстрая путает ударения в именах."""
+    from ..chooser_model import build_provider, run_sync, writer_model
 
     provider = build_provider("llm_harness", env, timeout_s=ASK_DEADLINE_S)
     if provider is None:
         log().warning("🎶 [choir] слова новых песен писать некому: нет ключа llm_harness")
         return None
-    settings = os.environ if env is None else env
-    model = WORD_MODELS.get(settings.get(PROVIDER_ENV) or DEFAULT_PROVIDER, "")
+    model = writer_model(env)
 
     async def one(ask: Ask) -> Optional[Mapping[str, Any]]:
         try:
@@ -64,4 +59,4 @@ def song_piece(song: SongText, topic: str = "") -> ChoirPiece:
     return ChoirPiece(title, f"song:{seed:08x}", names, song=song, seed=seed)
 
 
-__all__ = ["ASK_DEADLINE_S", "WORD_MODELS", "harness_ask_all", "song_piece"]
+__all__ = ["ASK_DEADLINE_S", "harness_ask_all", "song_piece"]

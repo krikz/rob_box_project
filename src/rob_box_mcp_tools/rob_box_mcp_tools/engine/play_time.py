@@ -2,6 +2,8 @@
 
 :func:`asked_time` снимает срок со слов заказа и с реплики хода, :func:`play_length` переводит его в доли трека. Доли
 отсчитывает ``PlayerOwner`` (``play(..., beats=...)``): срок вышел — трек кончился, как кончается пьеса без срока.
+Запись (трек кэша, сочинённый трек, песня) кончается вместе с файлом — срок она набирает повторами
+(:func:`record_time`, ``gen.audio.repeated``).
 """
 
 from __future__ import annotations
@@ -40,6 +42,11 @@ def play_length(program: Any, once: bool, seconds: Optional[float], log: Any) ->
     return {"once": True, "beats": beats}
 
 
+def record_time(seconds: Optional[float]) -> Dict[str, float]:
+    """Срок записи для ``play_library_track``: она повторяется целиком; срок не назван — звучит один раз."""
+    return {"seconds": seconds} if seconds else {}
+
+
 def asked_time(text: str, heard_text: Optional[str]) -> Tuple[Optional[float], str, Optional[str]]:
     """``(срок в секундах, слова заказа, реплика хода)`` — оба текста уже без слов срока. Срока у заказа нет —
     ``None`` и тексты, какими были. Модель передаёт и одно название («чардаш») — тогда срок слышен из реплики."""
@@ -67,4 +74,4 @@ def _of_another(order: str, heard_text: str) -> bool:
     return bool(apart) and all(ASK_JOINS.intersection(between) for between in apart)
 
 
-__all__ = ["PHRASE_BEATS", "asked_time", "play_beats", "play_length"]
+__all__ = ["PHRASE_BEATS", "asked_time", "play_beats", "play_length", "record_time"]
