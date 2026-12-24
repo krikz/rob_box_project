@@ -48,3 +48,13 @@ def choir_levels(path: str) -> str:
         return ""
     levels = np.clip((energy / peak - 0.15) / 0.85, 0, 1)
     return (np.rint(9 * levels).astype(np.uint8) + ord("0")).tobytes().decode("ascii")
+
+
+def repeated_levels(levels: str, passes: int, pass_s: float) -> str:
+    """Огибающая файла, который звучит ``passes`` раз подряд, по ``pass_s`` секунд на проход. Снимок держит первые
+    :data:`MAX_SECONDS` секунд: на «пять минут» рот поёт все пять."""
+    if passes < 2 or not levels:
+        return levels
+    starts = [round(number * pass_s * LEVELS_HZ) for number in range(passes + 1)]
+    repeats = (levels[:after - start].ljust(after - start, "0") for start, after in zip(starts, starts[1:]))
+    return "".join(repeats)[:MAX_SECONDS * LEVELS_HZ]

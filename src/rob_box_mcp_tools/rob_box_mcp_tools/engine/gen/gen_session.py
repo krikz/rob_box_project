@@ -54,7 +54,7 @@ from rob_box_music.works import norm
 
 from ..renardo_adapter import ALIGN_LEAD_BEATS
 from ..session import NEARLY_LEAD_BEATS
-from .audio import AudioUnavailable, audio_track
+from .audio import AudioUnavailable, audio_track, repeated
 from .budget import Budget
 from .cover import RTTTL_SOURCE
 from .library_play import content_fact
@@ -762,6 +762,7 @@ class BridgeHold:
         self._owner, self._model, self._program, self._library = owner, model, program, library
         self._facts, self._log, self.on_live, self._run, self._wait = dict(facts or {}), logger, on_live, run, wait_s
         self._result: Optional[Tuple[str, str]] = None  # (id трека кэша, название)
+        self._seconds: Optional[float] = None  # сколько звучать результату; нет — один раз
         self._event = threading.Event()
         self.bridge_id = program.track_id
         self.live_id = ""
@@ -780,8 +781,10 @@ class BridgeHold:
         ids = {self.bridge_id, self.live_id} - {""}
         return self.session.active and bool(ids & {now.get("track_id"), now.get("pending")})
 
-    def deliver(self, library_id: str, title: str = "") -> bool:
-        """Результат готов: войдёт кроссфейдом на ближайшем такте. ``False`` — деку занял другой заказ."""
+    def deliver(self, library_id: str, title: str = "", seconds: Optional[float] = None) -> bool:
+        """Результат готов: войдёт кроссфейдом на ближайшем такте и прозвучит ``seconds`` (нет — один раз).
+        ``False`` — деку занял другой заказ."""
+        self._seconds = seconds
         return self._settle((library_id, title))
 
     def fail(self) -> bool:
@@ -843,6 +846,7 @@ class BridgeHold:
             try:
                 track = replace(audio_track(self._library().get_track_info(self._result[0]), track_id, run=self._run),
                                 bpm_nominal=int(self._program.bpm))
+                track = repeated(track, self._seconds)
             except (AudioUnavailable, KeyError) as exc:  # файл не звучит — финал моста, а не вечный мост
                 self._log.warning(f"⚠️ [bridge] {self.bridge_id}: результат {self._result[0]} не звучит: {exc}")
                 self._result = None

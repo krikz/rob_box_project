@@ -227,6 +227,23 @@ def _teed_events(publish: Callable[[str], None], log: MusicEventLog) -> Callable
     return publish_event
 
 
+def _chat_post(node: Any) -> Callable[..., None]:
+    """Сообщение в чат Телеграма, откуда просили песню (#5542): ``post(чат, текст, вид)``. Песня готовится минуту и
+    приходит, когда ход чата давно кончился, поэтому в ``/dialog/output`` пишет сам владелец музыки."""
+    from rob_box_dialog_msgs.msg import DialogOutput
+
+    from .base import shared_publisher
+
+    output = shared_publisher(node, DialogOutput, "/dialog/output", 10)
+
+    def post(chat: str, text: str, kind: str = "") -> None:
+        msg = DialogOutput()
+        msg.agent, msg.channel_ref, msg.text, msg.kind = _dialog_kn.TEXT_CHANNEL_AGENT, chat, text, kind
+        output.publish(msg)
+
+    return post
+
+
 def _set_reasoner(node: Any) -> SetReasoner:
     """PR-10: ризонер плана сета по параметрам ноды; ``music_reasoner: false`` — ноль вызовов LLM."""
     return SetReasoner(enabled=bool(node.get_parameter("music_reasoner").value),
@@ -273,14 +290,15 @@ def _song_studio(node: Any, events: Any) -> Optional[SongStudio]:
 def _play_cached(node: Any) -> Any:
     """Шов «сыграть трек кэша» для внутренних исполнителей (путь, песня, кавер, сет; ADR-0158 PR-9): функция
     ``play_library_track`` на кэше ноды, а не тул по реестру. Кэш поднимается позже движка — читаем лениво.
-    ``hold`` — мост ожидания песни (петля с кроссфейдом через ``BridgeHold``, ``engine_tools.hold_start``)."""
-    def play(track_id: str, hold: Any = None) -> Any:
+    ``hold`` — мост ожидания песни (петля с кроссфейдом через ``BridgeHold``, ``engine_tools.hold_start``);
+    ``seconds`` — сколько играть («на пять минут»): запись повторяется целиком."""
+    def play(track_id: str, hold: Any = None, seconds: Optional[float] = None) -> Any:
         library = getattr(node, "_generated_music_library", None)
         if library is None:
             from .base import MCPToolResult
 
             return MCPToolResult(success=False, error="библиотека генераций недоступна — трек не заиграл")
-        return play_library_track(node, library, track_id, hold=hold)
+        return play_library_track(node, library, track_id, hold=hold, seconds=seconds)
 
     return play
 
@@ -305,13 +323,16 @@ def _instrumental_maker(node: Any, cover: Any) -> Any:
 
 
 def _choir_order(node: Any) -> Any:
-    """«Спой хором …» (#5542): ноты каталога и библиотеки партитур голосами Химеры. Денег не стоит: счёт на самом
-    роботе; готовое лежит в том же кэше (поднимается позже движка — читаем лениво)."""
+    """«Спой хором …» (#5542): ноты каталога и библиотеки партитур голосами Химеры или новая песня, слова которой
+    пишет модель. Счёт голосов денег не стоит: он на самом роботе; готовое лежит в том же кэше (поднимается позже
+    движка — читаем лениво)."""
     from .engine.choir_order import ChoirOrder
     from .engine.gen.choir import ChoirMaker
+    from .engine.gen.choir_words import harness_ask_all
 
     maker = ChoirMaker(lambda: getattr(node, "_generated_music_library", None), log=node.get_logger)
-    return ChoirOrder(maker, _play_cached(node), _speaker(node), log=node.get_logger)
+    return ChoirOrder(maker, _play_cached(node), _speaker(node), log=node.get_logger,
+                      ask=harness_ask_all(log=node.get_logger), post=_chat_post(node))
 
 
 def _gen_set_maker(node: Any, cover: Any) -> Any:

@@ -40,9 +40,11 @@ import importlib
 import json
 import os
 import sys
+import tempfile
 import threading
 import types
 import unittest
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 # ``StdString`` (provided by the rclpy stub injected at first import) is
@@ -957,6 +959,24 @@ class TestChatStopAndQuote(TestTelegramBridge):
             ("stop", 42),
             ("deliver", 42, "Остановил.", "", "tg:42:700"),
         ])
+
+    async def test_a_song_of_the_robot_leaves_the_topic_as_a_file_not_as_text(self) -> None:
+        """#5542: ``DialogOutput(kind=song)`` - из топика в очередь чата, оттуда в ``send_audio``, а не JSON текстом."""
+        from rob_box_telegram import chat_sender, song_file
+
+        items, track_id = self._queued(), "a" * song_file.ID_LENGTH
+        payload = json.dumps({"id": track_id, "title": "Снег во дворе"}, ensure_ascii=False)
+        self._subscription_for("/dialog/output").callback(types.SimpleNamespace(
+            agent="telegram", channel_ref="telegram:42", text=payload, speech_id="", role="", kind=song_file.SONG_KIND))
+        [item] = items
+        bot = MagicMock(name="Application.bot", send_audio=AsyncMock(), send_message=AsyncMock())
+        with tempfile.TemporaryDirectory() as cache, patch.object(song_file, "LIBRARY", Path(cache)):
+            (Path(cache) / track_id).mkdir()
+            (Path(cache) / track_id / "track.mp3").write_bytes(b"mp3")
+            await self._node_mod._dispatch(chat_sender.ChatSender(bot, rich=False), *item)
+        sent = bot.send_audio.await_args.kwargs
+        self.assertEqual((sent["chat_id"], sent["audio"], sent["title"]), (42, b"mp3", "Снег во дворе"))
+        bot.send_message.assert_not_awaited()
 
     # ── #3868: вопрос «Маршрут: … Поехали?» и его кнопки ─────────────────
 

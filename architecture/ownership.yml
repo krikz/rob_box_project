@@ -369,7 +369,9 @@ topics:
     introduced_by: "PR-12a (#3706)"
     # v2: ответ и фразы об исходе телеграм-агента своему чату (channel_ref telegram:<chat_id>); при v1 - эхо
     # /voice/dialogue/response, его удалит PR-15
-    writers_allowed: [dialog_node]
+    # mcp_server - только готовая песня хора и её исход чату, который её просил (kind=song, engine/choir_order.py,
+    # #5542): песня сочиняется и считается минуты, ход чата к этому времени давно кончился
+    writers_allowed: [dialog_node, mcp_server]
     readers: [telegram_node]
   /dialog/mind:
     owner: dialog_node

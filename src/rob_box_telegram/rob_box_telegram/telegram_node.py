@@ -54,7 +54,7 @@ from .update_routing import register_handlers
 
 # AV-23 (issue #1915, P8): per-chat /radio mode — голосовые из Telegram
 # как рация → /avatar/voice_in. См. radio.py + voice_transcode.py.
-from . import chat_refs, observe_video, person_photo, route_ask
+from . import chat_refs, observe_video, person_photo, route_ask, song_file
 from .chat_sender import KIND_BEGIN, KIND_STOP, ChatSender
 from .radio import RadioPublisher
 from .speech_receipts import SpeechReceipts
@@ -203,6 +203,8 @@ async def _dispatch(
         await sender.send_person_photo(chat_id, text, fetch)
     elif kind == observe_video.VIDEO_KIND:  # #6158: ролик наблюдения - байты у узла наблюдения на Vision
         await observe_video.deliver(sender, chat_id, text, clip_fetch)
+    elif kind == song_file.SONG_KIND:  # #5542: песня, которую робот спел по просьбе из чата
+        await song_file.deliver(sender, chat_id, text)
     elif kind == ASK_KIND:  # #3868: маршрут из чата - вопросом с кнопками
         await route_ask.deliver(sender, asks, chat_id, text, role, ref)
     elif ref:

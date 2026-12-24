@@ -1260,7 +1260,7 @@ def test_chat_tool_call_gets_the_chat_text_not_the_voice_turn(monkeypatch):
     try:
         made._on_utterance(_chat_utterance("сыграй Running Up That Hill на балалайке"))
         made.last_chat_turn.result(timeout=10)
-        assert seen == [{"heard_text": "сыграй Running Up That Hill на балалайке"}]
+        assert seen == [{"heard_text": "сыграй Running Up That Hill на балалайке", "chat": "telegram:42"}]
     finally:
         made.shutdown()
 
@@ -1391,7 +1391,7 @@ def test_chat_turn_gets_no_gate_keys_even_when_the_text_names_someone_4054(monke
         text = "меня зовут Тамара, сыграй Running Up That Hill"
         made._on_utterance(_chat_utterance(text))
         made.last_chat_turn.result(timeout=10)
-        assert seen == [{"heard_text": text}]
+        assert seen == [{"heard_text": text, "chat": "telegram:42"}], "чат - куда прислать готовую песню (#5542)"
     finally:
         made.shutdown()
 

@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from fractions import Fraction
-from typing import Callable, Dict, List, Tuple
+from typing import Callable, Dict, List, Mapping, Tuple
 
 import numpy as np
 from scipy.signal import butter, fftconvolve, resample_poly, sosfilt
@@ -22,6 +22,10 @@ TAIL_S = 2.2  # после последнего такта
 FADE_S = 1.2
 LEVEL = 0.1  # громкость партии при 0 дБ
 PEAK = 0.89
+#: Солист «поёт», когда он громче этой доли своей громкости; окно, по которому это видно, и плавность, секунды.
+SINGS, SINGS_WINDOW_S, SINGS_GLIDE_S = 0.25, 0.04, 0.1
+#: Ниже этой частоты под солистом ничего не тише: слов там нет, а бас и бочка держат песню.
+UNDER_LOW_HZ = 150
 #: Подъём низа баса (до 170 Гц) и бочки (до 110 Гц), разгон усилителя «гитар», дБ — раскладка, принятая хозяином 23.12.
 BASS_SHELF_DB, KICK_SHELF_DB, DRIVE_DB = 9.0, 7.0, 19.0
 GAINS_DB = {"guitar_voice": -8.0, "amp": -2.0, "bass": 0.0, "lead": 3.0, "voices": 0.5, "kit": 6.0, "hats": 5.0}
@@ -123,6 +127,19 @@ class Desk:
         dry[first: first + len(signal)] += stereo
         send[first: first + len(signal)] += stereo * wet
 
+    def under_lead(self, quieter: Mapping[str, float], until_s: float) -> None:
+        """Пока поёт солист, шины ``quieter`` выше низа тише на столько дБ; в паузах — полный голос."""
+        lead = self.buses["lead"][0].sum(axis=1)
+        level = np.sqrt(np.maximum(running_mean(lead ** 2, int(SINGS_WINDOW_S * RATE)), 0)) / max(loudness(lead), 1e-9)
+        sings = np.clip(level / SINGS, 0, 1)
+        sings[int(until_s * RATE):] = 0
+        sings = running_mean(sings, int(SINGS_GLIDE_S * RATE))
+        for bus in quieter.keys() & self.buses.keys():
+            gain = (10 ** (-quieter[bus] * sings / 20))[:, None]
+            lows = [sosfilt(butter(2, UNDER_LOW_HZ, "lowpass", fs=RATE, output="sos"), lane, axis=0)
+                    for lane in self.buses[bus]]
+            self.buses[bus] = tuple(low + (lane - low) * gain for low, lane in zip(lows, self.buses[bus]))
+
     def master(self, impulse: Sound, wet_gain: float, push: float) -> Sound:
         """Шины с их уровнями, помещение, мягкий потолок и спад в конце."""
         dry, send = np.zeros((self.size, 2)), np.zeros((self.size, 2))
@@ -204,6 +221,8 @@ def mix_choir(plan: ChoirPlan, take: Callable[[VoiceJob], Sound]) -> Sound:
     desk = Desk(seconds_of(plan))
     _voices(desk, plan, take)
     _beats(desk, plan, take)
+    if plan.under_lead:
+        desk.under_lead(dict(plan.under_lead), START_S + plan.bars * bar_seconds(plan.song))
     if plan.beats:
         return desk.master(room(), 1.0, 0.95)
     return desk.master(hall(), 2.2, 0.8)
