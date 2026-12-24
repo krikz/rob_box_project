@@ -35,7 +35,10 @@ Env, Cmd, Entrypoint, WorkingDir, Labels…), ОС и архитектура. В
 одним `history[53].created`, и выкатка с `restart_scope=changed` пересоздала его зря, оборвав связь через бота.
 
 --restore-tags: если прежнего тега на плате нет (уборка образов его сняла), ставит его на тот же образ —
-иначе `compose up --pull never` не найдёт образ по строке.
+иначе `compose up --pull never` не найдёт образ по строке. Если образ набора — близнец работающего (содержимое то
+же, ID другой), переставляет тег набора на работающий образ. Близнеца никто не запускает: уборка образов удаляла
+его вместе с тегом набора, и проверке набора нечего было сличить — «образы Main с разных коммитов» при верной
+выкатке (набор №15, 24.12.2026, `ros2-control`).
 
 --pull-missing: у работающего сервиса с пином тега образа под новой строкой на плате нет — скачать его
 (`docker pull`) до сверки. Так бывает у сервисов профилей, которые preflight выкатки не тянет: sensor-bridge
@@ -164,7 +167,10 @@ class Plan:
     keep: dict[str, str] = field(default_factory=dict)
     force: dict[str, list[str]] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
+    #: (образ, снятый прежний тег) — вернуть тег, на котором остаётся сервис
     restore: list[tuple[str, str]] = field(default_factory=list)
+    #: (ID работающего образа, строка образа набора) — под строкой набора лежит близнец с другим ID
+    retag: list[tuple[str, str]] = field(default_factory=list)
 
 
 def pin_variable(raw_image: str) -> str | None:
@@ -233,9 +239,7 @@ def plan_for(state: State, env: dict[str, str], now: datetime, max_age_hours: fl
                         f"тег {name}={old_value} остаётся: под {new_value} тот же образ — {', '.join(running)}"
                     )
                     for service in running:
-                        container = state.containers[service]
-                        if state.image_ids.get(container.config_image) is None:
-                            plan.restore.append((state.images[service], container.config_image))
+                        _plan_tags(plan, state, service)
                     continue
                 reason = f"прежний тег {old_value!r} не похож на тег"
             elif len(old_values) > 1:
@@ -296,6 +300,21 @@ def plan_for(state: State, env: dict[str, str], now: datetime, max_age_hours: fl
                     plan.force.setdefault(other, []).append(note)
             break
     return plan
+
+
+def _plan_tags(plan: Plan, state: State, service: str) -> None:
+    """Какие теги поправить сервису, который остаётся на прежнем теге.
+
+    Прежний тег у близнеца возвращается на работающий образ, а не на образ набора: под чужим ID compose счёл бы
+    образ сменившимся и пересоздал контейнер.
+    """
+    container = state.containers[service]
+    desired = state.images[service]
+    is_twin = state.image_ids.get(desired) != container.image_id
+    if state.image_ids.get(container.config_image) is None:
+        plan.restore.append((container.image_id if is_twin else desired, container.config_image))
+    if is_twin and (container.image_id, desired) not in plan.retag:
+        plan.retag.append((container.image_id, desired))
 
 
 def _under_any(path: str, sources: list[str]) -> bool:
@@ -559,11 +578,19 @@ def pull_missing(state: State, timeout_s: float = PULL_TIMEOUT_S) -> list[str]:
 
 
 def restore_tags(plan: Plan) -> list[str]:
-    """Вернуть снятые прежние теги на тот же образ; что сделано — строками отчёта."""
+    """Вернуть снятые прежние теги и поставить теги набора на работающие образы; что сделано — строками отчёта."""
     done = []
-    for desired, old in plan.restore:
-        _run(["docker", "tag", desired, old])
-        done.append(f"# тег {old} возвращён (тот же образ, что {desired})")
+    for image, old in plan.restore:
+        _run(["docker", "tag", image, old])
+        done.append(f"# тег {old} возвращён (тот же образ, что {image})")
+    for running_id, desired in plan.retag:
+        # Сервис остаётся на прежнем теге, и compose тег набора не читает: не вышло — план всё равно верен.
+        try:
+            _run(["docker", "tag", running_id, desired])
+        except PlanError as error:
+            done.append(f"# тег {desired} остался на близнеце: {_one_line(str(error))}")
+            continue
+        done.append(f"# тег {desired} переставлен на работающий образ {_short(running_id)}: содержимое то же")
     return done
 
 
