@@ -29,6 +29,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from functools import partial
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
 from rob_box_dialog.plan.sync import beat_heard_at
@@ -53,6 +54,13 @@ def beat_fields(snap: Mapping[str, Any], ts: float) -> Dict[str, Any]:
 def _missing_synth_fail(detail: str) -> bool:
     """``/fail`` от ``/s_new`` про несуществующий SynthDef — нота не прозвучала."""
     return detail.startswith("/s_new") and "not found" in detail
+
+
+def _choir_fields(once: bool, levels: str, beat: Mapping[str, Any]) -> Dict[str, Any]:
+    """Рот по готовому хору от той же звучащей доли, что в started. Петле и мосту огибающая не подходит."""
+    if once and levels and "beat_at" in beat:
+        return {"choir_levels": levels, "choir_at": beat["beat_at"]}
+    return {}
 
 
 def _with_timing(facts: Dict[str, Any], current: Optional[Mapping[str, Any]], once: Optional[str]) -> Dict[str, Any]:
@@ -116,6 +124,7 @@ class PlayerOwner:
         self._lock = threading.Lock()
         self._pending: Optional[str] = None
         self._current: Optional[Dict[str, Any]] = None
+        self._choir: Dict[str, Any] = {}
         self._dj: Dict[str, Any] = {"enabled": False}
         self._rejected: set = set()
         self._queued: Optional[Tuple[Any, str]] = None  # (программа N+1, expected_previous)
@@ -128,7 +137,8 @@ class PlayerOwner:
         #: Слушатель ``finished`` конечного трека (``SetSession``: последний трек сета): ``track_id``.
         self.on_finished: Optional[Callable[[str], None]] = None
 
-    def play(self, program: Any, dj: Optional[Mapping[str, Any]] = None, *, once: bool = False) -> Dict[str, Any]:
+    def play(self, program: Any, dj: Optional[Mapping[str, Any]] = None, *, once: bool = False,
+             choir_levels: str = "") -> Dict[str, Any]:
         """Проверить ресурсы и запустить программу на деке. Звук — по событию ``started``.
 
         ``once`` — один проход формы, потом ``finished`` (иначе форма повторяется до стопа или следующего трека).
@@ -142,14 +152,14 @@ class PlayerOwner:
             self._queued, self._pending_dj = None, None
             self._once = program.track_id if once else None
         try:
-            self._adapter.start(program, self.track_started)
+            self._adapter.start(program, partial(self.track_started, choir_levels=choir_levels))
         except Exception as exc:  # noqa: BLE001 — отказ громкий, а не тишина
             return self._reject(program.track_id, "exec_error", f"{type(exc).__name__}: {exc}")
         self._log.info(f"🎵 [music] exec track_id={program.track_id} deck={program.deck} "
                        f"bpm={program.bpm} — ждём started")
         return {"ok": True, "track_id": program.track_id}
 
-    def track_started(self, snap: Dict[str, Any]) -> None:
+    def track_started(self, snap: Dict[str, Any], *, choir_levels: str = "") -> None:
         """Колбэк адаптера из потока клока: трек реально встал на долю ``start_beat``."""
         track_id = snap.get("track_id")
         with self._lock:
@@ -158,16 +168,18 @@ class PlayerOwner:
             else:
                 stale = False
                 self._pending = None
-                self._current = dict(snap, started_at=self._clock())
+                now = self._clock()
+                beat = beat_fields(snap, now)
+                self._current = dict(snap, started_at=now)
+                self._choir = _choir_fields(track_id == self._once, choir_levels, beat)
                 if self._pending_dj is not None:
                     self._dj, self._pending_dj = _at_clock_tempo(self._pending_dj, snap), None
         if stale:
             self._log.warning(f"⚠️ [music] started track_id={track_id} устарел — заменён до старта")
             return
-        now = self._clock()
         fields = {k: snap.get(k) for k in ("clock_beat", "start_beat", "phase_in_form", "late_beats",
                                            "bpm", "deck", "form_beats", "players_aligned", "latency_s")}
-        fields.update(beat_fields(snap, now))
+        fields.update(beat)
         _log_started(self._log, snap, f"🎵 [music] started track_id={track_id} "
                      + " ".join(f"{k}={v}" for k, v in fields.items()))
         self._publish_event(build_music_event_payload("started", track_id, ts=now, **fields))
@@ -185,6 +197,7 @@ class PlayerOwner:
             if (self._current or {}).get("track_id") != track_id:
                 return
             self._current, self._once, self._dj = None, None, {"enabled": False}
+            self._choir = {}
             self.last_finished = track_id
         self._adapter.stop()
         self._log.info(f"🎵 [music] finished track_id={track_id}")
@@ -280,6 +293,7 @@ class PlayerOwner:
         with self._lock:
             last = (self._current or {}).get("track_id") or self._pending
             self._current = None
+            self._choir = {}
             self._pending = None
             self._dj, self._once = {"enabled": False}, None
             self._queued, self._pending_dj = None, None
@@ -301,8 +315,8 @@ class PlayerOwner:
         self.publish_state()
         return True
 
-    def _facts(self) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
-        """``(играющий трек, факты для снимка)``: поля ``dj`` (сет или факты заказа — название, источник, стиль, bpm,
+    def _snapshot(self) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any], Dict[str, Any]]:
+        """``(играющий трек, факты диалога, огибающая для лица)``: поля ``dj`` (название, источник, стиль, bpm,
         инструмент), время звучания трека: ``started_at``, у конечного — ``length_s`` (один проход формы), и ``brief`` -
         короткое описание трека из этих фактов (#4060, ``rob_box_music.track_brief``): его читает ``<music_state>`` хода
         вместо номера и id; описывать нечем - поля нет."""
@@ -310,7 +324,8 @@ class PlayerOwner:
             current = dict(self._current) if self._current else None
             facts = dict(self._dj)
             once = self._once
-        return current, _with_brief(_with_timing(facts, current, once))
+            choir = self._choir
+        return current, _with_brief(_with_timing(facts, current, once)), choir
 
     def position(self, track_id: str) -> Optional[Tuple[float, float, float]]:
         """``(доля клока, доля старта, форма)`` играющего ``track_id`` — вход результата по такту поверх моста
@@ -323,8 +338,8 @@ class PlayerOwner:
 
     def now_playing(self) -> Dict[str, Any]:
         """Что звучит на деке — для ``get_music_state`` (#3613): ``playing``, ``pending`` (поставлен, ждёт
-        ``started``), ``track_id`` и факты :meth:`_facts`; ``elapsed_s``/``remaining_s`` считает код, не LLM."""
-        current, facts = self._facts()
+        ``started``), ``track_id`` и факты :meth:`_snapshot`; ``elapsed_s``/``remaining_s`` считает код, не LLM."""
+        current, facts, _ = self._snapshot()
         with self._lock:
             pending = self._pending
         data: Dict[str, Any] = {**facts, "playing": current is not None, "pending": pending,
@@ -339,12 +354,13 @@ class PlayerOwner:
     def publish_state(self, finished_track_id: Optional[str] = None) -> None:
         """Опубликовать latched-снимок (после старта, стопа и при подключении к ROS)."""
         now = self._clock()
-        current, dj = self._facts()
+        current, dj, choir = self._snapshot()
         form_ends_at = None
         if current:
             pass_s = current["form_beats"] * 60.0 / current["bpm"]
             passes = int(max(0.0, now - current["started_at"]) // pass_s) + 1
             form_ends_at = current["started_at"] + passes * pass_s
+            dj.update(choir)
         self._publish_state(build_music_state_payload(
             playing=current is not None, track_id=(current or {}).get("track_id"),
             form_ends_at=form_ends_at, dj=dj, finished_track_id=finished_track_id, ts=now))

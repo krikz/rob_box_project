@@ -9,9 +9,9 @@ import pytest
 
 from rob_box_dialog import knowledge as kn
 from rob_box_animations.face import effects as E
-from rob_box_animations.face.face import IDLE_MA, SCENE_LIT_LIMIT_MA, FPS, Frame, frame_ma
+from rob_box_animations.face.face import IDLE_MA, SCENE_LIT_LIMIT_MA, FPS, Frame, frame_ma, tint_of
 from rob_box_animations.face.layout import CANVAS_AT, GROUP_OF, GROUP_SIZE
-from rob_box_animations.face.scene import IDLE, Scene
+from rob_box_animations.face.scene import IDLE, FaceContext, Scene
 from rob_box_animations.face.states import SCENES
 from rob_box_animations.face_director import FaceDirector
 
@@ -111,6 +111,29 @@ def test_features_keep_their_level_over_a_background_that_stays_dim(bg):
                 # яркая часть черт (радужка, ободок, зубы; и при моргании) хотя бы вдвое ярче фона
                 assert np.percentile(lv_b[lit], 90) >= 2.0 * lv_b[~lit].max(), (bg, panel)
     assert seen_bg > 0, bg
+
+
+@pytest.mark.parametrize('name', kn.MUSIC_SCENES)
+def test_music_wave_colours_features_but_keeps_pupils_and_mouth_gaps_dark(name):
+    t = 2.24
+    scene = Scene(SCENES[name])
+    tint = tint_of('rainbow', t)
+    plain = scene.frame(t, FaceContext(bpm=118, tint=tint))
+    shown = scene.frame(t, FaceContext(bpm=118, tint=tint, face={'bg': 'rainbow'}, bg_gain=1.0))
+    dark = {p: level(getattr(plain, p)) == 0 for p in FRONT}
+    wave = E.under(plain, E.bg_rainbow(t))
+    for p in FRONT:
+        assert dark[p].any() and not getattr(shown, p)[dark[p]].any(), p
+        lit = ~dark[p]
+        assert np.array_equal(getattr(shown, p)[lit], getattr(wave, p)[lit]), p
+    assert np.array_equal(shown.rear_l, wave.rear_l)
+    assert np.array_equal(shown.rear_r, wave.rear_r)
+
+
+def test_music_shockwave_still_crosses_the_gap_between_the_eq_bars():
+    scene = Scene(SCENES['music_groove'])
+    ctx = FaceContext(bpm=118, face={'bg': 'rainbow', 'fx': 'shockwave'})
+    assert scene.frame(E.PULSE_LEAD_S, ctx).mouth[2, 12].max() > E.BG_LV
 
 
 @pytest.mark.parametrize('bg', list(E.BACKGROUNDS))
