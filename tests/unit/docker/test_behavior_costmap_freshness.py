@@ -144,6 +144,7 @@ def test_patch_applies_on_pinned_behaviors(tmp_path: Path):
     heading_cpp = (src / "nav2_behaviors/plugins/drive_on_heading.cpp").read_text(encoding="utf-8")
     assert "costmapTickStatusFor" not in heading_cpp
     heading = (src / "nav2_behaviors/include/nav2_behaviors/plugins/drive_on_heading.hpp").read_text(encoding="utf-8")
+    assert "costmapTickStatus() const override;" in heading
     assert "template<typename ActionT>" in heading
     assert "Status DriveOnHeading<ActionT>::costmapTickStatus() const" in heading
     assert "costmapTickStatusFor" in heading
