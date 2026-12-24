@@ -348,6 +348,7 @@ class TestMusicStrictGate:
         audio_node.respeaker.set_vad_threshold.assert_called_with(6.0)
 
     def test_music_idle_restores_threshold(self, audio_node):
+        self._disable_barge_in_with_music(audio_node)
         audio_node.respeaker.is_connected = MagicMock(return_value=True)
         audio_node.respeaker.set_vad_threshold = MagicMock(return_value=True)
         audio_node.music_active = True
@@ -442,7 +443,7 @@ class TestBargeInWithMusic:
     Acceptance:
     - barge_in_with_music=True + music_active=True → VAD=True пропускается.
     - _on_music_state("playing") НЕ поднимает аппаратный VAD threshold.
-    - _on_music_state("idle") восстанавливает поведение.
+    - _on_music_state("idle") порог тоже не трогает.
     """
 
     def test_vad_passes_during_music_when_barge_in_enabled(self, audio_node):
@@ -490,8 +491,10 @@ class TestBargeInWithMusic:
         assert audio_node.music_active is True
         audio_node.respeaker.set_vad_threshold.assert_not_called()
 
-    def test_on_music_idle_restores_threshold(self, audio_node):
-        """Issue #1764: при остановке музыки возвращаем дефолтный VAD."""
+    def test_on_music_idle_leaves_threshold_alone(self, audio_node):
+        """Музыка порог не поднимала — на остановке возвращать нечего.
+
+        На роботе 24.12 «возврат» 102 раза за сутки упирался в выключенную запись (#6403) и шёл в журнал ошибкой."""
         audio_node.respeaker.is_connected = MagicMock(return_value=True)
         audio_node.respeaker.set_vad_threshold = MagicMock(return_value=True)
         audio_node.music_active = True
@@ -501,7 +504,23 @@ class TestBargeInWithMusic:
         audio_node._on_music_state(idle)
 
         assert audio_node.music_active is False
-        audio_node.respeaker.set_vad_threshold.assert_called_with(3.5)
+        audio_node.respeaker.set_vad_threshold.assert_not_called()
+
+    def test_threshold_write_that_is_switched_off_is_not_a_warning(self, audio_node):
+        """Запись параметров ReSpeaker выключена нарочно (#6403) — отказ не неисправность."""
+        audio_node.barge_in_with_music = False
+        audio_node.respeaker.is_connected = MagicMock(return_value=True)
+        audio_node.respeaker.set_vad_threshold = MagicMock(return_value=False)
+        logger = MagicMock()
+        audio_node.get_logger = MagicMock(return_value=logger)
+
+        playing = MagicMock()
+        playing.data = "playing"
+        audio_node._on_music_state(playing)
+
+        audio_node.respeaker.set_vad_threshold.assert_called_once_with(6.0)
+        logger.warning.assert_not_called()
+        assert any("#6403" in str(call) for call in logger.info.call_args_list)
 
     def test_barge_in_disabled_falls_back_to_rms_gate(self, audio_node):
         """Issue #1764: barge_in_with_music=False — legacy RMS-гейт.
