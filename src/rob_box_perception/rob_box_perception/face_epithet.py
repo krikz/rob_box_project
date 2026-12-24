@@ -13,6 +13,9 @@
    фоне описание по внешности и кличка из него. Ответ проверяет и решает ``rob_box_core.persona``, пишет
    ``FaceStore.set_epithet`` (ADR-0148).
 
+Здесь — когда спрашивать модель; что ей рассказать и что решить по ответу — ``epithet_book``. У записи и связанного с
+ней голоса кличка одна (этап 9): кому и когда её дать заново, решает ``epithet_exchange``.
+
 Каждое решение — строка ``[лицо] кличка …`` в логе с причиной: тихой деградации нет (capability-honest).
 
 Фильтр качества (ADR-0164 §4.1 «Цена и мусор»): вызывать модель только по снимку, на котором есть пять
@@ -23,16 +26,26 @@
 
 from __future__ import annotations
 
+import functools
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Callable, Dict, Iterable, Optional
+from typing import Any, Callable, Dict, Optional
 
 from rob_box_core import persona
 
 from rob_box_perception.face_look import LOOK_MIN_GAP_S, LOOK_PROMPT, LOOK_SCHEMA, before_after_jpeg, parse_look
 from rob_box_perception import face_deeds
-from rob_box_perception.face_store import EPITHET_POLICY_NONE, EPITHET_POLICY_VISION, previous_face_snapshot, record_dir
+from rob_box_perception.epithet_book import EpithetBook
+from rob_box_perception.epithet_exchange import VoiceRoster
+from rob_box_perception.face_store import (
+    EPITHET_POLICY_NONE,
+    EPITHET_POLICY_VISION,
+    EpithetRow,
+    best_snapshot_bytes,
+    previous_face_snapshot,
+    record_dir,
+)
 
 #: ``describer(jpeg, prompt, schema) -> ответ модели`` (строка JSON или dict).
 Describer = Callable[[bytes, str, Dict[str, Any]], Any]
@@ -86,7 +99,7 @@ class FaceEpithetNamer:
         budget: Optional[persona.CallBudget] = None,
         session_id: str = '',
         min_face_px: float = DEFAULT_MIN_FACE_PX,
-        foreign_taken: Optional[Callable[[], Iterable[str]]] = None,
+        voices: Optional[VoiceRoster] = None,
         runner: Optional[Callable[[Callable[[], None]], None]] = None,
         clock: Callable[[], float] = time.time,
         log_fn: Optional[Callable[[str, str], None]] = None,
@@ -94,10 +107,10 @@ class FaceEpithetNamer:
         self._store = store
         self._describer = describer
         self._budget = budget if budget is not None else persona.CallBudget()
-        self._session_id = session_id or f'vision-face-{int(clock())}'
         self._min_face_px = float(min_face_px)
-        # Клички голосовых профилей (второе хранилище). Обмен списком — этап 9; до него пусто.
-        self._foreign_taken = foreign_taken or (lambda: ())
+        #: Клички и речь голосовых профилей (второе хранилище); наполняет ``epithet_exchange.attach``.
+        self.voices = voices if voices is not None else VoiceRoster()
+        self._book = EpithetBook(store, self.voices, session_id or f'vision-face-{int(clock())}')
         self._runner = runner if runner is not None else _ThreadRunner()
         self._clock = clock
         self._log_fn = log_fn
@@ -140,41 +153,21 @@ class FaceEpithetNamer:
         with self._lock:
             self._counts[key] += 1
 
-    def _epithets(self) -> Dict[str, Optional[str]]:
-        """Клички записей хранилища (``people()``) — без отдельного метода в FaceStore (ADR-0145)."""
-        return {p['person_id']: p.get('epithet') for p in self._store.people()}
-
     def _current(self, person_id: str) -> Optional[str]:
-        return self._epithets().get(person_id)
-
-    def _current_reason(self, person_id: str) -> Optional[str]:
-        """Причина последней смены клички записи (``FaceStore.people()['epithet_reason']``)."""
-        return next((p.get('epithet_reason') for p in self._store.people() if p['person_id'] == person_id), None)
-
-    def _taken(self, person_id: str) -> list:
-        own = {pid: label for pid, label in self._epithets().items() if pid != person_id}
-        return persona.taken_union(own.values(), self._foreign_taken())
-
-    def _material(self, person_id: str, encounter_count: int, has_snapshot: bool) -> Any:
-        # Дела человека (face_deeds) — факты материала: по ним persona.decide(anneal=True) меняет кличку и поздно.
-        return persona.collect_material(
-            person_id, self._session_id, has_snapshot=has_snapshot, encounter_count=encounter_count,
-            facts=face_deeds.neutral_deeds(
-                face_deeds.load_deeds(record_dir(self._store, person_id)), epithet=self._current(person_id),
-            ),
-        )
+        row = self._book.rows().get(person_id)
+        return row.epithet if row else None
 
     def on_deed(self, payload: Any) -> Optional[str]:
         """Факт о делах человека с темы ``face_deeds.DEED_TOPIC`` — в файл дел его записи.
 
         Пишем только в режиме ``workshop`` (как и описание по снимку, ADR-0164 §4.1 «Приватность»). Дела идут в
-        материал следующего описания (``_material``): кличка по делам проходит отжиг и на поздней встрече.
+        материал следующего описания (``EpithetBook.material``): кличка по делам проходит отжиг и на поздней встрече.
 
         Returns:
             Полный id записи, куда легло дело, или ``None`` — причина в строке лога и счётчике ``deed_dropped``.
         """
         person_id, note = face_deeds.save_deed(
-            payload, self._epithets(), lambda pid: record_dir(self._store, pid),
+            payload, self._book.rows(), lambda pid: record_dir(self._store, pid),
             allowed=self._store.epithet_policy == EPITHET_POLICY_VISION,
         )
         self._count('deed_saved' if person_id else 'deed_dropped')
@@ -238,15 +231,16 @@ class FaceEpithetNamer:
             Кличка, записанная сразу (``None`` — в этом режиме кличек нет или запись уже исчезла).
         """
         policy = self._store.epithet_policy
-        if policy == EPITHET_POLICY_NONE:
+        rows = self._book.rows()
+        row = rows.get(person_id)
+        if policy == EPITHET_POLICY_NONE or row is None:
             return None
         quality_ok = snapshot_quality_ok(snapshot, landmarks, face_px, self._min_face_px)
         skip = self._vision_skip(policy, quality_ok)
-        material = self._material(person_id, encounter_count, has_snapshot=quality_ok)
+        material = self._book.material(row, encounter_count, has_snapshot=quality_ok)
         unavailable = f'описание по внешности не запрошено: {skip}' if skip else 'до ответа vision-LLM'
         decision = persona.decide(
-            material, None, current=self._current(person_id),
-            taken=self._taken(person_id), unavailable=unavailable,
+            material, None, current=row.epithet, taken=self._book.taken(row, rows), unavailable=unavailable,
         )
         if not self._store.set_epithet(person_id, decision.epithet, decision.reason):
             return None
@@ -256,7 +250,7 @@ class FaceEpithetNamer:
             self._count(f'epithet_skip_{skip}')
         self._log('info', persona.decision_log_line(person_id[:8], decision))
         if skip is None:
-            self._runner(lambda: self._describe(person_id, snapshot, material))
+            self._runner(functools.partial(self._describe, person_id, snapshot, encounter_count))
         return decision.epithet
 
     def on_known_meeting(
@@ -287,8 +281,29 @@ class FaceEpithetNamer:
         if skip:
             self._count(f'epithet_skip_{skip}')
             return False
-        material = self._material(person_id, encounter_count, has_snapshot=True)
-        self._runner(lambda: self._describe(person_id, snapshot, material))
+        self._runner(functools.partial(self._describe, person_id, snapshot, encounter_count))
+        return True
+
+    def can_describe(self) -> bool:
+        """Можно ли сейчас спросить модель о записи: режим пускает в облако, модель настроена, потолок не выбран."""
+        return (self._describer is not None and self._store.epithet_policy == EPITHET_POLICY_VISION
+                and self._budget.remaining(self._clock()) > 0)
+
+    def describe_kept(self, row: EpithetRow) -> bool:
+        """Описать запись по снимку, который уже лежит в ней: последней Встречи, иначе эталону.
+
+        Returns:
+            ``True`` — вызов модели запрошен.
+        """
+        now = self._clock()
+        last = previous_face_snapshot(self._store, row.person_id, now)
+        snapshot = last[1] if last else best_snapshot_bytes(self._store, row.person_id)
+        if not snapshot:
+            self._log('info', f'кличка {row.person_id[:8]}: снимка в записи нет, кличка пары — со следующей Встречи')
+            return False
+        if not self._budget.try_acquire(now):
+            return False
+        self._runner(functools.partial(self._describe, row.person_id, snapshot, row.encounter_count))
         return True
 
     def on_known_look(
@@ -371,34 +386,25 @@ class FaceEpithetNamer:
             ready, self._remarks = self._remarks, []
         return ready
 
-    def _describe(self, person_id: str, snapshot: bytes, material: Any) -> None:
-        """Фон: vision-LLM по снимку → проверка → решение → запись. Ошибка — прежняя кличка остаётся."""
+    def _describe(self, person_id: str, snapshot: bytes, encounter_count: int) -> None:
+        """Фон: снимок, дела, речь голоса → vision-LLM → решение и запись (``EpithetBook``). Ошибка — кличка прежняя."""
+        draft = self._book.draft(person_id, encounter_count)
+        if draft is None:
+            return  # запись забыли или слили, пока вызов ждал очереди
         self._count('epithet_vision_calls')
-        current = self._current(person_id)
         try:
-            raw = self._describer(
-                snapshot, persona.build_proposal_prompt(material, current_epithet=current),
-                persona.PROPOSAL_SCHEMA,
-            )
+            raw = self._describer(snapshot, draft.prompt, persona.PROPOSAL_SCHEMA)
         except Exception as exc:  # noqa: BLE001 — сеть/деньги/таймаут: честная строка, кличка прежняя
             self._count('epithet_vision_errors')
             self._log('warn', f'кличка {person_id[:8]}: vision-LLM не ответила ({exc!r}), '
-                              f'остаётся «{current}»')
+                              f'остаётся «{draft.row.epithet}»')
             return
-        verdict = persona.check_proposal(
-            raw, material, taken=self._taken(person_id), now=self._clock(),
-        )
-        # Кличка «запекается» отжигом (слово владельца 18.12.2026): порог смены остывает со встречами,
-        # поздно сменить её может только лучше обоснованная кличка (persona.change_cost / anneal_threshold).
-        decision = persona.decide(
-            material, verdict, current=current, taken=self._taken(person_id),
-            anneal=True, current_reason=self._current_reason(person_id),
-        )
-        self._count('epithet_vision_accepted' if verdict.epithet else 'epithet_vision_rejected')
-        description = decision.description.to_meta() if decision.description else None
-        if self._store.set_epithet(person_id, decision.epithet, decision.reason,
-                                   persona_meta=description):
-            self._log('info', persona.decision_log_line(person_id[:8], decision))
+        outcome = self._book.settle(draft, raw, self._clock())
+        if outcome is None:
+            return
+        accepted, line = outcome
+        self._count('epithet_vision_accepted' if accepted else 'epithet_vision_rejected')
+        self._log('info', line)
 
     def stats(self) -> Dict[str, int]:
         with self._lock:

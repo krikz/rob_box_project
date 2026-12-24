@@ -56,7 +56,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -423,6 +423,38 @@ def last_epithet_reason(history: List[Dict[str, Any]]) -> Optional[str]:
     return next((entry.get('reason') for entry in reversed(history or []) if isinstance(entry, dict)), None)
 
 
+#: Поле описания (``persona``) записи: с каким голосом (``speaker_id``) у неё общая кличка (ADR-0164 §4.1 п.2, этап 9).
+PAIR_KEY = 'voice'
+
+
+class EpithetRow(NamedTuple):
+    """Запись глазами клички: кто это, с каким голосом связан, какая кличка и откуда она."""
+
+    person_id: str
+    name: Optional[str]
+    speaker_id: Optional[str]
+    epithet: Optional[str]
+    #: Причина последней смены клички (:func:`last_epithet_reason`).
+    reason: Optional[str]
+    #: Голос, с которым кличка общая (:data:`PAIR_KEY`); от ``speaker_id`` отстаёт, пока кличка пары не родилась.
+    paired_with: Optional[str]
+    encounter_count: int
+
+
+def epithet_rows(store: 'FaceStore') -> List[EpithetRow]:
+    """Клички и связи всех записей, старые первыми. Не ``people()``: та считает сплочённость каждой галереи."""
+    with store._lock:
+        records = sorted(store._records.values(), key=lambda rec: (rec.created_at, rec.person_id))
+        return [
+            EpithetRow(
+                person_id=rec.person_id, name=rec.name, speaker_id=rec.speaker_id, epithet=rec.epithet,
+                reason=last_epithet_reason(rec.epithet_history), paired_with=(rec.persona or {}).get(PAIR_KEY),
+                encounter_count=rec.encounter_count,
+            )
+            for rec in records
+        ]
+
+
 #: Приметы лица для чужих глаз (слово владельца 18.12.2026: «описать его, как он выглядит: приметы, во что одет,
 #: усы, причёска»): раздел «внешность» описания персонажа (``persona``), который даёт кличке vision-LLM. Он и так не
 #: длиннее ``persona.SECTION_MAX_LEN`` (длиннее - отказ модели, а не обрезка); здесь - тот же потолок на старые записи.
@@ -503,7 +535,8 @@ def _apply_epithet(
 
 
 def _inherit_epithet(keep: _Record, drop: _Record) -> None:
-    """Слияние записей: у ``keep`` нет клички — берёт кличку ``drop``. Пересборка — ADR-0164 этап 9."""
+    """Слияние записей: у ``keep`` нет клички — берёт кличку ``drop`` вместе с описанием. Достался от ``drop`` и голос —
+    общую с ним кличку даст ``epithet_exchange.PairEpithets``."""
     if keep.epithet is None:
         keep.epithet = drop.epithet
         keep.persona = keep.persona or drop.persona

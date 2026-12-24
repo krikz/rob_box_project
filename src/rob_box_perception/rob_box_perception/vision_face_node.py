@@ -272,6 +272,10 @@ class VisionFaceNode(VisionHailoNode):
             from rob_box_perception import face_deeds
 
             self._deed_sub = face_deeds.attach(self, self._namer.on_deed)
+            # У лица и связанного с ним голоса кличка одна (#3781): список кличек голосу, его клички и речь - сюда.
+            from rob_box_perception import epithet_exchange
+
+            self._epithet_exchange = epithet_exchange.attach(self, self._face_store, self._namer)
             self._stats_timer = self.create_timer(
                 STATS_LOG_PERIOD_SEC, self._log_stats
             )

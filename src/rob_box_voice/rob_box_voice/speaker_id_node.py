@@ -125,7 +125,7 @@ from rob_box_voice.observability import (
     start_metrics_server,
 )
 
-from .core import addressed_voice, echo_window, unnamed_voice, voice_epithet
+from .core import addressed_voice, echo_window, epithet_exchange, unnamed_voice, voice_epithet
 from .core.utterance_id import compute_utterance_id
 from .utils import speaker_embeddings as _se_mod
 from .utils.speaker_embeddings import SpeakerDatabase, SpeakerMatch
@@ -2584,16 +2584,16 @@ class SpeakerIdNode(Node):
     ) -> Optional[str]:
         """Подобрать свободную кличку из словаря и записать её в профиль.
 
-        ``taken_epithets(exclude_speaker_id=…)`` — то самое место, где
-        закрывается коллизия тёзок: кандидат не может совпасть ни с одной
-        уже выданной кличкой. Кличку от LLM (слой 2, топики
+        ``epithet_exchange.taken`` — то самое место, где закрывается
+        коллизия тёзок: кандидат не может совпасть ни с одной уже выданной
+        кличкой — ни голоса, ни лица (#3781). Кличку от LLM (слой 2, топики
         ``/voice/speaker/{epithet_request,epithet}``) просил и присылал только
         ``dialog_node`` v1 — цепочка удалена (#4354 A2).
         """
         candidate = epithets.choose_epithet(
             tags,
             speaker_id=speaker_id,
-            taken=self._db.taken_epithets(exclude_speaker_id=speaker_id),
+            taken=epithet_exchange.taken(self._db, getattr(self, "_face_epithets", None), speaker_id),
             sentiment=sentiment,
         )
         if not self._db.set_epithet(speaker_id, candidate.label, reason):
