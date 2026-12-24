@@ -57,11 +57,13 @@ class SungOrder(NamedTuple):
     """Пьеса, которую просят и сыграть, и спеть.
 
     ``name`` — название без инструментов, ``order`` — та же просьба без пения («сыграй калинку»). ``sure`` — просят
-    точно пьесу; иначе («включи свет и спой», «сыграй частушки и спой») её сперва должна узнать библиотека робота."""
+    точно пьесу; иначе («включи свет и спой», «сыграй частушки и спой») её сперва должна узнать библиотека робота.
+    ``voice`` — каким голосом просят спеть, если сказано («женским голосом молодой китаянки»)."""
 
     name: str
     order: str
     sure: bool
+    voice: str = ""
 
 
 def sung_order(text: str) -> Optional[SungOrder]:
@@ -71,7 +73,7 @@ def sung_order(text: str) -> Optional[SungOrder]:
     if named is None or not named.name:
         return None
     name = _without_instruments(named.name)
-    return SungOrder(name, piece.order, piece.only_music and _is_title(name))
+    return SungOrder(name, piece.order, piece.only_music and _is_title(name), piece.voice)
 
 
 def choir_words(intent: str, text: str, heard: Optional[str]) -> Optional[Tuple[str, Optional[str]]]:

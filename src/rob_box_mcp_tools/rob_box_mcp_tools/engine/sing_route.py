@@ -21,7 +21,8 @@
 
 Тот же путь у «сыграй X и спой» (#4014, :mod:`.sung_order`), и решается он до пения: слово «спой» увело бы реплику в свой
 стишок, а форма пения закрыла бы ``request_music``. Мелодию играет синт, поёт хор по нотам; нот нет — тул так и скажет.
-«Включи X и спой» сперва спрашивает библиотеку: включить просят и свет.
+«Включи X и спой» сперва спрашивает библиотеку: включить просят и свет. Каким голосом петь, хор не выбирает: эти слова
+просьбы — в строке лога, ``непонятые=[…]``.
 """
 
 from __future__ import annotations
@@ -104,7 +105,10 @@ class SingRouteHost:
         piece = sung_order(text)
         if piece is None or asks_more(text) or not (piece.sure or self._known(piece.order)):
             return False
-        self._log(f"{self._mark} [named] путь хода {NAMED_ROUTE}: «{piece.name}» просят сыграть и спеть, заказ — кодом")
+        missed = f"; непонятые={[piece.voice]}: голоса хор не меняет" if piece.voice else ""
+        self._log(
+            f"{self._mark} [named] путь хода {NAMED_ROUTE}: «{piece.name}» просят сыграть и спеть, заказ — кодом{missed}"
+        )
         return True
 
     def _named_piece(self, text: str) -> str:

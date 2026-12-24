@@ -27,6 +27,8 @@ from .test_sing_route_host_4079 import OrderPorts, _host, _named_host
 pytestmark = pytest.mark.unit
 
 VALKYRIES = "Робот, сыграй Полёт валькирий и спой его"
+#: Исходная просьба карточки (Telegram, 24.10).
+HILL = "сгенерируй Running Up That Hill на балалайке и гуслях и спой женским голосом молодой китаянки"
 
 
 # ── слова → просьба ──
@@ -40,8 +42,8 @@ VALKYRIES = "Робот, сыграй Полёт валькирий и спой 
         ("сыграй и спой калинку", "калинку"),
         ("сыграй яблони и груши и спой", "яблони и груши"),
         ("сыграй в лесу родилась елочка и спой", "в лесу родилась елочка"),
-        # заказ 24.10 (#4014): инструменты и голос — не часть названия
-        ("сгенерируй Running Up That Hill на балалайке и гуслях и спой женским голосом", "running up that hill"),
+        # инструменты и голос — не часть названия
+        (HILL, "running up that hill"),
         ("сыграй калинку под гитару и спой", "калинку"),
     ],
 )
@@ -71,6 +73,15 @@ def test_the_named_piece_goes_to_the_order_before_the_word_sing_takes_the_turn()
     assert host(VALKYRIES, (), False) == NAMED_ROUTE
     assert asked == []  # вещь названа: нет её в библиотеке — это скажет тул, а не свой стишок
     assert lines == ["🎚️ [named] путь хода play:named: «полет валькирий» просят сыграть и спеть, заказ — кодом"]
+
+
+def test_the_voice_the_choir_cannot_take_stays_in_the_log():
+    host, lines, _asked = _named_host(known=False)
+    assert host(HILL, (), False) == NAMED_ROUTE
+    assert lines == [
+        "🎚️ [named] путь хода play:named: «running up that hill» просят сыграть и спеть, заказ — кодом; "
+        "непонятые=['женским голосом молодой китаянки']: голоса хор не меняет"
+    ]
 
 
 @pytest.mark.parametrize("known, route", [(True, NAMED_ROUTE), (False, "live:song")])
@@ -115,6 +126,7 @@ def test_the_turn_orders_the_piece_without_the_model():
     ("melody", "сыграй калинку и спой", "сыграй малинку и спой", ("калинку", "малинку")),
     ("melody", "Калинка", "сыграй калинку и спой", ("Калинка", "калинку")),
     ("melody", "сыграй калинку и спой", None, ("калинку", "калинку")),
+    ("melody", HILL, HILL, ("running up that hill", "running up that hill")),
     ("melody", "спой хором калинку", "робот спой хором калинку", ("спой хором калинку", "робот спой хором калинку")),
     ("track", "сыграй калинку хором и спой", "сыграй калинку хором и спой", ("калинку", "калинку")),
     ("track", "сыграй клубняк и спой", "сыграй клубняк и спой", None),
@@ -133,9 +145,10 @@ def test_the_piece_is_played_and_then_sung_by_the_choir(stand):  # noqa: F811 �
     assert len(stand.jobs) == 1
 
 
-def test_a_ready_choir_sings_at_once(stand):  # noqa: F811 — фикстура
+@pytest.mark.parametrize("how", ["её", "женским голосом молодой китаянки"])
+def test_a_ready_choir_sings_at_once(stand, how):  # noqa: F811 — фикстура
     ready = _choir(stand.lib, "Калинка", ["калинка"])
-    result = _ask(stand, "сыграй калинку и спой её")
+    result = _ask(stand, f"сыграй калинку и спой {how}")
     assert result.success and result.data["library_id"] == ready and not stand.jobs
 
 
