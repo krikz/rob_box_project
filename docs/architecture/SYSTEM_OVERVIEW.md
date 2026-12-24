@@ -249,7 +249,7 @@ graph LR
 map ──(rtabmap)──► icp_odom ──(odom_tf_ahead)──► odom ──(колёса)──► base_footprint ──(URDF)──► корпус и датчики
 ```
 
-**Карта и локализация.** RTAB-Map работает по одному лидару. Обычный режим — локализация в готовой карте; съёмка новой включается отдельно. Метки AprilTag служат ориентирами. Карту для навигации берут из `/rtabmap/map`. Снять копию карты, вернуть её или откатиться — [порядок](../runbooks/map-lifecycle.md). Узел `ceiling_relocalization` в контейнере `perception` умеет поправлять положение робота по меткам на потолке; пока он выключен ([как включить](../runbooks/ceiling-tags-survey.md)). Узел `map_layer` там же запоминает, где на карте стоит мебель, которую видит камера ([ADR-0169](../adr/0169-semantic-map-layer-static-objects.md)); как предмет выглядит и какую ему дать кличку, говорит облачная модель на Vision Pi. Что где стоит, говорит инструмент `map_items`, к предмету подъезжает `go_to_map_item`, кличку от человека записывает `rename_map_item` через сервис `/map_layer/rename`; в разговоре они появятся, когда о них узнает ядро диалога.
+**Карта и локализация.** RTAB-Map работает по одному лидару. Обычный режим — локализация в готовой карте; съёмка новой включается отдельно. Метки AprilTag служат ориентирами. Карту для навигации берут из `/rtabmap/map`. Снять копию карты, вернуть её или откатиться — [порядок](../runbooks/map-lifecycle.md). Узел `ceiling_relocalization` в контейнере `perception` умеет поправлять положение робота по меткам на потолке; пока он выключен ([как включить](../runbooks/ceiling-tags-survey.md)). Узел `map_layer` там же запоминает, где на карте стоит мебель, которую видит камера, и находит на карте стены ([ADR-0169](../adr/0169-semantic-map-layer-static-objects.md)); как предмет выглядит и какую ему дать кличку, говорит облачная модель на Vision Pi. Что где стоит, говорит инструмент `map_items`, к предмету подъезжает `go_to_map_item`, кличку от человека записывает `rename_map_item` через сервис `/map_layer/rename`.
 
 **Навигация.** Nav2: путь строит `planner_server` (Navfn), едет по нему `controller_server` (DWB, 20 Гц), порядок действий держит `bt_navigator`. Общая карта стоимости — карта RTAB-Map, препятствия из `/scan` и запас вокруг них; местная — только лидар.
 
@@ -278,7 +278,7 @@ map ──(rtabmap)──► icp_odom ──(odom_tf_ahead)──► odom ──
 | `/vision/hailo/events` | События: предмет, человек, лицо | `vision-hailo`, `vision-face` | `perception`, лицо, консоль |
 | `/perception/observations` | Наблюдения: кто и что перед роботом | `vision-hailo`, `vision-face` | `voice-assistant` |
 | `/perception/frames` | Кадр целиком: где камера на карте, какая мебель и люди в нём | `vision-hailo` | `perception` |
-| `/map_layer/items` | Где на карте стоит мебель; копит ли её узел и почему нет | `perception` | `mcp_server` и `dialog_node` в `voice-assistant`, `vision-hailo` |
+| `/map_layer/items` | Где на карте стоит мебель и где стены; копит ли узел мебель и почему нет | `perception` | `mcp_server` и `dialog_node` в `voice-assistant`, `vision-hailo` |
 | `/map_layer/portraits` | Как выглядит предмет карты и какая у него кличка — ответ облачной модели | `vision-hailo` | `perception` |
 | `/perception/context_update` | Сводка обстановки для диалога | `perception` | `mcp_server` в `voice-assistant` |
 | `/sensors/data` | Показания платы датчиков, JSON раз в секунду | `sensor-bridge` | — |
