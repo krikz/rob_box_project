@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
-from rob_box_mcp_tools.engine.player_owner import PlayerOwner
+from rob_box_mcp_tools.engine.player_owner import PIECE_SOURCES, PlayerOwner
 from rob_box_mcp_tools.engine.renardo_adapter import (ALIGN_LEAD_BEATS, MASTER_NODE, START_LEAD_S, RenardoAdapter,
                                                       osc_fail_detail)
 from rob_box_mcp_tools.engine.renardo_runtime import RenardoRuntime
@@ -76,6 +76,33 @@ def test_started_event_and_playing_state_come_only_from_the_clock_callback():
     assert snap.state == "playing" and snap.track_id == "v2:1:A:aaaa" and snap.dj is True
     # факты сета и время звучания трека (#3613: «что играет» отвечает код по снимку)
     assert json.loads(states[-1])["dj"] == {"enabled": True, "set_id": "s1", "started_at": 1000.0, "bpm": 132.0}
+
+
+@pytest.mark.parametrize("dj,content", [
+    ({"enabled": False, "source": "piece"}, "piece"),  # партитура
+    ({"enabled": False, "source": "melody"}, "piece"),  # мелодия из базы, дорожка
+    ({"enabled": False, "source": "generated", "content": "song"}, "song"),  # песня и хор: факт трека кэша
+    ({"enabled": False, "source": "generated", "content": "piece"}, "piece"),  # кавер названной пьесы
+    ({"enabled": False, "source": "generated"}, None),  # инструментал, мост ожидания из кэша
+    ({"source": "synth", "style": "club"}, None),  # бит, трек под настроение
+    ({"source": "piece", "backing": True}, None),  # подложка самого выступления
+    ({"enabled": True, "source": "generated", "content": "song"}, None),  # сет из записей
+    (None, None),
+])
+def test_started_tells_a_song_and_a_piece_from_the_background(dj, content):
+    """ADR-0150 §5.6.4 (24.12): чтение вслух уступает песне и пьесе, заказанным посреди него. Что встало, говорит
+    плеер полем ``content`` события ``started``; у фона поля нет - ему чтение не уступает."""
+    adapter = FakeAdapter()
+    owner, _, events, _ = _owner(adapter)
+    owner.play(_program(), dj=dj)
+    adapter.fire()
+    assert events[0]["event"] == "started" and events[0].get("content", "нет") == (content or "нет")
+
+
+def test_every_named_piece_source_of_the_orders_is_a_piece_for_the_reading():
+    from rob_box_mcp_tools.engine.engine_tools import _PIECE_SOURCES
+
+    assert set(PIECE_SOURCES) == set(_PIECE_SOURCES.values())
 
 
 def test_form_ends_at_counts_passes_of_the_looping_form():

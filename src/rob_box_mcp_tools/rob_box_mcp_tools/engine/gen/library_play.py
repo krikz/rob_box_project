@@ -35,6 +35,18 @@ def description_facts(info: Mapping[str, Any]) -> Dict[str, str]:
     return {k: v for k, v in facts.items() if v}
 
 
+def content_fact(info: Mapping[str, Any]) -> Dict[str, str]:
+    """Что за запись - для события ``started`` (``player_owner.content_field``): песня и хор (в записи поёт голос)
+    или кавер названной пьесы. Инструментал - фон, ключа нет; у записей без ``kind`` вид - по ``is_instrumental``,
+    как у кандидатов пути (``source_route.cache_track``)."""
+    from rob_box_dialog.knowledge import MUSIC_PIECE, MUSIC_SONG
+
+    kind = info.get("kind") or ("instrumental" if info.get("is_instrumental") else "song")
+    if kind == "instrumental":
+        return {}
+    return {"content": MUSIC_PIECE if kind == "cover" else MUSIC_SONG}
+
+
 def play_library_track(node: Any, library: Any, track_id: str, clock: Callable[[], float] = time.time,
                        run: Callable[..., Any] = subprocess.run, hold: Optional[HoldStart] = None) -> MCPToolResult:
     """Сыграть трек ``track_id`` кэша на деке владельца. ``node`` даёт ``_player_owner``, ``_dj_set_tool``
@@ -60,7 +72,7 @@ def play_library_track(node: Any, library: Any, track_id: str, clock: Callable[[
         return MCPToolResult(success=False, data={"reason": exc.reason}, error=f"трек не заиграл: {exc.reason}")
     title = str(info.get("title") or "")
     facts = {"enabled": False, "title": title, "source": "generated", "library_id": track_id,
-             "bpm": info.get("bpm_nominal") or None, **description_facts(info)}
+             "bpm": info.get("bpm_nominal") or None, **description_facts(info), **({} if hold else content_fact(info))}
     levels = choir_levels(track.path) if hold is None and info.get("kind") == CHOIR_KIND else ""
     dj_set = getattr(node, "_dj_set_tool", None)
     if dj_set is not None:
