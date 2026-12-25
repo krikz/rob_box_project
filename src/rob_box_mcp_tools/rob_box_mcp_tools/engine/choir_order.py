@@ -14,7 +14,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import math
 import time
@@ -32,6 +31,7 @@ from .choir_request import EITHER, NEW, TITLE_WORDS_MAX, TOPIC, ChoirRequest, ch
 from .engine_tools import SOURCE_DECLINED, classic_outcome, play_bridged, tool_result, unstage
 from .gen.choir import KIND, ChoirPiece, ChoirTrack
 from .gen.choir_words import song_piece
+from .gen.song_post import SONG_FILE, song_message
 
 _LOG = logging.getLogger(__name__)
 WHAT = "хор не запел"
@@ -43,8 +43,6 @@ AGAIN_WORDS = frozenset(("еще", "снова", "опять", "повтори",
 OFFERED = 3
 #: Что готовится у новой песни (``pending``): фраза своя, у :data:`KIND` — из каталога ожиданий.
 NEW_SONG = "choir_song"
-#: Вид сообщения чату с записью песни: файл по нему шлёт бот (``rob_box_telegram.song_file``).
-SONG_FILE = "song"
 #: «Сочини и спой хором» после отказа — о том, чего не нашли, если отказ был недавно.
 MISSED_S = 600.0
 
@@ -326,7 +324,7 @@ class ChoirOrder:
 
     def _send_file(self, to: Listener, track_id: str, title: str) -> None:
         if to.file and to.chat and self._post:
-            song = json.dumps({"id": track_id, "title": title}, ensure_ascii=False)
+            song = song_message(track_id, title, KIND)
             self._send(lambda: self._post(to.chat, song, SONG_FILE), "запись не отправлена")
 
     def _send(self, send: Callable[[], Any], failed: str) -> None:

@@ -1,5 +1,6 @@
-"""Песня робота файлом в чат («спой хором … и пришли сюда файл», #5542): id из ``DialogOutput(kind=song)``, байты с
-диска кэша, отправка - ``ChatSender``. Сеть и ROS не нужны: бот подставной, кэш - временная папка.
+"""Песня робота файлом в чат («спой хором … и пришли сюда файл», «пришли мне эту песню», #5542): id из
+``DialogOutput(kind=song)``, байты с диска кэша, отправка - ``ChatSender``. Сеть и ROS не нужны: бот подставной, кэш -
+временная папка.
 """
 
 from __future__ import annotations
@@ -45,8 +46,8 @@ def cache(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _payload(title="Снег во дворе", track_id=TRACK):
-    return json.dumps({"id": track_id, "title": title}, ensure_ascii=False)
+def _payload(title="Снег во дворе", track_id=TRACK, performer="Хор робота"):
+    return json.dumps({"id": track_id, "title": title, "performer": performer}, ensure_ascii=False)
 
 
 def _send(bot, payload):
@@ -75,7 +76,13 @@ def test_the_upload_has_a_minute_not_the_five_seconds_of_the_library(cache):
 
 @pytest.mark.parametrize("title, shown", [("", "Песня"), (None, "Песня"), ("  ", "Песня"), ("я" * 300, "я" * 100)])
 def test_a_title_is_always_there_and_short(title, shown):
-    assert song_file.parse_payload(_payload(title)) == (TRACK, shown)
+    assert song_file.parse_payload(_payload(title)) == (TRACK, shown, "Хор робота")
+
+
+@pytest.mark.parametrize("performer, shown", [("Хор робота", "Хор робота"), ("", "Роббокс"), (None, "Роббокс")])
+def test_the_performer_is_named_by_the_owner_of_the_music(performer, shown):
+    """До 25.12 «Хор робота» стоял у каждой записи - и у песни, которую пел один голос."""
+    assert song_file.parse_payload(_payload(performer=performer))[2] == shown
 
 
 @pytest.mark.parametrize("bad", [
@@ -139,7 +146,8 @@ def test_a_refusal_of_telegram_is_said_honestly(cache, monkeypatch):
 
 def test_the_kind_and_the_cache_are_the_same_on_both_sides():
     """Шлёт песню владелец музыки, файл бот берёт из его кэша: вид и том читаем из самих файлов."""
-    order = (REPO / "src/rob_box_mcp_tools/rob_box_mcp_tools/engine/choir_order.py").read_text(encoding="utf-8")
-    assert f'SONG_FILE = "{song_file.SONG_KIND}"' in order
+    post = (REPO / "src/rob_box_mcp_tools/rob_box_mcp_tools/engine/gen/song_post.py").read_text(encoding="utf-8")
+    assert f'SONG_FILE = "{song_file.SONG_KIND}"' in post
+    assert f'PERFORMER = "{song_file.PERFORMER_DEFAULT}"' in post
     compose = (REPO / "docker/sound/docker-compose.yaml").read_text(encoding="utf-8")
     assert f"- ./data/voice/music_library:{song_file.LIBRARY.as_posix()}:ro" in compose

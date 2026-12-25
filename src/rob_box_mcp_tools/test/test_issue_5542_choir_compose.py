@@ -15,6 +15,7 @@ import pytest
 from rob_box_mcp_tools.engine import choir_find
 from rob_box_mcp_tools.engine import choir_order as co
 from rob_box_mcp_tools.engine.gen import choir as gc
+from rob_box_mcp_tools.engine.gen.song_post import CHOIR_PERFORMER, SONG_FILE, song_message
 from rob_box_mcp_tools.tool_outcome import tool_outcome_line
 from rob_box_music.arrange.new_song import SongText
 
@@ -205,7 +206,8 @@ def test_the_song_asked_for_in_a_chat_is_announced_and_sent_there(studio):
     assert studio.wrote[0][0] == TOLD  # слова о файле — не тема песни
     track_id = studio.maker.shelf()[0]["id"]
     assert studio.posts[0] == (CHAT, "Придумал: «Снег во дворе». Распеваемся.")
-    assert _songs(studio.posts) == [(CHAT, {"id": track_id, "title": "Снег во дворе"}, co.SONG_FILE)]
+    song = {"id": track_id, "title": "Снег во дворе", "performer": CHOIR_PERFORMER}
+    assert _songs(studio.posts) == [(CHAT, song, SONG_FILE)]
     assert studio.said == []  # просили из чата: вслух ничего не добавлено
 
 
@@ -214,7 +216,7 @@ def test_a_ready_song_is_sent_at_once_and_plays_the_asked_time(studio):
     result = _ask(studio, "спой хором калинку на пять минут и пришли файл", chat=CHAT)
     assert result.data["library_id"] == ready and 280 < result.data["duration_s"] < 320
     assert result.data["source_message"] == "Пою хором «Калинка». Файл пришлю сюда."
-    assert studio.posts == [(CHAT, json.dumps({"id": ready, "title": "Калинка"}, ensure_ascii=False), co.SONG_FILE)]
+    assert studio.posts == [(CHAT, song_message(ready, "Калинка", "choir"), SONG_FILE)]
 
 
 def test_by_voice_the_file_is_offered_in_telegram(studio):

@@ -1189,7 +1189,7 @@ class MCPServer(Node):
             f"в {music_library.root_dir}"
         )
 
-        self.registry.register(MusicLibraryTool(self, music_library))
+        self.registry.register(MusicLibraryTool(self, music_library, post=_chat_post(self)))
         quota = enforce_quota(music_library)  # ADR-0158 PR-9: квота диска проверяется и на старте
         self.get_logger().info(f"🎼 Квота кэша: занято {quota['used'] // MIB} МиБ из {quota['quota'] // MIB}, "
                                f"вычищено {len(quota['removed'])}")
