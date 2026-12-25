@@ -29,9 +29,9 @@ HEF (``align_used_total``/``align_fallback_total`` — тоже посчитан
 трюк здесь не подходит, потому что нам нужно вызвать настоящий метод
 Python, а не проверить текст файла.
 
-``_log_stats`` при этом дёргает только четыре атрибута ``self``
+``_log_stats`` при этом дёргает только пять атрибутов ``self``
 (``_recognizer``, ``_speaker_unknown_total``, ``_log_stats_calls``,
-``get_logger()``) — никакой ``Node.__init__`` не нужен. Вызываем его как
+``_mixed_told``, ``get_logger()``) — никакой ``Node.__init__`` не нужен. Вызываем его как
 незабинженную функцию класса на лёгком дублёре (``_FakeNode``), не
 конструируя ``VisionFaceNode`` целиком: конструктор тянет HEF-лоадер,
 параметры ROS и подписки, которые к форматированию строки лога отношения
@@ -104,6 +104,7 @@ class _FakeNode:
         self._speaker_unknown_total = 0
         self._e2e_voice_skip_total = 0
         self._log_stats_calls = 0
+        self._mixed_told: Dict[str, str] = {}
         self._logger = _FakeLogger()
 
     def get_logger(self) -> _FakeLogger:
@@ -364,38 +365,70 @@ MIXED_5803 = [('f00dbabe-1f1e-4c0c-9d2b-000000000001', 'Склейка', 0.0123,
               ('77fd27a6-2a2b-4d0d-8e3c-000000000002', 'Ближе', 0.1711, 10)]
 
 
+def _mixed_lines(node: _FakeNode) -> List[str]:
+    """Всё, что узел сказал о смешанных записях, любым уровнем."""
+    return [line for line in node._logger.warning_lines + node._logger.info_lines if '[лицо] галерея:' in line]
+
+
+def _next_summary(node: _FakeNode, mixed: List[Any]) -> None:
+    """Ещё одна сводка того же узла с другим составом смешанных записей."""
+    node._recognizer.stats.return_value['store']['mixed_named'] = mixed
+    m.VisionFaceNode._log_stats(node)
+
+
 def test_mixed_gallery_warning_names_each_record_with_its_groups():
-    text = m._mixed_gallery_warning(MIXED_5803, 1)
+    text = m._mixed_gallery_warning(MIXED_5803)
     assert '«Склейка» (f00dbabe) - две группы векторов похожи друг на друга на 0.01 при 16 векторах' in text
     assert '«Ближе» (77fd27a6) - две группы векторов похожи друг на друга на 0.17 при 10 векторах' in text
     assert text.index('Склейка') < text.index('Ближе'), 'худшая запись первой - как отдал FaceStore'
     assert 'reset-gallery' in text and '#5803' in text and 'снимкам встреч' in text
 
 
-def test_mixed_gallery_warning_is_silent_when_nothing_is_mixed():
-    assert m._mixed_gallery_warning([], 1) is None
-    assert m._mixed_gallery_warning((), 1) is None
-
-
-def test_mixed_gallery_warning_repeats_every_period_not_every_minute():
-    period = m.ALIGN_DEAD_WARNING_PERIOD_CALLS
-    said = [call for call in range(1, 2 * period + 2) if m._mixed_gallery_warning(MIXED_5803, call)]
-    assert said == [1, period + 1, 2 * period + 1]
-
-
-def test_log_stats_warns_about_the_mixed_record_from_the_store_stats():
+def test_log_stats_warns_about_the_same_mixed_records_once_however_long_it_runs():
     stats = _base_stats()
     stats['store']['mixed_named'] = MIXED_5803
-    node = _run_log_stats(stats, calls=3)
-    mixed = [line for line in node._logger.warning_lines if 'смешаны разные лица' in line]
-    assert len(mixed) == 1 and '«Склейка» (f00dbabe)' in mixed[0], 'одна строка на первую сводку, не три'
+    node = _run_log_stats(stats, calls=3 * m.ALIGN_DEAD_WARNING_PERIOD_CALLS)
+    [said] = _mixed_lines(node)
+    assert said in node._logger.warning_lines and '«Склейка» (f00dbabe)' in said and '«Ближе» (77fd27a6)' in said
+
+
+def test_log_stats_does_not_repeat_itself_when_only_the_numbers_move():
+    stats = _base_stats()
+    stats['store']['mixed_named'] = MIXED_5803
+    node = _run_log_stats(stats)
+    first, second = MIXED_5803
+    _next_summary(node, [(*second[:2], 0.0100, 12), (*first[:2], 0.0555, 16)])
+    assert len(_mixed_lines(node)) == 1, 'записи те же, сменились сходство, число векторов и порядок'
+
+
+def test_log_stats_speaks_again_when_one_more_record_gets_mixed():
+    stats = _base_stats()
+    stats['store']['mixed_named'] = MIXED_5803[:1]
+    node = _run_log_stats(stats, calls=2)
+    _next_summary(node, MIXED_5803)
+    _next_summary(node, MIXED_5803)
+    first, second = _mixed_lines(node)
+    assert '«Ближе»' not in first and '«Ближе» (77fd27a6)' in second and '«Склейка» (f00dbabe)' in second
+
+
+def test_log_stats_says_once_that_the_mixed_records_are_gone_and_warns_when_they_return():
+    stats = _base_stats()
+    stats['store']['mixed_named'] = MIXED_5803
+    node = _run_log_stats(stats)
+    _next_summary(node, [])
+    _next_summary(node, [])
+    [gone] = [line for line in node._logger.info_lines if '[лицо] галерея:' in line]
+    assert 'больше нет' in gone and 'Склейка' in gone and 'Ближе' in gone
+    assert len(node._logger.warning_lines) == 1, 'хорошая новость - не предупреждение'
+    _next_summary(node, MIXED_5803[:1])
+    assert len(node._logger.warning_lines) == 2 and '«Склейка» (f00dbabe)' in node._logger.warning_lines[1]
 
 
 def test_log_stats_says_nothing_about_galleries_when_the_store_has_none_mixed():
     stats = _base_stats()
     stats['store']['mixed_named'] = []
-    assert _run_log_stats(stats)._logger.warning_lines == []
-    assert _run_log_stats(_base_stats())._logger.warning_lines == [], 'старое хранилище без поля - тоже тихо'
+    assert _mixed_lines(_run_log_stats(stats, calls=3)) == []
+    assert _mixed_lines(_run_log_stats(_base_stats(), calls=3)) == [], 'старое хранилище без поля - тоже тихо'
 
 
 if __name__ == '__main__':  # pragma: no cover
