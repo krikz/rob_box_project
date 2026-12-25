@@ -195,6 +195,30 @@ def low_obstacle() -> World:
     )
 
 
+# Такой же предмет, но позади: задом робот едет вслепую - лидар поверх него, камера смотрит вперёд. До его грани
+# метр с небольшим от корпуса, и путь мимо него короче границы «сдай назад» (turn_in_place.BACK_UP_MAX_M).
+LOW_BEHIND = Box("low_box", -1.6, 0.0, 0.5, 0.8, 0.3)
+
+
+def low_behind() -> World:
+    boxes = (
+        wall_x("wall_north", 2.0, -4.55, 2.55),
+        wall_x("wall_south", -2.0, -4.55, 2.55),
+        wall_y("wall_west", -4.5, -2.0, 2.0),
+        wall_y("wall_east", 2.5, -2.0, 2.0),
+        LOW_BEHIND,
+    )
+    return World(
+        "low_behind",
+        "  Комната 7×4 м (x -4.5..2.5, y ±2.0). Позади робота, на прямой к цели (-2.8, 0), —\n"
+        f"  коробка {LOW_BEHIND.sx:.1f}×{LOW_BEHIND.sy:.1f} м высотой {LOW_BEHIND.height:.1f} м "
+        f"в ({LOW_BEHIND.cx:.1f}, {LOW_BEHIND.cy:.1f}):\n"
+        "  лидар её не видит, видят только задние дальномеры у пола (SIM_TOF=4).\n"
+        "  Робот спавнится в (0, 0), смотрит по +X — к коробке спиной.",
+        boxes,
+    )
+
+
 # Тупик: разворот на месте у стены. Коридор DEAD_END_WIDTH в свету, робот спавнится
 # лицом в торец с зазором DEAD_END_FRONT.
 #
@@ -283,7 +307,10 @@ def building() -> World:
     )
 
 
-CATALOG = {w.name: w for w in (polygon(), turn90(), corridor(), low_obstacle(), dead_end(), building())}
+CATALOG = {
+    w.name: w
+    for w in (polygon(), turn90(), corridor(), low_obstacle(), low_behind(), dead_end(), building())
+}
 
 
 def main(argv: list[str] | None = None) -> int:

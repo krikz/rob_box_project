@@ -51,14 +51,22 @@ class FloorRangefinders:
         return (1 << len(self._names)) - 1, zones.ZONES, RATE_HZ
 
     def publish(self, frame: hub.Tof, now: float) -> None:
-        """Опубликовать кадр датчика; имитация, лишний порт и другая сетка - мимо."""
+        """
+        Опубликовать кадр датчика; имитация, лишний порт и другая сетка - мимо.
+
+        Мимо и кадр без единой измеренной зоны: пустое облако сторож и карты поняли бы как
+        «перед датчиком ничего нет». Датчик, который шлёт только такие, числится молчащим.
+        """
         grid = (frame.cols, frame.rows)
         if frame.simulated or frame.sensor >= len(self._names) or grid != (zones.ZONES, zones.ZONES):
+            return
+        distances = zone_distances(frame)
+        if np.isnan(distances).all():
             return
         name = self._names[frame.sensor]
         self._last_frame[name] = now
         header = Header(stamp=self._node.get_clock().now().to_msg(), frame_id=zones.FRAME_PREFIX + name)
-        obstacles, ray_ends = zones.split(zone_distances(frame), zones.DEFAULT_RANGE_M, self._floor)
+        obstacles, ray_ends = zones.split(distances, zones.DEFAULT_RANGE_M, self._floor)
         self._points_pub.publish(zones.cloud_message(header, obstacles))
         self._clear_pub.publish(zones.cloud_message(header, ray_ends))
 
