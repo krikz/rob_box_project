@@ -277,4 +277,3 @@ def test_the_deck_passes_the_time_only_when_it_is_asked_for():
     deck = co.OpenDeck(tool, lambda track_id, **options: calls.append(options) or SimpleNamespace(success=True))
     assert deck.deliver("song") and deck.deliver("song", "Снег", seconds=300.0)
     assert calls == [{}, {"seconds": 300.0}]
-

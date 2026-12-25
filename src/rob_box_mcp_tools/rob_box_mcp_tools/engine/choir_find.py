@@ -30,7 +30,9 @@ Found = Tuple[ClassicPick, Dict[str, Any]]
 
 @dataclass(frozen=True)
 class Tune:
-    """Известная мелодия под новые слова: ``piece`` — ноты хора, ``found`` — они же для синта; ``why`` — почему её нет."""
+    """Известная мелодия под новые слова: ``piece`` — ноты хора, ``found`` — они же для синта.
+
+    ``why`` — почему мелодии нет."""
 
     piece: Optional[ChoirPiece] = None
     found: Optional[Found] = None
