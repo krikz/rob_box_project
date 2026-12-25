@@ -19,7 +19,8 @@ from __future__ import annotations
 
 from collections import defaultdict
 from functools import lru_cache
-from typing import Any, Dict, FrozenSet, Iterator, List, Mapping, NamedTuple, Optional, Set, Tuple
+from itertools import chain
+from typing import Any, Dict, FrozenSet, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 from .rtttl_ru import slug, songs
 from .ru_song_names import _SERVICE, _base, _words, held, named
@@ -31,10 +32,13 @@ Key = Tuple[str, ...]
 
 
 class _Mark(NamedTuple):
-    """Слова заказа, за которыми стоят песни ``songs``; ``kind`` — метка, у автора и фильма — «»."""
+    """Слова заказа, за которыми стоят песни ``songs``; ``kind`` — метка, у автора и фильма — «». ``spelled`` — с чего
+    начинается слово, без которого основы обманывают: у «Листова» и Ференца Листа она одна, у «Ну, погоди» и «погоды»
+    тоже."""
 
     kind: str
     songs: FrozenSet[str]
+    spelled: str = ""
 
 
 #: Метка — какими словами такие песни просят. ``ours`` — все, кроме ``world``; ``soviet`` — из них те, у которых есть
@@ -75,11 +79,24 @@ def _key(text: str) -> Key:
     return tuple(before.replace("на ", "") + _base(word) for before, word in _words(text))
 
 
-def _signed(artist: str) -> Iterator[Key]:
-    """Как зовут автора: фамилией или с именем, в любом порядке; одно имя — ещё не автор."""
+def _signed(artist: str) -> Iterator[Tuple[Key, str]]:
+    """Как зовут автора: фамилией или с именем, в любом порядке; одно имя — ещё не автор. У одной фамилии на «-ов»,
+    «-ев», «-ин» рядом и ``spelled`` — она сама."""
     first, *family = _key(artist) or ("",)
     if family:
-        yield from ((*family,), (first, *family), (*family, first))
+        surname = _words(artist)[-1][1]
+        yield (*family,), surname if surname.endswith(("ов", "ев", "ин")) else ""
+        yield from (((first, *family), ""), ((*family, first), ""))
+
+
+def _titled(film: str, source: bool) -> Iterator[Tuple[Key, str]]:
+    """Как зовут фильм. Выпало из названия короткое слово («**Ну**, погоди») — в ``spelled`` оно; после «из»
+    (``source``) хватает и части названия."""
+    key = _key(film)
+    short = next((word for word in film.lower().split() if not _key(word)), "")
+    yield key, short.strip(",")
+    if source:
+        yield from ((part, "") for part in _parts(key))
 
 
 def _parts(film: Key) -> Iterator[Key]:
@@ -116,29 +133,37 @@ def _tagged() -> Dict[str, FrozenSet[str]]:
 def _index(source: bool, about: bool) -> Dict[Key, _Mark]:
     """Какие слова что значат: ``source`` — после «из», ``about`` — в заказе о песне или «про …»."""
     signed: Dict[Key, Set[str]] = defaultdict(set)
+    spelled: Dict[Key, str] = {}
     for song in songs():
-        films = [_key(film) for film in song.get("from", ())]
-        keys = [*(_signed(song["artist"]) if "world" not in song["tags"] else ()), *films]
-        for key in (*keys, *(part for film in films if source for part in _parts(film))):
+        artist = _signed(song["artist"]) if "world" not in song["tags"] else ()
+        for key, start in chain(artist, *(_titled(film, source) for film in song.get("from", ()))):
             signed[key].add(slug(song["names"][0]))
-    out = {key: _Mark("", frozenset(names)) for key, names in signed.items()}
+            spelled[key] = start
+    out = {key: _Mark("", frozenset(names), spelled[key]) for key, names in signed.items()}
     for kind, words in (*_ASKED, *(_ABOUT if about else ()), *(_FROM if source else ())):
         out.update((_key(word), _Mark(kind, _tagged()[kind])) for word in words)
     return out
 
 
-def _read(said: Key, index: Mapping[Key, _Mark]) -> Optional[List[_Mark]]:
-    """Метки слов ``said`` по порядку, из нескольких — самая длинная; есть слово не о песнях — ``None``."""
+def _read(text: str, index: Mapping[Key, _Mark]) -> Optional[List[_Mark]]:
+    """Метки слов ``text`` по порядку, из нескольких — самая длинная; есть слово не о песнях — ``None``."""
     found: List[_Mark] = []
+    said, heard = _key(text), text.replace("ё", "е").split()
     longest, at = max(map(len, index)), 0
     while at < len(said):
-        size = next((size for size in range(longest, 0, -1) if said[at:at + size] in index), 0)
-        if size:
-            found.append(index[said[at:at + size]])
+        marks = ((size, index.get(said[at:at + size])) for size in range(longest, 0, -1))
+        size, mark = next(((size, mark) for size, mark in marks if mark and _heard(mark, heard)), (1, None))
+        if mark:
+            found.append(mark)
         elif said[at] not in _NEUTRAL:
             return None
-        at += size or 1
+        at += size
     return found
+
+
+def _heard(mark: _Mark, words: Iterable[str]) -> bool:
+    """Среди слов заказа есть то, без которого ``mark`` — о другом."""
+    return any(word.startswith(mark.spelled) for word in words)
 
 
 def about_music(text: str) -> bool:
@@ -151,7 +176,7 @@ def _marks(text: str) -> List[_Mark]:
     padded = f" {text.lower()} "
     about = about_music(text) or any(word in padded for word in (" про ", " о ", " об "))
     head, _source, tail = padded.partition(" из ")
-    before, after = _read(_key(head), _index(False, about)), _read(_key(tail), _index(True, about))
+    before, after = _read(head, _index(False, about)), _read(tail, _index(True, about))
     return [] if before is None or after is None else before + after
 
 
