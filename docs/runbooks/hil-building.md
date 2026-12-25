@@ -153,7 +153,7 @@ scripts/hil/hil.sh off
   (`building_run.random_starts`: свободные позы, зазор корпуса ≥ 0.35 м, разнос ≥ 6 м, попеременно запад и
   одинаковое крыло, сид `BUILDING_SEED`), потом похищения `kidnap_similar` (из `room_203` к `room_210`, через
   15 с — на два кабинета вдоль крыла) и `kidnap_far` (из деканата к библиотеке, через 15 с — в холл). Телепорт —
-  `ign service /world/building/set_pose` для модели `rob_box`, шаг ждёт скачка истины.
+  `gz service /world/building/set_pose` для модели `rob_box`, шаг ждёт скачка истины.
 - **voice** (`BUILDING_VOICE=1`). Реплики из `BUILDING_VOICE_TARGETS` (`имя=фраза|…`) уходят в диалог через
   `scripts/robot_dev/inject.sh`; шаг `arrive` ждёт до 300 с, пока истина окажется у точки. Робот не поехал
   (модель не позвала тул) — `NOT_TRIGGERED`, а не PASS.

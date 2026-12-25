@@ -219,6 +219,8 @@ checkout» работает только на develop и main. Перезагр�
 5. **Предзагрузка и удержание:** образы ролей набора — `release.py build --channel dev --image-tag dev-<sha7>
    --docker-tag dev --resolve-registry http://localhost:5000` (на katana, из чекаута ветки) — качаются на платы до
    выкатки: `bash scripts/deploy/image_hold.sh pull lyrical-<sha7> <плата> < список` (уборка платы их не тронет).
+   Из списка Vision строку `ollama/ollama:latest` убрать: служба выключена (профиль `ai`), а образ тянется на плату
+   из интернета и весит гигабайты.
    В реестре — теги `hold-lyrical-<sha7>-<служба>` на те же манифесты: ночная уборка такие не удаляет, и откат на этот
    набор потом не упадёт на Pull.
 6. **Выкатка:** та же команда, что в п. 3, без `dry_run`. С #6804 шаг «Host files follow the checkout» идёт и на

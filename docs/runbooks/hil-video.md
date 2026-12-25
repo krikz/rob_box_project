@@ -18,7 +18,7 @@ Gazebo на песочнице. Первый прогон 06.11.2026: мир Dep
   это llvmpipe) дали RTF **0.12**, цели не достигались за таймаут; камеры 960×540 и 480×270 по 3 Гц — RTF **0.7**.
   С видеокартой в контейнере (`HIL_SIM_DRI_CARD=/dev/dri/card1`, Intel UHD песочницы) рендер аппаратный, и стенд
   этажа с двумя камерами 1280×720 по 10 кадров в секунду держит RTF **1.000** [измерено 14.12.2026, §10]. Перед
-  съёмкой проверь рендер: `docker exec rob-box-hil-gazebo grep GL_RENDERER /root/.ignition/rendering/ogre2.log`.
+  съёмкой проверь рендер: `docker exec rob-box-hil-gazebo grep GL_RENDERER /root/.gz/rendering/ogre2.log`.
   В строке `llvmpipe` — камеры не поднимай.
 
 ## 1. Подготовка песочницы (один раз на ролик)
@@ -84,7 +84,7 @@ ssh ros2@10.1.1.250 'cd /home/ros2/rob_box_hilvideo && (nohup ./runvideo.sh > ou
 ssh ros2@10.1.1.250 'grep -E "GOAL_END|RECOV|EM_ON|TIMEOUT" /home/ros2/rob_box_hilvideo/out/route.log'
 ```
 
-`runvideo.sh` внутри контейнера `rob-box-hil-gazebo`: подписчики камер (`ign topic -e`, без ROS: сенсор
+`runvideo.sh` внутри контейнера `rob-box-hil-gazebo`: подписчики камер (`gz topic -e`, без ROS: сенсор
 рендерит кадр только при подписчике), `rob_box_sim.map_recorder` (снимки `/rtabmap/map` и позы) и `route.py`.
 `route.py` шлёт цели `NavigateToPose` по одной (цели M — картография по пустой карте, R — маршрут по карте)
 и печатает `GOAL_START/GOAL_END` с sim time, номером кадра камеры, истинной позой, ошибкой до цели,
@@ -93,10 +93,10 @@ ssh ros2@10.1.1.250 'grep -E "GOAL_END|RECOV|EM_ON|TIMEOUT" /home/ros2/rob_box_h
 Камеры и RTF: `CAMERAS=1|0` (по умолчанию 1 у `runvideo.sh`, **0** у `runcoverage.sh`). Подписчики камер заставляют
 сенсор рендерить, на программном рендере песочницы RTF падает до 0.33–0.34; без них RTF 1.0 [измерено 09.11].
 Ролик пылесоса строится из TRACK-лога (`pose_anim.py`), кадры камер ему не нужны. При `CAMERAS=0` скрипт ещё
-гасит подписчиков прошлого прогона. В контейнере процесс подписчика называется `ign-transport-topic`, а не
-`ign topic`: гасить `pkill -f ign-transport-topic` (скрипты так и делают). `CAMERAS=1 ./runcoverage.sh` вернёт камеры.
+гасит подписчиков прошлого прогона. В контейнере процесс подписчика называется `gz-transport-topic`, а не
+`gz topic`: гасить `pkill -f gz-transport-topic` (скрипты так и делают). `CAMERAS=1 ./runcoverage.sh` вернёт камеры.
 Эта команда убивает и подписчика камеры съёмки (§10.4); launch поднимет его через секунду, но лучше гасить по теме:
-`pkill -f 'ign-transport-topic .*/sim/video/video_'`.
+`pkill -f 'gz-transport-topic .*/sim/video/video_'`.
 
 Подводные камни:
 
@@ -467,11 +467,12 @@ PYTHONPATH=src/rob_box_sim python3 -m rob_box_sim.stage_people --guests --new-ye
   рядом вне проёма, в 1,6 м и дальше, в поле камеры: Nav2 не строит путь сквозь человека в двери.
 - Робот простоял у них 3 мин — экскурсия кончилась, гости остаются.
 
-Команды — тема Gazebo `/rob_box/guests`, всем гостям или одному по имени:
+Команды — тема Gazebo `/rob_box/guests`, всем гостям или одному по имени. `gz` в контейнере есть только с
+окружением ROS, поэтому через `/entrypoint.sh`:
 
 ```bash
-docker exec rob-box-hil-gazebo ign topic -t /rob_box/guests -m ignition.msgs.StringMsg -p 'data: "reset"'
-docker exec rob-box-hil-gazebo ign topic -t /rob_box/guests -m ignition.msgs.StringMsg -p 'data: "stay person_guest_2"'
+docker exec rob-box-hil-gazebo /entrypoint.sh gz topic -t /rob_box/guests -m gz.msgs.StringMsg -p 'data: "reset"'
+docker exec rob-box-hil-gazebo /entrypoint.sh gz topic -t /rob_box/guests -m gz.msgs.StringMsg -p 'data: "stay person_guest_2"'
 ```
 
 `reset` — снова в тамбур, войдут через свою задержку; `enter` — войти сейчас; `wait` — снова ждать робота там, где
@@ -575,8 +576,8 @@ scripts/hil/hil.sh on
 - **Подписчик.** Сенсор рендерит и пишет кадр, только пока на тему `/sim/video/chase` кто-то подписан; подписчика
   держит `sim.launch.py` с первой секунды мира и поднимает заново, если его убили. Без подписчика камера молчит, но
   счёт кадров идёт от нуля sim-времени: после возврата подписчика сенсор догоняет все «пропущенные» кадры, и **sim-время
-  стенда стоит**. Стенд 14.12.2026: подписчика убил `pkill -f ign-transport-topic` в шаге `push`, камера молчала 134 с,
-  догон 1340 кадров занял 47 с (RTF 0,03). Не гаси `ign-transport-topic` на стенде со съёмкой.
+  стенда стоит**. Стенд 14.12.2026: подписчика убил `pkill -f` по имени процесса в шаге `push`, камера молчала 134 с,
+  догон 1340 кадров занял 47 с (RTF 0,03). Не гаси `gz-transport-topic` на стенде со съёмкой.
 - 15 кадров в секунду стенд не тянет: отдельный сим с камерой 1280×720 при 15 Гц дал RTF 0,88.
 
 ### 10.5 Запись дубля
@@ -585,7 +586,7 @@ scripts/hil/hil.sh on
 
 ```bash
 docker exec rob-box-hil-gazebo bash -c 'source /opt/ros/lyrical/setup.bash;
-    exec ign topic -e --json-output -t /model/rob_box/ground_truth/odom' > truth.jsonl &     # 20 сообщений в секунду
+    exec gz topic -e --json-output -t /model/rob_box/ground_truth/odom' > truth.jsonl &     # 20 сообщений в секунду
 # ... заезд ...
 docker exec rob-box-hil-gazebo pkill -f ground_truth/odom
 ```
