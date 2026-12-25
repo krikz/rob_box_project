@@ -13,7 +13,7 @@
 #       Чекаут платы = коммит запуска: `git checkout -f <ветка>`, `git reset --hard <sha>`, сверка HEAD,
 #       затем сабмодули. Сеть нужна только сабмодулям: коммит уже на плате после fetch.
 #
-#   пример: pin_checkout.sh checkout develop "$GITHUB_SHA" sshpass -p open ssh $SSH_OPTS ros2@10.1.1.21
+#   пример: pin_checkout.sh checkout develop "$GITHUB_SHA" ssh $SSH_OPTS ros2@10.1.1.21
 #
 # Последним аргументом команде до платы добавляется команда на стороне платы.
 #

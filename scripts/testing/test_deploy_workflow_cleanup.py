@@ -223,7 +223,7 @@ def test_resource_pack_runs_with_a_terminal_so_a_cancelled_run_stops_it():
     for name, body in _steps(WORKFLOW_PATH.read_text(encoding="utf-8")):
         joined = re.sub(r"\\\s*\n\s*", " ", body)
         code = [line for line in joined.splitlines() if not line.strip().startswith("#")]
-        calls += [(name, line) for line in code if "$RESOURCE_PACK" in line and "sshpass" in line]
+        calls += [(name, line) for line in code if "$RESOURCE_PACK" in line and re.search(r"\bssh\b", line)]
     assert len(calls) >= 3, f"вызовов пака по ssh меньше трёх (HEF, STT/TTS, сэмплы и партитуры): {calls}"
     without_terminal = [name for name, line in calls if not re.search(r"\bssh -tt\b", line)]
     assert not without_terminal, f"пак по ssh без терминала (-tt): {without_terminal}"

@@ -7,7 +7,7 @@
 # Тестирует <repo>/scripts/ci/check_container_status.sh (вынесенная из
 # workflow L-Deploy and Verify.yml логика «[Vision Pi] Check Container Status»
 # + «[Main Pi] Check Container Status»). Каждый кейс запускает СКРИПТ с
-# мокнутыми `sshpass`/`docker` через PATH, читает JSON из stdout и сверяет
+# мокнутыми `ssh`/`docker` через PATH, читает JSON из stdout и сверяет
 # с ожиданием.
 #
 # Зачем: ретро run #34153246013 (2026-09-07) — deploy отрапортовал success
@@ -57,17 +57,17 @@ command -v jq >/dev/null 2>&1 || {
     exit 1
 }
 
-# Подменяем PATH на изолированный bin с моками sshpass + docker.
+# Подменяем PATH на изолированный bin с моками ssh + docker.
 MOCK_BIN="$(mktemp -d)"
 trap 'rm -rf "$MOCK_BIN"' EXIT
 
-# --- mock sshpass -----------------------------------------------------------
+# --- mock ssh ---------------------------------------------------------------
 # Возвращает фикстуру JSON-инспекции (один или несколько контейнеров) на
 # каждый вызов. fixture-index.txt в $MOCK_BIN содержит номер текущего
 # замера (1 или 2) — после каждого замера инкрементируется.
-cat >"$MOCK_BIN/sshpass" <<'SSHPASS_EOF'
+cat >"$MOCK_BIN/ssh" <<'SSH_EOF'
 #!/usr/bin/env bash
-# Mock sshpass: возвращает фикстуру, имитируя «docker compose ps -aq» +
+# Mock ssh: возвращает фикстуру, имитируя «docker compose ps -aq» +
 # «docker inspect ...» внутри ssh-команды на Pi. Нам важен не SSH-коннект,
 # а то, что логика скрипта вызывает ровно ДВА раза (sample #1 + sample #2)
 # с CONFIRM_INTERVAL секунд между ними. Mock считает вызовы в файле
@@ -98,20 +98,20 @@ codes_file="$FIXTURE_DIR/ssh_codes.txt"
 if [ -s "$codes_file" ]; then
     exit "$(head -n "$n" "$codes_file" | tail -n 1)"
 fi
-SSHPASS_EOF
-chmod +x "$MOCK_BIN/sshpass"
+SSH_EOF
+chmod +x "$MOCK_BIN/ssh"
 
 # --- mock docker (compose) --------------------------------------------------
 # Должен вернуть список cid'ов (через `docker compose ps -aq`). Наш
-# скрипт гоняет «docker compose ps -aq» в ssh-команде, поэтому mock-sshpass
-# должен эмулировать это. Для простоты mock-sshpass выдаёт полный JSON
+# скрипт гоняет «docker compose ps -aq» в ssh-команде, поэтому mock-ssh
+# должен эмулировать это. Для простоты mock-ssh выдаёт полный JSON
 # (как будто `docker compose ps -aq` вернул ID и `docker inspect` уже
 # сработал). Эмулировать `ps -aq` отдельно не нужно, т.к. цикл
 # `for cid in $(docker compose ps -aq); do docker inspect ...; done`
 # целиком происходит внутри ssh-команды; на стороне ssh-mock мы
 # возвращаем уже плоский JSON-Lines.
 #
-# Тем не менее mock-sshpass возвращает содержимое для ОБОИХ замеров
+# Тем не менее mock-ssh возвращает содержимое для ОБОИХ замеров
 # подряд? Нет — тест-раннер переключает FIXTURE_INDEX между замерами.
 # См. run_case() ниже.
 
@@ -210,7 +210,6 @@ run_case() {
         "PATH=$MOCK_BIN:$PATH"
         "PI_HOST=10.1.1.11"
         "PI_USER=ros2"
-        "PI_PASSWORD=open"
         "PI_COMPOSE_DIR=/tmp"
         "PI_SSH_OPTS=-o StrictHostKeyChecking=no"
         "FIXTURE_DIR=$fixture_dir"
@@ -229,7 +228,7 @@ run_case() {
     )
 
     # Запускаем скрипт как subshell (НЕ source) — это нативный путь, и
-    # mock-sshpass видит каждый запуск как «свежий» (свой $FIXTURE_DIR/.calls).
+    # mock-ssh видит каждый запуск как «свежий» (свой $FIXTURE_DIR/.calls).
     # Если бы мы делали source + subshell, второй запуск видел бы мусор
     # в `.calls` (n=3, n=4 → защита sample_2.txt для обоих).
     local stdout

@@ -220,7 +220,6 @@ def test_main_writes_outputs_and_report(tmp_path, monkeypatch):
         "SCOPE": "sound",
         "PI_HOST": "10.1.1.12",
         "PI_USER": "ros2",
-        "PI_PASSWORD": "open",
         "PI_SSH_OPTS": "-o X=y",
         "PI_COMPOSE_DIR": "~/rob_box_project/docker/sound",
         "LOGS_FILE": str(logs),
@@ -244,7 +243,6 @@ def test_main_clean_run_has_empty_report_and_zero_counters(tmp_path, monkeypatch
         "SCOPE": "vision",
         "PI_HOST": "h",
         "PI_USER": "u",
-        "PI_PASSWORD": "p",
         "PI_SSH_OPTS": "",
         "PI_COMPOSE_DIR": "d",
         "LOGS_FILE": str(logs),
@@ -257,7 +255,7 @@ def test_main_clean_run_has_empty_report_and_zero_counters(tmp_path, monkeypatch
     assert out.read_text(encoding="utf-8").splitlines() == ["critical_count=0", "warning_count=0"]
 
 
-def test_ssh_runner_builds_sshpass_argv_and_maps_timeout(monkeypatch):
+def test_ssh_runner_builds_ssh_argv_and_maps_timeout(monkeypatch):
     seen = {}
 
     class Proc:
@@ -268,12 +266,9 @@ def test_ssh_runner_builds_sshpass_argv_and_maps_timeout(monkeypatch):
         return Proc()
 
     monkeypatch.setattr(MODULE.subprocess, "run", fake_run)
-    run_remote = MODULE.make_ssh_runner("10.1.1.12", "ros2", "open", "-o StrictHostKeyChecking=no -o ConnectTimeout=10")
+    run_remote = MODULE.make_ssh_runner("10.1.1.12", "ros2", "-o StrictHostKeyChecking=no -o ConnectTimeout=10")
     assert run_remote("uptime") == (0, "out")
     assert seen["argv"] == [
-        "sshpass",
-        "-p",
-        "open",
         "ssh",
         "-o",
         "StrictHostKeyChecking=no",
@@ -330,7 +325,7 @@ def behind_ssh(monkeypatch, board: Board) -> None:
 
 def board_runner(monkeypatch, board: Board, **waits):
     behind_ssh(monkeypatch, board)
-    return MODULE.make_ssh_runner("10.1.1.10", "ros2", "open", "", **waits)
+    return MODULE.make_ssh_runner("10.1.1.10", "ros2", "", **waits)
 
 
 def test_dropped_link_is_waited_out_and_the_command_is_asked_again(monkeypatch, capsys):
@@ -398,7 +393,6 @@ def run_main(monkeypatch, tmp_path, board: Board, **extra_env):
         "SCOPE": "main",
         "PI_HOST": "10.1.1.10",
         "PI_USER": "ros2",
-        "PI_PASSWORD": "open",
         "PI_SSH_OPTS": "",
         "PI_COMPOSE_DIR": "~/rob_box_project/docker/main",
         "LOGS_FILE": str(logs),

@@ -8,7 +8,7 @@
   три стека, Main первой.
 
 Шаги исполняются через bash как написаны в workflow, со скриптом ``scripts/deploy/distro_switch.sh`` из репозитория.
-``sshpass`` и ``docker`` на «плате» подставные. Дистрибутив чекаута берётся из ``docker/<плата>/.env`` этого же
+``ssh`` и ``docker`` на «плате» подставные. Дистрибутив чекаута берётся из ``docker/<плата>/.env`` этого же
 репозитория, поэтому тест верен и в ветке другого дистрибутива.
 """
 
@@ -30,8 +30,8 @@ STOP = "[All Pi] Distro switch: stop all stacks before the first start (#6302)"
 BOARDS = {"main": "10.1.1.10", "sound": "10.1.1.12", "vision": "10.1.1.11"}
 needs_bash = pytest.mark.skipif(os.name != "posix" or shutil.which("bash") is None, reason="нужен bash и POSIX")
 
-# sshpass -p open ssh <настройки> ros2@<плата> '<команда>': команда исполняется здесь же, «плата» — каталог.
-FAKE_SSHPASS = r"""#!/usr/bin/env bash
+# ssh <настройки> ros2@<плата> '<команда>': команда исполняется здесь же, «плата» — каталог.
+FAKE_SSH = r"""#!/usr/bin/env bash
 address="${@: -2:1}"
 board="$FAKE_ROOT/${address#ros2@}"
 echo "ssh $address" >> "$FAKE_LOG"
@@ -123,7 +123,7 @@ def test_scope_reaches_the_check_through_the_environment() -> None:
 def _robot(tmp_path: Path, running: str) -> dict[str, str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for name, body in (("sshpass", FAKE_SSHPASS), ("docker", FAKE_DOCKER)):
+    for name, body in (("ssh", FAKE_SSH), ("docker", FAKE_DOCKER)):
         (bin_dir / name).write_text(body, encoding="utf-8", newline="\n")
         (bin_dir / name).chmod(0o755)
     for role, address in BOARDS.items():

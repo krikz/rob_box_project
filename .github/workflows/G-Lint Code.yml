@@ -285,6 +285,8 @@ jobs:
       # test_install_authorized_keys.py — список ключей ssh для плат (#5400): установщик идёт через bash, а пускает
       # по списку настоящий sshd из образа раннера на 127.0.0.1; test_setup_authorized_keys.py — тот же список на
       # новой плате.
+      # test_deploy_key.py — ключ, которым выкатка входит на платы (#5400): deploy_key.sh идёт через bash, ключи
+      # делает настоящий ssh-keygen; там же порядок шагов выкатки и то, что входа по паролю в ней нет.
       # test_setup_sound_udev.py — правило udev платы датчиков на новом Sound Pi ставится из чекаута (#5611).
       # test_deploy_sensor_bridge_step.py — деплой поднимает мост платы датчиков всегда, плату мост ждёт сам (#5611).
       # test_check_rmw_zenoh_set.py — страж набора: одна версия rmw_zenoh во всех образах робота и связанная
@@ -310,11 +312,11 @@ jobs:
       # 127.0.0.1, git — настоящий, во временном каталоге; сборка и проверка образа через docker подставные.
       # test_quiet_start_marker.py — отметка тихого старта для узлов голоса (#5725): скрипт идёт через bash,
       # docker и sudo подставные; test_deploy_quiet_start_step.py — шаги деплоя, которые её ставят и о ней
-      # отчитываются, исполняются как написаны в workflow, с подставным sshpass.
+      # отчитываются, исполняются как написаны в workflow, с подставным ssh.
       # test_deploy_prepare_before_stop.py — подготовка и Pull всех трёх Pi до первой остановки контейнеров (#3660).
       # test_plan_recreate.py — выкатка пересоздаёт только изменившиеся контейнеры (plan_recreate.py, up_changed.sh):
       # docker подставной, git настоящий во временном каталоге; test_deploy_restart_scope_step.py — шаги остановки и
-      # старта с ключом restart_scope исполняются как написаны в workflow, с подставными sshpass и скриптами платы.
+      # старта с ключом restart_scope исполняются как написаны в workflow, с подставными ssh и скриптами платы.
       # test_site_gateway_follow.py — шлюз площадки следует за чекаутом (#6207): скрипт идёт через bash, docker
       # подставной, стартовый скрипт шлюза и его конфиг настоящие; test_deploy_site_gateway_step.py — шаг деплоя.
       # test_site_console_follow.py — консоль площадки следует за чекаутом (#6302): site_console_follow.py ставит
@@ -347,6 +349,7 @@ jobs:
             scripts/setup/tests/test_main_piboot_layout.py \
             scripts/deploy/tests/test_sync_host_files.py \
             scripts/deploy/tests/test_install_authorized_keys.py \
+            scripts/deploy/tests/test_deploy_key.py \
             scripts/deploy/tests/test_pin_checkout.py \
             scripts/deploy/tests/test_plan_recreate.py \
             scripts/ci/tests/test_deploy_restart_scope_step.py \
@@ -1078,6 +1081,8 @@ jobs:
       - name: Deploy board targets and role check (issue #4375)
         run: |
           shellcheck scripts/ci/board_ssh_targets.sh scripts/deploy/check_board_role.sh
+          # #5400: без ключа выкатка не войдёт ни на одну плату — замечание shellcheck блокирует.
+          shellcheck scripts/deploy/deploy_key.sh
           # #6302: замок выкаток останавливает деплой до первого изменения на роботе — замечание shellcheck блокирует.
           shellcheck scripts/deploy/check_deploy_freeze.sh
           # #5411: диагностика сети раннера идёт на сборочной машине — замечание shellcheck блокирует.
