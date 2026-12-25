@@ -151,6 +151,20 @@ def test_a_question_about_the_queue_shows_it(text):
 def test_undo_by_words_only_right_after_a_move():
     assert read("верни как было", undo=True) == {"do": "undo"} == read("верни рэп", undo=True)
     assert read("верни как было") is None
+    assert read("рэп верни первым", undo=True) == {"do": "place", "post": RAP, "index": 0}, "названо место"
+
+
+@pytest.mark.parametrize("text", ["сними рэп с очереди", "убери рэп из очереди", "не публикуй рэп", "рэп не выпускай"])
+def test_a_post_is_taken_off_the_queue(text):
+    assert read(text) == {"do": "drop", "post": RAP}
+
+
+def test_taking_off_names_the_queue_or_the_publication():
+    """«Убери рэп» — правка черновика: у студии это слово значит «вырежи из поста»."""
+    assert read("убери рэп") is None and read("убери хор из поста") is None
+    assert read("не публикуй рэп завтра") is None, "завтра — нет, а когда — не сказано"
+    assert read("сними его с очереди", about=STORE) == {"do": "drop", "post": STORE}
+    assert read("не публикуем", about=STORE) is None, "о каком посте — не сказано"
 
 
 @pytest.mark.parametrize(
@@ -160,7 +174,6 @@ def test_undo_by_words_only_right_after_a_move():
         "не ставь хор первым",
         "первым кадром поставь робота",
         "сделай пост про склад завтра",
-        "убери рэп из очереди",
         "хор после нового года",
         "хор до субботы",
         "почему хор первый?",

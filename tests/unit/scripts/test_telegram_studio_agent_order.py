@@ -93,6 +93,15 @@ def test_the_agent_names_the_order_and_the_code_moves_the_posts(home):
     assert keyboard["inline_keyboard"][0][0]["callback_data"] == "studio:queue:all:undo"
 
 
+def test_the_agent_takes_a_post_off_and_orders_the_rest(home):
+    with agent.cs.st.state_transaction(home / "state.json") as state:
+        path = home / "queue" / "901-post.md"
+        state["posts"] = {"p901": {"status": "approved", "body_html": "<b>Реп</b>", "queue_file": str(path)}}
+    first, second = ask(home, json.dumps({"remove": [901], "order": [903, 902, 901]}))
+    assert first[0].startswith("Снял с очереди: «Робот читает реп».") and second[0].startswith("Переставил:")
+    assert numbers() == [903, 902] and ANSWER not in first[0] + second[0]
+
+
 @pytest.mark.parametrize("order", ['{"order": [903, 777]}', '{"order": []}', '{"posts": [903]}', "[903]", "{не json"])
 def test_an_order_that_does_not_match_the_queue_changes_nothing(home, order):
     assert ask(home, order) == [(channel_queue.UNCLEAR, None)]
