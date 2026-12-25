@@ -25,9 +25,9 @@ from rob_box_music.choice import DETERMINISTIC, ChoiceQuestion, DeterministicCho
 from rob_box_music.instruments import LeadChoice
 from rob_box_music.knowledge import TITLE_EXACT, TITLE_PARTIAL
 from rob_box_music.rtttl import CONTOUR_NOTES, contour
+from rob_box_music.spoken_title import spoken_title
 from rob_box_music.works import RTTTL, SCORE, WorkCandidate, WorkRef, WorkWord, hook_words
 
-from ..core.rtttl_library import spoken_title
 from ..core.translit_ru import transliterate_ru
 from .classic import ClassicPick, PieceMemory, pick_piece, pick_record, pick_score
 from .full_names import address, spelled
