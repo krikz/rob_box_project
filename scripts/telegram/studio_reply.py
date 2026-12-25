@@ -380,15 +380,6 @@ def _track_lines() -> list:
 
 
 QUEUE_SHOWN = 5  # одобренных постов в задании ответчика: дальше недели вперёд не заглядываем
-HEADLINE_RE = re.compile(r"<b>(.+?)</b>", re.S)
-
-
-def _headline(body: str) -> str:
-    """Тезис поста — первая жирная строка; нет её — начало текста."""
-    match = HEADLINE_RE.search(body or "")
-    text = re.sub(r"<[^>]+>", "", match.group(1) if match else (body or ""))
-    text = " ".join(text.split()).rstrip(".")
-    return text if len(text) <= 90 else text[:89].rsplit(" ", 1)[0] + "…"
 
 
 def _queue_lines() -> list:
@@ -407,13 +398,14 @@ def _queue_lines() -> list:
     for post in approved[:QUEUE_SHOWN]:
         # чем выйдет пост: без этого модель путала ролики двух постов («в Гипножабе робот читает рэп», 20.12)
         media = _media_words(post.media)
-        lines.append(f"— {lib.slot_text(post.not_before)}: «{_headline(post.body)}»" + (f" — {media}" if media else ""))
+        line = f"— {lib.slot_text(post.not_before)}: «{lib.headline(post.body)}»"
+        lines.append(line + (f" — {media}" if media else ""))
     if not approved:
         lines.append("— одобренных постов в очереди нет: следующий выйдет, когда Шифу одобрит черновик")
     posted = [post for post in posts if post.status == "posted" and post.posted_at]
     if posted:
         last = max(posted, key=lambda post: post.posted_at)
-        lines.append(f"Последний вышедший пост — {lib.slot_text(last.posted_at)}: «{_headline(last.body)}»")
+        lines.append(f"Последний вышедший пост — {lib.slot_text(last.posted_at)}: «{lib.headline(last.body)}»")
     return lines
 
 
