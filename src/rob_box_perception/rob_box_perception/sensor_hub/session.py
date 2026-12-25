@@ -62,8 +62,10 @@ class HubSession:
         self.simulation_speed = 0
         #: Какие дальномеры нужны хосту: ``(маска, зон на сторону, кадров в секунду)``, ``None`` - не трогать.
         self.desired_tof: Optional[Tuple[int, int, int]] = None
-        #: Плата отказалась их включить: до её перезапуска не просим.
+        #: Плата их не включит: команды не знает или так не умеет. До её перезапуска не просим.
         self.tof_refused = False
+        # Ответила «сейчас недоступно» - не отвечает мультиплексор дальномеров: просим дальше.
+        self._tof_unavailable = False
 
     @property
     def crc_errors(self) -> int:
@@ -153,7 +155,8 @@ class HubSession:
         if self.desired_tof is None or self.status is None or self.tof_refused:
             return False
         # Плата сообщает только маску, а сетку и частоту - нет: один раз их просим в любом случае.
-        return self._last_tof_request is None or self.status.tof_mask != self.desired_tof[0]
+        unasked = self._last_tof_request is None or self._tof_unavailable
+        return unasked or self.status.tof_mask != self.desired_tof[0]
 
     def _count(self, frame: Frame, now: float) -> None:
         self.frames += 1
@@ -172,6 +175,7 @@ class HubSession:
                 self.info = None
                 self._last_tof_request = None
                 self.tof_refused = False
+                self._tof_unavailable = False
             self.status = message
         elif isinstance(message, m.Info):
             self.info = message
@@ -188,6 +192,15 @@ class HubSession:
             self.tof_time[message.sensor] = now
         elif isinstance(message, m.Log):
             self._remember(self.pending_logs, message)
-        elif isinstance(message, m.Ack) and not message.ok:
-            self._remember(self.rejected, message)
-            self.tof_refused |= message.command == m.Cmd.SET_TOF
+        elif isinstance(message, m.Ack):
+            self._store_ack(message)
+
+    def _store_ack(self, ack: m.Ack) -> None:
+        about_tof = ack.command == m.Cmd.SET_TOF
+        unavailable = about_tof and ack.status == m.AckStatus.UNAVAILABLE
+        # Просьба, на которую плата раз за разом отвечает «недоступно», - одна строка журнала, а не поток.
+        if not ack.ok and not (unavailable and self._tof_unavailable):
+            self._remember(self.rejected, ack)
+        if about_tof:
+            self._tof_unavailable = unavailable
+            self.tof_refused |= not ack.ok and not unavailable

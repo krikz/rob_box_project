@@ -183,19 +183,37 @@ def test_rangefinder_grid_is_requested_even_when_the_mask_already_matches():
     assert _tof_requests(session, 10.2) == [bytes([0x0F, 8, 5])]
 
 
-def test_board_without_rangefinders_is_not_asked_again_until_it_restarts():
+def test_board_that_cannot_run_rangefinders_is_not_asked_again_until_it_restarts():
     hub = FakeHub()
     session = HubSession()
     session.desired_tof = FOUR_SENSORS
     session.feed(hub.info() + hub.status(uptime_ms=5000), 0.1)
     assert len(_tof_requests(session, 0.2)) == 1
-    session.feed(hub.ack(m.Cmd.SET_TOF, 1, m.AckStatus.UNAVAILABLE), 0.3)
+    session.feed(hub.ack(m.Cmd.SET_TOF, 1, m.AckStatus.BAD_VALUE), 0.3)
     session.feed(hub.status(uptime_ms=6000), 1.0)
     assert _tof_requests(session, 30.0) == []
 
     # Плату перепрошили, она перезапустилась: теперь дальномеры у неё могут быть.
     session.feed(FakeHub().status(uptime_ms=1000), 31.0)
     assert _tof_requests(session, 31.1) == [bytes([0x0F, 8, 5])]
+
+
+def test_unavailable_rangefinders_are_requested_until_they_answer():
+    # Мультиплексор дальномеров не ответил как раз к запуску моста, а маска осталась с прошлого запуска.
+    hub = FakeHub()
+    session = HubSession()
+    session.desired_tof = FOUR_SENSORS
+    session.feed(hub.info() + hub.status(uptime_ms=5000, tof_mask=0x0F), 0.1)
+    for number, now in enumerate((0.2, 2.2, 4.2)):
+        assert len(_tof_requests(session, now)) == 1
+        session.feed(hub.ack(m.Cmd.SET_TOF, number, m.AckStatus.UNAVAILABLE), now + 0.1)
+    assert len(session.rejected) == 1, 'один и тот же отказ - одна строка журнала'
+
+    assert len(_tof_requests(session, 6.2)) == 1
+    session.feed(hub.ack(m.Cmd.SET_TOF, 3, m.AckStatus.OK), 6.3)
+    assert _tof_requests(session, 30.0) == []
+    session.feed(hub.ack(m.Cmd.SET_TOF, 4, m.AckStatus.UNAVAILABLE), 30.1)
+    assert len(session.rejected) == 2, 'новая беда - новая строка'
 
 
 def test_other_rejections_do_not_stop_the_rangefinder_request():

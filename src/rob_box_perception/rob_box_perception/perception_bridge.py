@@ -65,7 +65,8 @@ DEVICE_ERROR_HINTS = {
 #: То же про отказ на команду: ключ - команда и причина отказа.
 REJECTION_HINTS = {
     (hub.Cmd.SET_TOF, hub.AckStatus.UNAVAILABLE): (
-        'this board or its firmware has no floor rangefinders: see TOF_SENSORS'
+        'the I2C multiplexer of the floor rangefinders does not answer; asking again. '
+        'Board v1.0 and firmware before 3.3 have no rangefinders: see TOF_SENSORS'
     ),
 }
 LOG_LEVEL_WARNING = 2
