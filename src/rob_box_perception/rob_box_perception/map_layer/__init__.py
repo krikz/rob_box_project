@@ -4,8 +4,8 @@
 кадров Предметы карты, сопоставляя увиденное с известным (``matching``), и старит их по Ожидаемой видимости (``aging``).
 Приметы и кличку Предмету даёт облачная модель: вопрос и ответ — ``portraits``, что из ответа взять — ``naming``. Там же
 кличка от человека; чтобы на карте она была у одного Предмета, следит ``nicknames``, а какой предмет назвали
-«этим», решает ``pointing``. Файл слоя — ``store``; ``runner`` соединяет всё это для ноды
-``rob_box_perception.map_layer_node``. Стены — следующий PR.
+«этим», решает ``pointing``. Стены по сетке карты находит ``walls``. Файл слоя — ``store``; ``runner`` соединяет всё
+это для ноды ``rob_box_perception.map_layer_node``.
 """
 
 from rob_box_perception.map_layer.gate import LayerFeed, LocalizationGate
@@ -22,8 +22,9 @@ from rob_box_perception.map_layer.model import (
     MapObservation,
     Pose,
 )
-from rob_box_perception.map_layer.params import MapLayerParams, ViewParams
+from rob_box_perception.map_layer.params import MapLayerParams, ViewParams, WallParams
 from rob_box_perception.map_layer.visibility import GridView, map_frame
+from rob_box_perception.map_layer.walls import Wall, find_walls
 
 __all__ = [
     "Blocker",
@@ -42,5 +43,8 @@ __all__ = [
     "Pose",
     "STALE",
     "ViewParams",
+    "Wall",
+    "WallParams",
+    "find_walls",
     "map_frame",
 ]

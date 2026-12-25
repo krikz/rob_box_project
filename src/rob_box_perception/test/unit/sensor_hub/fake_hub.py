@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import math
 import struct
 from typing import List, Optional, Sequence, Tuple
 
@@ -37,9 +38,13 @@ class FakeHub:
         )
         return self.frame(m.Msg.INFO, payload)
 
-    def status(self, uptime_ms: int = 5000, flags: int = 0, errors: int = 0) -> bytes:
+    def status(
+        self, uptime_ms: int = 5000, flags: int = 0, errors: int = 0, tof_mask: int = 0
+    ) -> bytes:
         """Сообщение Status."""
-        payload = struct.pack('<IHHhHHHBB', uptime_ms, flags, errors, 3120, 10, 0, 0, 0, 0)
+        payload = struct.pack(
+            '<IHHhHHHBB', uptime_ms, flags, errors, 3120, 10, 0, 0, tof_mask, 0
+        )
         return self.frame(m.Msg.STATUS, payload)
 
     def temps(self, values: Sequence[Optional[float]]) -> bytes:
@@ -94,9 +99,13 @@ class FakeHub:
         payload = struct.pack('<iiB', 100000, round(grams * 10), 3 if present else 0)
         return self.frame(m.Msg.LOAD, payload)
 
-    def tof(self, sensor: int, distances: Sequence[int]) -> bytes:
-        """Сообщение Tof: сетка 4x4."""
-        return self.frame(m.Msg.TOF, struct.pack('<BBBB16H', sensor, 4, 4, 1, *distances))
+    def tof(self, sensor: int, distances: Sequence[int], simulated: bool = True) -> bytes:
+        """Сообщение Tof: квадратная сетка, сторона - по числу расстояний."""
+        side = math.isqrt(len(distances))
+        payload = struct.pack(
+            f'<BBBB{len(distances)}H', sensor, side, side, int(simulated), *distances
+        )
+        return self.frame(m.Msg.TOF, payload)
 
     def log(self, level: int, text: str) -> bytes:
         """Сообщение Log."""

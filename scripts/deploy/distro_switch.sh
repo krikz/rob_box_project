@@ -23,7 +23,7 @@
 #       снимок <имя>/<плата> на самой плате): программы нового дистрибутива могут переписать файл так, что
 #       прежние его не откроют. Снимок не снят — отказ на этой плате.
 #
-#   пример: DISTRO_SWITCH_SSH="sshpass -p open ssh $SSH_OPTS" \
+#   пример: DISTRO_SWITCH_SSH="ssh $SSH_OPTS" \
 #             distro_switch.sh check all main=ros2@10.1.1.10 sound=ros2@10.1.1.12 vision=ros2@10.1.1.11
 #
 # Платы: main, sound, vision — это и каталог docker/<плата>, и проект compose. Порядок остановки задаёт

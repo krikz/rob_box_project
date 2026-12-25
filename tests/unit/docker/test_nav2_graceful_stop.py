@@ -131,6 +131,7 @@ def start_script(tmp_path: Path, stop_s: float, **extra: str) -> subprocess.Pope
         "NAV2_SMOOTH_CMD_VEL",
         "NAV2_BEHAVIOR_BARE_FOOTPRINT",
         "NAV2_SPEED_OVERLAY",
+        "TOF_SENSORS",
         "NAV2_STOP_WAIT_S",
         "NAV2_ODOM_WAIT_S",
         "DUMMY_DEAF",

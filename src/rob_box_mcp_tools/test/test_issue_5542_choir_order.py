@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from rob_box_mcp_tools.engine import choir_order as co
+from rob_box_mcp_tools.engine.choir_find import NAME_WAIT_S
 from rob_box_mcp_tools.engine.engine_tools import SOURCE_DECLINED, DjSetTool, RequestMusicTool
 from rob_box_mcp_tools.engine.gen import choir as gc
 from rob_box_mcp_tools.engine.gen import gen_session as gs
@@ -100,8 +101,9 @@ def stand(tmp_path, monkeypatch):
     node = SimpleNamespace(_player_owner=rig.owner, _dj_set_tool=dj, _music_confirm=None)
     ticks = iter(range(1, 1000))
 
-    def play(track_id, hold=None):
-        return play_library_track(node, lib, track_id, clock=lambda: next(ticks), run=fake_ffmpeg, hold=hold)
+    def play(track_id, hold=None, seconds=None):
+        return play_library_track(node, lib, track_id, clock=lambda: next(ticks), run=fake_ffmpeg, hold=hold,
+                                  seconds=seconds)
 
     made = SimpleNamespace(rig=rig, lib=lib, dj=dj, jobs=[], said=[], render=Render(), host=Host(), scores=scores)
     made.req = RequestMusicTool(None, rig.owner, dj, melodies=lambda ids: {}, seed=lambda: 5, records=_records,
@@ -284,7 +286,7 @@ def test_unknown_name_waits_for_its_parse(stand, slots, found):
     stand.req._slots = SimpleNamespace(  # noqa: SLF001
         parse=lambda text, work, command=None, wait_s=None: asked.append((text, work, wait_s)) or slots)
     result = _ask(stand, "спой хором рагнарёк")
-    assert asked == [("сыграй рагнарек", "рагнарек", co.NAME_WAIT_S)]
+    assert asked == [("сыграй рагнарек", "рагнарек", NAME_WAIT_S)]
     assert result.success is found
     assert found or result.data["message"] == "Не нашёл ноты «рагнарек»."
 

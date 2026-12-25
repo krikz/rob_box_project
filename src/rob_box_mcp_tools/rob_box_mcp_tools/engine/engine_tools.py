@@ -51,6 +51,7 @@ from rob_box_music.theme import (ThemeProfile, match_style_text, match_window_te
                                  style_for)
 
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
+from ..core.ru_song_groups import set_group
 from rob_box_music.request_slots import RequestSlots
 from rob_box_music.source import (CACHE, COVER_AND_VOCAL, GEN_KINDS, GENERATE, SYNTH, Route, SourceAsk, ask_engine,
                                   blank_engine, cache_text, cover_and_vocal_text, decline_text, engine_route,
@@ -64,11 +65,13 @@ from .classic import ClassicPick, classic_picker
 from .gen.song import SongStudio
 from .song_order import SongOrder
 from .dj_lines import TransitionLines, Titles, latin_fold, library_titles
+from .full_names import whole_order
 from .piece import COMPOSER_MISSING, PieceChain, RecordLookup, whole_title
 from .piece_cover import PieceCover, cover_work, theme_covers
+from .play_time import asked_time, play_length, record_time
 from .reasoner import SetPlanBox, SetReasoner
 from .renardo_adapter import ENGINE_BOOTING, ENGINE_BOOTING_TEXT
-from .request_slots import Catalog, RequestSlotParser, doubt_text
+from .request_slots import Catalog, RequestSlotParser, doubt_text, missing_title
 from .score_library import ScoreLibrary, seed_plan, track_materials
 from .search import ThemeHits, part_query, ThemeQuery, terms, theme_search
 from .live_set import LiveConductor, LiveOrder, live_theme_s
@@ -81,7 +84,7 @@ from .recipe import LiveRecipe
 from .set_intro import begin_intro, bridge_source, opened
 from .set_look import (SetLook, asked_set, asked_sound, look_plan, order_styles, refinable, same_look,
                        set_profile)
-from .sung_order import choir_words
+from .sung_order import choir_words, song_words
 from .track_edit import TrackEditor, synth_title
 from .theme_choice import dj_set_slots
 from .theme_grounding import heard_theme, title_without_engine
@@ -277,11 +280,11 @@ def word_hooks(library_factory: Callable[[], Any]) -> WordHooks:
 
 
 def theme_finder(library_factory: Callable[[], Any], links: Optional[ThemeLinks] = None,
-                 ask: bool = True, wait_s: Optional[float] = None) -> ThemeFinder:
+                 ask: bool = True, wait_s: Optional[float] = None, groups: bool = False) -> ThemeFinder:
     """``тема -> ThemeHits`` по её словам (``engine.search.theme_search``); библиотека — при первой теме. Часть без
     находок — через связи реестра и проверенные каталогом строки поиска LLM (``engine.theme_links``, #3493); ``ask=False`` — без вопроса LLM (одиночная пьеса: ответ
     не ждётся на пути звука, #3608), только хранилище связей; ``wait_s`` — сколько ждать LLM (нет — как у сета, ``0`` —
-    только фоном, одиночный трек)."""
+    только фоном, одиночный трек); ``groups`` — и наши песни на тему («новогодний», ``ru_song_groups.set_group``)."""
     box: Dict[str, Any] = {}
 
     def find(theme: str) -> ThemeHits:
@@ -290,7 +293,8 @@ def theme_finder(library_factory: Callable[[], Any], links: Optional[ThemeLinks]
             return ThemeHits()
         if "lib" not in box:
             box["lib"] = library_factory()
-        hits = theme_search(box["lib"], theme)
+        ours = {"ours": partial(set_group, box["lib"])} if groups else {}
+        hits = theme_search(box["lib"], theme, **ours)
         if links is None:
             return hits
         try:
@@ -303,14 +307,15 @@ def theme_finder(library_factory: Callable[[], Any], links: Optional[ThemeLinks]
 
 
 def theme_finders(library_factory: Callable[[], Any], links: Optional[ThemeLinks],
-                  finder: Optional[ThemeFinder] = None) -> Tuple[ThemeFinder, ThemeFinder, ThemeFinder]:
-    """Поиски темы ``(сет, одиночная пьеса, одиночный трек)``: сет ждёт LLM (``THEME_ASK_WAIT_S``), пьеса её не
-    спрашивает (#3608), трек спрашивает только фоном (``THEME_ASK_WAIT_TRACK_S``, #3960 п.2). Подставной ``finder``
-    (тесты) заменяет все три."""
+                  finder: Optional[ThemeFinder] = None) -> Tuple[ThemeFinder, ThemeFinder, ThemeFinder, ThemeFinder]:
+    """Поиски темы ``(сет, одиночная пьеса, мост ожидания, одиночный трек)``: сет ждёт LLM (``THEME_ASK_WAIT_S``), пьеса
+    и мост её не спрашивают (#3608), пьеса сперва ищет запись, где стоят все слова заказа (:mod:`.full_names`), трек
+    спрашивает LLM только фоном (``THEME_ASK_WAIT_TRACK_S``, #3960 п.2). Подставной ``finder`` (тесты) заменяет все."""
     if finder is not None:
-        return finder, finder, finder
-    return (theme_finder(library_factory, links), theme_finder(library_factory, links, ask=False),
-            theme_finder(library_factory, links, wait_s=kn.THEME_ASK_WAIT_TRACK_S))
+        return finder, finder, finder, finder
+    of_theme = partial(theme_finder, library_factory, links, groups=True)
+    of_piece = whole_order(library_factory, theme_finder(library_factory, links, ask=False))
+    return of_theme(), of_piece, of_theme(ask=False), of_theme(wait_s=kn.THEME_ASK_WAIT_TRACK_S)
 
 
 def single_track_find(dj: Any, theme: str, mood: Optional[str], find: Optional[ThemeFinder] = None) -> ThemeFinder:
@@ -515,12 +520,11 @@ class DjSetTool(MCPTool):
         library = self.library = _shared(_rtttl_library)  # одна библиотека RTTTL на сет и одиночную пьесу
         self._melodies = melodies or library_melodies(library)
         links = theme_links(node, self._reasoner)
-        #: ``_find_work``: одиночная пьеса — LLM не на пути звука; ``track_find``: одиночный трек (``request_music``
-        #: intent=track) — LLM-разбор темы только фоном, заказ его не ждёт (#3960 п.2, ``THEME_ASK_WAIT_TRACK_S``)
-        self._find, self._find_work, self.track_find = theme_finders(library, links, finder)
-        #: Поиск темы без вопроса LLM (связи — только хранилище): мост ожидания генерации (песня, кавер, сет) берётся
-        #: кодом мгновенно — 13.10 мост песни 8 с ждал theme-links, ``request_music`` 10.6 с > таймаута хода 10 с.
-        self.quick_find = self._find_work
+        #: ``_find_work``: одиночная пьеса — LLM не на пути звука; ``quick_find``: поиск темы без вопроса LLM (связи —
+        #: только хранилище), мост ожидания генерации (песня, кавер, сет) берётся кодом мгновенно — 13.10 мост песни 8 с
+        #: ждал theme-links, ``request_music`` 10.6 с > таймаута хода 10 с; ``track_find``: одиночный трек
+        #: (``request_music`` intent=track) — LLM-разбор темы только фоном (#3960 п.2, ``THEME_ASK_WAIT_TRACK_S``)
+        self._find, self._find_work, self.quick_find, self.track_find = theme_finders(library, links, finder)
         self._not_found: Tuple[str, ...] = ()  # названное в теме, из чего не нашлось ничего: сет не стартует (#3493)
         if scores is None:
             scores = ScoreLibrary()
@@ -924,8 +928,9 @@ class RequestMusicTool(MCPTool):
     @property
     def description(self) -> str:
         return ("Поставить музыку по просьбе человека: intent=track — клубный трек (темп, тональность и "
-                "аранжировку решает код), intent=melody — известная мелодия по названию из text. text — слова "
-                "человека дословно. engine=synth — только если человек сам назвал синтез («на синтезаторе», "
+                "аранжировку решает код), intent=melody — известная мелодия по названию из text, а также любая "
+                "просьба спеть хором: «спой хором …», «сочини и спой хором …». text — слова человека дословно. "
+                "engine=synth — только если человек сам назвал синтез («на синтезаторе», "
                 "«на синте», «вживую», «на Ренардо», искажённо «на индардо»): играет живой синтез, не готовый "
                 "трек и не генерация; не называл — engine не заполняй. "
                 "Об успехе робот скажет сам, когда музыка реально заиграет; ok=false — музыка не заиграла.")
@@ -967,24 +972,29 @@ class RequestMusicTool(MCPTool):
     def execute(self, intent: str = "track", text: str = "", mood: Optional[str] = None,
                 genre: Optional[str] = None, turn_id: Optional[str] = None,
                 heard_text: Optional[str] = None, min_seconds: Optional[float] = None,
-                engine: Optional[str] = None) -> MCPToolResult:
-        """``turn_id`` и ``heard_text`` — скрытые аргументы хода (``llm_adapter.TURN_CONTEXT_ARGS``): сет этого хода не
-        снимается; инструмент («на балалайке») — из реплики хода (:func:`lead_for`), LLM его не выбирает.
-        ``backing`` и ``known`` — вызовы кода, не модели (:func:`code_call`)."""
+                engine: Optional[str] = None, chat: Optional[str] = None) -> MCPToolResult:
+        """``turn_id``, ``heard_text`` и ``chat`` — скрытые аргументы хода (``llm_adapter.TURN_CONTEXT_ARGS``): сет
+        этого хода не снимается; инструмент («на балалайке») — из реплики хода (:func:`lead_for`), LLM его не
+        выбирает; ``chat`` — чат Телеграма, откуда просят (туда уходит запись песни). ``backing`` и ``known`` —
+        вызовы кода, не модели (:func:`code_call`)."""
         asked = code_call(self, intent, text, mood, min_seconds)
         if asked is not None:
             return asked
-        result = self.order(intent, text, mood, genre, turn_id, heard_text, engine=engine)
+        heard_text = song_words(heard_text)  # «…и поздравь всех» говорит ход, в названии его нет (#5542)
+        result = self.order(intent, text, mood, genre, turn_id, heard_text, engine=engine, chat=chat)
         return with_level(result, heard_text or text, self.level, self._log())  # «негромко» в заказе - код, #4136
 
     def order(self, intent: str = "track", text: str = "", mood: Optional[str] = None, genre: Optional[str] = None,
               turn_id: Optional[str] = None, heard_text: Optional[str] = None,
-              ask: Optional[SourceAsk] = None, gen_failed: str = "", engine: Optional[str] = None) -> MCPToolResult:
+              ask: Optional[SourceAsk] = None, gen_failed: str = "", engine: Optional[str] = None,
+              chat: Optional[str] = None) -> MCPToolResult:
         """Заказ: путь музыки решает код (ADR-0158 PR-3) по просьбе ``ask`` (нет — слова реплики хода), затем
         синтез/пьеса как раньше, трек кэша (:meth:`_play_cache`) или честный отказ с фразой кода."""
-        early = early_answer(self, self._dj.started_in_turn(turn_id), intent, text, heard_text, turn_id)
+        early = early_answer(self, self._dj.started_in_turn(turn_id), intent, text, heard_text, turn_id, chat)
         if early is not None:
             return early
+        said = (intent, text, mood, genre, turn_id, heard_text)  # песне и инструменталу срок нужен словами заказа
+        seconds, text, heard_text = asked_time(text, heard_text)  # «на пять минут» — срок, а не название (#3609)
         classic = intent == "melody" or genre in CLASSIC_GENRES
         what = _NOT_PLAYING[classic]
         # пьеса собирается до выбора пути: кавер (ADR-0158 PR-4) — по её произведению, мост и фолбэк — она сама
@@ -1000,8 +1010,7 @@ class RequestMusicTool(MCPTool):
         route = self._source.route(ask, piece=classic, work=work, gen_failed=gen_failed)
         bridge = is_bridge(route, self._cover)
         if route.kind != SYNTH and not bridge:
-            return self._off_synth(route, what, ask, (intent, text, mood, genre, turn_id, heard_text),
-                                   gen_failed == "pending")
+            return self._off_synth(route, what, ask, said, gen_failed == "pending", seconds)
         staged = self._stage(route, piece, text, mood, heard_text, bridge_find(self._dj, gen_failed))
         if "program" not in staged:  # не нашлось / не собралось: идущий сет играет дальше
             return tool_result(staged, what)
@@ -1011,11 +1020,11 @@ class RequestMusicTool(MCPTool):
         held = bridge or gen_failed == "pending"
         live = live_candidate(program, staged, piece, held)  # #6949: свой синт-трек живёт
         # мост ожидания генерации (кавер — PR-4, песня — PR-7) держит звук до результата (BridgeHold, PR-8)
-        result, hold = play_bridged(self, program, staged, (model, once), held)
+        result, hold = play_bridged(self, program, staged, (model, once), held, seconds)
         if result.get("ok"):
             self._started(row, model, live)
             if bridge:  # мост звучит — кавер в фоне встанет вместо него кроссфейдом
-                self._cover.start(route, model, hold)
+                self._cover.start(route, model, hold, seconds)
         return tool_result(result, what)
 
     def _started(self, row: Mapping[str, Any], model: Any, live: Optional[Tuple[str, Any]] = None) -> None:
@@ -1057,15 +1066,16 @@ class RequestMusicTool(MCPTool):
         return staged
 
     def _off_synth(self, route: Route, what: str, ask: SourceAsk, args: Tuple[Any, ...],
-                   held: bool = False) -> MCPToolResult:
+                   held: bool = False, seconds: Optional[float] = None) -> MCPToolResult:
         """Путь не синтез: песня голосом робота (PR-7), трек кэша (есть шов проигрывания; ``held`` — мост ожидания
-        песни) или честный отказ с фразой кода — без тихой подмены."""
+        песни) или честный отказ с фразой кода — без тихой подмены. ``seconds`` — сколько звучать треку кэша; песня и
+        инструментал берут срок из слов заказа ``args``."""
         if self._instrumental is not None and self._instrumental.handles(route):
             return self._instrumental.start(route, ask, args, self.order, tool_result)
         if self._song_order.handles(route):
             return self._song_order.start(ask, args, self.order, tool_result)
         if route.kind == CACHE and route.track is not None and self._play_cached is not None:
-            return play_cache(self._play_cached, route, what, hold_start(self) if held else None)
+            return play_cache(self._play_cached, route, what, hold_start(self) if held else None, seconds)
         # путь live:* (#4079: петь вживую назвали словами) — тоже сюда: поёт сам робот (perform диалога v2, форма хода
         # закрывает этот тул), агенту без формы пения (чат, v1) — фраза кода ``decline_text``, не генерация
         return tool_result({"ok": False, "reason": SOURCE_DECLINED, "route": route.id,
@@ -1141,7 +1151,7 @@ class RequestMusicTool(MCPTool):
         except Exception as exc:  # noqa: BLE001 — отказ громкий (I25), звука нет
             return self._owner.reject(f"classic:{slots.query}", "compose_error", f"{type(exc).__name__}: {exc}")
         return classic_outcome(self._owner, slots.query, chosen, slot_lead, slots.by_sound,
-                               named=work if slots.work_confirmed else "")
+                               named=work if slots.work_confirmed else "", missing=missing_title(slots))
 
 
 def order_readings(parser: Optional[RequestSlotParser], slots: RequestSlots, order: Tuple[str, str, Any],
@@ -1194,24 +1204,27 @@ def code_call(tool: RequestMusicTool, intent: str, text: str, mood: Optional[str
 
 
 def early_answer(tool: RequestMusicTool, set_id: Optional[str], intent: str, text: str, heard_text: Optional[str],
-                 turn_id: Optional[str]) -> Optional[MCPToolResult]:
-    """Заказ, который до выбора пути не доходит: в этом ходе уже запущен сет ``set_id`` или просили спеть по нотам —
-    «спой хором X» (#5542), «сыграй X и спой» (#4014). Хора нет (``tool.choir``) — путь прежний, с честным отказом."""
+                 turn_id: Optional[str], chat: Optional[str] = None) -> Optional[MCPToolResult]:
+    """Заказ, который до выбора пути не доходит: в этом ходе уже запущен сет ``set_id`` или просили хор — «спой хором
+    X», «сочини и спой хором» (#5542), «сыграй X и спой» (#4014). Хора нет (``tool.choir``) — путь прежний, с честным
+    отказом."""
     if set_id is not None:
         return tool_result({"ok": False, "reason": SET_PLAYING, "set_id": set_id,
                             "detail": "сет запущен в этом ходе и играет — заказ его не заменяет"},
                            "музыка не заменена")
     asked = choir_words(intent, text, heard_text) if tool.choir is not None else None
-    return tool.choir.start(tool, *asked, turn_id) if asked is not None else None
+    return tool.choir.start(tool, *asked, turn_id, chat=chat) if asked is not None else None
 
 
 def classic_outcome(owner: Any, work: str, chosen: Tuple[Any, Dict[str, Any], List[str], int],
-                    slot_lead: Optional[LeadChoice], heard: bool = False, named: str = "") -> Dict[str, Any]:
+                    slot_lead: Optional[LeadChoice], heard: bool = False, named: str = "",
+                    missing: str = "") -> Dict[str, Any]:
     """Исход заказа пьесы по выбору ``PieceChain.play`` (``chosen`` — ``(pick, played, reasons, count)``): собранная
     пьеса или отказ с фразой кода (вынесено из ``RequestMusicTool._stage_classic``: бюджет класса, ADR-0145).
     ``heard`` — название узнано на слух (``RequestSlots.by_sound``): пьесу назвал человек (``played["named"]``), хотя
     каталог её не подтвердил («спой раннинг ап дэд хилл» — чужая песня по названию, #4015). ``named`` — слова человека,
-    когда каталог название подтвердил: ни одни ноты не собрались — голос так и скажет (:data:`UNBUILT_TEXT`)."""
+    когда каталог название подтвердил: ни одни ноты не собрались — голос так и скажет (:data:`UNBUILT_TEXT`).
+    ``missing`` — названной пьесы в каталоге нет, а автор есть (:func:`.request_slots.missing_title`)."""
     pick, played, reasons, count = chosen
     if pick is None and played.get("repeats"):  # просили «ещё», а всё подходящее уже играло
         from rob_box_dialog_host.media_phrases import no_more_text
@@ -1228,8 +1241,15 @@ def classic_outcome(owner: Any, work: str, chosen: Tuple[Any, Dict[str, Any], Li
         refused = owner.reject(f"classic:{work}", "compose_error", "; ".join(reasons))
         return {**refused, "message": UNBUILT_TEXT.format(title=named)} if named else refused
     return {"program": pick.program, "once": True, "found": True, "title": pick.title, "melody_id": pick.melody_id,
-            "bpm": pick.bpm, "key": pick.key, "played": {**played, "named": bool(played.get("named")) or heard},
+            "bpm": pick.bpm, "key": pick.key, "played": {**played, "named": bool(played.get("named")) or heard,
+                                                         "replacement_for": instead_of(played, missing)},
             "history": dict(pick.history), "track": pick.track, "work": pick.work, **lead_data(slot_lead)}
+
+
+def instead_of(played: Mapping[str, Any], missing: str) -> Optional[str]:
+    """Вместо чего играет пьеса (``played["replacement_for"]``): названное не нашла цепочка пьес или его нет в
+    каталоге (``missing``), и слов названия в этой пьесе тоже нет."""
+    return played.get("replacement_for") or ("" if played.get("named") else missing) or None
 
 
 def _doubt_refusal(heard: str) -> Dict[str, Any]:
@@ -1451,12 +1471,15 @@ def bridge_find(dj: Any, gen_failed: str) -> Optional[ThemeFinder]:
 
 
 def play_bridged(req: RequestMusicTool, program: Any, staged: Dict[str, Any], played: Tuple[Any, bool],
-                 held: bool) -> Tuple[Dict[str, Any], Any]:
+                 held: bool, seconds: Optional[float] = None) -> Tuple[Dict[str, Any], Any]:
     """Запуск собранного заказа: ``(результат, мост ожидания | None)``. Мост ожидания генерации (``held``) — сет из
-    двух треков ``BridgeHold``: мост держит звук до результата/провала, результат входит кроссфейдом (ADR-0158 PR-8)."""
+    двух треков ``BridgeHold``: мост держит звук до результата/провала, результат входит кроссфейдом (ADR-0158 PR-8).
+    Человек назвал срок (``seconds``, #3609) — трек звучит столько и кончается, и пьеса, и трек стиля; мосту конец —
+    то, чего он ждёт."""
     facts, bridge_model = track_facts(staged), staged.pop("bridge_model", None) or played[0]
     if not held or bridge_model is None:
-        return confirmed({**req._owner.play(program, dj=facts, once=played[1]), **staged}, req._confirm), None  # noqa: SLF001
+        length = play_length(program, played[1], seconds, req._log())  # noqa: SLF001
+        return confirmed({**req._owner.play(program, dj=facts, **length), **staged}, req._confirm), None  # noqa: SLF001
     result = confirmed({**hold_start(req)(bridge_model, program, facts), **staged}, req._confirm)  # noqa: SLF001
     if not result.get("ok"):
         req.hold = None
@@ -1478,13 +1501,14 @@ def hold_start(req: RequestMusicTool) -> Callable[[Any, Any, Mapping[str, Any]],
 
 
 def play_cache(play: Callable[..., MCPToolResult], route: Route, what: str,
-               hold: Optional[Callable[..., Dict[str, Any]]] = None) -> MCPToolResult:
+               hold: Optional[Callable[..., Dict[str, Any]]] = None,
+               seconds: Optional[float] = None) -> MCPToolResult:
     """Трек кэша — ``play_library_track`` на деке владельца (ADR-0158 PR-2): сет закрывает и деку заменяет он
     сам, ``ok`` — только по ``started`` запуска; ``track_id`` результата — id запуска на деке. ``hold``
     (:func:`hold_start`) — трек кэша мостом ожидания песни: петля с кроссфейдом, пока песня пишется, а не один
-    проход и тишина."""
+    проход и тишина. ``seconds`` — срок человека: у моста его нет, срок отзвучит то, что он ждёт."""
     track = route.track
-    result = play(track.id, hold=hold) if hold is not None else play(track.id)
+    result = play(track.id, hold=hold) if hold is not None else play(track.id, **record_time(seconds))
     data = dict(result.data or {})
     if not result.success:
         return tool_result({"ok": False, "reason": "cache_play_failed", "route": route.id,

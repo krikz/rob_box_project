@@ -35,6 +35,32 @@ def test_search_reads_aliases_from_the_registry_not_from_a_second_table():
     assert lib_mod._alias_normalize("Супер Марио") == "mario"
 
 
+@pytest.mark.parametrize(("said", "query"), [
+    ("Гарри Поттера", "harry potter"),
+    ("звёздных войн", "star wars"),
+    ("звездных войн", "star wars"),
+    ("имперского марша", "imperial march"),
+    ("оду к радости", "ode to joy"),
+    ("в пещере горного короля", "mountain king"),
+    ("горному королю", "mountain king"),
+])
+def test_alias_of_several_words_in_any_case(said, query):
+    """Человек имя склоняет: «сыграй из Гарри Поттера»."""
+    assert lib_mod._alias_normalize(f"тема {said} громче") == f"тема {query} громче"
+
+
+@pytest.mark.parametrize("said", ["имперский марш дарта вейдера", "дарта вейдера имперский марш"])
+def test_the_same_melody_said_twice_is_one_query(said):
+    """Второе имя той же мелодии — пояснение, искать её дважды незачем."""
+    assert lib_mod._alias_normalize(said) == "imperial march"
+
+
+@pytest.mark.parametrize("said", ["имперский маршрут", "звёздный войнич", "один к радости", "начало гимна"])
+def test_similar_words_are_not_the_alias(said):
+    """Слово только начинается так же, а алиас из одного слова в другом падеже — ещё не он."""
+    assert lib_mod._alias_normalize(said) == said
+
+
 def test_every_archive_record_is_exactly_one_source_of_exactly_one_work(records, built):
     ids = [s.material_id for work in built for s in work.sources]
     assert len(ids) == len(set(ids)) == len(records)

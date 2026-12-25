@@ -88,7 +88,10 @@ class RenameMapItemTool(MCPTool):
             MCPToolParameter(
                 name="near",
                 type="string",
-                description="Рядом с чем он стоит, если это сказали: имя точки или предмет, «кухня», «диван».",
+                description=(
+                    "Рядом с чем он стоит, если это сказали: имя точки, предмет или стена («кухня», «диван», "
+                    "«стена»)."
+                ),
                 required=False,
                 default="",
             ),

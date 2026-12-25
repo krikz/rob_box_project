@@ -20,10 +20,9 @@ Lyrical (#6302, Nav2 1.5.4): ``work()`` в nav2_ros_common устроен так
 from __future__ import annotations
 
 import subprocess
-import urllib.request
 from pathlib import Path
 
-import pytest
+from tests.unit.pinned_source import pinned_bytes
 
 REPO = Path(__file__).resolve().parents[3]
 NAV2_DIR = REPO / "docker" / "main" / "nav2"
@@ -194,12 +193,7 @@ def test_patch_applies_on_pinned_controller(tmp_path: Path):
     src_root = tmp_path / "navigation2"
     target = src_root / "nav2_controller" / "src" / "controller_server.cpp"
     target.parent.mkdir(parents=True)
-    try:
-        with urllib.request.urlopen(UPSTREAM_URL, timeout=30) as resp:
-            body = resp.read()
-    except Exception as exc:  # noqa: BLE001 — honest fail if upstream unreachable
-        pytest.fail(f"could not fetch pinned Nav2 source: {exc}")
-    target.write_bytes(body)
+    target.write_bytes(pinned_bytes(UPSTREAM_URL))
     before = target.read_text(encoding="utf-8")
     control = _compute_control(before)
     assert control.count("} catch (") == 9

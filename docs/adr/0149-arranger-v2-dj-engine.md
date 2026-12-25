@@ -128,7 +128,7 @@ Latched `/voice/music/state` (контракт ADR-0141, `music_player_state.py:
 | Событие | Когда (источник — клок Renardo, не часы) | Поля |
 |---|---|---|
 | `queued` | трек N+1 отрендерен и проверен | `track_id`, `expected_previous` |
-| `started` | колбэк `_rbx_track_started` внутри запланированной функции на доле старта (§4.3) | `track_id`, `clock_beat`, `phase_in_form` (должна быть 0), `bpm`, `deck` |
+| `started` | колбэк `_rbx_track_started` внутри запланированной функции на доле старта (§4.3) | `track_id`, `clock_beat`, `phase_in_form` (должна быть 0), `bpm`, `deck`, `content` (`song` — песня, `piece` — названная пьеса; у фона поля нет, ADR-0150 §5.6.4) |
 | `nearly_finished` | за `lead_beats` до `form_end_beat` текущего трека | `track_id`, `form_end_beat`, `lead_beats` |
 | `finished` | конечный трек доиграл (`finish_form_if_ended`, `music.py:2365`) | `track_id` |
 | `rejected` | рендер/сервер/ресурс отказали — **громко** (I25) | `track_id`, `reason`, `detail` |

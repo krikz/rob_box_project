@@ -134,6 +134,12 @@ class TestSlicePolicyPackaging:
             "архив rtttl_melodies.jsonl.gz не покрыт"
         )
 
+    def test_russian_songs_exist_and_are_packaged(self):
+        """Без файла русских песен (#3609) упадёт импорт библиотеки мелодий, а с ней — весь ``mcp_server``."""
+        assert (_DATA_DIR / "rtttl_ru.jsonl").is_file()
+        patterns = ast.literal_eval(_setup_kwargs()["package_data"])["rob_box_mcp_tools.data"]
+        assert any(pathlib.PurePath("rtttl_ru.jsonl").match(p) for p in patterns)
+
     def test_not_zip_safe(self):
         """zip-egg ломает чтение ресурсов с диска на части путей установки."""
         kwargs = _setup_kwargs()

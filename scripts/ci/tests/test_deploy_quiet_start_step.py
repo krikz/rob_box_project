@@ -8,10 +8,10 @@
 * Отметка пишется на Sound Pi после обновления чекаута (скрипт уже на плате) и до остановки контейнеров
   (каталог данных голоса принадлежит root, запись идёт через работающий контейнер).
 * Причина запуска - свободный текст из формы. В текст шага и в строку команды ssh он не попадает: значения
-  идут через окружение шага и stdin скрипта. Проверяется исполнением шага с подставным ``sshpass``.
+  идут через окружение шага и stdin скрипта. Проверяется исполнением шага с подставным ``ssh``.
 * Отказ записи и молчание платы деплой не останавливают, но видны предупреждением и строкой сводки.
 
-Шаги исполняются через bash как написаны в workflow; ``sshpass`` и ``docker`` - подставные.
+Шаги исполняются через bash как написаны в workflow; ``ssh`` и ``docker`` - подставные.
 """
 
 from __future__ import annotations
@@ -37,8 +37,8 @@ NOW = 1_797_250_200  # 2026-12-14T12:10:00Z
 BOOT = "b2cecf69-0000-4000-8000-000000000001"
 needs_bash = pytest.mark.skipif(os.name != "posix" or shutil.which("bash") is None, reason="нужен bash и POSIX")
 
-# sshpass -p open ssh <настройки> ros2@плата '<команда>': команда исполняется здесь же, stdin проходит насквозь.
-FAKE_SSHPASS = r"""#!/usr/bin/env bash
+# ssh <настройки> ros2@плата '<команда>': команда исполняется здесь же, stdin проходит насквозь.
+FAKE_SSH = r"""#!/usr/bin/env bash
 if [ "${FAKE_SSH_RC:-0}" != "0" ]; then
     echo "ssh: connect to host board port 22: Connection timed out" >&2
     exit "$FAKE_SSH_RC"
@@ -101,7 +101,7 @@ def test_key_is_off_by_default() -> None:
 
 def test_bad_key_stops_the_deploy_before_the_robot_is_touched() -> None:
     steps = _steps()
-    first_contact = min(index for index, step in enumerate(steps) if "sshpass" in str(step.get("run", "")))
+    first_contact = min(index for index, step in enumerate(steps) if "ros2@" in str(step.get("run", "")))
     assert _index(CHECK) < first_contact
     check = _step(CHECK)
     assert "if" not in check, "ключ проверяется и в сухом прогоне"
@@ -181,13 +181,13 @@ def test_report_runs_only_after_a_marker_attempt() -> None:
 
 
 class Runner:
-    """Раннер деплоя и «плата» в одном каталоге: подставные sshpass и docker, домашний каталог платы."""
+    """Раннер деплоя и «плата» в одном каталоге: подставные ssh и docker, домашний каталог платы."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
         self.bin = root / "bin"
         self.bin.mkdir()
-        for name, body in (("sshpass", FAKE_SSHPASS), ("docker", FAKE_DOCKER)):
+        for name, body in (("ssh", FAKE_SSH), ("docker", FAKE_DOCKER)):
             (self.bin / name).write_bytes(body.encode("utf-8"))
             (self.bin / name).chmod(0o755)
         self.home = root / "board_home"

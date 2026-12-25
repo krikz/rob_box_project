@@ -1,36 +1,43 @@
 """Фраза заказа одиночной пьесы → слоты, проверенные каталогом (#3609; ADR-0157 §2.1, ADR-0148).
 
 Тот же путь, что у тем сетов (``engine.theme_links``): прямой разбор кодом → только непонятое — LLM по узкой схеме
-(``rob_box_music.request_slots``) → **каждое поле проверяет код каталогом** → проверенное кешируется.
+(``rob_box_music.request_slots``) → **каждое поле проверяет код каталогом** → проверенное кешируется (вопрос, проверка
+и кэш — :mod:`.slot_answers`).
 
 1. **Код первым.** Название берёт грамматика заказа (``MediaCommand``: инструмент, стиль, настроение — её слоты),
    слова названия — словарь поиска (``search.terms``: семена реестра, алиасы, слова архива RTTTL, исправление
    безударной гласной #3602). Все слова известны — LLM не зовётся (``source=code``): «сыграй к Элизе».
-2. **Название каталога словами человека** (``named``: ``piece.whole_title``): слово архиву RTTTL не знакомо, а пьеса с
-   таким названием есть — «в лесу родилась ёлочка» это «V Lesu Rodilas' Elochka»; или знакомо каждое, но вместе они —
-   одно название («happy new year» — не «Happy»). Она и играет: LLM перевела бы название («The Little Fir Tree») на
-   пьесу, которая не собралась (живой заказ 24.12).
-3. **Непонятые слова** (нет написания в архиве: «полет», «ебанем», «утят») — в строку поиска не идут (на них
+2. **Название каталога словами человека.** Русская песня библиотеки (:meth:`Catalog.own`: «голубой вагон») и любая из
+   группы (:meth:`Catalog.group`: «новогоднюю песню», «из мультфильма») дальше не разбираются. Слово архиву RTTTL не
+   знакомо, а пьеса с таким названием есть (``named``: ``piece.whole_title``) — «на сопках маньчжурии»; или знакомо
+   каждое, но вместе они — одно название («happy new year» — не «Happy»). Она и играет: LLM перевела бы название («в
+   лесу родилась ёлочка» — «The Little Fir Tree») на пьесу, которая не собралась (живой заказ 24.12).
+3. **Непонятые слова** (нет написания в архиве: «полет», «ебанем») — в строку поиска не идут (на них
    ``theme_search`` тратил 1.8 с на сегментацию, #3608); есть кэш разборов этой фразы — он (``source=cache``);
    иначе LLM, ждём не дольше :data:`knowledge.REQUEST_SLOTS_WAIT_MS` (провайдер — LLM-ступени выбора, ``llm_harness``).
-   Так же спрашивается заказ, из которого поиск выбросил короткое слово названия («кристмас **три**»).
-4. **Проверка каталогом**: композитор — поле «композитор» индекса партитур или ``artist`` записей RTTTL; произведение
-   — записи RTTTL со всеми словами названия (``theme_links.verify``) или партитуры с полным совпадением названия;
+   Так же спрашивается заказ, из которого поиск выбросил короткое слово названия («кристмас **три**»), заказ с
+   обращением («доктор марио» — не «Doctor Jones») и заказ, чьи слова стоят в каталоге только порознь
+   (:meth:`Catalog.apart`: «Massive Attack» — не «Massive»).
+4. **Проверка каталогом**: композитор — поле «композитор» индекса партитур или ``artist`` записей RTTTL (имя целиком:
+   «Massive Attack» — не «Rush 'n Attack»); произведение — записи RTTTL со всеми словами названия
+   (``theme_links.verify``) или партитуры с полным совпадением названия;
    инструмент, стиль, настроение, режим — перечни ``knowledge`` (схема). Не подтвердилось — поле пустое, в лог
    «отброшено». Подтверждённое произведение играется само: свежесть его не вытесняет (``piece.levels``).
 5. **Второй вопрос.** Первый — без рассуждения модели (0,8 с против 2,8; 187 фраз, 24.12): его хватает, когда название
    названо. Ничего не подтвердилось («карлу зэ бэлс», «баха такату») — тот же вопрос с рассуждением: ждём, пока есть
    что играть, до :data:`THINK_PLAY_S`, а вместо переспроса — до :data:`THINK_DOUBT_S` от начала заказа.
-6. LLM не ответила вовремя — код-разбор (известные слова), честная строка лога; опоздавший ответ проверяется и
-   ложится в кэш в фоне — следующий такой заказ без LLM.
+6. LLM не ответила вовремя, а понятых слов хватает, чтобы назвать пьесу (:meth:`Catalog.tells`), — играет код-разбор;
+   не хватает («доктор дре **стил**» — не любой «Doctor») — ждём до :data:`THINK_DOUBT_S` и переспрашиваем (п. 8).
+   Опоздавший ответ проверяется и ложится в кэш в фоне — следующий такой заказ без LLM.
 7. **На слух** (#4016, живой прогон 24.10: «раннинг ап дэд хилл» → «хилл» → «King Of The Hill»): непонятых слов
    названия больше понятых, а понятое само ничего не называет (не «что-то похожее на **марио**», не «просто **Баха**»)
    — код ищет запись архива, чьё название звучит этими словами (``search.heard_title``): «Running Up That Hill».
    Находка — догадка, не подтверждение: кэш и LLM спрашиваются; назвали другое — решают они, молчат или опоздали —
    играет находка (``source=sound``, без ``work_confirmed``). Напев и повтор слога («там там там», «тико тико») находкой
    не бывают — это решает сам поиск на слух (``search.heard_title``, #4159), а не молчание LLM.
-8. **Переспрос.** Не нашлось, а LLM не подтвердила ни произведение, ни автора — заказ не урезается молча до понятых
-   слов: ``RequestSlots.doubt`` и фраза кода :func:`doubt_text` («не уверен, что это за песня — «…»?»).
+8. **Переспрос** (:func:`_lost`). Не нашлось, а LLM не подтвердила ни произведение, ни автора или промолчала — заказ
+   не урезается молча до понятых слов: ``RequestSlots.doubt`` и фраза кода :func:`doubt_text` («не уверен, что это за
+   песня — «…»?»).
 9. **Ноты названной пьесы не собрались** — следующее прочтение (:meth:`RequestSlotParser.readings`): название словами
    человека, затем ответ LLM с рассуждением («щедрик» в 3/4 → «Carol of the Bells»). Не собралось ничего — отказ с
    названием (``engine_tools.UNBUILT_TEXT``), а не чужая пьеса.
@@ -46,31 +53,27 @@ import asyncio
 import logging
 import threading
 import time
-from collections import OrderedDict
 from dataclasses import dataclass, replace
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Iterator, Mapping, Optional, Sequence, Tuple
 
 from rob_box_harness.decision.health import CircuitBreaker, DecisionMetrics
 from rob_box_music import knowledge as kn
 from rob_box_music import request_slots as rs
-from rob_box_music.theme_queries import QueriesInvalid
-from rob_box_music.works import WorkRef, WorkWord, theme_phrase
+from rob_box_music.works import WorkRef, WorkWord
 
+from ..core.rtttl_library import artist_named
+from ..core.ru_song_groups import group_words, ru_group
+from ..core.ru_song_names import ru_song
 from ..core.translit_ru import strip_version_tail
+from .full_names import address, artist_only, same_artist
 from .piece import work_word
-from .search import (Heard, Term, heard_title, names_itself, phonetic_key, said_title, short_words, terms, title_key,
-                     warm_heard)
-from .theme_links import Ask, later, tool_payload, verify
+from .search import (RARE_MAX, SEARCH_LIMIT, Heard, Term, heard_title, names_alias, names_itself, ranked, said_title,
+                     short_words, stem, terms, title_key, warm_heard)
+from .slot_answers import ASK_MAX_TOKENS, Answered, SlotAnswers, Terms, beyond, unknown, wish
+from .theme_links import Ask, verify
 
 _LOG = logging.getLogger(__name__)
-#: Слова фразы: ``текст -> Term`` (``search.terms`` по словарю архива).
-Terms = Callable[[str], Sequence[Term]]
-#: Заданный вопрос: функция ждёт ответа — ``(проверенный разбор или None, источник)``.
-Answered = Callable[[], Tuple[Optional[Dict[str, Any]], str]]
-#: Фраз в кэше разборов (в памяти процесса; после рестарта пуст).
-CACHE_SIZE = 256
-ASK_MAX_TOKENS = 200
 BREAKER_FAILURES = 3
 BREAKER_RESET_S = 300.0
 #: Второй вопрос LLM, с рассуждением: до скольких секунд от начала заказа ждать ответа, когда играть есть что и без
@@ -81,14 +84,18 @@ THINK_DOUBT_S = 5.0
 ANOTHER_WAIT_S = 4.0
 #: Слово имени композитора короче — не фамилия («j», «s», «von»).
 _NAME_MIN = 4
-#: Окончания прилагательных: непонятое «красивый» в «красивый вальс» — пожелание, а не название.
-_ADJECTIVE_ENDS = ("ый", "ий", "ой", "ая", "яя", "ое", "ее", "ые", "ие", "ую", "юю", "ого", "его", "ым", "им", "ых",
-                   "их")
+#: Основы (``search.stem``) слов, которые называют род пьесы, а не пьесу: «вальс цветов» — не «Walls», «лунная
+#: соната» — не первая попавшаяся.
+_FORMS = frozenset({"баллад", "вальс", "гимн", "каприз", "каприс", "концерт", "мазурк", "марш", "мелод", "менуэт",
+                    "ноктюрн", "польк", "прелюд", "рапсод", "романс", "ронд", "серенад", "симфон", "сонат", "танец",
+                    "танц", "увертюр", "фуг", "этюд"})
+#: Слово не длиннее пьесу без LLM не называет: «день победы» — не «Den Blomstertid Nu Kommer».
+_SHORT_WORD = 4
 
 
-def unknown(words: Sequence[Term]) -> List[Term]:
-    """Слова, которых каталог не знает: у русского слова нет написания в архиве (латиница — сама себе написание)."""
-    return [t for t in words if not t.alts]
+def _author(term: Term) -> bool:
+    """Понятое слово — фамилия композитора («баха», «шопена»)."""
+    return any(alt in kn.COMPOSER_RU for alt in term.alts)
 
 
 class Catalog:
@@ -99,14 +106,63 @@ class Catalog:
         self._scores = scores
 
     def composer(self, name: str) -> str:
-        """Фамилия композитора, если каталог её знает (поле «композитор» партитур или ``artist`` RTTTL), иначе «»."""
-        for word in reversed([w for w in name.lower().replace(".", " ").split() if len(w) >= _NAME_MIN]):
-            spelled = WorkWord((word,), (word,))
-            if (self._scores is not None and self._scores.composer_role(spelled)) or any(
-                    spelled.named_in(r.get("artist")) for r in self._library().search(word, limit=50,
-                                                                                      include_rtttl=True)):
-                return word.capitalize()
-        return ""
+        """Фамилия композитора, если каталог её знает (поле «композитор» партитур или ``artist`` RTTTL), иначе «». Имя
+        из одних коротких слов («Dr. Dre», «AC/DC», «U2») — целиком, если так подписана запись RTTTL."""
+        parts = "".join(ch if ch.isalnum() else " " for ch in name.lower()).split()
+        if all(len(part) < _NAME_MIN for part in parts):
+            return artist_named(self._library(), name)
+        words = [w for w in name.lower().replace(".", " ").split() if len(w) >= _NAME_MIN]
+        return next((word.capitalize() for word in reversed(words) if self._signs(word, name)), "")
+
+    def _signs(self, word: str, name: str) -> bool:
+        """Слово — имя автора ``name``. «Paganini» чаще стоит в названиях («Rhapsody on a Theme of Paganini»), чем в
+        поле «композитор»: у композитора из :data:`knowledge.COMPOSER_RU` довольно, что поле его знает. Подпись RTTTL
+        сверяется с именем целиком: «Attack» стоит и в чужом имени, а названы «Massive Attack»."""
+        spelled, scores = WorkWord((word,), (word,)), self._scores
+        if scores is not None and (scores.composer_role(spelled) or (
+                any(part in kn.COMPOSER_RU for part in word.split("-")) and scores.composer_core((spelled,)))):
+            return True
+        return any(same_artist(name, r.get("artist") or "") for r in self._found(word))
+
+    def artist(self, name: str) -> str:
+        """Исполнитель архива, если ``name`` — его имя и больше ничего («Dr. Dre», «Mister President»), иначе «»:
+        названия у него может и не быть, искать его записи надо по всему имени («Iron Maiden», а не «Maiden»)."""
+        return artist_only(self._library(), name)
+
+    def _found(self, text: str) -> Sequence[Mapping[str, Any]]:
+        return self._library().search(text, limit=SEARCH_LIMIT, include_rtttl=True)
+
+    def tells(self, order: "_Order") -> bool:
+        """Понятых слов хватает, чтобы назвать пьесу и без LLM; иначе остаток названия сыграл бы чужую («доктор дре
+        стил» — «Doctor Gradus ad Parnassum», живой заказ 24.12). Хватает автора с пожеланием («просто баха»), имени
+        исполнителя из коротких слов («что-нибудь из доктора дре»), имени реестра («что-то похожее на марио») и редкого
+        слова названия («полёт **валькирий**»)."""
+        if artist_only(self._library(), order.code.work):
+            return True
+        known = order.known
+        if not known:
+            return False
+        if all(map(_author, known)):
+            return all(map(wish, order.code.unknown))
+        full = sum(share >= 1.0 for share, _record, _query in ranked(self._library(), list(known)))
+        naming = [t for t in known if not _author(t) and stem(t.word) not in _FORMS]
+        if full and any(map(names_itself, naming)) and all(map(wish, order.gaps)):
+            return True
+        rare = 0 < full <= RARE_MAX and any(len(t.word) > _SHORT_WORD for t in naming)
+        return rare and not order.dropped and len(order.gaps) <= len(known)
+
+    def apart(self, order: "_Order") -> bool:
+        """Каждое слово заказа каталог знает, а вместе они не стоят нигде — ни в записи RTTTL, ни в названии
+        партитуры: «Мэри Поппинс» играла «Merry Christmas», «Massive Attack» — «Massive» чужой группы. Пожелание
+        («красивый тетрис») и слово о группе песен («из **фильма** Титаник») не в счёт; автор, алиас библиотеки
+        среди слов («марио и тетрис») или имя исполнителя — заказ понятен и так."""
+        kinds = group_words([t.word for t in order.known])
+        naming = [t for place, t in enumerate(order.known) if place not in kinds and not wish(t.word)]
+        if len(naming) < 2 or any(_author(t) or names_alias((t,)) for t in naming) or self.artist(order.code.work):
+            return False
+        if any(share >= 1.0 for share, _record, _query in ranked(self._library(), naming)):
+            return False
+        return self._scores is None or not self._scores.work_candidates(WorkRef((), tuple(map(work_word, naming))))
 
     def heard(self, text: str, said: str = "") -> Heard:
         """Название заказа на слух (``search.heard_title``, #4016): слова названия ``text``, сколько из них архив
@@ -118,9 +174,18 @@ class Catalog:
         """Указатель звучаний архива для разбора на слух — заранее (``search.warm_heard``)."""
         return warm_heard(self._library())
 
+    def own(self, work: str) -> bool:
+        """Заказ назвал русскую песню библиотеки (:mod:`..core.ru_song_names`)."""
+        return ru_song(self._library(), work) is not None
+
+    def group(self, work: str) -> bool:
+        """Заказ просит любую песню группы: «новогоднюю», «из мультфильма» (:mod:`..core.ru_song_groups`)."""
+        return bool(ru_group(self._library(), work))
+
     def work(self, title: str, composer: str) -> bool:
-        """Произведение есть в каталоге: запись RTTTL со всеми словами названия или партитура с полным совпадением."""
-        if verify(self._library(), title):
+        """Произведение есть в каталоге: русская песня, запись RTTTL со всеми словами названия или партитура с полным
+        совпадением."""
+        if self.own(title) or verify(self._library(), title):
             return True
         title_words = tuple(work_word(t) for t in terms(None, title))
         ref = WorkRef((WorkWord((composer.lower(),), (composer.lower(),)),) if composer else (), title_words)
@@ -130,11 +195,26 @@ class Catalog:
 
 @dataclass(frozen=True)
 class _Order:
-    """Название заказа, разобранное кодом: слова ``words``, слоты ``code`` и название на слух ``heard``."""
+    """Название заказа, разобранное кодом: слова ``words``, слоты ``code`` и название на слух ``heard``; ``told`` —
+    пьесу называют и одни понятые слова (:meth:`Catalog.tells`), ``apart`` — вместе они не стоят нигде
+    (:meth:`Catalog.apart`)."""
 
     words: Tuple[Term, ...]
     code: rs.RequestSlots
     heard: Heard
+    told: bool = False
+    apart: bool = False
+
+    @property
+    def known(self) -> Tuple[Term, ...]:
+        """Слова названия, которые архив знает; обращение пьесу не называет («мистер вэйн» — не «Mister DJ»)."""
+        return tuple(t for t in self.words if t.alts and not address(t.word))
+
+    @property
+    def gaps(self) -> Tuple[str, ...]:
+        """Непонятые слова до последнего понятого: дальше — пояснение («имперский марш **дарта вейдера**»)."""
+        last = max((i for i, t in enumerate(self.words) if t in self.known), default=-1)
+        return tuple(t.word for t in self.words[:last + 1] if not t.alts)
 
     @property
     def dropped(self) -> Tuple[str, ...]:
@@ -144,14 +224,18 @@ class _Order:
     @property
     def asked(self) -> Tuple[str, ...]:
         """О каких словах спросить LLM: непонятые. Понятно каждое, а название — нет (на слух оно другое, «ап» и «си»
-        отброшены как короткие, брошено слово названия) — обо всех услышанных."""
-        if self.code.unknown or not (self.heard.record is not None or self.heard.truncated or self.dropped):
+        отброшены как короткие, брошено слово названия, есть обращение: «доктор марио», слова стоят только порознь)
+        — обо всех услышанных."""
+        vague = self.apart or self.heard.record is not None or self.heard.truncated or self.dropped
+        if self.code.unknown or not (vague or any(address(t.word) for t in self.words)):
             return self.code.unknown
         return self.heard.words
 
     def settled(self, answer: Optional[Mapping[str, Any]], source: str) -> Tuple[rs.RequestSlots, str]:
-        """``(слоты, источник)`` с ответом LLM ``answer`` (``None`` — ответа нет)."""
-        merged = _merge(self.code, answer, self.words) if answer is not None else self.code
+        """``(слоты, источник)`` с ответом LLM ``answer`` (``None`` — ответа нет). Слова, которые каталог знает
+        только порознь, рядом с автором не ищутся: Weezer и «my name is **jonas**» — «Jonas Myrin»."""
+        words = () if self.apart else self.words
+        merged = _merge(self.code, answer, words) if answer is not None else self.code
         return _settle(self, merged, answer, source)
 
 
@@ -166,15 +250,12 @@ class RequestSlotParser:
                      target=fn, name="rbx-request-slots", daemon=True).start()) -> None:
         self._words = words
         self._catalog = catalog
-        self._ask = ask
         self._named = named  # «в каталоге есть пьеса с таким названием» (``piece.whole_title``)
         self._wait_s = wait_s
         self._log = log
         self._clock = clock
-        self._spawn = spawn
-        self._cache: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
-        self._lock = threading.Lock()
         self.metrics = DecisionMetrics()
+        self._answers = SlotAnswers(words, catalog, ask, self.metrics, log=log, clock=clock, spawn=spawn)
 
     def parse(self, text: str, work: str, command: Any = None, wait_s: Optional[float] = None, *,
               think: bool = True) -> rs.RequestSlots:
@@ -191,38 +272,46 @@ class RequestSlotParser:
         started, wait_s = self._clock(), self._wait_s if wait_s is None else wait_s
         words = self.words(work)
         code = _code(work, words, command)
-        quick = self._answer(text, work, code.unknown, wait_s)  # LLM думает, пока код слушает (#4124)
+        if self.own(work):
+            return self._done(work, _by_words(code), "code", started)
+        if self.group(work):  # пьеса не названа: ``work_confirmed`` нет, выберет кубик
+            return self._done(work, replace(code, query=work), "code", started)
+        quick = self._answers.about(text, work, code.unknown)  # LLM думает, пока код слушает (#4124)
         order = _Order(words, code, self._catalog.heard(work, text))
-        slots, source, again = self._read(text, order, quick, wait_s)
-        if think and again:
-            limit = max(wait_s, THINK_DOUBT_S if slots.doubt else THINK_PLAY_S)
-            answer, found = self._answer(text, work, order.asked, limit - (self._clock() - started), think=True)()
+        slots, source, again = self._read(text, order, quick, started + wait_s,
+                                          started + max(wait_s, THINK_DOUBT_S if think else 0.0))
+        if think and again is not None:
+            until = started + max(wait_s, THINK_DOUBT_S if slots.doubt else THINK_PLAY_S)
+            answer, found = self._answers.about(text, work, again.asked, think=True)(until)
             if answer is not None:
-                slots, source = order.settled(answer, found)
+                slots, source = again.settled(answer, found)
+        return self._done(work, slots, source, started)
+
+    def _done(self, work: str, slots: rs.RequestSlots, source: str, started: float) -> rs.RequestSlots:
+        """Разбор готов: откуда он и за сколько мс — в слоты и в лог."""
         slots = replace(slots, source=source, ms=(self._clock() - started) * 1000.0)
         self._note(work, slots, source)
         return slots
 
-    def _read(self, text: str, order: _Order, quick: Answered,
-              wait_s: float) -> Tuple[rs.RequestSlots, str, bool]:
-        """Первое прочтение: ``(слоты, источник, спросить ли LLM ещё раз)``. ``quick`` — вопрос о непонятых словах,
-        уже заданный. Название каталога из нескольких слов решает код, не дожидаясь ответа, — и когда архив знает
-        каждое слово («happy new year» — не «Happy»); из одного — только если LLM ничего не назвала («ёлочку»). Ещё раз
-        спрашивается модель, ответившая без рассуждения и ничего не назвавшая."""
-        work, asked = order.code.work, order.asked
-        several = len(order.words) + len(order.dropped) > 1
-        whole = (several or bool(asked)) and self.whole(work)
+    def _read(self, text: str, order: _Order, quick: Answered, until: float,
+              doubt_until: float) -> Tuple[rs.RequestSlots, str, Optional[_Order]]:
+        """Первое прочтение: ``(слоты, источник, о каком заказе спросить LLM ещё раз)``. ``quick`` — вопрос о непонятых
+        словах, уже заданный; ответа ждём до ``until``, а когда без него сыграла бы чужая пьеса — до ``doubt_until``.
+        Название каталога из нескольких слов решает код, не дожидаясь ответа, — и когда архив знает каждое слово
+        («happy new year» — не «Happy»); из одного — только если LLM ничего не назвала («щедрик», :func:`_first`)."""
+        work, several = order.code.work, len(order.words) + len(order.dropped) > 1
+        whole = (several or bool(order.asked)) and self.whole(work)
         if whole and several:
-            return _by_words(order.code), "code", False
+            return _by_words(order.code), "code", None
+        if several and not order.asked:
+            order = replace(order, apart=self._catalog.apart(order))
+        asked = order.asked
         if asked and not order.code.unknown:
-            quick = self._answer(text, work, asked, wait_s)
-        answer, source = quick()
-        slots, source = order.settled(answer, source)
-        if not asked or _clear(slots, source, order.heard):
-            return slots, source, False
-        if whole:
-            return _by_words(order.code), "code", False
-        return slots, source, answer is not None and not answer["thought"]
+            quick = self._answers.about(text, work, asked)
+        if asked and not whole:
+            order = replace(order, told=self._catalog.tells(order))
+        clear = whole or order.told or order.heard.record is not None
+        return _first(order, whole, *quick(until if clear else doubt_until))
 
     def readings(self, slots: rs.RequestSlots, text: str, work: str, command: Any = None) -> Iterator[rs.RequestSlots]:
         """Прочтения заказа по очереди: разбор ``slots``, а если ноты названной пьесы не собрались — название словами
@@ -235,10 +324,18 @@ class RequestSlotParser:
         if slots.query != work and self.whole(work):
             yield _by_words(code)
         asked = code.unknown or tuple(t.word for t in words)
-        answer, source = self._answer(text, work, asked, ANOTHER_WAIT_S, think=True)()
+        answer, source = self._answers.about(text, work, asked, think=True)(self._clock() + ANOTHER_WAIT_S)
         other = replace(_merge(code, answer, words), source=source) if answer is not None else None
         if other is not None and other.work_confirmed and other.query not in (slots.query, work):
             yield other
+
+    def own(self, work: str) -> bool:
+        """Заказ назвал русскую песню библиотеки: слова его разбирать незачем, архив их и не знает."""
+        return self._catalog.own(work)
+
+    def group(self, work: str) -> bool:
+        """Заказ просит любую песню группы — разбирать в нём тоже нечего (:meth:`Catalog.group`)."""
+        return self._catalog.group(work)
 
     def words(self, work: str) -> Tuple[Term, ...]:
         """Слова названия с написаниями в архиве."""
@@ -271,94 +368,6 @@ class RequestSlotParser:
             self._log().warning(f"⚠️ [request-slots] «{work}»: каталог не ответил: {type(exc).__name__}: {exc}")
             return False
 
-    def _answer(self, text: str, work: str, asked: Sequence[str], wait_s: float, think: bool = False) -> Answered:
-        """Проверенный каталогом разбор слов ``asked``: кэш разборов этой фразы или LLM (вопрос уходит сразу, в фоне;
-        ``think`` — с рассуждением). Вернувшаяся функция — ``(ответ, источник)``; спрашивать не о чем, LLM нет, не
-        успела или ответ не по схеме — ``(None, "code")``."""
-        answer = self._cached(theme_phrase(work), think) if asked else None
-        if answer is not None:
-            return lambda: (answer, "cache")
-        if not asked or self._ask is None:
-            return lambda: (None, "code")
-        return self._llm(text, theme_phrase(work), list(asked), wait_s, think)
-
-    def _cached(self, key: str, think: bool) -> Optional[Dict[str, Any]]:
-        """Разбор фразы из памяти; ``think`` — годится только ответ с рассуждением."""
-        with self._lock:
-            answer = self._cache.get(key)
-            if answer is None or (think and not answer["thought"]):
-                return None
-            self._cache.move_to_end(key)
-            return answer
-
-    def _store(self, key: str, answer: Dict[str, Any]) -> None:
-        """Запомнить разбор; ответ без рассуждения обдуманного не заменяет."""
-        with self._lock:
-            if answer["thought"] or not self._cache.get(key, {}).get("thought"):
-                self._cache[key] = answer
-            self._cache.move_to_end(key)
-            while len(self._cache) > CACHE_SIZE:
-                self._cache.popitem(last=False)
-
-    def _llm(self, text: str, key: str, asked: List[str], wait_s: float, think: bool) -> Answered:
-        """Спросить LLM (сразу, в фоне) и проверить ответ каталогом; вернувшаяся функция ждёт ответа не дольше
-        ``wait_s`` от вопроса — ``(ответ, "llm")``, опоздал или ошибка — ``(None, "code")``; опоздавший ответ ложится
-        в кэш."""
-        kind = "think" if think else "llm"
-
-        def run() -> Optional[Dict[str, Any]]:
-            started = self._clock()
-            try:
-                answer = self._checked(text, key, asked, think)
-            except Exception as exc:  # noqa: BLE001 — разбор не роняет заказ: остаётся код-разбор
-                self._log().warning(f"⚠️ [request-slots] «{key}»: {type(exc).__name__}: {exc}")
-                return None
-            self.metrics.observe_latency(kind, (self._clock() - started) * 1000.0)
-            if answer is not None:
-                self._store(key, answer)
-            return answer
-
-        self.metrics.count(kind)
-        started, waiter = self._clock(), later(self._spawn, run)
-
-        def wait() -> Tuple[Optional[Dict[str, Any]], str]:
-            done, answer = waiter(max(0.0, wait_s - (self._clock() - started)))
-            if not done:
-                self.metrics.count("late")
-                self._log().warning(f"⚠️ [request-slots] «{key}»: LLM не ответила за {wait_s:.3g} с — код-разбор, "
-                                    "ответ допишется в кэш")
-                return None, "code"
-            return (answer, "llm") if answer is not None else (None, "code")
-
-        return wait
-
-    def _checked(self, text: str, key: str, asked: List[str], think: bool) -> Optional[Dict[str, Any]]:
-        """Ответ LLM по схеме и проверка каталогом: ``{поле: значение, work_confirmed, rejected, said, thought}`` или
-        ``None`` (``said`` — название от LLM как есть: сверка с находкой на слух, :func:`_agrees`; ``thought`` — ответ
-        с рассуждением). Название из одного слова на заказ из нескольких (:func:`_thin`) годится только с автором,
-        которого знает каталог, или когда модель, подумав, автора не назвала."""
-        system, user = rs.prompt(text, asked)
-        outcome, response, detail = self._ask(system, user, rs.tool(), kn.REQUEST_SLOTS_CALL_MS / 1000.0,
-                                              ASK_MAX_TOKENS, think=think)
-        if outcome != "ok":
-            self._log().info(f"🧩 [request-slots] LLM {outcome} {detail}".rstrip())
-            return None
-        try:
-            fields = rs.validate(tool_payload(response, rs.SUBMIT_TOOL))
-        except QueriesInvalid as exc:
-            self._log().info(f"🧩 [request-slots] ответ LLM не по схеме: {exc}")
-            return None
-        rejected = []
-        composer = self._catalog.composer(fields["composer"]) if fields["composer"] else ""
-        if fields["composer"] and not composer:
-            rejected.append(f"composer={fields['composer']}")
-        thin = not composer and (not think or bool(fields["composer"])) and _thin(fields["work"], self.words(key))
-        confirmed = bool(fields["work"]) and not thin and self._catalog.work(fields["work"], composer)
-        if fields["work"] and not confirmed:
-            rejected.append(f"work={fields['work']}")
-        return {**fields, "composer": composer, "work": fields["work"] if confirmed else "",
-                "work_confirmed": confirmed, "rejected": tuple(rejected), "said": fields["work"], "thought": think}
-
     def _note(self, work: str, slots: rs.RequestSlots, source: str) -> None:
         self.metrics.count("parse")
         self.metrics.count(f"source_{slots.source}")
@@ -376,11 +385,12 @@ class RequestSlotParser:
 
 
 def _code(work: str, words: Sequence[Term], command: Any) -> rs.RequestSlots:
-    """Код-разбор: известные слова — строка поиска (непонятые в ней не нужны: каталог их не знает), слоты
-    грамматики как есть. Известных нет — фраза целиком (как до #3609)."""
+    """Код-разбор: известные слова — строка поиска (непонятые в ней не нужны: каталог их не знает, обращение без
+    остального названия нашло бы чужое: «доктор марио» — «Doctor Jones»), слоты грамматики как есть. Известных нет —
+    фраза целиком (как до #3609)."""
     missing = unknown(words)
-    known = [t.word for t in words if t not in missing]
-    query = " ".join(known) if missing and known else work
+    known = [t.word for t in words if t not in missing and not address(t.word)]
+    query = " ".join(known) if known and len(known) < len(words) else work
     return rs.RequestSlots(query, work=work, instrument=getattr(command, "instrument", "") or "",
                            style=getattr(command, "style", "") or "", mood=getattr(command, "mood", "") or "",
                            unknown=tuple(t.word for t in missing))
@@ -393,21 +403,35 @@ def _by_words(code: rs.RequestSlots) -> rs.RequestSlots:
 
 def _merge(code: rs.RequestSlots, answer: Mapping[str, Any], words: Sequence[Term]) -> rs.RequestSlots:
     """Слоты грамматики важнее (инструмент «на органе» назван словами); пустые — из проверенного ответа LLM.
-    Строка поиска — подтверждённые композитор и произведение; неподтверждённое — известные слова кода."""
+    Строка поиска — подтверждённые композитор и произведение; неподтверждённое — известные слова кода
+    (:func:`_left`)."""
     composer, work = answer["composer"], answer["work"]
-    known = " ".join(t.word for t in words if t.word not in code.unknown)
-    query = " ".join(p for p in (composer, work or known) if p) or code.query
+    query = " ".join(p for p in (composer, work or _left(code, answer, words)) if p) or code.query
     return replace(code, query=query, composer=composer, work=work or code.work,
                    work_confirmed=bool(answer["work_confirmed"]),
                    instrument=code.instrument or answer["instrument"], style=code.style or answer["style"],
                    mood=code.mood or answer["mood"], mode=answer["mode"], rejected=answer["rejected"])
 
 
-def _thin(title: str, words: Sequence[Term]) -> bool:
-    """Название от LLM — одно слово, а в заказе ``words`` их больше: «зима эдуард хиль» → «Winter». Слово, звучащее так
-    же («шедрик» — «Shchedryk»), и повтор заказа потерей не считаются."""
-    named = [t.word for t in terms(None, title)]
-    return len(named) == 1 and sum(phonetic_key(t.word) != phonetic_key(named[0]) for t in words) > 1
+def _left(code: rs.RequestSlots, answer: Mapping[str, Any], words: Sequence[Term]) -> str:
+    """Известные слова заказа, кроме обращения и слов имени: «мистер президент коко джамбо» — «коко»."""
+    known = [t for t in words if t.word not in code.unknown and not address(t.word)]
+    if answer["composer"]:
+        known = beyond(known, answer["composer"])
+    return " ".join(t.word for t in known)
+
+
+def _first(order: _Order, whole: bool, answer: Optional[Mapping[str, Any]],
+           source: str) -> Tuple[rs.RequestSlots, str, Optional[_Order]]:
+    """Первое прочтение по ответу LLM ``answer``: ``(слоты, источник, о каком заказе спросить ещё раз)``. Она ничего не
+    назвала, а название есть в каталоге (``whole``) — оно и играет. Ещё раз спрашивается модель, ответившая без
+    рассуждения и ничего не назвавшая."""
+    slots, source = order.settled(answer, source)
+    if not order.asked or _clear(slots, source, order.heard):
+        return slots, source, None
+    if whole:
+        return _by_words(order.code), "code", None
+    return slots, source, order if answer is not None and not answer["thought"] else None
 
 
 def _clear(slots: rs.RequestSlots, source: str, heard: Heard) -> bool:
@@ -419,27 +443,27 @@ def _clear(slots: rs.RequestSlots, source: str, heard: Heard) -> bool:
 
 
 def _lost(order: _Order, answer: Optional[Mapping[str, Any]]) -> bool:
-    """LLM ответила, а заказ так и не ясен — поиск по остатку сыграл бы случайную пьесу. Ничего не назвала — остались
-    непонятые слова названия («пять минут»; «красивый вальс» — пожелание, не потеря). Назвала то, чего в каталоге нет
-    («маленькой ёлочке холодно зимой»), — потеря, если понятые слова не называют мелодию сами или названо не то
-    (:func:`_another`)."""
+    """Заказ так и не ясен — поиск по остатку сыграл бы случайную пьесу. LLM не ответила — понятых слов на пьесу не
+    хватает (:meth:`Catalog.tells`). Ничего не назвала — остались непонятые слова названия («пять минут», «мистер
+    **вэйн**»; «красивый вальс» — пожелание, не потеря) или поиск выбросил короткие («сам **41**», «ар и эм»). Назвала
+    то, чего в каталоге нет («алые паруса»), — потеря, если понятые слова не называют мелодию сами
+    или названо не то (:func:`_another`)."""
     code, heard = order.code, order.heard
-    if answer is None or not code.unknown:
-        return False
+    if answer is None:
+        return bool(order.asked) and not (order.told or order.known and all(map(_author, order.known)))
     if not _names(answer):
-        return heard.unknown > 0 and not heard.named and not all(w.endswith(_ADJECTIVE_ENDS) for w in code.unknown)
-    if heard.named or heard.rare:
+        left = (heard.unknown > 0 or not order.known) and not all(map(wish, code.unknown))
+        return (left or bool(order.dropped)) and not (heard.named or order.told)
+    if heard.named or heard.rare or order.told:
         return heard.unknown > 0 and _another(order, answer["said"])
-    return not heard.known or any(r.startswith("work=") for r in answer["rejected"])
+    return True
 
 
 def _another(order: _Order, title: str) -> bool:
     """LLM назвала не то, что понял код: слово, которое само называет мелодию, в её названии ``title`` не звучит —
     «гимн северной кореи» это «Aegukka», а «гимн» — soviet anthem; «Super Mario Bros» — то же «марио»."""
-    known = [t for t in order.words if t.word not in order.code.unknown]
-    naming = [t for t in known if names_itself(t)] or known
-    said = {phonetic_key(w) for w in title_key(title).split()}
-    return bool(said) and not all(said & {phonetic_key(w) for w in (t.word, *t.alts)} for t in naming)
+    naming = [t for t in order.known if names_itself(t)] or order.known
+    return bool(title_key(title)) and bool(beyond(naming, title))
 
 
 def _ms(value: Optional[float]) -> str:
@@ -460,14 +484,14 @@ def _settle(order: _Order, merged: rs.RequestSlots, answer: Optional[Mapping[str
     """Слоты заказа (``(слоты, источник)``) из разбора кодом ``order``, разбора LLM/кэша, проверенного каталогом
     (``merged``, поля ответа — ``answer``), и находки на слух ``order.heard`` (ревью #4124, круг 2): LLM назвала то же
     произведение (:func:`_agrees`) — находка подтверждена; LLM молчит о произведении и авторе или не успела — догадка
-    (``source=sound``); LLM назвала другое — решает её разбор; не нашлось, урезано или потеряно (:func:`_lost`) и ничего
-    не подтверждено — переспрос (``doubt``)."""
+    (``source=sound``); LLM назвала другое — решает её разбор; не нашлось, урезано, потеряно (:func:`_lost`) или слова
+    стоят в каталоге только порознь (:meth:`Catalog.apart`) и ничего не подтверждено — переспрос (``doubt``)."""
     heard = order.heard
     if heard.record is not None and _agrees(heard, answer):
         return replace(merged, query=heard.name, work=heard.name, work_confirmed=True), source
     if heard.record is not None and not _names(answer):
         return _sounded(order.code, heard), "sound"
-    if not (merged.work_confirmed or merged.composer) and (heard.truncated or _lost(order, answer)):
+    if not (merged.work_confirmed or merged.composer) and (heard.truncated or order.apart or _lost(order, answer)):
         return replace(merged, doubt=said_title(order.code.work)), source
     return merged, source
 
@@ -488,6 +512,13 @@ def _names(answer: Optional[Mapping[str, Any]]) -> bool:
     решает её разбор, а не находка на слух («тико тико» — «Tico Tico no Fuba», которого в архиве нет, а не «Tick Tick»).
     Молчит о них (только инструмент, стиль, режим) — находке не возражает."""
     return answer is not None and bool(answer["work"] or answer["composer"] or answer["rejected"])
+
+
+def missing_title(slots: rs.RequestSlots) -> str:
+    """Название словами человека, когда автора заказа каталог знает, а названной пьесы в нём нет: сыграет другая
+    пьеса автора, и голос так и скажет («My Name Is Jonas» — Weezer). Иначе — пусто."""
+    absent = any(reason.startswith("work=") for reason in slots.rejected)
+    return slots.work if slots.composer and absent and not slots.work_confirmed else ""
 
 
 def doubt_text(heard: str) -> str:
@@ -545,4 +576,4 @@ def harness_ask(env: Optional[Mapping[str, str]] = None, log: Callable[[], Any] 
     return HarnessAsk(provider)
 
 
-__all__ = ["CACHE_SIZE", "Catalog", "HarnessAsk", "RequestSlotParser", "Terms", "doubt_text", "harness_ask", "unknown"]
+__all__ = ["Catalog", "HarnessAsk", "RequestSlotParser", "Terms", "doubt_text", "harness_ask", "unknown"]

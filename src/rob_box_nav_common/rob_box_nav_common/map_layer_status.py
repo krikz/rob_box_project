@@ -1,4 +1,4 @@
-"""Слой карты на шине (#4369, ADR-0169 §2.1): тема, формат, разбор и сервис переименования.
+"""Слой карты на шине (#4369, ADR-0169 §2.1): тема, формат, разбор и сервисы.
 
 Издатель — нода ``map_layer`` на Main (``rob_box_perception.map_layer.runner``). Читают тулы на Sound Pi: ``map_items``
 говорит, что где стоит, ``go_to_map_item`` подъезжает, ``rename_map_item`` узнаёт, о каком предмете речь, — и нода
@@ -8,15 +8,17 @@
 ``std_msgs/String`` с JSON::
 
     {"v": 1, "t": 1797957123.5, "map": "place-a", "collecting": false, "why": "идёт съёмка карты", "items": […],
-     "wanted": []}
+     "wanted": [], "walls": []}
 
 ``map`` — файл базы rtabmap от ``/maps/`` без ``.db``; пусто — какая карта активна, неизвестно. ``collecting`` —
 отмечает ли слой предметы сейчас, ``why`` — что ему мешает. ``items`` — Предметы карты, у каждого поля ``MapItem``
 (``rob_box_perception.map_layer.model``); кандидатов здесь нет, пропавшие (``gone``) есть. ``wanted`` — номера
-Предметов, которым нужны описание и кличка; писавшие тему до них этого поля не слали.
+Предметов, которым нужны описание и кличка. ``walls`` — стены карты, у каждой концы отрезка ``x1``, ``y1``, ``x2``,
+``y2`` в кадре ``map``, м; пока новую карту снимают, их нет. Писавшие тему до ``wanted`` и ``walls`` этих полей не
+слали.
 
 Кличку от человека записывает сервис ``RENAME_SERVICE`` (``rob_box_perception_msgs/RenameMapItem``) той же ноды: править
-предметы больше некому.
+предметы больше некому. Снимок Предмета отдаёт ``PHOTO_SERVICE`` (``rob_box_perception_msgs/MapItemPhoto``).
 
 Время — часы ноды слоя: в HIL это время сима.
 """
@@ -28,6 +30,7 @@ from typing import Any, Dict, Iterable, Optional
 
 TOPIC = "/map_layer/items"
 RENAME_SERVICE = "/map_layer/rename"
+PHOTO_SERVICE = "/map_layer/photo"
 VERSION = 1
 #: Состояния Предмета, о которых рассказывает тема (ADR-0169 §2.3).
 CONFIRMED = "confirmed"
@@ -42,6 +45,7 @@ def payload(
     why: str,
     items: Iterable[Dict[str, Any]],
     wanted: Iterable[str] = (),
+    walls: Iterable[Dict[str, float]] = (),
 ) -> str:
     """Текст сообщения темы."""
     body = {
@@ -52,6 +56,7 @@ def payload(
         "why": why,
         "items": list(items),
         "wanted": list(wanted),
+        "walls": list(walls),
     }
     return json.dumps(body, ensure_ascii=False)
 

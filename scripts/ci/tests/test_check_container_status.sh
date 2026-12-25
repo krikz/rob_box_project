@@ -7,7 +7,7 @@
 # Тестирует <repo>/scripts/ci/check_container_status.sh (вынесенная из
 # workflow L-Deploy and Verify.yml логика «[Vision Pi] Check Container Status»
 # + «[Main Pi] Check Container Status»). Каждый кейс запускает СКРИПТ с
-# мокнутыми `sshpass`/`docker` через PATH, читает JSON из stdout и сверяет
+# мокнутыми `ssh`/`docker` через PATH, читает JSON из stdout и сверяет
 # с ожиданием.
 #
 # Зачем: ретро run #34153246013 (2026-09-07) — deploy отрапортовал success
@@ -30,6 +30,8 @@
 #   5. Health.Status=unhealthy в любом замере                 → healthy=false
 #   6. running в обоих, но RestartCount вырос (та самая гонка) → healthy=false
 #   7. обязательного контейнера нет или он не running         → healthy=false
+#   8. ssh оборвался (код 255)                                → ждём и мерим снова;
+#      так и не ответила — board_silent=true, упавших нет (карточка #7176)
 #
 # Run:
 #   bash scripts/ci/tests/test_check_container_status.sh
@@ -55,22 +57,23 @@ command -v jq >/dev/null 2>&1 || {
     exit 1
 }
 
-# Подменяем PATH на изолированный bin с моками sshpass + docker.
+# Подменяем PATH на изолированный bin с моками ssh + docker.
 MOCK_BIN="$(mktemp -d)"
 trap 'rm -rf "$MOCK_BIN"' EXIT
 
-# --- mock sshpass -----------------------------------------------------------
+# --- mock ssh ---------------------------------------------------------------
 # Возвращает фикстуру JSON-инспекции (один или несколько контейнеров) на
 # каждый вызов. fixture-index.txt в $MOCK_BIN содержит номер текущего
 # замера (1 или 2) — после каждого замера инкрементируется.
-cat >"$MOCK_BIN/sshpass" <<'SSHPASS_EOF'
+cat >"$MOCK_BIN/ssh" <<'SSH_EOF'
 #!/usr/bin/env bash
-# Mock sshpass: возвращает фикстуру, имитируя «docker compose ps -aq» +
+# Mock ssh: возвращает фикстуру, имитируя «docker compose ps -aq» +
 # «docker inspect ...» внутри ssh-команды на Pi. Нам важен не SSH-коннект,
 # а то, что логика скрипта вызывает ровно ДВА раза (sample #1 + sample #2)
 # с CONFIRM_INTERVAL секунд между ними. Mock считает вызовы в файле
 # $FIXTURE_DIR/.calls (FIFO-подобный счётчик) и возвращает соответствующую
 # фикстуру.
+sleep "${SSH_TAKES_S:-0}"  # ssh замечает обрыв не сразу
 calls_file="$FIXTURE_DIR/.calls"
 n="$( [ -f "$calls_file" ] && cat "$calls_file" || echo 0 )"
 n=$((n + 1))
@@ -89,20 +92,26 @@ if [ -f "$sample_file" ]; then
 else
     echo ""
 fi
-SSHPASS_EOF
-chmod +x "$MOCK_BIN/sshpass"
+# Код возврата вызова N — N-я строка ssh_codes.txt, после конца списка — последняя;
+# файла нет — 0. Вызов с 255 тоже считается: следующий берёт следующую фикстуру.
+codes_file="$FIXTURE_DIR/ssh_codes.txt"
+if [ -s "$codes_file" ]; then
+    exit "$(head -n "$n" "$codes_file" | tail -n 1)"
+fi
+SSH_EOF
+chmod +x "$MOCK_BIN/ssh"
 
 # --- mock docker (compose) --------------------------------------------------
 # Должен вернуть список cid'ов (через `docker compose ps -aq`). Наш
-# скрипт гоняет «docker compose ps -aq» в ssh-команде, поэтому mock-sshpass
-# должен эмулировать это. Для простоты mock-sshpass выдаёт полный JSON
+# скрипт гоняет «docker compose ps -aq» в ssh-команде, поэтому mock-ssh
+# должен эмулировать это. Для простоты mock-ssh выдаёт полный JSON
 # (как будто `docker compose ps -aq` вернул ID и `docker inspect` уже
 # сработал). Эмулировать `ps -aq` отдельно не нужно, т.к. цикл
 # `for cid in $(docker compose ps -aq); do docker inspect ...; done`
 # целиком происходит внутри ssh-команды; на стороне ssh-mock мы
 # возвращаем уже плоский JSON-Lines.
 #
-# Тем не менее mock-sshpass возвращает содержимое для ОБОИХ замеров
+# Тем не менее mock-ssh возвращает содержимое для ОБОИХ замеров
 # подряд? Нет — тест-раннер переключает FIXTURE_INDEX между замерами.
 # См. run_case() ниже.
 
@@ -165,6 +174,13 @@ inspect() {  # $1=name $2=status $3=health $4=restarts $5=exitcode [$6=started_a
 #   EXPECT_PENDING  = "true" | "false" | "" (пусто = не проверять; старые
 #                     кейсы не знают про pending_start, issue #5114)
 LAST_FAILED_NAMES=""  # имена из .failed последнего run_case, через пробел
+LAST_SUMMARY=""       # SUMMARY_FILE после последнего run_case
+
+# Для следующего run_case: коды возврата ssh по вызовам (пусто — все 0), сколько секунд
+# идёт каждый вызов и ожидаемый board_silent. Обычный кейс обязан отдавать false.
+SSH_CODES=""
+SSH_TAKES_S=""
+EXPECT_SILENT="false"
 
 run_case() {
     local expect_healthy="$1" expect_failed="$2" fix1="$3" fix2="$4" label="$5"
@@ -182,13 +198,18 @@ run_case() {
     if [ -n "$remeasure" ]; then
         printf '%s\n' "$remeasure" > "$fixture_dir/sample_3.txt"
     fi
+    if [ -n "$SSH_CODES" ]; then
+        # shellcheck disable=SC2086  # список кодов через пробел
+        printf '%s\n' $SSH_CODES > "$fixture_dir/ssh_codes.txt"
+    fi
+    # Сводка прошлого прогона: скрипт обязан её стереть, а не дописать.
+    printf '=== прошлый прогон ===\n' > "$fixture_dir/summary.txt"
 
     # Ускоряем CONFIRM_INTERVAL до 0 — тесту не нужны реальные 15s.
     local env_block=(
         "PATH=$MOCK_BIN:$PATH"
         "PI_HOST=10.1.1.11"
         "PI_USER=ros2"
-        "PI_PASSWORD=open"
         "PI_COMPOSE_DIR=/tmp"
         "PI_SSH_OPTS=-o StrictHostKeyChecking=no"
         "FIXTURE_DIR=$fixture_dir"
@@ -198,22 +219,27 @@ run_case() {
         "MAX_PENDING_WAIT_S=${MAX_PENDING_WAIT_S:-0}"
         "PROBE_SLACK_S=${PROBE_SLACK_S:-0}"
         "PENDING_POLL_S=${PENDING_POLL_S:-0}"
-        "SUMMARY_FILE=$(mktemp)"
+        # Обрыв ssh по умолчанию не пережидаем: 255 сразу становится вердиктом.
+        "BOARD_SILENT_WAIT_S=${BOARD_SILENT_WAIT_S:-0}"
+        "BOARD_SILENT_POLL_S=0"
+        "SSH_TAKES_S=${SSH_TAKES_S:-0}"
+        "SUMMARY_FILE=$fixture_dir/summary.txt"
         "EXPECTED_CONTAINERS=${EXPECTED_CONTAINERS:-}"
     )
 
     # Запускаем скрипт как subshell (НЕ source) — это нативный путь, и
-    # mock-sshpass видит каждый запуск как «свежий» (свой $FIXTURE_DIR/.calls).
+    # mock-ssh видит каждый запуск как «свежий» (свой $FIXTURE_DIR/.calls).
     # Если бы мы делали source + subshell, второй запуск видел бы мусор
     # в `.calls` (n=3, n=4 → защита sample_2.txt для обоих).
     local stdout
     stdout="$(env -i "${env_block[@]}" bash "$SCRIPT_UNDER_TEST" 2>/dev/null || true)"
+    LAST_SUMMARY="$(cat "$fixture_dir/summary.txt")"
 
     rm -rf "$fixture_dir"
 
     # Берём JSON результат. Скрипт печатает один JSON-объект в stdout.
     local result
-    result="$(echo "$stdout" | jq -c 'select(.healthy != null) | {healthy, failed_count, failed, pending_start}' 2>/dev/null | tail -n 1 || true)"
+    result="$(echo "$stdout" | jq -c 'select(.healthy != null) | {healthy, failed_count, failed, pending_start, board_silent}' 2>/dev/null | tail -n 1 || true)"
     if [ -z "$result" ]; then
         printf '%s  [ %s ] no JSON result from script — subshell failed\n' "$RED" "$label" >&2
         printf '    stdout: %s\n' "$stdout" >&2
@@ -236,6 +262,7 @@ run_case() {
     if [ -n "$expect_pending" ]; then
         assert_eq "$(echo "$result" | jq -r '.pending_start')" "$expect_pending" "pending_start"
     fi
+    assert_eq "$(echo "$result" | jq -r '.board_silent')" "$EXPECT_SILENT" "board_silent"
 }
 
 # --- cases ------------------------------------------------------------------
@@ -394,6 +421,77 @@ run_case false 1 "$FIX1" "$FIX1" "R: starting with no start_period data → fail
 FIX1="$(inspect nav2 running starting 1 0 "$YOUNG_STARTED" "$NAV2_START_PERIOD_NS")"
 FIX2="$(inspect nav2 running starting 2 0 "$YOUNG_STARTED" "$NAV2_START_PERIOD_NS")"
 run_case false 1 "$FIX1" "$FIX2" "S: RestartCount grew 1→2 while starting inside window → still failed (restart rule unchanged)" false
+
+# Кейсы Z-AG: ssh оборвался, код 255. Ретро run 51742133981 (25.12.2026): Wi-Fi робота молчал
+# 80 с посреди проверок, и карточка #7176 назвала пропавшими 13 живых контейнеров Main.
+EXPECTED_CONTAINERS="oak-d led-matrix"
+BOTH_ALIVE="$(inspect oak-d running healthy 1 0
+inspect led-matrix running healthy 1 0)"
+
+# Связь пропала на первом замере. То, что успело прийти, — не замер: будь он им, рестарт
+# 0→1 покрасил бы oak-d.
+BOARD_SILENT_WAIT_S=60
+SSH_CODES="255 0"
+FIX1="$(inspect oak-d running healthy 0 0)"
+run_case true 0 "$FIX1" "$BOTH_ALIVE" "Z: ssh dropped on sample #1, board came back → healthy=true"
+
+# На втором замере пришла половина списка: led-matrix не пропал, его не успели назвать.
+SSH_CODES="0 255 0"
+FIX2="$(inspect oak-d running healthy 1 0)"
+run_case true 0 "$BOTH_ALIVE" "$FIX2" "AA: ssh dropped in the middle of sample #2, board came back → healthy=true" "" "$BOTH_ALIVE"
+
+# Обрыв на перемере после start_period: вызов 3 оборвался, вызов 4 отдал те же данные целиком.
+EXPECTED_CONTAINERS="nav2"
+SSH_CODES="0 0 255 0"
+FIX1="$(inspect nav2 running starting 0 0 "$YOUNG_STARTED" "$Q_PERIOD_NS")"
+FIX3="$(inspect nav2 running healthy 0 0 "$YOUNG_STARTED" "$Q_PERIOD_NS")"
+MAX_PENDING_WAIT_S=120
+run_case true 0 "$FIX1" "$FIX1" "AB: ssh dropped on the re-measure, board came back → healthy=true" false "$FIX3"
+MAX_PENDING_WAIT_S=""
+
+# Плата молчит до конца ожидания: не здорова, но упавшим не назван никто.
+EXPECTED_CONTAINERS="oak-d led-matrix"
+BOARD_SILENT_WAIT_S=2
+SSH_CODES="255"
+EXPECT_SILENT="true"
+run_case false 0 "$BOTH_ALIVE" "$BOTH_ALIVE" "AC: board never answered → healthy=false, nobody is called failed" false
+assert_eq "$(grep '^=== ' <<<"$LAST_SUMMARY")" "=== ssh ===" "summary blocks (AC)"
+assert_eq "$(grep -c 'плата не ответила по ssh за [1-9][0-9]* с; состояние контейнеров неизвестно' <<<"$LAST_SUMMARY")" \
+    "1" "summary says the board was silent (AC)"
+
+# Терпение одно на весь запуск: первый замер потратил половину, второй — остаток.
+# Счётчик на каждый вопрос отдельный дождался бы пятого вызова.
+SSH_CODES="255 0 255 255 0"
+run_case false 0 "$BOTH_ALIVE" "$BOTH_ALIVE" "AD: waiting budget is shared by all samples → board_silent=true" false
+
+# Секунды внутри самого ssh — тоже молчание: обрыв он замечает за 15 с, и три минуты
+# ожидания без них растянулись бы на десять. Третий вызов ответил бы, но время вышло.
+SSH_CODES="255 255 0"
+SSH_TAKES_S=2
+run_case false 0 "$BOTH_ALIVE" "$BOTH_ALIVE" "AE: seconds spent inside ssh count as silence → board_silent=true" false
+SSH_TAKES_S=""
+
+# Замолчала на перемере после start_period: прежние замеры видели nav2 живым, и пустой
+# ответ не делает его пропавшим.
+EXPECTED_CONTAINERS="nav2"
+SSH_CODES="0 0 255"
+MAX_PENDING_WAIT_S=120
+run_case false 0 "$FIX1" "$FIX1" "AF: board fell silent on the re-measure → board_silent=true, nav2 is not called absent" false
+MAX_PENDING_WAIT_S=""
+
+# Любой другой код — ответ самой платы: пустой список значит, что стек лежит (как в J).
+EXPECTED_CONTAINERS="oak-d led-matrix"
+SSH_CODES="1"
+EXPECT_SILENT="false"
+run_case false 2 "" "" "AG: board answered with code 1 and an empty list → healthy=false, both expected are absent"
+SSH_CODES=""
+BOARD_SILENT_WAIT_S=""
+EXPECTED_CONTAINERS=""
+
+# Обрывы Wi-Fi в мастерской — 60–115 с: ожидания без настроек должно хватать.
+# shellcheck disable=SC2016  # переменные раскрывает вложенный bash
+DEFAULT_PATIENCE="$(env -i "PATH=$PATH" bash -c 'source "$1"; echo "$BOARD_SILENT_WAIT_S"' _ "$REPO_ROOT/scripts/ci/board_ssh.sh")"
+assert_eq "$DEFAULT_PATIENCE" "180" "default patience, seconds"
 
 # --- summary ----------------------------------------------------------------
 

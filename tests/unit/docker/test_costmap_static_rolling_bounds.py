@@ -14,8 +14,9 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-import pytest
 import yaml
+
+from tests.unit.pinned_source import pinned_bytes
 
 REPO = Path(__file__).resolve().parents[3]
 NAV2_DIR = REPO / "docker" / "main" / "nav2"
@@ -24,16 +25,6 @@ DOCKERFILE = NAV2_DIR / "Dockerfile"
 PARAMS = REPO / "docker" / "main" / "config" / "nav2" / "nav2_params.yaml"
 PINNED_COMMIT = "c98a7dbad3e9b5f196cdc8b6384b3355d311150d"  # Nav2 1.5.4, Lyrical (#6302)
 UPSTREAM = f"https://raw.githubusercontent.com/ros-navigation/navigation2/{PINNED_COMMIT}/nav2_costmap_2d"
-
-
-def _fetch(url: str) -> bytes:
-    import urllib.request
-
-    try:
-        with urllib.request.urlopen(url, timeout=30) as resp:
-            return resp.read()
-    except Exception as exc:  # noqa: BLE001 — честный отказ, если апстрим недоступен
-        pytest.fail(f"could not fetch pinned Nav2 source: {exc}")
 
 
 def _added(text: str) -> str:
@@ -93,7 +84,7 @@ def test_patch_applies_on_pinned_static_layer(tmp_path: Path):
     src = tmp_path / "navigation2"
     dest = src / "nav2_costmap_2d" / "plugins" / "static_layer.cpp"
     dest.parent.mkdir(parents=True)
-    dest.write_bytes(_fetch(f"{UPSTREAM}/plugins/static_layer.cpp"))
+    dest.write_bytes(pinned_bytes(f"{UPSTREAM}/plugins/static_layer.cpp"))
     result = subprocess.run(
         ["patch", "-p1", "--forward", "--batch", "--fuzz=0"],
         cwd=src,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import time
 from dataclasses import asdict, replace
@@ -21,6 +22,7 @@ from rob_box_perception.map_layer import CONFIRMED, GONE, MapItem, portraits  # 
 from rob_box_perception.map_layer.model import Portrait  # noqa: E402
 
 W, H = 1280, 720
+BLACK = np.zeros((H, W, 3), dtype=np.uint8)
 HERE = (0.0, 0.0, 0.0)
 #: Кадр детектора на роботе — раз в столько секунд.
 STEP = 0.5
@@ -71,17 +73,28 @@ def _face(stamp: float, **fields):
     return SimpleNamespace(header=header, **{**face, **fields})
 
 
-def _frame(stamp: float) -> Frame:
-    rgb = np.zeros((H, W, 3), dtype=np.uint8)
+def _frame(stamp: float, rgb=BLACK) -> Frame:
     return Frame(rgb, 1.0, 0, 0, W, H, "camera_color_optical_frame", stamp, "oak_d")
+
+
+def _motley(contrast: int):
+    """Пёстрый кадр: чем он контрастнее, тем хуже сжимается."""
+    return np.random.default_rng(4369).integers(0, contrast, (H, W, 3), dtype=np.uint8)
+
+
+def _size(jpeg: bytes) -> tuple:
+    """Ширина и высота снимка."""
+    height, width, _ = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR).shape
+    return width, height
 
 
 class Eye:
     """Узел детектора без ROS: его часы, детектор лиц, модель, которая говорит ``said``, и что услышал слой."""
 
-    def __init__(self, said=SAID, per_hour: int = 10, start=lambda job: job()) -> None:
+    def __init__(self, said=SAID, per_hour: int = 10, start=lambda job: job(), picture=BLACK) -> None:
         self.now = 100.0
         self.said = said
+        self.picture = picture
         self.stamps = []
         self.faces = []
         #: Снимок и вопрос о нём.
@@ -119,7 +132,7 @@ class Eye:
         """Очередной кадр. Его штамп — часы ROS, у камеры они точнее миллисекунды."""
         self.now += step
         self.stamps.append(1797957000.0001234 + self.now)
-        self.portraits.look(_frame(self.stamps[-1]), observations, raw, camera)
+        self.portraits.look(_frame(self.stamps[-1], self.picture), observations, raw, camera)
 
     def stare(self, *observations, seconds: float = 3.0, **frame) -> "Eye":
         for _ in range(round(seconds / STEP)):
@@ -131,13 +144,32 @@ def test_wanted_couch_is_shown_to_the_model_and_the_layer_hears_the_answer():
     eye = Eye().told(COUCH).stare(_seen())
 
     ((jpeg, question),) = eye.asked
-    height, width, _ = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR).shape
-    assert (width, height) == (500, 400), "рамка и запас по 12,5 % с каждой стороны"
+    assert _size(jpeg) == (500, 400), "рамка и запас по 12,5 % с каждой стороны"
     assert "детектор назвал «диван»" in question
     assert eye.journal == ["[предметы] показываю модели couch a1b2c3d4, снимок 500×400"]
     (answer,) = eye.answers
     said = (answer.item_id, answer.matches_class, answer.features, answer.nickname, answer.trouble)
     assert said == (COUCH.item_id, portraits.YES, ("рыжая обивка",), "Рыжик", "")
+
+
+@pytest.mark.parametrize("contrast, size", [(1, (480, 384)), (80, (360, 288)), (255, (240, 192))])
+def test_photo_for_the_layer_is_the_same_shot_but_smaller(contrast, size):
+    """Не больше 50 КБ: пёстрый снимок сжимается хуже и потому берётся ещё мельче."""
+    (answer,) = Eye(picture=_motley(contrast)).told(COUCH).stare(_seen()).answers
+    assert _size(answer.photo) == size
+    assert len(answer.photo) <= 50_000
+
+
+def test_answer_goes_without_a_photo_that_is_too_heavy(monkeypatch):
+    monkeypatch.setattr(item_portrait, "_PHOTO_MAX_BYTES", 100)
+    (answer,) = Eye().told(COUCH).stare(_seen()).answers
+    assert (answer.nickname, answer.photo) == ("Рыжик", b"")
+
+
+@pytest.mark.parametrize("verdict", [portraits.NO, portraits.UNSURE])
+def test_layer_gets_no_photo_of_a_thing_the_model_did_not_recognize(verdict):
+    (answer,) = Eye(json.dumps({"matches_class": verdict})).told(COUCH).stare(_seen()).answers
+    assert (answer.matches_class, answer.photo) == (verdict, b"")
 
 
 def test_layer_recognizes_the_frame_by_the_stamp_of_the_answer():

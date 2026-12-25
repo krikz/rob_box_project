@@ -6,7 +6,12 @@ perception_bridge.py - мост платы датчиков робота в ROS 
 пакет ``sensor_hub``; прошивка - https://github.com/krikz/robot_sensor_hub) и публикует:
 
 * ``/sensors/data`` - снимок показаний платы, JSON, на каждое сообщение Status (раз в секунду);
-* ``/perception/health`` - здоровье самого моста, JSON.
+* ``/perception/health`` - здоровье самого моста, JSON;
+* ``/tof/points`` и ``/tof/clear`` - облака дальномеров у пола (``tof_clouds``), если они есть: их читают
+  карты Nav2 и сторож близости.
+
+Дальномеры включает переменная ``TOF_SENSORS`` (``0`` | ``2`` | ``4`` | ``8`` - сколько их стоит): мост просит
+плату их опрашивать. По умолчанию выключены.
 
 Порт задают переменные ``SENSOR_UART_PORT`` и ``SENSOR_UART_BAUD``. Порт назван, а платы нет -
 мост ждёт её: раз в секунду пробует открыть порт и начинает обмен, когда плата появилась. Так же
@@ -22,7 +27,7 @@ perception_bridge.py - мост платы датчиков робота в ROS 
 import json
 import os
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import rclpy
 from rclpy.executors import ExternalShutdownException
@@ -55,6 +60,12 @@ DEVICE_ERROR_HINTS = {
     'adc_reference': (
         'the ADC has no reference voltage, voltages and chip temperature are not measured: '
         'solder the VREF jumper on the YD-RP2040 module'
+    ),
+}
+#: То же про отказ на команду: ключ - команда и причина отказа.
+REJECTION_HINTS = {
+    (hub.Cmd.SET_TOF, hub.AckStatus.UNAVAILABLE): (
+        'this board or its firmware has no floor rangefinders: see TOF_SENSORS'
     ),
 }
 LOG_LEVEL_WARNING = 2
@@ -123,15 +134,13 @@ class PerceptionBridge(Node):
             )
 
         # ---- Обмен с платой -----------------------------------------------
-        self._session = HubSession()
         self._published = 0
         self._port_failures = 0
         self._status = STATUS_UNKNOWN
-        self._reported_errors: tuple = ()
-        self._reported_simulation: Optional[bool] = None
         self._reported_bad_mode: Optional[str] = None
-        self._reported_info: Optional[tuple] = None
-        self._apply_simulation_parameter()
+        self._reported_silent: List[str] = []
+        self._rangefinders = self._create_rangefinders()
+        self._start_session()
 
         # ---- Publishers ---------------------------------------------------
         self._sensor_pub = self.create_publisher(
@@ -161,6 +170,33 @@ class PerceptionBridge(Node):
             f'perception_bridge up (port={port} baud={baud} '
             f'stub={self._stub_mode} period={self._sensor_period}s)'
         )
+
+    def _create_rangefinders(self) -> Optional[Any]:
+        """Завести облака дальномеров у пола, если ``TOF_SENSORS`` говорит, что они стоят."""
+        setting = os.getenv('TOF_SENSORS', '')
+        if setting.strip() in ('', '0'):
+            self.get_logger().info('floor rangefinders are off (TOF_SENSORS=0)')
+            return None
+        # numpy и облака нужны только дальномерам: без них мост их не загружает.
+        from rob_box_nav_common.tof_zones import sensors_of
+        from rob_box_perception.tof_clouds import FloorRangefinders
+        try:
+            names = sensors_of(setting)
+        except ValueError as exc:
+            self.get_logger().error(f'floor rangefinders are off: {exc}')
+            return None
+        self.get_logger().info(f'floor rangefinders are on: {", ".join(names)}')
+        return FloorRangefinders(self, names, time.monotonic())
+
+    def _start_session(self) -> None:
+        """Начать обмен с чистого листа: плата новая, вернулась или могла перезагрузиться."""
+        self._session = HubSession()
+        self._reported_errors: tuple = ()
+        self._reported_simulation: Optional[bool] = None
+        self._reported_info: Optional[tuple] = None
+        self._apply_simulation_parameter()
+        if self._rangefinders is not None:
+            self._session.desired_tof = self._rangefinders.request
 
     # -----------------------------------------------------------------------
     # Sensor loop
@@ -195,6 +231,9 @@ class PerceptionBridge(Node):
         elif isinstance(message, hub.Status):
             self._report_status(message)
             self._publish_snapshot(now)
+        elif isinstance(message, hub.Tof) and self._rangefinders is not None:
+            if self._session.compatible is not False:
+                self._rangefinders.publish(message, now)
 
     def _publish_snapshot(self, now: float) -> None:
         if self._session.compatible is False:
@@ -237,14 +276,9 @@ class PerceptionBridge(Node):
         if uart is None:
             return
         self._uart = uart
-        # Плата могла перезагрузиться или смениться: обмен начинается с чистого листа.
-        self._session = HubSession()
         self._port_failures = 0
         self._device_lost = False
-        self._reported_errors = ()
-        self._reported_simulation = None
-        self._reported_info = None
-        self._apply_simulation_parameter()
+        self._start_session()
         self.get_logger().info(f'Sensor UART {self._port} opened; talking to the sensor hub')
 
     # -----------------------------------------------------------------------
@@ -299,8 +333,10 @@ class PerceptionBridge(Node):
         for text in session.pending_texts:
             self.get_logger().info(f'sensor hub says: {text}')
         for ack in session.rejected:
+            hint = REJECTION_HINTS.get((ack.command, ack.status))
             self.get_logger().warning(
                 f'sensor hub rejected command 0x{ack.command:02X} (status {ack.status})'
+                + (f': {hint}' if hint else '')
             )
         session.pending_logs.clear()
         session.pending_texts.clear()
@@ -320,7 +356,23 @@ class PerceptionBridge(Node):
     # Health loop
     # -----------------------------------------------------------------------
 
-    def _health_status(self, age: Optional[float]) -> str:
+    def _silent_rangefinders(self, now: float) -> Optional[List[str]]:
+        """Дальномеры, которые молчат (``None`` - выключены); перемены - в журнал."""
+        if self._rangefinders is None:
+            return None
+        silent = self._rangefinders.silent(now)
+        if silent != self._reported_silent:
+            self._reported_silent = silent
+            if silent:
+                self.get_logger().warning(
+                    f'floor rangefinders are silent: {", ".join(silent)}; '
+                    f'low obstacles on that side are not seen'
+                )
+            else:
+                self.get_logger().info('floor rangefinders are all sending again')
+        return silent
+
+    def _health_status(self, age: Optional[float], silent: Optional[List[str]]) -> str:
         session = self._session
         if self._device_lost:
             return STATUS_DEGRADED   # плата была и пропала
@@ -329,7 +381,9 @@ class PerceptionBridge(Node):
             return STATUS_UNKNOWN
         hard_errors = set(self._reported_errors) - SOFT_DEVICE_ERRORS
         stale = age is None or age > DATA_TIMEOUT
-        reasons = [session.compatible is False, bad > session.frames, stale, bool(hard_errors)]
+        reasons = [
+            session.compatible is False, bad > session.frames, stale, bool(hard_errors), bool(silent)
+        ]
         return STATUS_DEGRADED if any(reasons) else STATUS_HEALTHY
 
     def _publish_health(self) -> None:
@@ -342,7 +396,8 @@ class PerceptionBridge(Node):
         else:
             age = now - session.last_frame_time
 
-        self._status = self._health_status(age)
+        silent = self._silent_rangefinders(now)
+        self._status = self._health_status(age, silent)
         snapshot: Dict[str, Any] = {
             'status': self._status,
             'ok_reads': session.frames,
@@ -357,6 +412,7 @@ class PerceptionBridge(Node):
             'simulated': self._reported_simulation,
             'device_errors': list(self._reported_errors),
             'device_restarts': session.restarts,
+            'tof_silent': silent,
             'ts': time.time(),
         }
         msg = String()

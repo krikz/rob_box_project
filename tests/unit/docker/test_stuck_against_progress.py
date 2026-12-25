@@ -17,11 +17,12 @@ import os
 import re
 import shutil
 import subprocess
-import urllib.request
 from pathlib import Path
 
 import pytest
 import yaml
+
+from tests.unit.pinned_source import pinned_bytes
 
 REPO = Path(__file__).resolve().parents[3]
 NAV2_DIR = REPO / "docker" / "main" / "nav2"
@@ -54,14 +55,6 @@ CTOR_OR_CONFIGURE_CALL = re.compile(r"stuckAgainst\w*\s*\(")
 
 def _added(text: str) -> str:
     return "\n".join(line[1:] for line in text.splitlines() if line.startswith("+") and not line.startswith("+++"))
-
-
-def _fetch(url: str) -> bytes:
-    try:
-        with urllib.request.urlopen(url, timeout=30) as resp:
-            return resp.read()
-    except Exception as exc:  # noqa: BLE001 — honest fail if upstream unreachable
-        pytest.fail(f"could not fetch pinned Nav2 source: {exc}")
 
 
 def test_patch_names_the_stuck_failure_and_does_not_touch_thresholds():
@@ -273,10 +266,10 @@ def _patched_tree(tmp_path: Path) -> Path:
     main = src_root / "nav2_controller" / "src" / "main.cpp"
     cpp.parent.mkdir(parents=True)
     hpp.parent.mkdir(parents=True)
-    cpp.write_bytes(_fetch(UPSTREAM_CPP))
-    hpp.write_bytes(_fetch(UPSTREAM_HPP))
-    cmake.write_bytes(_fetch(UPSTREAM_CMAKE))
-    main.write_bytes(_fetch(UPSTREAM_MAIN))
+    cpp.write_bytes(pinned_bytes(UPSTREAM_CPP))
+    hpp.write_bytes(pinned_bytes(UPSTREAM_HPP))
+    cmake.write_bytes(pinned_bytes(UPSTREAM_CMAKE))
+    main.write_bytes(pinned_bytes(UPSTREAM_MAIN))
     # Lyrical (#6302): controller_goal_tf_fail не накладывается — Nav2 1.5 закрывает отказ TF сам.
     order = (
         "controller_progress_abort.patch",

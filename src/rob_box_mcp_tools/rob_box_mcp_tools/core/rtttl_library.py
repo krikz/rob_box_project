@@ -8,6 +8,10 @@ Pi его мало) лежат только слова названий, по н
 (:mod:`.rtttl_names`: ``LIKE`` по всей таблице на каждое слово стоил 0,6 с
 на заказ, #3609).
 
+Русские песни (:mod:`.rtttl_ru`) в базу не попадают: их слова меняли бы
+разбор заказов к архиву. Отдаёт их :meth:`RtttlLibrary.get` — по точному
+имени, которое по словам человека находит :mod:`.ru_song_names`.
+
 Формат строки JSONL в архиве:
     {"name": slug, "title": "...", "artist": "...", "source": "...",
      "tags": [...], "rtttl": "Name:d=4,o=5,b=...:ноты"}
@@ -23,22 +27,21 @@ import os
 import re
 import sqlite3
 import threading
-import unicodedata
 from datetime import datetime, timezone
 from importlib.resources import as_file, files
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, TextIO, Tuple, Union
+from typing import Any, Dict, Iterator, List, Optional, Sequence, TextIO, Union
 
 from rob_box_core.tools_db import tools_db_path
-from rob_box_music import knowledge as kn
 from rob_box_music.works import alias_pairs, ru_phrase_by_query
 
+from . import rtttl_ru
 from .rtttl_names import ArchiveNames
+from .ru_song_names import _at, _base
 from .translit_ru import strip_version_tail, transliterate_ru
 
 __all__ = [
-    "RtttlLibrary", "covers_tokens", "display_title", "fix_mojibake", "human_track_title", "match_info",
-    "melody_quality", "spoken_title",
+    "RtttlLibrary", "covers_tokens", "display_title", "human_track_title", "match_info", "melody_quality",
 ]
 
 #: Имя архива внутри пакета ``rob_box_mcp_tools/data/``.
@@ -74,6 +77,9 @@ CREATE INDEX IF NOT EXISTS idx_rtttl_melodies_lname ON rtttl_melodies(lower(name
 #: алиас архивного написания) в обратную связку не попадают.
 _ALIAS_SORTED = alias_pairs()
 _ALIAS_CANONICAL_TO_RU_PHRASE: Dict[str, str] = ru_phrase_by_query()
+#: Алиасы из нескольких слов — основами: человек их склоняет («из гарри поттера», «звёздных войн»). Одно слово — только
+#: как записано: «гимна» просят чьего угодно.
+_ALIAS_BASES = tuple((tuple(map(_base, phrase.split())), query) for phrase, query in _ALIAS_SORTED if " " in phrase)
 
 #: issue #3178 — технические хвосты архивного ``title``, которые робот не
 #: должен произносить: номер повтора записи того же трека («… 2») и
@@ -224,6 +230,20 @@ def _normalize(query: str) -> str:
     return strip_version_tail(transliterate_ru(_alias_normalize(query)))
 
 
+def _alias_in_any_case(text: str) -> str:
+    """Алиасы из нескольких слов (:data:`_ALIAS_BASES`) — их запросом: «оду к радости» → «ode to joy». Та же мелодия
+    второй раз — пояснение («имперский марш дарта вейдера»), в запросе она одна."""
+    words = text.split()
+    bases = tuple(map(_base, words))
+    for key, query in _ALIAS_BASES:
+        at = _at(bases, key)
+        if at is not None:
+            words[at:at + len(key)] = [] if query in " ".join(words) else query.split()
+            bases = tuple(map(_base, words))
+    return " ".join(words)
+
+
+@functools.lru_cache(maxsize=1024)
 def _alias_normalize(query: str) -> str:
     """Нижний регистр + замена русских/жаргонных имён на канонический англ.
 
@@ -234,11 +254,9 @@ def _alias_normalize(query: str) -> str:
     «russian»→«russia» превращался в ``get('russian')`` — искал ЧУЖУЮ
     запись вместо честного прямого попадания по имени).
     """
-    q = (query or "").strip().lower()
+    q = _alias_in_any_case((query or "").lower())
     for key, value in _ALIAS_SORTED:
-        pattern = r"\b" + re.escape(key) + r"\b"
-        if re.search(pattern, q):
-            q = re.sub(pattern, value, q)
+        q = re.sub(rf"\b{re.escape(key)}\b", value, q)
     return q
 
 
@@ -421,113 +439,6 @@ def human_track_title(library: "RtttlLibrary", record: Dict[str, Any]) -> str:
     return _strip_technical_suffixes(title)
 
 
-# ── Произносимое название пьесы (#3577): что робот говорит о партитуре PDMX ─────────────────────────────────────
-#: Пара «UTF-8, прочитанный как latin-1/cp1252» («Ã©» → «é»).
-_MOJIBAKE_RE = re.compile("[Â-ô][\u0080-¿ŒœŠšŸŽžƒ"
-                          "ˆ˜–-›€™]+")
-#: Ведущий байт UTF-8 без продолжения внутри слова: продолжение потеряно в самих данных PDMX (индекс робота 12.10:
-#: ``'Su\xcc\xdfmayr'`` — от «ü» остался только ``0xCC``, от «é» в «Bourrée» — ``0xC3``). Восстановить букву
-#: нельзя, честно — убрать обломок: «Sußmayr», «Bourre».
-_MOJIBAKE_LOST_RE = re.compile("(?<=[A-Za-z])[ÃÌ](?=[A-Za-zß]|\\b)")
-_SPOKEN_CATALOG_RE = re.compile(r"\(?\b(?:BWV|HWV|KV|K|Op|Opus|Hob|RV|WoO)\.?\s*(?:\d+[a-z]?|(?-i:[IVX]+)\b)"
-                                r"(?:\s*,?\s*(?:No|Nr)\.?\s*\d+)?\)?", re.I)
-_SPOKEN_TAIL_RE = re.compile(r"[\s,(-]+\b(?:arr|arranged|arrangement|transcribed|beginner|easy|simplified|"
-                             r"(?:piano|violin|guitar|flute|cello|organ)\s+(?:solo|duet))\b.*$", re.I)
-_SPOKEN_SEP_RE = re.compile(r"\s+[-–—]\s+|:\s+")
-_SPOKEN_PAREN_RE = re.compile(r"\(([^()]*)\)|\[([^\[\]]*)\]|\{[^{}]*\}")
-#: Слова имени, не называющие композитора: инициалы и частицы («J. S.», «van», «von»).
-_NAME_PARTICLES = frozenset({"van", "von", "de", "der", "di", "da", "le", "la"})
-
-
-def fix_mojibake(text: Any) -> str:
-    """Починка кракозябр PDMX без новой зависимости: пары UTF-8→latin-1/cp1252 декодируются обратно, обломки с
-    потерянным байтом продолжения убираются (:data:`_MOJIBAKE_LOST_RE`), итог — NFC."""
-    def back(match: "re.Match[str]") -> str:
-        for codec in ("latin-1", "cp1252"):
-            try:
-                return match.group().encode(codec).decode("utf-8")
-            except (UnicodeEncodeError, UnicodeDecodeError):
-                continue
-        return match.group()
-    fixed = _MOJIBAKE_LOST_RE.sub("", _MOJIBAKE_RE.sub(back, str(text or "")))
-    return unicodedata.normalize("NFC", fixed)
-
-
-def _name_words(text: str) -> List[str]:
-    return re.findall(r"[^\W\d_]+", text.lower())
-
-
-def _composer_ru(*texts: str) -> str:
-    """Русское имя первого композитора из таблицы ``knowledge.COMPOSER_RU``, найденного в текстах по порядку."""
-    for text in texts:
-        found = next((kn.COMPOSER_RU[w] for w in _name_words(text) if w in kn.COMPOSER_RU), "")
-        if found:
-            return found
-    return ""
-
-
-def _is_name(part: str, names: frozenset) -> bool:
-    """Кусок названия — только имя композитора («J. S. Bach», «Ludwig van Beethoven», «Mozart»)."""
-    words = [w for w in _name_words(part) if len(w) > 1 and w not in _NAME_PARTICLES]
-    return bool(words) and all(w in names for w in words)
-
-
-def _drop_names(title: str, names: frozenset) -> str:
-    """Срезать имя композитора: куски между « - »/«: » из одного имени, «By <имя>» в конце, имя первым словом."""
-    parts = [p for p in _SPOKEN_SEP_RE.split(title) if p.strip() and not _is_name(p, names)]
-    title = ": ".join(p.strip() for p in parts) if parts else title
-    by = re.search(r"\s+by\s+(.+)$", title, re.I)
-    if by and _is_name(by.group(1), names):
-        title = title[:by.start()]
-    words = title.split()
-    lead = next((k for k in range(min(4, len(words) - 1), 0, -1) if _is_name(" ".join(words[:k]), names)), 0)
-    return " ".join(words[lead:])
-
-
-def _drop_remarks(title: str, names: frozenset) -> str:
-    """Скобки-ремарки («(real audio)», «(Piano solo)», «{…}», «[First Book]», «(Bach/Gounod)») прочь; «(1st
-    Movement)» остаётся. Квадратные и фигурные — всегда: TTS читает их как разметку (прогон 13.10: «Clavier »)."""
-    def keep(match: "re.Match[str]") -> str:
-        inner = match.group(1)
-        if inner is None:
-            return " "
-        words = set(_name_words(inner))
-        return " " if not words or words & kn.SPOKEN_TITLE_JUNK or words & names else match.group()
-    return _SPOKEN_PAREN_RE.sub(keep, title)
-
-
-def _tidy(title: str) -> str:
-    title = re.sub(r"\(\s*\)", " ", title)
-    title = re.sub(r"\s+([,.:;])", r"\1", re.sub(r"\s+", " ", title))
-    return title.strip(" -–—:;,/")
-
-
-def _shorten(title: str, limit: int) -> str:
-    """Не длиннее ``limit``: сначала без скобок, затем по границе слова."""
-    if len(title) > limit:
-        title = _tidy(re.sub(r"\([^()]*\)", " ", title))
-    if len(title) > limit:
-        title = _tidy(title[:limit + 1].rsplit(" ", 1)[0])
-    return title
-
-
-def spoken_title(title: Any, composer: Any = "", limit: int = kn.SPOKEN_TITLE_MAX) -> Tuple[str, str]:
-    """``(название, композитор)``, как их говорит робот о пьесе (#3577; фразу строит ``media_phrases.piece_text``):
-    кракозябры починены (:func:`fix_mojibake`), служебные хвосты PDMX срезаны («(real audio)», «Arr. for 2 Pianos»,
-    «{Professional production score.}», «By W. A. Mozart», номера BWV/K/Op), имя композитора из названия убрано,
-    композитор — по-русски из ``knowledge.COMPOSER_RU`` (нет в таблице — как в каталоге, без кракозябр), название —
-    не длиннее ``limit``. Прогон 12.10: «Requiem in D Minor K. 626 III. Sequentia: Rex Tremendae By W. A. Mozart»,
-    «Wolfgang Amadeus Mozart Franz Xaver SuÌßmayr» → «Requiem in D Minor III. Sequentia: Rex Tremendae», «Моцарт».
-    Русский алиас RTTTL (:func:`human_track_title`) проходит как есть."""
-    raw, author = fix_mojibake(title).strip(), fix_mojibake(composer).strip()
-    names = frozenset(_name_words(author)) | frozenset(kn.COMPOSER_RU)
-    text = _drop_remarks(raw, names)
-    text = _SPOKEN_TAIL_RE.sub("", _SPOKEN_CATALOG_RE.sub(" ", text))
-    text = _shorten(_tidy(_drop_names(_tidy(text), names)), limit)
-    plain = _tidy(_SPOKEN_PAREN_RE.sub(" ", _SPOKEN_CATALOG_RE.sub(" ", author)))  # «Louis Vierne Op. 53»
-    return text or _shorten(_tidy(raw), limit), _composer_ru(author, raw) or plain
-
-
 def match_info(library: "RtttlLibrary", record: Dict[str, Any], query: str) -> Dict[str, Any]:
     """Прозрачная (не вердиктная) сверка *record* с токенами *query*.
 
@@ -658,6 +569,25 @@ def tagged(library: "RtttlLibrary", tag: str) -> List[Dict[str, Any]]:
     return [library._to_dict(r, include_rtttl=True) for r in rows]
 
 
+def named_records(library: "RtttlLibrary", words: Sequence[Sequence[str]]) -> List[Dict[str, Any]]:
+    """Записи архива, где каждое из слов ``words`` (список его написаний) стоит в названии или исполнителе целиком
+    (:meth:`.rtttl_names.ArchiveNames.naming`), с RTTTL."""
+    with library._lock:
+        rows = library._names.naming(library._conn, words)
+    return [library._to_dict(r, include_rtttl=True) for r in rows]
+
+
+def artist_named(library: "RtttlLibrary", name: str) -> str:
+    """Исполнитель архива с именем ``name`` — знаки и пробелы не в счёт («Dr. Dre», «R.E.M.»); нет такого — «»."""
+    with library._lock:
+        return library._names.artist(library._conn, name)
+
+
+def _is_garbage(row: sqlite3.Row) -> bool:
+    """Запись в денилисте (:data:`_GARBAGE_NAMES`)."""
+    return (row["name"] or "").strip().lower() in _GARBAGE_NAMES
+
+
 class RtttlLibrary:
     """Мигратор архива RTTTL-мелодий + поиск через SQLite (без in-memory).
 
@@ -686,6 +616,8 @@ class RtttlLibrary:
         # #3399 — слова архива для разбора русских слов запроса (``engine.search``), см. _ArchiveWords.
         self.vocabulary = _ArchiveWords(self)
         self._names = ArchiveNames()
+        # #3609 — русские песни, ``{name: запись}``; при своём архиве (тесты) только он.
+        self._ru_songs = {} if archive_path else rtttl_ru.records()
 
         os.makedirs(os.path.dirname(self._db_path) or ".", exist_ok=True)
         self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
@@ -813,10 +745,6 @@ class RtttlLibrary:
                 score += 1
         return score
 
-    @staticmethod
-    def _is_garbage(row: sqlite3.Row) -> bool:
-        return (row["name"] or "").strip().lower() in _GARBAGE_NAMES
-
     @classmethod
     def _best_in_bucket(
         cls, rows: List[sqlite3.Row], tokens: List[str]
@@ -844,7 +772,7 @@ class RtttlLibrary:
             return None
         max_score = max(s for s, _row in scored)
         bucket = [row for s, row in scored if s == max_score]
-        non_garbage = [row for row in bucket if not cls._is_garbage(row)]
+        non_garbage = [row for row in bucket if not _is_garbage(row)]
         pool = non_garbage or bucket
         return max(pool, key=lambda row: _melody_quality(_row_rtttl(row)))
 
@@ -861,6 +789,8 @@ class RtttlLibrary:
 
     def get(self, name: str) -> Optional[Dict[str, Any]]:
         """Найти одну мелодию (точное имя → лучший по токенам запроса).
+
+        Русская песня (#3609) отдаётся только по точному имени.
 
         Точное совпадение имени обычно возвращается сразу (прямая
         адресация: ``get('russiann')`` честно находит ``russiann``). Но
@@ -891,6 +821,8 @@ class RtttlLibrary:
         модель сверять их с тем, что просил юзер, вместо того чтобы
         молча доверять первому результату.
         """
+        if name in self._ru_songs:
+            return dict(self._ru_songs[name])
         q = _normalize(name)
         tokens = _tokens(q)
         if not tokens:
@@ -899,7 +831,7 @@ class RtttlLibrary:
             exact = self._conn.execute(
                 "SELECT * FROM rtttl_melodies WHERE lower(name) = ? LIMIT 1", (q,)
             ).fetchone()
-            if exact is not None and not self._is_garbage(exact):
+            if exact is not None and not _is_garbage(exact):
                 return self._to_dict(exact, include_rtttl=True)
             rows = self._candidates(tokens, cap=2000)
         pool = list(rows)
@@ -983,7 +915,7 @@ class RtttlLibrary:
             if match <= 0:
                 continue
             quality = _melody_quality(_row_rtttl(row))
-            scored.append((match, self._is_garbage(row), row, quality))
+            scored.append((match, _is_garbage(row), row, quality))
 
         def _sort_key(item: tuple) -> tuple:
             match, garbage, row, quality = item

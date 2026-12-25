@@ -3,7 +3,8 @@
 Кому нужно описание, решает слой на Main: номера таких Предметов — в ``wanted`` темы ``/map_layer/items``. Узел
 детектора на Vision Pi отдаёт сюда каждый свой кадр. ``ItemPortraits`` ждёт кадра, где нужный Предмет виден крупно,
 целиком и без людей рядом, показывает вырезку модели и публикует её ответ в ``/map_layer/portraits``. Годится ли
-кличка, снова решает слой.
+кличка, снова решает слой. Узнала модель предмет — вместе с ответом едет и снимок поменьше: слой хранит его, чтобы
+показать предмет человеку.
 
 Снимки уходят в облако только в режиме ``workshop`` (``FACE_PRIVACY_MODE``). Человека на вырезке видит сам детектор,
 лицо — детектор лиц: снимок ждёт, пока тот разберёт свои кадры (``PortraitParams.face_slack_sec``).
@@ -15,6 +16,7 @@ import math
 import queue
 import threading
 import time
+from dataclasses import replace
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from rob_box_core import persona
@@ -34,6 +36,9 @@ WORKSHOP = "workshop"
 ENV_MAX_PER_HOUR = "MAP_LAYER_VLM_MAX_PER_HOUR"
 DEFAULT_MAX_PER_HOUR = 10
 
+#: Снимок для слоя: столько пикселей по длинной стороне. Тяжелее предела — берём следующий размер.
+_PHOTO_SIDES = (480, 360, 240)
+_PHOTO_MAX_BYTES = 50_000
 #: Столько наблюдений ждут в очереди: это секунд десять, а нужны последние две.
 _OBSERVATIONS_DEPTH = 200
 _PEOPLE = (observe.KIND_PERSON, observe.KIND_FACE)
@@ -238,7 +243,8 @@ class ItemPortraits:
             if jpeg is None:
                 raise ValueError("снимок не закодировать")
             said = self._describe(jpeg, question, portraits.SCHEMA)
-            return portraits.read(said, shot.item.item_id, stamp)
+            answer = portraits.read(said, shot.item.item_id, stamp)
+            return replace(answer, photo=_photo(shot)) if answer.matches_class == portraits.YES else answer
         except Exception as error:  # noqa: BLE001 — сеть, модель, разбор: что бы ни было, слой узнаёт причину
             quote = f"; ответ: «{persona.preview_raw(said)}»" if said else ""
             self._log(f"[предметы] {_name(shot.item)} не описан: {error!r}{quote}")
@@ -247,6 +253,15 @@ class ItemPortraits:
 
 def _name(item: MapItem) -> str:
     return f"{item.class_name} {item.item_id[:8]}"
+
+
+def _photo(shot: _Shot) -> bytes:
+    """Снимок Предмета для слоя; не уложился в предел — пусто."""
+    for side in _PHOTO_SIDES:
+        jpeg = observe.encode_crop(shot.rgb, shot.rect, side)
+        if jpeg is not None and len(jpeg) <= _PHOTO_MAX_BYTES:
+            return jpeg
+    return b""
 
 
 def _sides(cx: float, cy: float, width: float, height: float) -> _Sides:

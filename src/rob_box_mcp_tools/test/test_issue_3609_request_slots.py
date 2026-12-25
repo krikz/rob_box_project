@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from rob_box_mcp_tools.core.rtttl_library import RtttlLibrary
+from rob_box_mcp_tools.core.rtttl_library import RtttlLibrary, _default_archive
 from rob_box_mcp_tools.engine.piece import levels
 from rob_box_mcp_tools.engine.request_slots import Catalog, HarnessAsk, RequestSlotParser
 from rob_box_mcp_tools.engine.search import terms
@@ -59,13 +59,17 @@ class NoScores:
     def composer_role(self, word):
         return None
 
+    def composer_core(self, words):
+        return ()
+
     def work_candidates(self, ref, limit=8, hooks=()):
         return []
 
 
 @pytest.fixture(scope="module")
 def archive(tmp_path_factory):
-    return RtttlLibrary(db_path=str(tmp_path_factory.mktemp("slots") / "voice_memory.db"))
+    """Свой архив — без русских песен: их узнаёт код (:mod:`.test_issue_3609_russian_songs`), а здесь — LLM."""
+    return RtttlLibrary(str(tmp_path_factory.mktemp("slots") / "voice_memory.db"), str(_default_archive()))
 
 
 class Log:

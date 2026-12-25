@@ -77,7 +77,8 @@ def test_v2_owner_is_the_only_state_writer(monkeypatch):
     node, manager = _Node(), _manager()
     state_pub = node.music_state_pub
     owner = module._attach_player_owner(node, manager)
-    assert owner is not None and node.created == ["/voice/music/event", "/voice/music/code"]  # code — #6949 Ж4
+    # code — #6949 Ж4; dialog/output — песня файлом в чат, где её просили (#5542)
+    assert owner is not None and node.created == ["/voice/music/event", "/voice/music/code", "/dialog/output"]
     assert manager.osc_fail_listener == owner.on_server_fail
     # PR-5: сет v2 поверх владельца; PR-6: одиночный club-трек v2
     assert [t.name for t in node.registry.tools] == ["dj_set", "request_music", "generate_music", "edit_music"]  # #4029
@@ -107,6 +108,25 @@ def test_the_speech_of_a_set_start_is_spoken_by_speak_text_and_can_be_cut(monkey
     assert hushed == [["a", "b"]] and not spoken.talking()
     result.data = None  # речь не принята - ждать нечего, бит входит сразу
     assert dj_set.say("Добрый вечер") is None
+
+
+def test_a_ready_song_is_posted_to_the_chat_it_was_ordered_from(monkeypatch):
+    """#5542: песня готова через минуту, ход чата давно кончился - в ``/dialog/output`` пишет сам владелец музыки, от
+    имени агента чатов: сообщения других агентов бот в чат не несёт."""
+    module, sent = _load_mcp_server_module(monkeypatch), []
+    node = _Node()
+    node.create_publisher = lambda msg_type, topic, qos: SimpleNamespace(publish=lambda msg: sent.append((topic, msg)))
+    module._attach_player_owner(node, _manager())
+    (request,) = [tool for tool in node.registry.tools if tool.name == "request_music"]
+    sent.clear()
+
+    request.choir._post("telegram:42", '{"id": "x"}', "song")
+    request.choir._post("telegram:42", "Файл не вышел.")
+
+    assert [(topic, m.agent, m.channel_ref, m.text, m.kind) for topic, m in sent] == [
+        ("/dialog/output", "telegram", "telegram:42", '{"id": "x"}', "song"),
+        ("/dialog/output", "telegram", "telegram:42", "Файл не вышел.", ""),
+    ]
 
 
 def _load(name):

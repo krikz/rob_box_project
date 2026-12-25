@@ -2,7 +2,8 @@
 
 Конвейер, где решает код, а LLM пишет только слова (ADR-0148)::
 
-    слоты (тема, жанр, настроение) ──► LLM: {title, lyrics} по JSON-схеме (правила — ``data/song.txt``)
+    слоты (тема, жанр, настроение) ──► LLM: {title, lyrics} по JSON-схеме (правила — ``data/song.txt``);
+      жанр человек не назвал — LLM выбирает его под слова из таблицы ``GEN_STYLES`` (#3665)
       ──► валидатор кода (≤ 950 символов, строки, язык = ``SingPreset.language``; один повтор)
       ──► TTS ТЕКУЩЕГО провайдера/голоса + ``SingPreset`` ──► файл вокала (``rob_box_voice.sing_synth``)
       ──► KIE upload ──► ``add-instrumental`` (теги ``GEN_STYLES[жанр]`` + ``tags_hint``, пол и вес — из пресета)
@@ -33,6 +34,7 @@ from typing import Any, Callable, List, Mapping, Optional, Tuple
 from rob_box_music import knowledge as kn
 
 from ...base import MCPToolResult
+from ..play_time import record_time
 from .budget import Budget
 from .pipeline import generate_into_cache
 from .provider import GenJob, GenUnavailable
@@ -52,14 +54,16 @@ SPOKEN_MIN_CLAUSES = 6
 SCRIPT_SHARE = 0.85
 #: ``add-instrumental`` отвечает 422 «Please enter negativeTags» без этого поля (прогон 13.10): что Suno не должен петь/добавлять.
 NEGATIVE_TAGS = "spoken word, rap, off-key vocals, laughter, crowd noise"
-#: Жанр, если человек не назвал (``GEN_STYLES``).
+#: Жанр, если его не назвали ни человек, ни автор слов (``GEN_STYLES``): слова человека, спетые дословно.
 DEFAULT_GENRE = "rock"
-#: Ждать ответ LLM с текстом, секунд (HTTP-таймаут того же размера).
-LYRICS_DEADLINE_S = 40.0
-#: «Минуты полторы» из фразы ожидания — замер 13.10: добавить-инструментал ~75 с + текст и вокал.
-WAIT_TEXT_S = 90
+#: Ждать ответ LLM с текстом, секунд (HTTP-таймаут того же размера). Замер на роботе 24.12, 64 песни: старшая
+#: модель без рассуждения — 2,8–6,2 с; с рассуждением было 27–39 с, и обещанные полторы минуты не сходились.
+LYRICS_DEADLINE_S = 15.0
 #: Ждать ``started`` песни на деке, секунд (граница формы ≤ длины песни; мост играет до неё).
 STARTED_WAIT_S = 120.0
+#: Срок длиннее стольких песен — она точно прозвучит ещё раз. Повторов — срок, делённый на проход деки, с округлением
+#: (``audio.repeated``), а проход длиннее песни на паузу до такта: у самой половины обещать повтор рано.
+SURE_REPEAT = 1.6
 #: Провайдер ``provider_down`` — столько не заказываем снова (ADR-0158 §3.5).
 DEAD_FOR_S = 600.0
 
@@ -80,7 +84,7 @@ LANGUAGE_NAMES = {"ru": "русский", "en": "английский", "de": "�
 #: Занято: песня уже пишется (одна за раз — стенд и деньги общие).
 BUSY_TEXT = "Песню я уже пишу, подожди немного."
 
-#: ``(system, user, schema) -> {"title", "lyrics"}`` — LLM-ступень выбора ``llm_harness`` (DeepSeek, json_object).
+#: ``(system, user, schema) -> {"title", "lyrics"}`` — провайдер ``llm_harness`` (DeepSeek, json_object).
 LyricsAsk = Callable[[str, str, Mapping[str, Any]], Mapping[str, Any]]
 
 
@@ -105,12 +109,16 @@ class SongRequest:
     # слова человека, которых мало для песни («спой с этими словами: зима и снег»): текст пишет LLM, но с ними —
     # слово владельца 19.12 16:40Z: «иногда интересно, чтобы он сочинил, используя слова, если там пара слов всего»
     words: str = ""
+    # сколько звучать, секунд («спой песню на пять минут», #3609): песня повторяется; не назвал — один раз
+    seconds: Optional[float] = None
 
 
 @dataclass(frozen=True)
 class Song:
     title: str
     lyrics: str
+    # жанр, который автор слов подобрал под них; ключ таблицы ли это, решает ``song_tags``
+    genre: str = ""
 
 
 @dataclass(frozen=True)
@@ -150,8 +158,26 @@ def check_song(title: str, lyrics: str, language: str) -> str:
     return next((why for bad, why in problems if bad), "")
 
 
+def lyrics_schema(request: SongRequest) -> Mapping[str, Any]:
+    """Схема ответа автора. Жанр человек не назвал — автор выбирает его из таблицы под свои слова: детская песенка
+    про воробушка выходила роком с дисторшном (#3665)."""
+    if request.genre in kn.GEN_STYLES:
+        return LYRICS_SCHEMA
+    genre = {"type": "string", "enum": list(kn.GEN_STYLES)}
+    return {**LYRICS_SCHEMA, "properties": {**LYRICS_SCHEMA["properties"], "genre": genre},
+            "required": [*LYRICS_SCHEMA["required"], "genre"]}
+
+
+def _genre_line(genre: str) -> str:
+    """Жанр в просьбе автору: названный человеком или вся таблица, чтобы выбрать."""
+    if genre in kn.GEN_STYLES:
+        return kn.GEN_STYLES[genre].name
+    choice = ", ".join(f"{key} ({style.name})" for key, style in kn.GEN_STYLES.items())
+    return f"выбери сам под тему и настроение, ключ — в поле genre: {choice}"
+
+
 def lyrics_prompt(request: SongRequest, language: str, problem: str = "") -> str:
-    genre = kn.GEN_STYLES[request.genre].name if request.genre in kn.GEN_STYLES else "на твой выбор"
+    genre = _genre_line(request.genre)
     lines = [f"Просьба человека: {request.theme}", f"Жанр: {genre}", f"Настроение: {request.mood or 'на твой выбор'}",
              f"Язык: {LANGUAGE_NAMES.get(language, language)}"]
     if request.words:
@@ -165,15 +191,16 @@ def write_lyrics(ask: LyricsAsk, request: SongRequest, language: str, rules: str
     """Текст песни от LLM + проверка кода. Невалидное — один повтор с названной причиной; второй отказ или ошибка
     LLM — ``SongFailed("lyrics")`` (ADR-0148: без синтетических ретраев сверх одного)."""
     system, problem = rules.replace("{language}", LANGUAGE_NAMES.get(language, language)), ""
+    schema = lyrics_schema(request)
     for _attempt in (1, 2):
         try:
-            answer = ask(system, lyrics_prompt(request, language, problem), LYRICS_SCHEMA)
+            answer = ask(system, lyrics_prompt(request, language, problem), schema)
         except Exception as exc:  # noqa: BLE001 — LLM не роняет заказ
             raise SongFailed("lyrics", f"LLM: {type(exc).__name__}: {exc}") from exc
         title, lyrics = str(answer.get("title") or "").strip(), str(answer.get("lyrics") or "").strip()
         problem = check_song(title, lyrics, language)
         if not problem:
-            return Song(title, lyrics)
+            return Song(title, lyrics, str(answer.get("genre") or ""))
         # Отклонённый текст LLM — в лог (#5092): в следующий раз причина видна, не гадается.
         _LOG.warning(f"🎤 [song] отклонённый текст: {lyrics!r}")
     raise SongFailed("lyrics", problem)
@@ -181,23 +208,30 @@ def write_lyrics(ask: LyricsAsk, request: SongRequest, language: str, rules: str
 
 def harness_lyrics_ask(env: Optional[Mapping[str, str]] = None, log: Callable[[], Any] = lambda: _LOG
                        ) -> Optional[LyricsAsk]:
-    """``LyricsAsk`` над провайдером ``llm_harness`` (тот же, что у разбора фраз и выбора); нет ключа — ``None``."""
-    from ..chooser_model import build_provider, run_sync
+    """``LyricsAsk`` над провайдером ``llm_harness`` (тот же, что у разбора фраз и выбора); нет ключа — ``None``.
+
+    Слова пишет старшая модель без рассуждения: рифмы и смысл у неё лучше, чем у быстрой, а :func:`check_song`
+    с первого раза прошли 63 песни замера из 64."""
+    from ..chooser_model import build_provider, run_sync, writer_model
 
     provider = build_provider("llm_harness", env, timeout_s=LYRICS_DEADLINE_S)
     if provider is None:
         log().warning("🎤 [song] LLM для текстов выключена: нет ключа/конфига llm_harness — петь не умею")
         return None
 
+    model = writer_model(env)
+
     def ask(system: str, user: str, schema: Mapping[str, Any]) -> Mapping[str, Any]:
-        return run_sync(asyncio.wait_for(provider.complete_json(system, user, schema), LYRICS_DEADLINE_S))
+        answer = provider.complete_json(system, user, schema, think=False, model=model)
+        return run_sync(asyncio.wait_for(answer, LYRICS_DEADLINE_S))
 
     return ask
 
 
-def song_tags(request: SongRequest, tags_hint: str) -> Tuple[str, str]:
-    """``(ключ жанра, EN-теги Suno)``: теги — из таблицы ``GEN_STYLES`` + подсказка пресета, не от LLM."""
-    genre = request.genre if request.genre in kn.GEN_STYLES else DEFAULT_GENRE
+def song_tags(request: SongRequest, tags_hint: str, by_words: str = "") -> Tuple[str, str]:
+    """``(ключ жанра, EN-теги Suno)``: жанр человека, иначе подобранный под слова ``by_words``; сами теги — из
+    таблицы ``GEN_STYLES`` + подсказка пресета, не от LLM."""
+    genre = next((key for key in (request.genre, by_words) if key in kn.GEN_STYLES), DEFAULT_GENRE)
     return genre, ", ".join(t for t in (kn.GEN_STYLES[genre].tags, tags_hint) if t)
 
 
@@ -215,15 +249,20 @@ def sung_by(provider: str, voice: str) -> str:
 
 
 def wait_text(provider: str, voice: str, bridge: bool) -> str:
-    """Фраза на время ожидания (В4): факты — от кода."""
+    """Фраза на время ожидания (В4): факты — от кода. «Минуты полторы» — слова за :data:`LYRICS_DEADLINE_S` и
+    ``add-instrumental`` за ~75 с (замер 13.10)."""
     tail = " Пока играет своё." if bridge else ""
     return f"Пишу песню, пою {sung_by(provider, voice)} — минуты полторы.{tail}"
 
 
-def done_text(result: SongResult) -> str:
+def done_text(result: SongResult, seconds: Optional[float] = None) -> str:
+    """Фраза готовности — до первой ноты песни. Длина — самой песни; срок человека ``seconds`` длиннее
+    (:data:`SURE_REPEAT`) — сказано и то, что песня повторится."""
     from rob_box_dialog_host.media_phrases import duration_text
 
-    return (f"Песня «{result.title}» готова, {duration_text(result.duration_s)}. "
+    again = 0 < SURE_REPEAT * result.duration_s < (seconds or 0)
+    more = f" — повторю её, чтобы хватило на {duration_text(seconds, accusative=True)}" if again else ""
+    return (f"Песня «{result.title}» готова, {duration_text(result.duration_s)}{more}. "
             f"Пою {sung_by(result.provider, result.voice)}.")
 
 
@@ -435,11 +474,11 @@ class SongStudio:
     """Песня заказом: ``make`` — блокирующий конвейер, ``launch`` — то же в фоне с озвучкой итога.
 
     ``library`` — ленивый доступ к ``GeneratedMusicLibrary``; ``voice`` — ``() -> (провайдер, голос)``; ``play`` —
-    ``track_id -> MCPToolResult`` (``play_library_track``); ``speak`` — реплика роботом (тот же ``speak_text``);
-    ``stop`` — снять мост перед песней; ``sing`` — вокал в файл (подменяется в тестах)."""
+    ``(track_id, seconds=срок, если назван) -> MCPToolResult`` (``play_library_track``); ``speak`` — реплика роботом
+    (тот же ``speak_text``); ``stop`` — снять мост перед песней; ``sing`` — вокал в файл (подменяется в тестах)."""
 
     def __init__(self, provider: Any, library: Callable[[], Any], lyrics: LyricsAsk, voice: Callable[[], Tuple[str, str]],
-                 play: Callable[[str], Any], speak: Callable[[str], None], *,
+                 play: Callable[..., Any], speak: Callable[[str], None], *,
                  started: Callable[[str], Any] = lambda track_id: None,
                  sing: Callable[..., Any] = _sing, rules: Callable[[], str] = rules_text,
                  clock: Callable[[], float] = time.monotonic, log: Callable[[], Any] = lambda: _LOG) -> None:
@@ -509,7 +548,7 @@ class SongStudio:
         workdir = tempfile.mkdtemp(prefix="rbx-song-")
         try:
             vocal = self._sing(provider, voice, song.lyrics, f"{workdir}/vocal", language=language)
-            genre, tags = song_tags(request, preset.tags_hint)
+            genre, tags = song_tags(request, preset.tags_hint, song.genre)
             job = GenJob(kind="robot_song", style_key=genre, title=song.title, style_tags=tags,
                          negative_tags=NEGATIVE_TAGS, lyrics=song.lyrics, audio_path=vocal.path,
                          audio_weight=preset.audio_weight, vocal_gender=preset.vocal_gender,
@@ -529,7 +568,7 @@ class SongStudio:
 
     # ── фон ──
     def launch(self, request: SongRequest, on_failed: Callable[[str], str], turn: Optional[str] = None,
-               play: Optional[Callable[[str], Any]] = None) -> bool:
+               play: Optional[Callable[..., Any]] = None) -> bool:
         """Запустить ``make`` в фоне; ``False`` — уже пишется другая песня. Итог говорит голос: ``done_text`` или
         ``on_failed(причина)``; песня играет с деки сразу после готовности — ``play`` (мост ожидания
         ``BridgeHold``: входит кроссфейдом, ADR-0158 PR-8), иначе ``play_library_track``."""
@@ -541,15 +580,15 @@ class SongStudio:
                          daemon=True).start()
         return True
 
-    def _run(self, request: SongRequest, on_failed: Callable[[str], str], play: Callable[[str], Any]) -> None:
+    def _run(self, request: SongRequest, on_failed: Callable[[str], str], play: Callable[..., Any]) -> None:
         try:
             result = self.make(request)
-            played = play(result.track_id)
+            played = play(result.track_id, **record_time(request.seconds))
             if self._late_start(played):
                 self._log().info(f"🎤 [song] «{result.title}» ждёт границы формы на деке — мост играет до неё")
                 played = MCPToolResult(success=True)
             if getattr(played, "success", False):
-                self._say(done_text(result))
+                self._say(done_text(result, request.seconds))
             else:
                 self._log().warning(f"🎤 [song] не заиграла: {getattr(played, 'error', '')}")
                 self._say(on_failed("play_failed"))
@@ -589,4 +628,5 @@ __all__ = ["BUSY_TEXT", "DEFAULT_GENRE", "STARTED_WAIT_S", "LYRICS_SCHEMA", "Lyr
            "song_language",
            "text_language",
            "current_voice", "done_text", "failed_words", "given_song", "harness_lyrics_ask", "lyrics_prompt",
-           "rules_text", "song_tags", "sung_by", "verbatim_refusal", "voice_sings", "wait_text", "write_lyrics"]
+           "lyrics_schema", "rules_text", "song_tags", "sung_by", "verbatim_refusal", "voice_sings", "wait_text",
+           "write_lyrics"]

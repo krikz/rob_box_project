@@ -22,11 +22,11 @@ from __future__ import annotations
 
 import importlib.util
 import re
-import urllib.request
 from pathlib import Path
 
-import pytest
 import yaml
+
+from tests.unit.pinned_source import pinned_text
 
 REPO = Path(__file__).resolve().parents[3]
 NAV2_PARAMS = REPO / "docker/main/config/nav2/nav2_params.yaml"
@@ -42,14 +42,6 @@ def _load():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-def _fetch(url: str) -> str:
-    try:
-        with urllib.request.urlopen(url, timeout=30) as resp:
-            return resp.read().decode("utf-8")
-    except Exception as exc:  # noqa: BLE001 — честный отказ, если апстрим недоступен
-        pytest.fail(f"could not fetch pinned source {url}: {exc}")
 
 
 def _costmaps() -> dict:
@@ -84,19 +76,19 @@ def test_pinned_costmap_declares_tolerance_and_builds_buffer_without_cache_time(
     """Пин образа: параметр читается, мёртвый ключ не объявлен, буфер без cache_time."""
     df = DOCKERFILE.read_text(encoding="utf-8")
     assert PINNED_COMMIT in df
-    src = _fetch(f"{NAV2_RAW}/nav2_costmap_2d/src/costmap_2d_ros.cpp")
+    src = pinned_text(f"{NAV2_RAW}/nav2_costmap_2d/src/costmap_2d_ros.cpp")
     assert len(re.findall(r'declare_or_get_parameter\(\s*"transform_tolerance"', src)) == 1
     assert "tf_buffer_duration" not in src
     assert "tf_buffer_ = nav2::create_transform_buffer(this, callback_group_);" in src
     # Буфер строит nav2_ros_common. Конструктор без второго аргумента: cache_time остаётся дефолтом tf2.
-    factories = _fetch(f"{NAV2_RAW}/nav2_ros_common/include/nav2_ros_common/tf2_factories.hpp")
+    factories = pinned_text(f"{NAV2_RAW}/nav2_ros_common/include/nav2_ros_common/tf2_factories.hpp")
     built = factories.index("std::make_shared<nav2::TransformBuffer>(node->get_clock());")
     assert "cache_time" not in factories[built : built + 80]
 
 
 def test_pinned_obstacle_layer_passes_tolerance_as_filter_timeout():
     """Таймаут фильтра — transform_tolerance, не отдельный (Nav2 1.5: create_message_filter)."""
-    src = _fetch(f"{NAV2_RAW}/nav2_costmap_2d/plugins/obstacle_layer.cpp")
+    src = pinned_text(f"{NAV2_RAW}/nav2_costmap_2d/plugins/obstacle_layer.cpp")
     call = src.index("auto filter = nav2::create_message_filter<sensor_msgs::msg::LaserScan>(")
     window = src[call : call + 200]
     assert "tf2::durationFromSec(transform_tolerance)" in window
@@ -105,7 +97,7 @@ def test_pinned_obstacle_layer_passes_tolerance_as_filter_timeout():
 
 def test_humble_maps_every_wait_exception_to_the_same_reason_string():
     """Текст причины один на все исключения: по нему возраст кэша не отличить."""
-    header = _fetch(f"{GEOMETRY2_RAW}/tf2_ros/include/tf2_ros/message_filter.hpp")
+    header = pinned_text(f"{GEOMETRY2_RAW}/tf2_ros/include/tf2_ros/message_filter.hpp")
     catch = header.index("future.get();")
     mapped = header[catch : catch + 180]
     assert "catch (...)" in mapped
@@ -116,5 +108,5 @@ def test_humble_maps_every_wait_exception_to_the_same_reason_string():
         )
     ]
     assert reason.count("earlier than all the data in the transform cache") == 1
-    core = _fetch(f"{GEOMETRY2_RAW}/tf2/include/tf2/buffer_core.hpp")
+    core = pinned_text(f"{GEOMETRY2_RAW}/tf2/include/tf2/buffer_core.hpp")
     assert "BUFFER_CORE_DEFAULT_CACHE_TIME = std::chrono::seconds(10)" in core

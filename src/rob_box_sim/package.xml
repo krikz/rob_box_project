@@ -37,6 +37,9 @@
   <exec_depend>geometry_msgs</exec_depend>
   <!-- стенд слоя карты rob_box_sim.map_layer_bench (#4369): кадры камеры и рассказ слоя -->
   <exec_depend>std_msgs</exec_depend>
+  <!-- облака дальномеров rob_box_sim.tof_cloud (#6972): расчёт общий с роботом -->
+  <exec_depend>rob_box_nav_common</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

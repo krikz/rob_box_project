@@ -12,7 +12,8 @@ test_perception_bridge.py — Integration tests for PerceptionBridge.
 2. здоровье моста в ``/perception/health``;
 3. что мост сам отправляет плате: «представься», «я жив», просьбу об имитации;
 4. битые данные, чужая версия протокола, пропавший и вернувшийся порт, ожидание платы;
-5. заглушка без порта, таймеры, темы, завершение.
+5. заглушка без порта, таймеры, темы, завершение;
+6. дальномеры у пола (``TOF_SENSORS``): кадры платы → облака ``/tof/*``, молчащие датчики, отказ платы.
 
 The file installs its own minimal ``rclpy`` / ``std_msgs`` shim when the
 ROS2 runtime is absent, mirroring the pattern used by
@@ -28,7 +29,7 @@ import os
 from pathlib import Path
 import sys
 import types as _types
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Sequence
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -103,6 +104,10 @@ class _FakeNode:
         self._timers.append(timer)
         return timer
 
+    def get_clock(self) -> _types.SimpleNamespace:
+        stamp = _types.SimpleNamespace(to_msg=lambda: 'stamp')
+        return _types.SimpleNamespace(now=lambda: stamp)
+
     def get_name(self) -> str:
         return self._name
 
@@ -120,6 +125,10 @@ sys.modules['rclpy'] = _mock_rclpy
 _mock_rclpy_node = _types.ModuleType('rclpy.node')
 _mock_rclpy_node.Node = _FakeNode
 sys.modules['rclpy.node'] = _mock_rclpy_node
+
+_executors_mod = _types.ModuleType('rclpy.executors')
+_executors_mod.ExternalShutdownException = type('ExternalShutdownException', (Exception,), {})
+sys.modules['rclpy.executors'] = _executors_mod
 
 _cb_mod = _types.ModuleType('rclpy.callback_groups')
 _cb_mod.ReentrantCallbackGroup = type('ReentrantCallbackGroup', (), {})
@@ -147,15 +156,42 @@ class _Bool:
         self.data = data
 
 
+class _Header(_types.SimpleNamespace):
+    """Заголовок сообщения: поля - какие передали."""
+
+
+class _PointCloud2(_types.SimpleNamespace):
+    """Облако точек: поля - какие передали."""
+
+
+class _PointField(_types.SimpleNamespace):
+    """Описание поля точки."""
+
+    FLOAT32 = 7
+
+
 _std_msgs_msg.String = _String
 _std_msgs_msg.Bool = _Bool
-sys.modules['std_msgs'] = _std_msgs
-sys.modules['std_msgs.msg'] = _std_msgs_msg
+_std_msgs_msg.Header = _Header
+_sensor_msgs = _types.ModuleType('sensor_msgs')
+_sensor_msgs_msg = _types.ModuleType('sensor_msgs.msg')
+_sensor_msgs_msg.PointCloud2 = _PointCloud2
+_sensor_msgs_msg.PointField = _PointField
+_MESSAGE_STUBS = {
+    'std_msgs': _std_msgs,
+    'std_msgs.msg': _std_msgs_msg,
+    'sensor_msgs': _sensor_msgs,
+    'sensor_msgs.msg': _sensor_msgs_msg,
+}
+sys.modules.update(_MESSAGE_STUBS)
 
 
 # Import the SUT after the shim is registered so the module's
 # ``import rclpy`` / ``from rclpy.node import Node`` resolve to our fakes.
+from rob_box_nav_common import tof_zones  # noqa: E402
 from rob_box_perception import perception_bridge as bridge_module  # noqa: E402
+# Мост берёт этот модуль по требованию: импорт здесь привязывает его к заглушкам сообщений.
+from rob_box_perception import tof_clouds  # noqa: E402
 from rob_box_perception.perception_bridge import (  # noqa: E402
     DATA_TIMEOUT,
     HEALTH_PERIOD,
@@ -235,10 +271,7 @@ class _Clock:
         return self.now
 
 
-# ── TestPerceptionBridge ─────────────────────────────────────────────────
-
-
-class TestPerceptionBridge(unittest.TestCase):
+class _BridgeCase(unittest.TestCase):
     """
     Мост целиком, без железа.
 
@@ -247,9 +280,17 @@ class TestPerceptionBridge(unittest.TestCase):
     ``.published`` у поддельного издателя.
     """
 
+    #: Сколько дальномеров стоит (``TOF_SENSORS``); ``None`` - переменной нет.
+    tof_sensors = None
+
     def setUp(self) -> None:
-        for name in ('SENSOR_UART_PORT', 'SENSOR_UART_BAUD', 'SENSOR_HUB_SIMULATE'):
+        for name in (
+            'SENSOR_UART_PORT', 'SENSOR_UART_BAUD', 'SENSOR_HUB_SIMULATE', 'TOF_SENSORS',
+        ):
             os.environ.pop(name, None)
+        if self.tof_sensors is not None:
+            os.environ['TOF_SENSORS'] = self.tof_sensors
+            self.addCleanup(os.environ.pop, 'TOF_SENSORS', None)
         self.clock = _Clock()
         self._clock_patch = patch.object(bridge_module.time, 'monotonic', self.clock)
         self._clock_patch.start()
@@ -277,6 +318,21 @@ class TestPerceptionBridge(unittest.TestCase):
     def _health(self) -> Dict[str, Any]:
         self.node._publish_health()
         return json.loads(self.health_pub.published[-1].data)
+
+    def _logged(self, level: str) -> List[str]:
+        return [call.args[0] for call in getattr(self.node.get_logger(), level).call_args_list]
+
+    def _tof_requests(self) -> List[bytes]:
+        """Данные команд SET_TOF, которые мост успел отправить."""
+        sent = commands_in(self.port.take_written())
+        return [frame.payload for frame in sent if frame.type == m.Cmd.SET_TOF]
+
+
+# ── TestPerceptionBridge ─────────────────────────────────────────────────
+
+
+class TestPerceptionBridge(_BridgeCase):
+    """Снимок, здоровье, обмен с платой и сбои порта."""
 
     # ------------------------------------------------------------ снимок
     def test_status_frame_publishes_one_snapshot(self) -> None:
@@ -654,6 +710,182 @@ class TestPerceptionBridge(unittest.TestCase):
             node = PerceptionBridge()
         node.destroy_node()
         self.assertEqual(opened, {'port': '/dev/sensor_hub', 'baud': 57600})
+
+    # --------------------------------------------- дальномеры выключены
+    def test_floor_rangefinders_are_off_by_default_and_the_log_says_so(self) -> None:
+        self.assertTrue(any('floor rangefinders are off' in text for text in self._logged('info')))
+        self.assertEqual([topic for topic in self.node._publishers if topic.startswith('/tof')], [])
+        self._tick(self.hub.info(), self.hub.status(), self.hub.tof(0, [700] * 64, simulated=False))
+        self._tick(self.hub.status(uptime_ms=9000), advance=30.0)
+        self.assertEqual(self._tof_requests(), [])
+        health = self._health()
+        self.assertIsNone(health['tof_silent'])
+        self.assertEqual(health['status'], STATUS_HEALTHY)
+
+    def test_unknown_number_of_rangefinders_is_an_error_and_the_bridge_works_on(self) -> None:
+        with patch.dict(os.environ, {'TOF_SENSORS': '3'}):
+            self.node = PerceptionBridge()
+        self.assertTrue(any('TOF_SENSORS=3' in text for text in self._logged('error')))
+        self.node._uart = self.port
+        self.sensor_pub = self.node._sensor_pub
+        self._tick(self.hub.info(), self.hub.status())
+        self.assertEqual(len(self._published()), 1)
+        self.assertEqual(self._tof_requests(), [])
+
+
+# ── TestFloorRangefinders ────────────────────────────────────────────────
+
+NOTHING = m.TOF_NO_TARGET
+
+
+class TestFloorRangefinders(_BridgeCase):
+    """
+    Четыре дальномера у пола: два спереди и два сзади.
+
+    Порядок зон в кадре платы - как у модуля VL53L5CX: первая зона - правый верхний угол
+    того, что он видит, дальше влево, потом вниз.
+    """
+
+    tof_sensors = '4'
+
+    def setUp(self) -> None:
+        stubs = patch.dict(sys.modules, _MESSAGE_STUBS)   # облако собирается уже во время проверки
+        stubs.start()
+        self.addCleanup(stubs.stop)
+        super().setUp()
+        self.obstacles = self.node._publishers[tof_zones.POINTS_TOPIC].published
+        self.clear = self.node._publishers[tof_zones.CLEAR_TOPIC].published
+
+    def _frames(self, *sensors: int) -> List[bytes]:
+        """Кадры датчиков, перед которыми пусто."""
+        return [self.hub.tof(sensor, [NOTHING] * 64, simulated=False) for sensor in sensors]
+
+    def _see(self, distances: Sequence[int], sensor: int = 0) -> tuple:
+        """Плата прислала кадр; вернуть точки обоих облаков."""
+        self._tick(self.hub.tof(sensor, distances, simulated=False))
+        return tof_zones.read_points(self.obstacles[-1]), tof_zones.read_points(self.clear[-1])
+
+    # ------------------------------------------------------------ просьба
+    def test_board_is_asked_for_four_sensors_until_it_confirms(self) -> None:
+        self._tick(self.hub.info(), self.hub.status(tof_mask=0))
+        self.assertEqual(self._tof_requests(), [bytes([0x0F, 8, tof_clouds.RATE_HZ])])
+        self._tick(self.hub.status(uptime_ms=8000, tof_mask=0x0F), advance=3.0)
+        self._tick(advance=10.0)
+        self.assertEqual(self._tof_requests(), [])
+        names = ', '.join(tof_zones.SENSORS[:4])
+        self.assertIn(f'floor rangefinders are on: {names}', self._logged('info'))
+
+    def test_board_that_cannot_measure_is_named_in_the_log(self) -> None:
+        self._tick(self.hub.info(), self.hub.status())
+        self.assertEqual(len(self._tof_requests()), 1)
+        self._tick(self.hub.ack(m.Cmd.SET_TOF, 1, m.AckStatus.UNAVAILABLE))
+        self._tick(self.hub.status(uptime_ms=9000), advance=5.0)
+        self.assertEqual(self._tof_requests(), [], 'плата отказалась: просить снова незачем')
+        refusals = [text for text in self._logged('warning') if 'rejected command 0x87' in text]
+        self.assertEqual(len(refusals), 1)
+        self.assertIn('no floor rangefinders: see TOF_SENSORS', refusals[0])
+
+    def test_returned_board_is_asked_again(self) -> None:
+        self._tick(self.hub.info(), self.hub.status(tof_mask=0x0F))
+        self.node._uart = _BrokenPort()
+        for _ in range(MAX_PORT_FAILURES):
+            self.node._read_sensors()
+        self.port = _FakePort()
+        with patch.object(bridge_module, '_open_uart', return_value=self.port):
+            self._health()
+        board = FakeHub()
+        self._tick(board.info(), board.status(tof_mask=0))
+        self.assertEqual(self._tof_requests(), [bytes([0x0F, 8, tof_clouds.RATE_HZ])])
+
+    # ------------------------------------------------------------- облака
+    def test_zone_becomes_a_point_on_its_ray(self) -> None:
+        obstacles, clear = self._see([500] + [NOTHING] * 63, sensor=2)
+        self.assertEqual(self.obstacles[-1].header.frame_id, 'tof_rear_left')
+        self.assertEqual(self.clear[-1].header.frame_id, 'tof_rear_left')
+        self.assertEqual(self.clear[-1].header.stamp, 'stamp')
+        self.assertEqual(obstacles.shape, (1, 3))
+        forward, left, up = obstacles[0]
+        self.assertAlmostEqual(float((obstacles[0] ** 2).sum()) ** 0.5, 0.5, places=4)
+        self.assertGreater(forward, 0.4)
+        self.assertLess(left, 0.0, 'первая зона модуля смотрит вправо')
+        self.assertGreater(up, 0.0, 'первая зона модуля смотрит вверх')
+        self.assertEqual(clear.shape, (64, 3))
+        reach = (clear ** 2).sum(axis=1) ** 0.5
+        self.assertEqual(int((reach > 1.299).sum()), 63, 'где цели нет, луч чист до предела дальности')
+
+    def test_zones_go_left_then_down(self) -> None:
+        distances = [NOTHING] * 64
+        distances[7] = 500       # последняя в верхней строке: влево и вверх
+        obstacles, _ = self._see(distances)
+        self.assertGreater(obstacles[0][1], 0.0)
+        self.assertGreater(obstacles[0][2], 0.0)
+
+    def test_floor_is_not_an_obstacle_but_clears_the_way(self) -> None:
+        near_floor = [NOTHING] * 56 + [330] * 8     # нижняя строка достаёт до пола в 33 см
+        obstacles, clear = self._see(near_floor)
+        self.assertEqual(len(obstacles), 0)
+        self.assertEqual(len(clear), 64)
+        obstacles, _ = self._see([330] * 8 + [NOTHING] * 56)   # то же расстояние вверху - предмет
+        self.assertEqual(len(obstacles), 8)
+
+    def test_zone_without_data_says_nothing(self) -> None:
+        obstacles, clear = self._see([m.TOF_NO_DATA] * 8 + [NOTHING] * 56)
+        self.assertEqual((len(obstacles), len(clear)), (0, 56), 'по зоне без данных стирать нельзя')
+
+    def test_frame_without_data_is_not_an_empty_view(self) -> None:
+        self._tick(self.hub.tof(0, [m.TOF_NO_DATA] * 64, simulated=False))
+        self.assertEqual((self.obstacles, self.clear), ([], []))
+        obstacles, clear = self._see([700] + [m.TOF_NO_DATA] * 63)
+        self.assertEqual((len(obstacles), len(clear)), (1, 1), 'одной измеренной зоны хватает')
+
+    def test_only_real_frames_of_expected_sensors_become_clouds(self) -> None:
+        self._tick(
+            self.hub.tof(0, [700] * 64, simulated=True),
+            self.hub.tof(4, [700] * 64, simulated=False),   # такого порта в TOF_SENSORS=4 нет
+            self.hub.tof(0, [700] * 16, simulated=False),
+        )
+        self.assertEqual((self.obstacles, self.clear), ([], []))
+        self._tick(self.hub.info(protocol=m.PROTOCOL_VERSION + 1), *self._frames(0))
+        self.assertEqual((self.obstacles, self.clear), ([], []), 'раскладка чужого протокола неизвестна')
+        self._tick(self.hub.info(), *self._frames(0))
+        self.assertEqual((len(self.obstacles), len(self.clear)), (1, 1))
+
+    # ----------------------------------------------------------- молчание
+    def test_silent_sensor_degrades_health_and_is_named_once(self) -> None:
+        self._tick(self.hub.info(), self.hub.status(tof_mask=0x0F), *self._frames(0, 1, 2, 3))
+        health = self._health()
+        self.assertEqual((health['status'], health['tof_silent']), (STATUS_HEALTHY, []))
+
+        self._tick(
+            self.hub.status(uptime_ms=9000, tof_mask=0x0F),
+            *self._frames(0, 1, 3),
+            advance=tof_clouds.SILENT_AFTER + 1.0,
+        )
+        for _ in range(2):
+            health = self._health()
+        self.assertEqual((health['status'], health['tof_silent']), (STATUS_DEGRADED, ['rear_left']))
+        warnings = [text for text in self._logged('warning') if 'rangefinders are silent' in text]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn('rear_left', warnings[0])
+
+        self._tick(self.hub.status(uptime_ms=9500, tof_mask=0x0F), *self._frames(2))
+        health = self._health()
+        self.assertEqual((health['status'], health['tof_silent']), (STATUS_HEALTHY, []))
+        self.assertIn('floor rangefinders are all sending again', self._logged('info'))
+
+    def test_sensor_that_measures_nothing_is_silent(self) -> None:
+        blind = self.hub.tof(1, [m.TOF_NO_DATA] * 64, simulated=False)
+        self._tick(self.hub.info(), self.hub.status(tof_mask=0x0F), *self._frames(0, 1, 2, 3))
+        self._tick(self.hub.status(uptime_ms=9000, tof_mask=0x0F), *self._frames(0, 2, 3), blind,
+                   advance=tof_clouds.SILENT_AFTER + 1.0)
+        health = self._health()
+        self.assertEqual((health['status'], health['tof_silent']), (STATUS_DEGRADED, ['front_right']))
+
+    def test_sensors_have_time_to_start(self) -> None:
+        self._tick(self.hub.info(), self.hub.status(), advance=tof_clouds.SILENT_AFTER - 1.0)
+        self.assertEqual(self._health()['tof_silent'], [])
+        self._tick(self.hub.status(uptime_ms=9000), advance=2.0)
+        self.assertEqual(self._health()['tof_silent'], list(tof_zones.SENSORS[:4]))
 
 
 if __name__ == '__main__':

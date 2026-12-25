@@ -32,7 +32,7 @@ from rob_box_mcp_tools.core import follow as fl
 from rob_box_sim.follow_metrics import braking, caught_up, pair, person_clearance, pose_at, run_metrics
 from rob_box_sim.follow_scene import CAMERAS, FRAME_PERIOD_S, Camera, Follower, Scene, load_scene
 from rob_box_sim.geometry2d import Point, Pose2D
-from rob_box_sim.nav_bench import Recorder, _pose_stamped, _spin_for, _yaw
+from rob_box_sim.nav_bench import DRIVE_PERIOD_S, DRIVE_TOPIC, Recorder, _pose_stamped, _spin_for, _yaw
 from rob_box_sim.ros_exit import shutdown_rclpy
 from rob_box_sim.walking_person import PERSON_CMD_TOPIC, PERSON_ODOM_TOPIC, Walk
 from rob_box_sim.world_sdf import load_world_boxes
@@ -45,8 +45,6 @@ SCAN_MAX_AGE_S = 1.0
 
 GROUND_TRUTH_TOPIC = "/sim/ground_truth/odom"
 GUARD_STOP_TOPIC = "cmd_vel_emergency"
-DRIVE_TOPIC = "cmd_vel_joy"
-DRIVE_PERIOD_S = 0.05
 DRIVE_LIMIT_S = 30.0
 DRIVE_TURN_MAX = 0.3
 BACK_OFF_MPS = -0.2

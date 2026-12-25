@@ -196,6 +196,8 @@ def test_main_overlay_touches_only_nav_loop():
         # + robot-state-publisher (#5790): наклон камеры в URDF робота на время HIL - тот же, что у камеры сима.
         # + курс лидара (#6715): на роботе звено lslidar_n10 повёрнуто на -7,7°, лидар Gazebo идеальный - в HIL 0.
         allowed |= {"CAMERA_TILT_UP_DEG", "LIDAR_MOUNT_YAW_DEG"} if name == "robot-state-publisher" else set()
+        # + дальномеры у пола (#6972): выключены у всех, кто читает TOF_SENSORS, см. test_tof_sensors_switch.py.
+        allowed |= {"TOF_SENSORS"} if "TOF_SENSORS" in _env(MAIN_BASE[name]) else set()
         if name == "proximity-guard":
             assert _env(svc)["HIL_GUARD_SOUND"] == "${HIL_GUARD_SOUND:-off}"
         if name == "robot-state-publisher":

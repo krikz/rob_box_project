@@ -40,8 +40,9 @@ def _request(tmp_path, monkeypatch, *, cached=1, style="rock", kie=None, songs=N
     dj = DjSetTool(None, rig.owner, melodies=lambda ids: {}, finder=lambda theme: ThemeHits(), seed=lambda: 4242)
     node = SimpleNamespace(_player_owner=rig.owner, _dj_set_tool=dj, _music_confirm=None)
 
-    def play(track_id, hold=None):
-        return play_library_track(node, lib, track_id, clock=lambda: 7.0, run=fake_ffmpeg, hold=hold)
+    def play(track_id, hold=None, seconds=None):
+        return play_library_track(node, lib, track_id, clock=lambda: 7.0, run=fake_ffmpeg, hold=hold,
+                                  seconds=seconds)
 
     kie = kie or Kie(seconds=150.0)
     jobs, said = [], []

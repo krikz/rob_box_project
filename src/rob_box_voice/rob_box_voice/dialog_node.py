@@ -543,6 +543,7 @@ def build_chats(
             log=log,
             epoch=lambda: session.snapshot.epoch,
             on_ask=llm_metrics(llm),
+            map_items=node._map_items.names,  # «покажи Барсика» (#4369)
         )
         ports = ChatPorts(base, chat_id, send, log, hold, robot, progress)
         chats.adopt(base.executor, chat_id)  # по чату - чьи озвучки снимает его стоп (#3868)
@@ -826,7 +827,8 @@ class DialogNode(Node):
         if isinstance(decision, Addressed):
             interrupt_chat(self, chat_id, decision.text)
             end = chat_turn_end(self, chat_id, ref)
-            turn = in_tool_turn({"heard_text": decision.text}, chat_turn(self, chat_id, decision, ref, end))
+            context = {"heard_text": decision.text, "chat": channel_ref(chat_id)}  # чат — куда прислать песню (#5542)
+            turn = in_tool_turn(context, chat_turn(self, chat_id, decision, ref, end))
             future = asyncio.run_coroutine_threadsafe(turn, self._loop)
             future.add_done_callback(end.on_done)  # отмена до первого шага: тело хода и его finally не исполняются
             self.last_chat_turn = self._chat_turns.add(chat_id, ref, future)

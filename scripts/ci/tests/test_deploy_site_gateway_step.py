@@ -4,7 +4,7 @@
 консоли площадки на сборочной машине (раннер в сети хоста) и зовёт на Main Pi ``site_gateway_follow.sh follow``: тот
 пересоздаёт шлюз, если его конфиг в чекауте другой и сеансов нет. Итог выкатки шаг не красит.
 
-Шаг исполняется через bash как написан в workflow; ``sshpass`` и скрипты — подставные. Поведение самого скрипта —
+Шаг исполняется через bash как написан в workflow; ``ssh`` и скрипты — подставные. Поведение самого скрипта —
 ``scripts/deploy/tests/test_site_gateway_follow.py``.
 """
 
@@ -23,8 +23,8 @@ WORKFLOW = REPO_ROOT / ".github" / "workflows" / "L-Deploy and Verify.yml"
 STEP = "[Main Pi] Site gateway follows the checkout (#6207)"
 needs_bash = pytest.mark.skipif(os.name != "posix" or shutil.which("bash") is None, reason="нужен bash и POSIX")
 
-# sshpass -p open ssh <настройки> ros2@плата '<команда>': команда исполняется здесь же.
-FAKE_SSHPASS = r"""#!/usr/bin/env bash
+# ssh <настройки> ros2@плата '<команда>': команда исполняется здесь же.
+FAKE_SSH = r"""#!/usr/bin/env bash
 echo "ssh-target ${@: -2:1}" >> "$FAKE_LOG"
 [ "${FAKE_SSH_RC:-0}" = 0 ] || exit "$FAKE_SSH_RC"
 exec bash -c "${@: -1}"
@@ -66,8 +66,8 @@ def _run(tmp_path: Path, **extra: str) -> tuple[int, list[str], str]:
         (scripts / "site_gateway_follow.sh").write_text(FAKE_FOLLOW, encoding="utf-8")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    (bin_dir / "sshpass").write_text(FAKE_SSHPASS, encoding="utf-8")
-    (bin_dir / "sshpass").chmod(0o755)
+    (bin_dir / "ssh").write_text(FAKE_SSH, encoding="utf-8")
+    (bin_dir / "ssh").chmod(0o755)
     env = {
         "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
         "HOME": str(tmp_path / "home"),

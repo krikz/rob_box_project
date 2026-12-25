@@ -162,19 +162,14 @@ def _align_dead_warning(
     )
 
 
-def _mixed_gallery_warning(mixed: Sequence[Sequence[Any]], log_stats_calls: int) -> Optional[str]:
-    """Текст предупреждения «в записи с именем смешаны разные лица», если пора его печатать (issue #5803).
+def _mixed_gallery_warning(mixed: Sequence[Sequence[Any]]) -> str:
+    """Текст предупреждения «в записи с именем смешаны разные лица» (issue #5803).
 
     ``mixed`` — ``FaceStore.stats()['mixed_named']``: ``(person_id, имя, сходство двух самых непохожих групп
     векторов, векторов)``, худшая запись первой (``face_store.mixed_named``). Запись с именем, в которой не один
     человек, называет этим именем посторонних; разброс поз одного человека (профиль, запрокинутая голова) сюда не
     попадает - по нему 14-15.12.2026 ложно помечались «Михаил» и «Виктор».
-
-    Троттлинг — как у :func:`_align_dead_warning`: первая сводка и затем каждые
-    :data:`ALIGN_DEAD_WARNING_PERIOD_CALLS` сводок.
     """
-    if not mixed or log_stats_calls % ALIGN_DEAD_WARNING_PERIOD_CALLS != 1:
-        return None
     named = '; '.join(
         f'«{name}» ({str(person_id)[:8]}) - две группы векторов похожи друг на друга на {between:.2f} при {count} векторах'
         for person_id, name, between, count in mixed
@@ -186,10 +181,20 @@ def _mixed_gallery_warning(mixed: Sequence[Sequence[Any]], log_stats_calls: int)
     )
 
 
-def _warn(logger: Any, warning: Optional[str]) -> None:
-    """Напечатать предупреждение, если оно есть (ветвление здесь, а не в методе ноды)."""
-    if warning:
-        logger.warning(warning)
+def _say_mixed_gallery(logger: Any, mixed: Sequence[Sequence[Any]], told: Dict[str, str]) -> Dict[str, str]:
+    """Сказать о смешанных записях, только когда их состав изменился; вернуть, что теперь сказано.
+
+    Повтор каждые десять минут за сутки складывался в 144 одинаковые строки, пока запись не разберут. Теперь строк
+    столько, сколько было событий: запись добавилась или ушла. ``told`` — ``{person_id: имя}`` из прошлой строки.
+    """
+    now = {str(row[0]): str(row[1]) for row in mixed}
+    if now.keys() == told.keys():
+        return told
+    if now:
+        logger.warning(_mixed_gallery_warning(mixed))
+    else:
+        logger.info(f"[лицо] галерея: смешанных записей с именем больше нет (были: {', '.join(told.values())}).")
+    return now
 
 
 class RecognizingFaceLoader(HEFLoader):
@@ -259,6 +264,8 @@ class VisionFaceNode(VisionHailoNode):
         #: а не по времени: таймер и так тикает с фиксированным периодом
         #: ``STATS_LOG_PERIOD_SEC``, дополнительные часы не нужны.
         self._log_stats_calls: int = 0
+        #: Смешанные записи, о которых уже сказано: ``{person_id: имя}`` (issue #5803).
+        self._mixed_told: Dict[str, str] = {}
 
         if self._recognizer is not None:
             self._subscribe_speaker_result()
@@ -687,7 +694,7 @@ class VisionFaceNode(VisionHailoNode):
         )
         if warning:
             self.get_logger().warning(warning)
-        _warn(self.get_logger(), _mixed_gallery_warning(store.get('mixed_named', ()), self._log_stats_calls))
+        self._mixed_told = _say_mixed_gallery(self.get_logger(), store.get('mixed_named', ()), self._mixed_told)
 
 
 def main(args: Optional[List[str]] = None) -> None:

@@ -23,6 +23,7 @@ from .gen.song import (
     verbatim_refusal,
     wait_text,
 )
+from .play_time import asked_time
 
 #: Код отказа пути (``engine_tools.SOURCE_DECLINED``; равенство держит тест).
 DECLINED = "music_source"
@@ -65,6 +66,15 @@ def _phrase_span(words: list, entry: str) -> int:
     return 0
 
 
+def _without(part: str, lyrics: str) -> str:
+    """Заказ без слов песни ``lyrics``: ищутся по словам — строки и знаки модель расставляет сама."""
+    from rob_box_music.universes import words_of
+
+    words, sung = words_of(part), [word for word, _s, _e in words_of(lyrics)]
+    end = _phrase_span([word for word, _s, _e in words], " ".join(sung)) if sung else 0
+    return part[: words[end - len(sung)][1]] + part[words[end - 1][2] :] if end else part
+
+
 def _supplied_part(part: str) -> bool:
     """Аргумент сам несёт поданные слова: многострочные (:func:`is_given_lyrics`) или сказанные
     вслух одной строкой (:func:`is_spoken_lyrics`). Короткая тема — ни то, ни другое."""
@@ -103,13 +113,19 @@ def song_request(args: Tuple[Any, ...], genre: str) -> SongRequest:
     Хвост после фразы, которого мало для песни («с этими словами: зима и снег»), — не готовый текст,
     а ``SongRequest.words``: песню пишет LLM, но с этими словами (слово владельца 19.12 16:40Z; раньше
     такой заказ кончался отказом «строк мало»). На живом пути пения так же решает ядро
-    (``rob_box_dialog.given_words``: короче песни — сегменты пишет модель)."""
+    (``rob_box_dialog.given_words``: короче песни — сегменты пишет модель).
+
+    «На две минуты» — сколько звучать (``SongRequest.seconds``), а не слова темы (#3609). В готовых словах
+    человека срок не ищется и не вырезается: «на пять минут» там — строка песни."""
     text, heard = str(args[1] or ""), str(args[5] or "")
     given = _given_after_phrase(heard)
     sung = given if _supplied_part(given) else ""
     lyrics = sung or next((part for part in (text, heard) if is_given_lyrics(part)), "")
+    seconds, order, reply = asked_time(*(_without(part, lyrics) for part in (text, heard)))
+    if not lyrics:
+        given, text, heard = _given_after_phrase(reply), order, reply
     theme = given or text or heard
-    return SongRequest(theme, genre, str(args[2] or ""), lyrics, "" if sung else given)
+    return SongRequest(theme, genre, str(args[2] or ""), lyrics, "" if sung else given, seconds)
 
 
 def voice_refusal(provider: str, voice: str, lyrics: str) -> str:
@@ -127,7 +143,7 @@ def voice_refusal(provider: str, voice: str, lyrics: str) -> str:
     return verbatim_refusal(provider, voice, preset.language, lyrics)
 
 
-def held_play(hold: Any) -> Optional[Callable[[str], Any]]:
+def held_play(hold: Any) -> Optional[Callable[..., Any]]:
     """Песня готова: войдёт с деки моста кроссфейдом (``BridgeHold.deliver``); деку занял другой заказ — не заиграла.
     Моста ожидания нет — ``None`` (студия играет ``play_library_track``)."""
     from ..base import MCPToolResult
@@ -135,8 +151,8 @@ def held_play(hold: Any) -> Optional[Callable[[str], Any]]:
     if hold is None:
         return None
 
-    def play(track_id: str) -> Any:
-        ok = hold.deliver(track_id)
+    def play(track_id: str, seconds: Optional[float] = None) -> Any:
+        ok = hold.deliver(track_id, seconds=seconds)
         return MCPToolResult(
             success=ok, data={"track_id": hold.bridge_id}, error="" if ok else "мост снят другим заказом"
         )

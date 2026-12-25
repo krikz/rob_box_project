@@ -14,7 +14,7 @@ from rob_box_nav_common.rtabmap_stats import MapUpdate
 from rob_box_perception import people_names_topic
 from rob_box_perception.active_map import MapId
 from rob_box_perception.camera_frame import CameraFrame, Detection, Place, payload
-from rob_box_perception.map_layer import CONFIRMED, MapItem, portraits, store
+from rob_box_perception.map_layer import CONFIRMED, MapItem, photos, portraits, store
 from rob_box_perception.map_layer.runner import MapLayerRunner
 from rob_box_perception.rtabmap_mode import LOCALIZATION, MAPPING
 
@@ -28,6 +28,7 @@ HERE = (0.0, 0.0, 0.0)
 ASIDE = (0.0, 1.0, -0.4)
 AWAY = (0.0, 0.0, 3.0)
 COUCH = Detection("couch", 640.0, 400.0, Place(2.0, 0.0, 2.0, 2.0))
+JPEG = b"\xff\xd8 couch"
 
 
 class Node:
@@ -95,17 +96,17 @@ class Node:
         """Предметы последнего сообщения: (класс, состояние, сколько раз видели)."""
         return [(item["class_name"], item["state"], item["hits"]) for item in self.said[-1]["items"]]
 
-    def portray(self, nickname: str = "Рыжик", **frame) -> float:
+    def portray(self, nickname: str = "Рыжик", photo: bytes = b"", **frame) -> float:
         """Снять диван и показать его модели; она придумала ему кличку. Вернуть штамп снимка."""
         stamp = self.now
         self.frame(COUCH, **frame)
-        self.answer(stamp, nickname)
+        self.answer(stamp, nickname, photo=photo)
         return stamp
 
-    def answer(self, stamp: float, nickname: str = "Рыжик", item_id: str = "") -> None:
+    def answer(self, stamp: float, nickname: str = "Рыжик", item_id: str = "", photo: bytes = b"") -> None:
         """Ответ модели о снимке; не сказано о ком — о единственном Предмете темы."""
         about = item_id or self.said[-1]["items"][0]["item_id"]
-        told = portraits.Answer(about, stamp, portraits.YES, ("рыжая обивка",), nickname)
+        told = portraits.Answer(about, stamp, portraits.YES, ("рыжая обивка",), nickname, photo=photo)
         self.runner.on_portrait(portraits.payload(told))
         self.wait()
 
@@ -190,7 +191,7 @@ def test_says_what_it_waits_for(node):
         "",
     ]
     assert [message["collecting"] for message in node.said] == [False] * 12 + [True] * 2
-    assert node.told("info")[-2:] == [
+    assert [line for line in node.told("info") if line.startswith("карта ")][-2:] == [
         "карта home: коплю предметы, но не старим: нет сетки карты",
         "карта home: коплю предметы",
     ]
@@ -382,15 +383,16 @@ def test_answer_waits_until_the_pose_is_proven(node):
 
 
 def test_portrait_from_a_doubted_pose_gives_no_nickname(node):
-    """Снял, а через минуту выяснилось, что робот стоял не там; спросим снова через час."""
+    """Снял, а через минуту выяснилось, что робот стоял не там; снимок не берём, спросим снова через час."""
     node.localize()
     node.meet_couch()
     node.runner.on_portrait("{}")
     stamp = node.now
     node.frame(COUCH, link=False)
     node.runner.on_pose_set(node.now)
-    node.answer(stamp)
+    node.answer(stamp, photo=JPEG)
     assert node.nickname() == ""
+    assert not node.runner.photo(node.said[-1]["items"][0]["item_id"]).ok
     assert node.told("info")[-2].endswith("; поза кадра не подтвердилась")
     assert node.told("warning") == ["ответ модели о предмете чужого формата"]
     for _ in range(2):
@@ -456,6 +458,76 @@ def test_answer_waits_while_the_furniture_is_missing(node, tmp_path):
     for _ in range(10):
         node.frame(COUCH)
     assert [item["portrait"]["nickname"] for item in node.said[-1]["items"]] == ["Рыжик", ""]
+
+
+# --- снимки (ADR-0169 §3) ---
+
+
+def test_photo_is_kept_next_to_the_layer(node, tmp_path):
+    """Модель узнала диван — снимок лёг рядом со слоем этой карты, и после перезапуска показываем его же."""
+    node.localize()
+    node.meet_couch()
+    couch = node.said[-1]["items"][0]["item_id"]
+    assert node.runner.photo(couch) == (False, "Снимка нет: вблизи я этот предмет ещё не рассмотрел", b"")
+    node.portray(photo=JPEG)
+    assert (tmp_path / "home.1797957123500" / f"{couch}.jpg").read_bytes() == JPEG
+    reborn = Node(tmp_path)
+    reborn.wait()
+    assert reborn.runner.photo(couch) == (True, "", JPEG)
+    reborn.map = DACHA
+    reborn.wait()
+    assert reborn.runner.photo(couch) == (False, "Такого предмета на карте уже нет", b"")
+
+
+def test_each_item_shows_its_own_photo(node, tmp_path):
+    layer_file = store.layer_path(tmp_path, HOME)
+    both = [KNOWN, replace(KNOWN, item_id="22222222-b", x=5.0)]
+    store.save(layer_file, both)
+    album = photos.Album(layer_file, lambda *line: node.journal.append(line))
+    for item in both:
+        album.save(item.item_id, item.item_id.encode())
+    node.wait()
+    assert [node.runner.photo(item.item_id).jpeg for item in both] == [b"11111111-a", b"22222222-b"]
+
+
+@pytest.mark.parametrize("own, left", [(b"", b"second"), (b"first", b"first")], ids=["снимок второго", "свой"])
+def test_merged_items_keep_one_photo(node, tmp_path, own, left):
+    """Кличку и приметы второго слившийся Предмет забирает, и больше о нём не спросят: снимок нужен тоже."""
+    layer_file = store.layer_path(tmp_path, HOME)
+    store.save(layer_file, [KNOWN, replace(KNOWN, item_id="22222222-b", first_seen=1.5, x=2.3)])
+    album = photos.Album(layer_file, lambda *line: node.journal.append(line))
+    album.save("22222222-b", b"second")
+    if own:
+        album.save(KNOWN.item_id, own)
+    node.localize()
+    for _ in range(20):
+        node.frame(COUCH)
+    assert len(node.items()) == 1
+    assert node.runner.photo(KNOWN.item_id).jpeg == left
+    assert [path.name for path in layer_file.with_suffix("").iterdir()] == ["11111111-a.jpg"]
+
+
+def test_items_without_photos_merge_too(node, tmp_path):
+    neighbour = replace(KNOWN, item_id="22222222-b", first_seen=1.5, x=2.3)
+    store.save(store.layer_path(tmp_path, HOME), [KNOWN, neighbour])
+    node.localize()
+    for _ in range(20):
+        node.frame(COUCH)
+    assert (len(node.items()), node.told("error")) == (1, [])
+
+
+def test_photo_the_disk_refused_is_told_and_the_nickname_stays(node, monkeypatch):
+    def no_space(*_):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(photos, "write_atomically", no_space)
+    node.localize()
+    node.meet_couch()
+    couch = node.said[-1]["items"][0]["item_id"]
+    node.portray("Рыжик", photo=JPEG)
+    assert node.told("error") == ["снимки предметов: [Errno 28] No space left on device"]
+    assert node.nickname() == "Рыжик"
+    assert node.runner.photo(couch).message == "Снимка нет: предмет я описал, но снимок не сохранился"
 
 
 # --- кличка от человека ---
@@ -563,3 +635,64 @@ def test_refusal_says_what_is_wrong_with_the_nickname(node):
         "Не переименовал: кличка «Марина» занята: так зовут человека",
     ]
     assert len(node.said) == said
+
+
+# --- стены (ADR-0169 §2.6) ---
+
+WALL = [(-1.95 + 0.1 * step, 2.05, 100) for step in range(40)]
+
+
+def searches(node) -> int:
+    """Сколько раз искали стены."""
+    return len([line for line in node.told("info") if line.startswith("стен на карте: ")])
+
+
+def test_walls_are_told_as_soon_as_the_grid_comes(node, tmp_path):
+    """Сетка приходит один раз — и считаем один раз. В файл слоя стены не идут: их даёт сама карта."""
+    node.localize()
+    assert node.said[-1]["walls"] == []
+    node.runner.on_grid(free_grid(WALL))
+    node.wait()
+    assert node.said[-1]["walls"] == [{"x1": -2.0, "y1": 2.05, "x2": 2.0, "y2": 2.05}]
+    assert node.told("info")[-1] == "стен на карте: 1, всего 4 м"
+    node.look_away(200.0)
+    assert searches(node) == 2
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_walls_of_another_map_are_forgotten_at_once(node):
+    """Карту сменили, а её сетка ещё в пути: стен прежней в теме уже нет."""
+    node.localize()
+    node.runner.on_grid(free_grid(WALL))
+    node.wait()
+    node.map = DACHA
+    for _ in range(3):
+        node.wait(1.0)
+        assert (node.said[-1]["map"], node.said[-1]["walls"]) == ("dacha", [])
+    node.runner.on_grid(free_grid(WALL[:20]))
+    node.wait()
+    assert [wall["x2"] for wall in node.said[-1]["walls"]] == [0.0]
+
+
+def test_walls_wait_until_the_map_is_known(node):
+    """Сетка новой карты пришла, а какая карта активна, пока не прочесть: стены дождутся и не пропадут."""
+    node.localize()
+    node.map = sqlite3.OperationalError("database is locked")
+    node.runner.on_grid(free_grid(WALL))
+    node.wait(1.0)
+    node.map = DACHA
+    node.wait(1.0)
+    assert (node.said[-1]["map"], len(node.said[-1]["walls"])) == ("dacha", 1)
+
+
+def test_walls_wait_until_the_map_is_drawn(node):
+    """Пока карту снимают, сетка растёт с каждым узлом: стены — по готовой."""
+    node.localize()
+    node.runner.on_mode(MAPPING, node.now)
+    for drawn in (20, 30, 40):
+        node.runner.on_grid(free_grid(WALL[:drawn]))
+        node.wait(1.0)
+    assert (node.said[-1]["walls"], searches(node)) == ([], 1)
+    node.runner.on_mode(LOCALIZATION, node.now)
+    node.wait()
+    assert ([wall["x2"] for wall in node.said[-1]["walls"]], searches(node)) == ([2.0], 2)

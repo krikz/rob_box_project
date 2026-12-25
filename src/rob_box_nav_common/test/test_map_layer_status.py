@@ -7,6 +7,7 @@ import pytest
 from rob_box_nav_common import map_layer_status as status
 
 CHAIR = {"item_id": "a1", "class_name": "chair", "state": status.CONFIRMED, "x": 1.2, "y": 0.4}
+WALL = {"x1": -2.0, "y1": 2.05, "x2": 2.0, "y2": 2.05}
 
 
 def test_message_carries_the_map_the_reason_and_the_items():
@@ -19,13 +20,15 @@ def test_message_carries_the_map_the_reason_and_the_items():
         "why": "режим rtabmap — mapping",
         "items": [CHAIR],
         "wanted": [],
+        "walls": [],
     }
 
 
 def test_payload_survives_its_own_parse():
-    data = status.parse(status.payload(5.0, "place-a", True, "", (item for item in [CHAIR]), ["a1"]))
+    items, walls = (item for item in [CHAIR]), (wall for wall in [WALL])
+    data = status.parse(status.payload(5.0, "place-a", True, "", items, ["a1"], walls))
     assert data["collecting"] is True and data["items"] == [CHAIR]
-    assert data["wanted"] == ["a1"]
+    assert (data["wanted"], data["walls"]) == (["a1"], [WALL])
 
 
 def test_reason_stays_readable_in_topic_echo():
@@ -49,4 +52,8 @@ def test_foreign_or_broken_messages_are_ignored(text):
 
 
 def test_names_are_the_ones_in_the_docs():
-    assert (status.TOPIC, status.RENAME_SERVICE) == ("/map_layer/items", "/map_layer/rename")
+    assert (status.TOPIC, status.RENAME_SERVICE, status.PHOTO_SERVICE) == (
+        "/map_layer/items",
+        "/map_layer/rename",
+        "/map_layer/photo",
+    )

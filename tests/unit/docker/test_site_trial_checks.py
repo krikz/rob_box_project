@@ -299,15 +299,9 @@ def test_ssh_options_of_the_deploy_runner_are_passed_to_ssh(monkeypatch: pytest.
     assert seen["options"][6:] == ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]
 
 
-def test_password_from_the_environment_goes_through_sshpass_not_the_command_line(
-    monkeypatch: pytest.MonkeyPatch, capsys
-) -> None:
-    """Набор №9 (22.12.2026): у раннера выкатки ключа на платах нет — шаг §4.4 упал на «Permission denied». Пароль —
-    из переменной окружения через `sshpass -e`; BatchMode=no раньше умолчания (ssh берёт первое значение ключа)."""
+def test_the_deploy_key_reaches_ssh_and_no_password_is_asked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#5400: шаг §4.4 входит на Main Pi тем же ключом, что и вся выкатка. Ключ — в $SSH_OPTS, пароля нет."""
     monkeypatch.setattr(checks, "SSH_OPTIONS", list(checks.SSH_OPTIONS))
-    monkeypatch.setattr(checks, "SSH_PREFIX", [])
-    monkeypatch.setenv("STEP_PASSWORD", "secret-word")
-    monkeypatch.setenv("SSHPASS", "прежний")  # setenv: после теста переменная вернётся как была
     calls = []
 
     def fake_run(argv, **kwargs):
@@ -320,18 +314,11 @@ def test_password_from_the_environment_goes_through_sshpass_not_the_command_line
 
     monkeypatch.setattr(checks.subprocess, "run", fake_run)
     monkeypatch.setattr(checks, "collect", fake_collect)
-    options = "-F /runner/ssh_config -o ConnectTimeout=10"
-    argv = ["--site-local", "--gateway-ssh", "ros2@robbox-main", "--ssh-options", options]
-    assert checks.main([*argv, "--ssh-password-env", "STEP_PASSWORD"]) == 0
+    options = "-i /runner/_work/_temp/robbox_deploy_key -o IdentitiesOnly=yes -o BatchMode=yes"
+    assert checks.main(["--site-local", "--gateway-ssh", "ros2@robbox-main", "--ssh-options", options]) == 0
     (call,) = calls
-    assert call[:3] == ["sshpass", "-e", "ssh"] and "secret-word" not in " ".join(call)
-    assert call.index("BatchMode=no") < call.index("BatchMode=yes")
-    assert checks.os.environ["SSHPASS"] == "secret-word"
-
-    monkeypatch.setenv("STEP_PASSWORD", "")
-    assert checks.main([*argv, "--ssh-password-env", "STEP_PASSWORD"]) == 2
-    assert "STEP_PASSWORD пуста" in capsys.readouterr().err
-
+    assert call[0] == "ssh" and call[1:7] == options.split()
+    assert "BatchMode=no" not in call
 
 
 def test_healthz_is_read_inside_the_console_container() -> None:

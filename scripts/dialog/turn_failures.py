@@ -14,15 +14,15 @@
 * :data:`DEAF` — «робот глух»: фразы людей приходят (STT получил звук), но ни одна не стала ходом. Срабатывает, когда
   без хода между ними за :data:`DEAF_WINDOW_S` набралось :data:`DEAF_REJECTED_MIN` фраз, отклонённых STT (порог по
   бэклогу без вейка :data:`DEAF_NO_WAKE_MIN` по умолчанию выключен — см. его описание). Причина — счёт по исходам
-  серии (``stt_rejected=3,stt_error=2,no_wake=1``; ``stt_error`` — из отклонённых те, где в цепочке STT был отказ
-  провайдера: ``timeout``/``dead``/``error``).
+  серии (``stt_rejected=3,stt_error=2,no_wake=1``; ``stt_error`` — из отклонённых те, на которые не ответило
+  облако: каждый облачный распознаватель цепочки кончил ``timeout``/``dead``/``error``, :func:`stt_cloud_failed`).
   Не фразы человека: эхо своей речи (``🔁 [echo]``) и пустой STT под играющей музыкой (это сама музыка).
 * :data:`NO_SPEECH` — «ход без речи»: ход закончился (``📊 [turn]``), за :data:`SPEECH_GRACE_S` после конца у него нет
   ни начатой, ни ждущей очереди реплики, нет выступления, не зазвучал тул, который звучит сам
-  (:data:`SOUNDING_TOOLS`), и законной причины молчать нет (:func:`legit_silence`):
-  ход тишины, перебитый ход, ответ текстом в чат, пас модели на подхват бэклога, рефлекс голого вейка
-  (:func:`bare_wake_reflex`), Tier-1 без фразы
-  (``turn.tier1_phrase``), ответ одним звуком или лицом на просьбу. Причина — чем ход кончился
+  (:data:`SOUNDING_TOOLS`), не заиграла музыка, которую просили (:func:`music_answered`), и законной причины молчать
+  нет (:func:`legit_silence`): ход тишины, перебитый ход, ответ текстом в чат, пас модели на подхват бэклога, рефлекс
+  голого вейка (:func:`bare_wake_reflex`), запись в книжку маршрута по приезде (:func:`arrival_notes`), Tier-1 без
+  фразы (``turn.tier1_phrase``), ответ одним звуком или лицом на просьбу. Причина — чем ход кончился
   (:func:`silence_reason`).
 
 Где включать — предложение в PR (Refs #4512): офлайн-отчёт марафона, смотритель логов #4033.
@@ -63,10 +63,12 @@ SPEECH_GRACE_S = 5.0
 
 # --- виды событий и вердиктов ---
 STT_REJECTED, NO_WAKE, ECHO, MUSIC = "stt_rejected", "no_wake", "echo", "music"
-#: Причина «отклонил»: хоть один провайдер STT отказал (``timeout``/``dead``/``error``), а не услышал пустоту. Под
-#: музыкой такая фраза в серию идёт: отказ провайдера — не музыка (голосовой стек деградирует молча).
+#: Причина «отклонил»: облако не ответило (:func:`stt_cloud_failed`), а не услышало пустоту. Под музыкой такая
+#: фраза в серию идёт: отказ провайдера — не музыка (голосовой стек деградирует молча).
 STT_ERROR, STT_FAILED = "stt_error", "failed"
 STT_PROVIDER_FAILURES: Tuple[str, ...] = ("timeout", "dead", "error")
+#: Распознаватель без сети, последний в цепочке: его пустота ничего не говорит о том, ответило ли облако.
+STT_OFFLINE = "vosk"
 TURN_OPEN, TURN_END, TIER1, EXECUTED, SPEECH, PERFORM = (
     "turn_open",
     "turn_end",
@@ -76,6 +78,8 @@ TURN_OPEN, TURN_END, TIER1, EXECUTED, SPEECH, PERFORM = (
     "perform",
 )
 PASSED = "passed"
+#: Ход по приезде на остановку маршрута (``knowledge.STOP_SOURCE``).
+STOP_TURN = "stop_turn"
 MUSIC_ON, MUSIC_OFF = "on", "off"
 DEAF, NO_SPEECH = "deaf", "no_speech"
 
@@ -150,6 +154,7 @@ class _Turn:
     started: Set[str] = field(default_factory=set)
     dead: Set[str] = field(default_factory=set)
     performing: bool = False
+    arrival: bool = False  # ход по приезде на остановку маршрута, ещё никто не ответил
 
     def voiced(self) -> bool:
         """Реплика прозвучала, ещё ждёт очереди, идёт выступление или зазвучал тул, который звучит сам."""
@@ -165,8 +170,11 @@ class _Turn:
 
 def legit_silence(turn: _Turn) -> bool:
     """Ход молчит законно: тишина, перебивание, ответ текстом в чат, пас модели на подхват бэклога, рефлекс голого
-    вейка, Tier-1 без фразы, ответ одним звуком или лицом на просьбу (данных ход не читал, ``turn.sound_owed``)."""
-    if turn.stage in SILENT_STAGES or turn.agent == kn.TEXT_CHANNEL_AGENT or turn.passed or bare_wake_reflex(turn):
+    вейка, запись в книжку маршрута, Tier-1 без фразы, ответ одним звуком или лицом на просьбу (данных ход не читал,
+    ``turn.sound_owed``)."""
+    if turn.stage in SILENT_STAGES or turn.agent == kn.TEXT_CHANNEL_AGENT or turn.passed:
+        return True
+    if bare_wake_reflex(turn) or arrival_notes(turn):
         return True
     if turn.tier1:
         return tier1_silent(turn.tier1, turn.tools)
@@ -179,6 +187,25 @@ def bare_wake_reflex(turn: _Turn) -> bool:
     рефлекс стадии (звук «услышал», кольцо), слов он не должен. Упавший ход кончается ``failed`` — он сюда не попадает.
     """
     return turn.stage == REFLEX_STAGE and turn.status == "finished" and not turn.tools and not turn.tier1
+
+
+def arrival_notes(turn: _Turn) -> bool:
+    """Робот приехал на остановку, записал увиденное в книжку маршрута и промолчал: там может никого не быть, слова не
+    обязательны (``turn.may_pass``), а код о таких записях вслух не говорит (``turn.unsaid_notes``). Запись не
+    удалась, ход только читал или сделал ещё что-то — молчание остаётся сбоем. Ответ человека на остановке — другой
+    ход, на него робот должен слова: «не мне» он говорит полем ``passed``. Стенд 23.12.2026: пять ответов людей
+    записаны и оставлены без слов — это сбои."""
+    quiet = set(kn.PERSON_SCOPED_TOOLS) | set(kn.SILENT_DONE_TOOLS)
+    wrote = (kn.MEMORY_SAVE_TOOL, "done") in turn.tools
+    return turn.arrival and wrote and all(tool in quiet and status == "done" for tool, status in turn.tools)
+
+
+def music_answered(turn: _Turn, music_since: float) -> bool:
+    """На просьбу сыграть ответила сама музыка: тул из ``knowledge.MUSIC_STARTING_TOOLS`` принят или исполнен, и плеер
+    заиграл за время хода (``music_since`` — последний старт плеера). Живой робот 24.12.2026 12:53Z: хор запел по
+    просьбе посреди выступления, слов у хода не было. Музыка играла раньше или не началась — слова ход должен."""
+    asked = any(tool in kn.MUSIC_STARTING_TOOLS and status in SOUNDED_STATUSES for tool, status in turn.tools)
+    return asked and music_since >= turn.opened
 
 
 def tier1_silent(kind: str, tools: Sequence[Tuple[str, str]]) -> bool:
@@ -222,6 +249,7 @@ class TurnWatch:
         self._streak: Deque[Tuple[float, str]] = deque()
         self._fired = False
         self._music = False
+        self._music_since = float("-inf")
 
     def feed(self, event: Event) -> List[Verdict]:
         out = self._judge_due(event.ts)
@@ -239,6 +267,8 @@ class TurnWatch:
     # --- «робот глух» ---
     def _music_state(self, event: Event) -> None:
         self._music = event.value == MUSIC_ON
+        if self._music:
+            self._music_since = event.ts
 
     def _phrase_lost(self, event: Event) -> Optional[Verdict]:
         """Фраза не стала ходом. Пустой STT под музыкой — сама музыка (снимок плеера; stt_node пишет
@@ -288,6 +318,9 @@ class TurnWatch:
     def _perform(self, event: Event) -> None:
         self._turn_of(event).performing = True
 
+    def _stop_turn(self, event: Event) -> None:
+        self._turn_of(event).arrival = True
+
     def _passed(self, event: Event) -> None:
         """Пас модели на подхват бэклога (``addressed=False``): в строке нет id хода — это последний открытый ход."""
         turn = self._turns.get(event.turn_id) if event.turn_id else self._latest
@@ -318,7 +351,7 @@ class TurnWatch:
         return [
             Verdict(NO_SPEECH, t.ended or 0.0, silence_reason(t), t.turn_id)
             for t in due
-            if not t.voiced() and not legit_silence(t)
+            if not (t.voiced() or legit_silence(t) or music_answered(t, self._music_since))
         ]
 
 
@@ -333,6 +366,7 @@ _HANDLERS = {
     PERFORM: TurnWatch._perform,
     MUSIC: TurnWatch._music_state,
     PASSED: TurnWatch._passed,
+    STOP_TURN: TurnWatch._stop_turn,
 }
 
 
@@ -348,28 +382,43 @@ def detect(events: Iterable[Event]) -> List[Verdict]:
 # --- адаптер: строки лога voice-assistant → события (только вид, время, id; текст реплик не берётся) ---
 _TS = re.compile(r"\[(\d{9,11}\.\d+)\]")
 _STT_ATTEMPT = re.compile(r"\[stt_attempt\] (.*)-> (rejected|accepted)\b")
-_STT_FAILURE = re.compile(r":(?:" + "|".join(STT_PROVIDER_FAILURES) + r")\(")
+_STT_STEP = re.compile(r"(\w+):(\w+)\(")
 _NO_WAKE = re.compile(r"\[backlog\] accumulated reason=no_wake\b")
 _ECHO = "🔁 [echo] фраза совпадает"
 _TURN_END = re.compile(r"📊 \[turn\] turn_id=([0-9a-f]{12}) .*?\bagent=(\S+) stage=(\S+) status=(\S+)")
 _TIER1 = re.compile(r"tier1 kind=(\S+) .*\bturn=([0-9a-f]{12})")
-_EXECUTED = re.compile(r"📨 \[execute\] событие (\S+) ([0-9a-f]{12})/\d+ (\S+)")
+#: Вызов тула: ``<ход>/<n>``, у шага вереницы — ``<ход>/c<звено>/<n>``.
+_EXECUTED = re.compile(r"📨 \[execute\] событие (\S+) ([0-9a-f]{12})(?:/c\d+)?/\d+ (\S+)")
 _PERFORM = re.compile(r"выступление старт .*\bturn=([0-9a-f]{12})")
 _PASSED = re.compile(r"\bpassed=\S+ addressed=False\b")
+_STOP_TURN = re.compile(r"вереница: ход остановки .*\bturn=([0-9a-f]{12}) вереница=")
 _MUSIC = re.compile(r"🎵 \[music\] (started|finished|stop) ")
 _SPEECH = re.compile(r"SpeechEvent (queued|started|rejected|cancelled) speech_id=(\S+)")
 _TURN_ID = re.compile(r"\bturn(?:_id)?=([0-9a-f]{12})\b")
 _DIALOG = "[dialog_node]"
 
 
+def stt_cloud_failed(chain: str) -> bool:
+    """Облако не ответило: каждый облачный распознаватель цепочки кончил отказом.
+
+    Ответ «пусто» хоть от одного — фразы в звуке не было, что бы ни случилось у соседа. Живой робот 17–24.12.2026: из
+    981 отклонённой фразы 262 — ``minimax:dead->yandex:empty->vosk:empty``, то есть шум при выключенном MiniMax.
+    """
+    cloud = [outcome for provider, outcome in _STT_STEP.findall(chain) if provider != STT_OFFLINE]
+    return bool(cloud) and all(outcome in STT_PROVIDER_FAILURES for outcome in cloud)
+
+
 def _turn_line(ts: float, line: str) -> Optional[Event]:
-    """Строка хода с его id: конец, Tier-1, выступление, исполнение тула."""
+    """Строка хода с его id: конец, Tier-1, приезд на остановку, выступление, исполнение тула."""
     found = _TURN_END.search(line)
     if found:
         return Event(ts, TURN_END, found.group(1), found.group(3), found.group(4), agent=found.group(2))
     found = _TIER1.search(line)
     if found:
         return Event(ts, TIER1, found.group(2), found.group(1))
+    found = _STOP_TURN.search(line)
+    if found:
+        return Event(ts, STOP_TURN, found.group(1))
     found = _PERFORM.search(line)
     if found:
         return Event(ts, PERFORM, found.group(1))
@@ -396,7 +445,7 @@ def _other_event(ts: float, line: str) -> Optional[Event]:
     if found:
         if found.group(2) != "rejected":
             return None
-        return Event(ts, STT_REJECTED, value=STT_FAILED if _STT_FAILURE.search(found.group(1)) else "")
+        return Event(ts, STT_REJECTED, value=STT_FAILED if stt_cloud_failed(found.group(1)) else "")
     if _ECHO in line:
         return Event(ts, ECHO)
     found = _SPEECH.search(line)

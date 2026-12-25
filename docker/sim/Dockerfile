@@ -195,9 +195,11 @@ RUN source /opt/ros/lyrical/setup.bash \
 
 # Исходники сима — последними: их правят чаще всего, а Nav2 и rtabmap выше тогда берутся из кеша.
 COPY src/rob_box_description /ws/src/rob_box_description
+# Облака дальномеров сим и робот считают одним модулем: rob_box_nav_common.tof_zones (#6972).
+COPY src/rob_box_nav_common /ws/src/rob_box_nav_common
 COPY src/rob_box_sim /ws/src/rob_box_sim
 RUN source /opt/ros/lyrical/setup.bash \
-    && colcon build --packages-select rob_box_description rob_box_sim \
+    && colcon build --packages-select rob_box_description rob_box_nav_common rob_box_sim \
     && rm -rf /ws/build /ws/log
 
 COPY docker/sim/entrypoint.sh /entrypoint.sh

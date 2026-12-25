@@ -5,11 +5,15 @@ Vision Pi видит предмет и спрашивает о нём облач
 из полей ``Answer`` и номера версии::
 
     {"v": 1, "item_id": "1a2b3c4d…", "stamp": 1797957123.52, "matches_class": "yes",
-     "features": ["рыжая обивка", "клетчатый плед"], "nickname": "Рыжик", "trouble": ""}
+     "features": ["рыжая обивка", "клетчатый плед"], "nickname": "Рыжик", "trouble": "", "photo": "/9j/4AAQ…"}
+
+``photo`` — сам снимок, JPEG в base64: слой хранит его, чтобы показать предмет человеку. Едет, только если модель
+узнала на нём предмет.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, Iterable, Optional, Tuple
@@ -44,6 +48,8 @@ class Answer:
     features: Tuple[str, ...] = ()
     nickname: str = ""
     trouble: str = ""
+    #: Уменьшенный снимок, JPEG. Модель не узнала на нём предмет — пусто.
+    photo: bytes = b""
 
 
 def question(name: str, taken: Iterable[str]) -> str:
@@ -81,7 +87,11 @@ def read(raw: str, item_id: str, stamp: float) -> Answer:
 
 def payload(answer: Answer) -> str:
     """Текст сообщения темы."""
-    return json.dumps({"v": VERSION, **asdict(answer)}, ensure_ascii=False)
+    body = {"v": VERSION, **asdict(answer)}
+    photo = body.pop("photo")
+    if photo:
+        body["photo"] = base64.b64encode(photo).decode("ascii")
+    return json.dumps(body, ensure_ascii=False)
 
 
 def parse(text: Any) -> Optional[Answer]:
@@ -90,6 +100,7 @@ def parse(text: Any) -> Optional[Answer]:
         body = json.loads(text)
         if body.pop("v") != VERSION:
             return None
-        return Answer(**{**body, "features": tuple(body["features"])})
+        photo = base64.b64decode(body.pop("photo", ""), validate=True)
+        return Answer(**{**body, "features": tuple(body["features"]), "photo": photo})
     except (AttributeError, KeyError, TypeError, ValueError):
         return None

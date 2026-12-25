@@ -339,11 +339,10 @@ class AudioNode(Node):
         оборачивает write_parameter в try/except внутри, и мы ещё
         страхуемся тут. PyAudio не блокируется, запись происходит
         ДО открытия аудио-потока (см. порядок вызовов в open_audio_stream).
-        На пути к set_vad_threshold (music-state) уже есть устоявшаяся
-        запись — значит путь безопасен.
 
-        Если устройство не подключено / write вернул False / исключение —
-        только лог-warning, нода продолжает работать с firmware default.
+        Запись параметров ReSpeaker сейчас выключена (#6403): write вернёт
+        False. Устройство не подключено / write вернул False / исключение —
+        только строка в журнале, нода работает с firmware default.
         """
         if not self.dsp_apply_on_start:
             return
@@ -879,16 +878,15 @@ class AudioNode(Node):
     def _on_music_state(self, msg: String) -> None:
         """Состояние музыки от mcp_server (Fix C).
 
-        При активной музыке поднимаем эффективный порог VAD (3.5 → 6-8 dB),
-        чтобы бит/мелодия не триггерили «речь». Порог применяется к железу
-        best-effort (set_vad_threshold может не поддерживаться на всех
-        прошивках ReSpeaker) и к программному гейту по RMS.
+        barge_in_with_music=True (по умолчанию, issue #1764): порог VAD
+        музыка не меняет. Перебить трек командой «робот, …» можно через
+        AEC ReSpeaker (Ch1 в 6-канальном режиме), он уже убрал музыку.
+        Не поднимали порог — и возвращать на остановке нечего.
 
-        Issue #1764: если barge_in_with_music=True, при активной музыке
-        НЕ поднимаем порог VAD и НЕ гейтим RMS — пользователь должен
-        мочь перебить TRACK командой «робот, …» через AEC ReSpeaker
-        (Ch1 в 6-канальном режиме). Аппаратный VAD остаётся на дефолтном
-        уровне; музыкальный фон уже подавлен AEC.
+        barge_in_with_music=False (строгий режим, Fix C): на время музыки
+        поднимаем порог (3.5 → 6-8 dB), чтобы бит не триггерил «речь», на
+        остановке возвращаем. К железу — best-effort, программный гейт по
+        RMS — в _vad_gated.
         """
         # Issue #3133: payload — JSON-снимок плеера (ADR-0141); парсер
         # понимает и старую плоскую строку. Мусор состояние не трогает.
@@ -897,30 +895,13 @@ class AudioNode(Node):
             return
         was_active = self.music_active
         self.music_active = snapshot.is_playing()
-        if self.music_active == was_active:
+        if self.music_active == was_active or self.barge_in_with_music:
             return
-        if self.music_active:
-            if self.barge_in_with_music:
-                # Issue #1764: оставляем VAD на дефолтном пороге — wake-word
-                # должен проходить как без музыки. AEC на ReSpeaker Ch1 уже
-                # убирает музыкальный сигнал из ASR-канала.
-                self.get_logger().info(
-                    f"🎵 [issue 1764] Музыка активна + barge_in_with_music=True "
-                    f"— VAD threshold остаётся {self.vad_threshold} dB "
-                    f"(wake-gate пропускает «робот» поверх трека)"
-                )
-                # НЕ зовём _apply_vad_threshold → железный VAD на дефолте.
-            else:
-                self.get_logger().info(
-                    f"🎵 [issue 989] Музыка активна — VAD threshold {self.vad_threshold} → "
-                    f"{self.music_vad_threshold} dB (strict mode)"
-                )
-                self._apply_vad_threshold(self.music_vad_threshold)
-        else:
-            self.get_logger().info(
-                f"🎵 [issue 989] Музыка остановлена — VAD threshold → {self.vad_threshold} dB"
-            )
-            self._apply_vad_threshold(self.vad_threshold)
+        threshold = self.music_vad_threshold if self.music_active else self.vad_threshold
+        self.get_logger().info(
+            f"🎵 [issue 989] music_active={self.music_active} — VAD threshold → {threshold} dB (strict mode)"
+        )
+        self._apply_vad_threshold(threshold)
 
     def _apply_vad_threshold(self, threshold: float) -> None:
         """Best-effort применение порога VAD к железу ReSpeaker."""
@@ -934,8 +915,9 @@ class AudioNode(Node):
             if ok:
                 self.get_logger().info(f"✅ [issue 989] ReSpeaker VAD threshold = {threshold} dB")
             else:
-                self.get_logger().warning(
-                    f"⚠️ [issue 989] ReSpeaker не принял threshold {threshold} dB — программный гейт остаётся"
+                self.get_logger().info(
+                    f"[issue 989] ReSpeaker VAD threshold {threshold} dB не записан — запись параметров "
+                    "ReSpeaker выключена (#6403), работает программный гейт"
                 )
         except Exception as exc:  # noqa: BLE001 — USB write может блокировать PyAudio
             self.get_logger().warning(

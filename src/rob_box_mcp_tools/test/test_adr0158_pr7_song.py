@@ -4,18 +4,23 @@
 ``/voice/tts/provider_state`` (3 голоса двух провайдеров), пресет пения идёт в TTS и в Suno.
 """
 
+import asyncio
+import json
 import threading
 from dataclasses import replace
+from functools import partial
 
 import pytest
 
 from rob_box_dialog_host.tts_voice_registry import sing_preset_for
 from rob_box_mcp_tools.base import MCPToolResult
+from rob_box_mcp_tools.engine import chooser_model
 from rob_box_mcp_tools.engine.engine_tools import SOURCE_DECLINED, DjSetTool, RequestMusicTool
 from rob_box_mcp_tools.engine.gen import song as sg
 from rob_box_mcp_tools.engine.gen.library import GeneratedMusicLibrary
 from rob_box_mcp_tools.engine.gen.provider import GenStatus, GenTicket, GenTrack, GenUnavailable
 from rob_box_mcp_tools.engine.search import ThemeHits
+from rob_box_music import knowledge as kn
 from rob_box_music.source import CacheTrack, SourceAsk, SourceContext, source_ask, source_candidates
 from rob_box_voice.sing_synth import synth_vocal_to_file
 
@@ -76,12 +81,74 @@ def test_second_try_may_succeed_and_llm_errors_are_not_retried():
     assert err.value.reason == "lyrics" and len(calls) == 1
 
 
+# ── кто и как пишет слова ─────────────────────────────────────────────────────
+
+
+class Lines:
+    """Журнал ноды: запоминает предупреждения."""
+
+    def __init__(self):
+        self.warnings = []
+
+    def warning(self, text):
+        self.warnings.append(text)
+
+
+def _wired_ask(monkeypatch, reply, env=None):
+    """Настоящий ``llm_harness`` над подменённой сетью: ``reply(тело запроса) -> слова``."""
+    httpx = pytest.importorskip("httpx")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "k")
+
+    async def handler(request):
+        words = await reply(json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(words)}}]})
+
+    def client(timeout_s):
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=timeout_s)
+
+    monkeypatch.setattr(chooser_model, "build_provider", partial(chooser_model.build_provider, client_factory=client))
+    return sg.harness_lyrics_ask({"DEEPSEEK_API_KEY": "k", **(env or {})})
+
+
+@pytest.mark.parametrize("env, model", [({}, "deepseek-v4-pro"), ({"LLM_HARNESS_MODEL": "m-1"}, "m-1")])
+def test_words_are_asked_from_the_senior_model_without_thinking(monkeypatch, env, model):
+    """Рассуждая, модель писала слова 27–39 с, и «минуты полторы» из фразы ожидания выходили двумя."""
+    sent = []
+
+    async def reply(body):
+        sent.append(body)
+        return GOOD
+
+    ask = _wired_ask(monkeypatch, reply, env)
+    assert sg.write_lyrics(ask, sg.SongRequest("тема"), "ru", sg.rules_text()) == sg.Song("Я робот", LYRICS)
+    assert [(body["model"], body["thinking"]) for body in sent] == [(model, {"type": "disabled"})]
+
+
+def test_words_that_do_not_come_in_time_are_a_refusal(monkeypatch):
+    async def reply(body):
+        await asyncio.sleep(5.0)
+        return GOOD
+
+    monkeypatch.setattr(sg, "LYRICS_DEADLINE_S", 0.05)
+    ask = _wired_ask(monkeypatch, reply)
+    with pytest.raises(sg.SongFailed) as err:
+        sg.write_lyrics(ask, sg.SongRequest("тема"), "ru", sg.rules_text())
+    assert err.value.reason == "lyrics" and "Timeout" in err.value.detail
+
+
+def test_without_the_key_there_is_nobody_to_write_the_words():
+    lines = Lines()
+    assert sg.harness_lyrics_ask({}, lambda: lines) is None
+    assert len(lines.warnings) == 1 and "петь не умею" in lines.warnings[0]
+
+
 def test_suno_tags_come_from_the_table_not_from_the_llm():
     assert sg.song_tags(sg.SongRequest("т", "grunge"), "deep male vocal") == (
         "grunge",
         "90s grunge rock, loud-quiet-loud, distorted guitars, deep male vocal",
     )
     assert sg.song_tags(sg.SongRequest("т", "нет-такого"), "")[0] == sg.DEFAULT_GENRE
+    assert sg.song_tags(sg.SongRequest("т"), "", "жалобный рок")[0] == sg.DEFAULT_GENRE
 
 
 # ── текущий голос ─────────────────────────────────────────────────────────────
@@ -193,6 +260,34 @@ def test_g7_the_song_is_sung_by_the_current_voice_with_its_preset(library, provi
     assert library.count == 2 and (result.title, result.provider, result.voice) == ("Я робот", provider, voice)
     assert result.duration_s == 74.8 and result.credits == 12.0  # из ответа провайдера
     assert library.ledger.spent_since("2000-01-01T00:00:00+00:00") == 12.0
+
+
+def _made_with_genre(library, request, answered):
+    """Песня, автор которой ответил жанром ``answered``: ``(просьба автору, схема ответа, заказ в Suno)``."""
+    asked = []
+
+    def ask(system, user, schema):
+        asked.append((user, schema))
+        return {**GOOD, "genre": answered}
+
+    studio, suno, *_ = _studio(library, lyrics=ask)
+    studio.make(request)
+    return (*asked[0], suno.jobs[0])
+
+
+@pytest.mark.parametrize("answered, genre", [("acoustic", "acoustic"), ("детская", "rock"), (None, "rock")])
+def test_the_writer_picks_the_genre_when_the_person_named_none(library, answered, genre):
+    """Песенка про воробушка выходила роком с дисторшном: неназванный жанр молча был роком (#3665)."""
+    user, schema, job = _made_with_genre(library, sg.SongRequest("про воробушка"), answered)
+    assert all(f"{key} ({style.name})" in user for key, style in kn.GEN_STYLES.items())
+    assert schema["properties"]["genre"]["enum"] == list(kn.GEN_STYLES) and "genre" in schema["required"]
+    assert job.style_key == genre and job.style_tags.startswith(kn.GEN_STYLES[genre].tags)
+
+
+def test_the_genre_the_person_named_is_neither_asked_nor_changed(library):
+    user, schema, job = _made_with_genre(library, sg.SongRequest("про воробушка", "grunge"), "acoustic")
+    assert "Жанр: гранж\n" in user and schema is sg.LYRICS_SCHEMA
+    assert job.style_key == "grunge"
 
 
 def test_vocal_workdir_is_removed_after_the_order(library, tmp_path):

@@ -152,6 +152,14 @@ services:
     # единственный писатель кличек предметов карты - слой (ADR-0169): файл слоя меняет только он; клиент - тул
     # rename_map_item в mcp_server: понял, о каком предмете речь, и передал имя, которое сказал человек
     clients_allowed: [mcp_server]
+  /map_layer/photo:
+    owner: map_layer_node
+    type: rob_box_perception_msgs/srv/MapItemPhoto
+    status: live
+    introduced_by: "#4369"
+    # снимки предметов карты лежат у слоя, только чтение; тул map_item_photo в mcp_server спрашивает, есть ли
+    # снимок, telegram_node забирает его и шлёт в чат
+    clients_allowed: [mcp_server, telegram_node]
 
 topics:
   # -- Вход речи и собеседник (PR-2: оба топика типизированы) ------------------
@@ -369,7 +377,9 @@ topics:
     introduced_by: "PR-12a (#3706)"
     # v2: ответ и фразы об исходе телеграм-агента своему чату (channel_ref telegram:<chat_id>); при v1 - эхо
     # /voice/dialogue/response, его удалит PR-15
-    writers_allowed: [dialog_node]
+    # mcp_server - только готовая песня хора и её исход чату, который её просил (kind=song, engine/choir_order.py,
+    # #5542): песня сочиняется и считается минуты, ход чата к этому времени давно кончился
+    writers_allowed: [dialog_node, mcp_server]
     readers: [telegram_node]
   /dialog/mind:
     owner: dialog_node

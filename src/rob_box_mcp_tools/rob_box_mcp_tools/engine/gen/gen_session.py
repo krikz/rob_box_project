@@ -54,9 +54,10 @@ from rob_box_music.works import norm
 
 from ..renardo_adapter import ALIGN_LEAD_BEATS
 from ..session import NEARLY_LEAD_BEATS
-from .audio import AudioUnavailable, audio_track
+from .audio import AudioUnavailable, audio_track, play_seconds, repeated
 from .budget import Budget
 from .cover import RTTTL_SOURCE
+from .library_play import content_fact
 from .pipeline import generate_into_cache
 from .provider import GEN_TIMEOUT_S, GenJob, GenUnavailable
 
@@ -761,9 +762,12 @@ class BridgeHold:
         self._owner, self._model, self._program, self._library = owner, model, program, library
         self._facts, self._log, self.on_live, self._run, self._wait = dict(facts or {}), logger, on_live, run, wait_s
         self._result: Optional[Tuple[str, str]] = None  # (id трека кэша, название)
+        self._seconds: Optional[float] = None  # сколько звучать результату; нет — один раз
+        self.sounds_s = 0.0  # сколько результат прозвучит на деле: проходы файла, ближайшие к сроку
         self._event = threading.Event()
         self.bridge_id = program.track_id
         self.live_id = ""
+        self._content: Dict[str, str] = {}  # что за запись результат (``library_play.content_fact``)
         self._submit = submit or _thread
         self.session = SetSession(owner, self._source, set_id=f"hold:{self.bridge_id}", bpm=program.bpm,
                                   logger=logger, tracks=2, fields=self._fields, on_track_started=self._started,
@@ -778,8 +782,10 @@ class BridgeHold:
         ids = {self.bridge_id, self.live_id} - {""}
         return self.session.active and bool(ids & {now.get("track_id"), now.get("pending")})
 
-    def deliver(self, library_id: str, title: str = "") -> bool:
-        """Результат готов: войдёт кроссфейдом на ближайшем такте. ``False`` — деку занял другой заказ."""
+    def deliver(self, library_id: str, title: str = "", seconds: Optional[float] = None) -> bool:
+        """Результат готов: войдёт кроссфейдом на ближайшем такте и прозвучит ``seconds`` (нет — один раз).
+        ``False`` — деку занял другой заказ."""
+        self._seconds = seconds
         return self._settle((library_id, title))
 
     def fail(self) -> bool:
@@ -822,7 +828,8 @@ class BridgeHold:
     def _fields(self, track_no: int) -> Dict[str, Any]:
         if track_no == 1 or self._result is None:
             return {**self._facts, "enabled": False}
-        return {"enabled": False, "title": self._result[1], "source": "generated", "library_id": self._result[0]}
+        return {"enabled": False, "title": self._result[1], "source": "generated", "library_id": self._result[0],
+                **self._content}
 
     def _started(self, track_id: str) -> str:
         if track_id == self.live_id and self._result is not None:
@@ -840,11 +847,14 @@ class BridgeHold:
             try:
                 track = replace(audio_track(self._library().get_track_info(self._result[0]), track_id, run=self._run),
                                 bpm_nominal=int(self._program.bpm))
+                track = repeated(track, self._seconds)
+                self.sounds_s = play_seconds(track)
             except (AudioUnavailable, KeyError) as exc:  # файл не звучит — финал моста, а не вечный мост
                 self._log.warning(f"⚠️ [bridge] {self.bridge_id}: результат {self._result[0]} не звучит: {exc}")
                 self._result = None
                 return self._finale(track_id, deck)
             self._library().increment_play_count(self._result[0])
+            self._content = content_fact(self._library().get_track_info(self._result[0]))
             self.live_id = track_id
             return track
         return self._finale(track_id, deck)

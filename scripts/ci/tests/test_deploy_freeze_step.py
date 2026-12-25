@@ -108,7 +108,7 @@ def test_step_marks_only_a_real_freeze(tmp_path: Path, check_rc: int, expect_out
     rc, out, log = _run(_steps()[_index(FREEZE)]["run"], tmp_path, {"env.main_pi_ip": "10.1.1.10"})
     assert rc == check_rc, log  # шаг падает и при замке, и при молчании Main Pi
     assert out.strip() == expect_output
-    assert "args: develop sshpass -p open ssh -o LogLevel=ERROR -o ConnectTimeout=10 ros2@10.1.1.10" in log
+    assert "args: develop ssh -o LogLevel=ERROR -o ConnectTimeout=10 ros2@10.1.1.10" in log
 
 
 def _summary(tmp_path: Path, freeze_locked: str) -> tuple[int, str]:

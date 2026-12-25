@@ -59,8 +59,8 @@ def _setup_step():
 
 def _setup_until_outputs():
     """Кусок шага setup, который только пишет GITHUB_ENV. Дальше идут
-    github.ref_name / sudo apt-get — их этот тест не исполняет. Раньше граница
-    была маркером бана #4653; бан снят (#5110), граница — первая запись
+    github.ref_name и ключ выкатки (#5400) — их этот тест не исполняет. Раньше
+    граница была маркером бана #4653; бан снят (#5110), граница — первая запись
     GITHUB_OUTPUT."""
     text = _setup_step()
     marker = 'echo "branch='
@@ -175,6 +175,15 @@ def _ssh_opts_line():
     return lines[0]
 
 
+DEPLOY_KEY = "/runner/_work/_temp/robbox_deploy_key"
+
+
+def _ssh_opts(target_opts="", key=DEPLOY_KEY):
+    """SSH_OPTS, какой её составит деплой: путь ключа выкатки и файл настроек ssh подставлены."""
+    line = _ssh_opts_line().replace("${ssh_target_opts}", target_opts).replace("${deploy_key}", key)
+    return re.fullmatch(r'echo "SSH_OPTS=(.*)" >> \$GITHUB_ENV', line).group(1)
+
+
 def test_without_ports_the_deploy_goes_by_address_as_before():
     """Переменных портов нет: имена плат — адреса, файла настроек ssh нет, SSH_OPTS прежний."""
     got = _run("staging", "local", {})
@@ -248,8 +257,7 @@ def test_one_forwarded_port_is_enough_to_switch_to_names():
 def test_ssh_resolves_the_names_to_the_forwarded_address_and_port():
     """Настоящий ssh читает файл и SSH_OPTS так, как их составит деплой."""
     got = _run("staging", "local", FORWARDED)
-    line = _ssh_opts_line().replace("${ssh_target_opts}", got["ssh_target_opts"])
-    ssh_opts = re.fullmatch(r'echo "SSH_OPTS=(.*)" >> \$GITHUB_ENV', line).group(1)
+    ssh_opts = _ssh_opts(got["ssh_target_opts"])
     for name, port in (
         ("robbox-main", "2220"),
         ("robbox-vision", "2221"),
@@ -267,18 +275,38 @@ def test_ssh_resolves_the_names_to_the_forwarded_address_and_port():
         assert "user ros2" in resolved and "stricthostkeychecking false" in resolved
 
 
-def test_ssh_opts_are_byte_for_byte_the_old_ones_without_ports():
-    """Без проброса SSH_OPTS не меняется: приставка пуста, остальное — прежняя строка.
+@pytest.mark.skipif(shutil.which("ssh") is None, reason="нужен клиент ssh")
+def test_deploy_ssh_enters_only_by_the_deploy_key():
+    """#5400: ssh берёт ключ выкатки и никакой другой, а пароль не спрашивает.
 
-    Прежняя строка с 12.12.2026 кончается на ``-o IPQoS=none`` (#5535).
+    Без IdentitiesOnly ssh перебрал бы и свои ключи раннера; без BatchMode на отказ
+    платы он ждал бы пароль до срока шага. Файл ключа здесь настоящий: вместо
+    отсутствующего ssh молча берёт ключи по умолчанию.
     """
-    line = _ssh_opts_line()
-    assert line.startswith(
-        'echo "SSH_OPTS=${ssh_target_opts}-o StrictHostKeyChecking=no '
-    )
-    assert line.replace("${ssh_target_opts}", "") == (
-        'echo "SSH_OPTS=-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 '
-        '-o ServerAliveInterval=5 -o ServerAliveCountMax=3 -o IPQoS=none" >> $GITHUB_ENV'
+    key = Path.cwd() / "robbox_deploy_key"
+    key.touch()
+    resolved = subprocess.run(
+        ["ssh", *_ssh_opts(key=str(key)).split(), "-G", "ros2@10.1.1.10"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    ).stdout.splitlines()
+    assert [row for row in resolved if row.startswith("identityfile")] == [f"identityfile {key}"]
+    assert "identitiesonly yes" in resolved
+    assert "batchmode yes" in resolved
+
+
+def test_ssh_opts_are_written_out_in_full():
+    """Строка SSH_OPTS целиком: файл настроек ssh (без проброса его нет), ключ выкатки, сроки.
+
+    ``-o IPQoS=none`` в конце — с 12.12.2026 (#5535), ключ в начале — с 25.12.2026 (#5400).
+    """
+    assert _ssh_opts_line().startswith('echo "SSH_OPTS=${ssh_target_opts}-i ${deploy_key} ')
+    assert _ssh_opts() == (
+        f"-i {DEPLOY_KEY} -o IdentitiesOnly=yes -o BatchMode=yes "
+        "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 "
+        "-o ServerAliveInterval=5 -o ServerAliveCountMax=3 -o IPQoS=none"
     )
 
 
@@ -290,10 +318,8 @@ def test_deploy_ssh_does_not_mark_its_packets():
     Клиент ssh по умолчанию метит пакеты 0x10 и 0x08: оба значения попадали
     в этот приоритет. С IPQoS=none метки нет ни в каком сеансе.
     """
-    line = _ssh_opts_line().replace("${ssh_target_opts}", "")
-    ssh_opts = re.fullmatch(r'echo "SSH_OPTS=(.*)" >> \$GITHUB_ENV', line).group(1)
     resolved = subprocess.run(
-        ["ssh", *ssh_opts.split(), "-G", "ros2@10.1.1.10"],
+        ["ssh", *_ssh_opts().split(), "-G", "ros2@10.1.1.10"],
         capture_output=True,
         text=True,
         timeout=30,
@@ -511,6 +537,18 @@ def test_silent_board_stops_the_deploy(tmp_path):
     assert proc.returncode == 2
     assert "Не удалось спросить роль у платы Main Pi (rc=255)" in proc.stdout
     assert "Connection refused" in proc.stdout
+
+
+def test_a_board_that_refuses_the_deploy_key_says_what_to_do(tmp_path):
+    """#5400: проверка роли — первый вход выкатки. Отказ в ключе — не «плата молчит»: сказано, где взять порядок."""
+    refusal = "ros2@192.168.2.121: Permission denied (publickey,password)."
+    board = _fake_board(tmp_path, body=f"echo '{refusal}' >&2\nexit 255")
+    proc = _check_role(tmp_path, "sound", "CHUANGONG_NODE=sound\n", board=board)
+    assert proc.returncode == 2
+    assert "::error title=Deploy key (#5400)::Sound Pi: плата не приняла ключ выкатки" in proc.stdout
+    assert "docs/runbooks/ssh-keys.md, раздел 5" in proc.stdout
+    assert refusal in proc.stdout
+    assert "Не удалось спросить роль" not in proc.stdout
 
 
 def test_ssh_noise_on_stderr_does_not_hide_the_role(tmp_path):

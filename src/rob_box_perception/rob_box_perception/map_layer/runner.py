@@ -4,8 +4,8 @@
 мастерской (``test_runner_4369.py``). Формат темы — ``rob_box_nav_common.map_layer_status``.
 
 Приметы и кличка (ADR-0169 §3): тема говорит, о каких Предметах пора спросить, Vision Pi спрашивает облачную модель,
-ответ приходит в ``on_portrait`` и ждёт в воротах, пока подтвердится поза того кадра. Человек называет Предмет сам —
-``rename``.
+ответ приходит в ``on_portrait`` и ждёт в воротах, пока подтвердится поза того кадра. Снимок из ответа ложится рядом
+со слоем (``photos``): по нему Предмет показывают человеку — ``photo``. Называет Предмет человек сам — ``rename``.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from rob_box_nav_common.map_item_words import item_word
 from rob_box_nav_common.rtabmap_stats import MapUpdate, Planar
 from rob_box_perception import camera_frame, people_names_topic
 from rob_box_perception.active_map import MapId, map_name_for
-from rob_box_perception.map_layer import pointing, portraits, store
+from rob_box_perception.map_layer import photos, pointing, portraits, store
 from rob_box_perception.map_layer.gate import LayerFeed, LocalizationGate
 from rob_box_perception.map_layer.layer import MapLayer
 from rob_box_perception.map_layer.model import (
@@ -43,6 +43,8 @@ from rob_box_perception.map_layer.model import (
 )
 from rob_box_perception.map_layer.params import ViewParams
 from rob_box_perception.map_layer.visibility import GridView, map_frame
+from rob_box_perception.map_layer.walls import Wall, find_walls
+from rob_box_perception.rtabmap_mode import LOCALIZATION, UNKNOWN
 
 #: Столько без кадра с известным местом камеры — слой не копит, с.
 _NO_CAMERA_SEC = 5.0
@@ -84,6 +86,7 @@ class _Shown(NamedTuple):
     items: Tuple[MapItem, ...] = ()
     #: О ком просим спросить облачную модель.
     wanted: Tuple[str, ...] = ()
+    walls: Tuple[Wall, ...] = ()
 
 
 class Renamed(NamedTuple):
@@ -115,7 +118,13 @@ class MapLayerRunner:
         self._gate = LocalizationGate()
         self._feed = LayerFeed(self._gate)
         self._layer = MapLayer()
+        #: Снимки Предметов этой карты.
+        self._album = photos.Album(None, log)
         self._grid: Optional[GridView] = None
+        #: Стены карты и сетка, на которой их искали.
+        self._walls: Tuple[Wall, ...] = ()
+        self._walls_grid: Optional[GridView] = None
+        self._mode = UNKNOWN
         self._map: Optional[MapId] = None
         self._map_trouble = ""
         self._frame_at = -math.inf
@@ -131,6 +140,7 @@ class MapLayerRunner:
 
     def on_mode(self, mode: str, now: float) -> None:
         """Режим узла rtabmap — слово из ``rtabmap_mode``."""
+        self._mode = mode
         self._gate.on_mode(mode, now)
 
     def on_guard(self, text: str, now: float) -> None:
@@ -189,13 +199,20 @@ class MapLayerRunner:
         self._show([event], now)
         return _named(event.item)
 
+    def photo(self, item_id: str) -> photos.Photo:
+        """Каким робот увидел Предмет вблизи, когда описывал его."""
+        return self._album.show(next((item for item in self._items() if item.item_id == item_id), None))
+
     def tick(self, now: float) -> None:
         """Проверить карту, отдать слою дождавшиеся кадры и ответы модели и показать, что вышло."""
         self._follow_map(now)
+        self._follow_grid()
         events = self._feed.feed(self._layer, self._grid, now)
         events.extend(self._take_answers(now))
         for event in events:
             self._log("info", _event_line(event))
+            if event.kind == MERGED:
+                self._album.merge(event.item.item_id, event.other_id)
         self._show(events, now)
 
     def stop(self) -> None:
@@ -211,6 +228,8 @@ class MapLayerRunner:
                 self._log("info", f"ответ модели о {answer.item_id[:8]} не пригодился: предмет пропал или уже описан")
             else:
                 events.append(event)
+                if answer.photo and not answer.trouble:
+                    self._album.save(answer.item_id, answer.photo)
         return events
 
     def _in_front(self, class_name: str, now: float) -> Tuple[str, str]:
@@ -239,10 +258,22 @@ class MapLayerRunner:
             return
         self._save()
         self._map = active
+        self._walls = ()
         path = self._file()
         self._saved = store.load(path, self._log) if path is not None else ()
         self._layer = MapLayer(items=self._saved)
+        self._album = photos.Album(path, self._log)
         self._gate.on_map(str(path or ""), now)
+
+    def _follow_grid(self) -> None:
+        """Новая сетка — новые стены. Пока карту снимают, сетка меняется всё время: ждём готовой."""
+        ready = self._mode == LOCALIZATION and not self._map_trouble and self._grid is not None
+        if not ready or self._grid is self._walls_grid:
+            return
+        self._walls_grid = self._grid
+        self._walls = find_walls(self._grid)
+        length_m = sum(wall.length_m for wall in self._walls)
+        self._log("info", f"стен на карте: {len(self._walls)}, всего {length_m:.0f} м")
 
     def _file(self) -> Optional[Path]:
         """Файл слоя; карта неизвестна или в ней ещё нет ни одного узла — ``None``."""
@@ -269,17 +300,18 @@ class MapLayerRunner:
     def _show(self, events: List[LayerEvent], now: float) -> None:
         """Опубликовать и записать слой: перемены — сразу, уточнённые места — раз в минуту."""
         status = self._status(now)
-        news = status != self._shown.status
-        if news:
+        if status != self._shown.status:
             self._log("info", _status_line(status))
-        if not events and not news and now < self._shown_at + _REFINED_SEC:
+        news = events or (status, self._walls) != (self._shown.status, self._shown.walls)
+        if not news and now < self._shown_at + _REFINED_SEC:
             return
         self._shown_at = now
-        shown = _Shown(status, self._items(), self._layer.wanted(now) if status.collecting else ())
+        wanted = self._layer.wanted(now) if status.collecting else ()
+        shown = _Shown(status, self._items(), wanted, self._walls)
         if shown != self._shown:
             self._shown = shown
-            items = (asdict(item) for item in shown.items)
-            self._publish(map_layer_status.payload(now, *status, items, shown.wanted))
+            items, walls = map(asdict, shown.items), (wall._asdict() for wall in shown.walls)
+            self._publish(map_layer_status.payload(now, *status, items, shown.wanted, walls))
         self._save()
 
     def _save(self) -> None:

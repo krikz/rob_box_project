@@ -9,13 +9,18 @@
     робота разобрал с одной ошибкой в слове, рэп — в кашу («бум-бум…»). Берём только уверенные отрезки;
   * люди в кадре — Шифу сразу видит предупреждение; решает он (правило канала).
 Нет сети, ключа, ffmpeg или whisper — пост собирается, как раньше, без этого. ``STUDIO_FILE_LOOK=0`` выключает разбор.
+
+Агенту студии (``describe``, разбор 24.12) нужно другое: где в записи говорят и где звучит. Он режет по времени, а сам
+не видит и не слышит — из десяти видео с хором робота он взял первые попавшиеся 11 секунд и подложил чужую музыку.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import os
 import subprocess
+from array import array
 from pathlib import Path
 from typing import Optional
 
@@ -35,6 +40,22 @@ WHISPER_MODEL = os.environ.get("STUDIO_WHISPER_MODEL", "base")
 PEOPLE = {"да": True, "нет": False}
 SEEN_CHARS = 400
 SPEECH_CHARS = 300
+NO_SHEET = "кадры не разобрал: лист кадров не собрался"
+
+# --- разбор для агента (describe)
+MOTION_EXT = (*sorted(lib.VIDEO_EXT), ".mov", ".m4v", ".mkv", ".webm")
+AUDIO_EXT = (".mp3", ".m4a", ".ogg", ".oga", ".wav", ".flac", ".opus")
+KINDS = {"видео": MOTION_EXT, "фото": (*sorted(lib.PHOTO_EXT), *sorted(lib.ANIMATION_EXT)), "звук": AUDIO_EXT}
+HEARD_SECONDS = 180  # слушаем дольше, чем для текста поста: агент ищет место, а не цитату
+# Проба 24.12 на записях из мастерской: просьбы и ответы робота — от −0.42 до −0.62, no_speech до 0.08; выдуманный
+# whisper повтор под музыку — no_speech 0.55. Агент знает, что слова могут быть неверны, поэтому порог мягче.
+HEARD_LOGPROB = -0.8
+RATE = 8000  # Гц: громкости по секундам хватает
+FULL_SCALE = 32768
+QUIET_DB = 12  # дБ ниже громких мест записи — уже не «звучит»
+SILENCE_DB = -55  # дБ от полной шкалы: тише — тишина, даже если громче в записи ничего нет
+PEAK_SECONDS = 10
+SPANS_SHOWN = 8
 
 LOOK_PROMPT = (
     "Это {what}. Опиши, что видно, — для автора поста, который сам знает, что снимал. Верни СТРОГО JSON без "
@@ -75,12 +96,17 @@ def _run(cmd: list, timeout: int, env: Optional[dict] = None) -> Optional[subpro
         return None
 
 
+def kind(path: Path) -> str:
+    """Что за файл: «видео», «фото», «звук»; пусто — разбирать нечего (PDF, скан, архив)."""
+    return next((name for name, known in KINDS.items() if Path(path).suffix.lower() in known), "")
+
+
 def sheet(path: Path, out_dir: Path) -> Optional[Path]:
     """Лист кадров: у видео — 12 кадров через равные промежутки, у фото — само фото, уменьшенное. None — не вышло."""
     path = Path(path)
     out_dir.mkdir(parents=True, exist_ok=True)
     dest = out_dir / f"{path.stem}.sheet.jpg"
-    if path.suffix.lower() in lib.VIDEO_EXT:
+    if path.suffix.lower() in MOTION_EXT:
         seconds = lib.video_meta(path).get("duration") or 0
         if not seconds:
             return None
@@ -122,24 +148,38 @@ def listen(path: Path, run=None) -> dict:
     path = Path(path)
     if path.suffix.lower() not in lib.VIDEO_EXT or not WHISPER_PYTHON.is_file():
         return {}
-    run = run or _run
+    segments, reason = _segments(path, LISTEN_SECONDS, run)
+    if reason:
+        return {"error": reason}
+    kept = [_words(item) for item in segments if _sure(item, LOGPROB_MIN)]
+    return {"speech": " ".join(kept)[:SPEECH_CHARS], "kept": len(kept), "total": len(segments)}
+
+
+def _segments(path: Path, seconds: int, run=None) -> tuple:
+    """Отрезки whisper за первые ``seconds`` с и причина, если их нет."""
     env = dict(os.environ, HF_HUB_OFFLINE="1")  # модель — из кэша, в сеть не ходим
-    done = run([str(WHISPER_PYTHON), "-c", WHISPER_SCRIPT, str(path), WHISPER_MODEL, str(LISTEN_SECONDS)], 180, env)
+    cmd = [str(WHISPER_PYTHON), "-c", WHISPER_SCRIPT, str(path), WHISPER_MODEL, str(seconds)]
+    done = (run or _run)(cmd, 180, env)
     if done is None or done.returncode != 0:
         lines = (done.stderr or "").strip().splitlines() if done is not None else []
-        return {"error": f"речь не распознал: {lines[-1] if lines else 'whisper не запустился'}"[:200]}
+        return [], f"речь не распознал: {lines[-1] if lines else 'whisper не запустился'}"[:200]
     try:
-        segments = json.loads(done.stdout or "[]")
+        return json.loads(done.stdout or "[]"), ""
     except ValueError:
-        return {"error": "речь не распознал: ответ whisper не JSON"}
-    kept = [
-        " ".join(str(item.get("text") or "").split())
-        for item in segments
-        if float(item.get("avg_logprob") or -9) >= LOGPROB_MIN
+        return [], "речь не распознал: ответ whisper не JSON"
+
+
+def _words(item: dict) -> str:
+    return " ".join(str(item.get("text") or "").split())
+
+
+def _sure(item: dict, logprob: float) -> bool:
+    """Отрезок распознан уверенно: это речь, а не музыка, и в ней хотя бы два слова."""
+    return (
+        float(item.get("avg_logprob") or -9) >= logprob
         and float(item.get("no_speech_prob") or 1) <= NO_SPEECH_MAX
-        and len(str(item.get("text") or "").split()) >= 2
-    ]
-    return {"speech": " ".join(kept)[:SPEECH_CHARS], "kept": len(kept), "total": len(segments)}
+        and len(_words(item).split()) >= 2
+    )
 
 
 def analyze(path: Path, out_dir: Path, call=None, run=None) -> dict:
@@ -148,21 +188,153 @@ def analyze(path: Path, out_dir: Path, call=None, run=None) -> dict:
         return {}
     path = Path(path)
     result: dict = {"errors": []}
-    picture = sheet(path, out_dir)
-    if picture is None:
-        result["errors"].append("кадры не разобрал: лист кадров не собрался")
-    else:
-        seen = look(picture, path.suffix.lower() in lib.VIDEO_EXT, call=call)
-        if seen.get("error"):
-            result["errors"].append(seen["error"])
-        else:
-            result.update(seen)
+    _see(result, path, out_dir, call)
     heard = listen(path, run=run)
     if heard.get("error"):
         result["errors"].append(heard["error"])
     elif heard:
         result.update(speech=heard["speech"], speech_parts=[heard["kept"], heard["total"]])
     return result
+
+
+def _see(result: dict, path: Path, out_dir: Path, call) -> None:
+    """Кадры — в разбор: что видно, есть ли люди, текст на экранах; не вышло — причина в ``errors``."""
+    picture = sheet(path, out_dir)
+    seen = {"error": NO_SHEET} if picture is None else look(picture, path.suffix.lower() in MOTION_EXT, call=call)
+    if seen.get("error"):
+        result["errors"].append(seen["error"])
+    else:
+        result.update(seen)
+
+
+# --------------------------------------------------------------------------- для агента студии
+
+
+def describe(path: Path, out_dir: Path, call=None, run=None) -> dict:
+    """Файл Шифу для задачи агента: размеры, кадры, речь со временем, где звучит и где громче всего.
+
+    Удачный разбор остаётся рядом с листом кадров: вторая попытка с той же пачкой не ждёт и модель не тратит."""
+    path = Path(path)
+    size, known = path.stat().st_size, out_dir / f"{path.stem}.json"
+    try:
+        kept = json.loads(known.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        kept = {}
+    if kept.get("bytes") == size:
+        return kept
+    result = {"what": kind(path), "bytes": size, "errors": []}
+    if result["what"] != "звук":
+        _see(result, path, out_dir, call)
+    if result["what"] != "фото":
+        _hear(result, path, run)
+    if not result["errors"]:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        known.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    return result
+
+
+def _hear(result: dict, path: Path, run) -> None:
+    """Длительность, громкость по времени и речь — в разбор. Запись без звука — ``sound: False``."""
+    meta, levels = lib.video_meta(path) if result["what"] == "видео" else {}, _levels(path)
+    result.update(
+        seconds=float(meta.get("duration") or len(levels)), size=[meta.get("width"), meta.get("height")],
+        sound=bool(levels) and max(levels) > SILENCE_DB,
+    )  # fmt: skip
+    if not result["sound"]:
+        return
+    result.update(loud=_loud(levels), peak=_peak(levels))
+    if not WHISPER_PYTHON.is_file():
+        result["errors"].append("речь не распознал: whisper не установлен")
+        return
+    segments, reason = _segments(path, HEARD_SECONDS, run)
+    if reason:
+        result["errors"].append(reason)
+    sure = [item for item in segments if _sure(item, HEARD_LOGPROB)]
+    result["speech"] = [[item.get("start") or 0.0, item.get("end") or 0.0, _words(item)] for item in sure]
+
+
+def _levels(path: Path) -> list:
+    """Громкость записи по секундам, дБ от полной шкалы. Пусто — звуковой дорожки нет."""
+    cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(path)]
+    cmd += ["-vn", "-ac", "1", "-ar", str(RATE), "-f", "s16le", "-"]
+    try:
+        done = subprocess.run(cmd, capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    samples = array("h")
+    samples.frombytes(done.stdout[: len(done.stdout) // samples.itemsize * samples.itemsize])
+    seconds = [samples[start : start + RATE] for start in range(0, len(samples), RATE)]
+    if len(seconds) > 1 and len(seconds[-1]) < RATE // 2:
+        seconds.pop()  # обрывок последней секунды
+    return [_decibels(second) for second in seconds]
+
+
+def _decibels(samples: array) -> float:
+    power = sum(value * value for value in samples) / len(samples)
+    return round(10 * math.log10(max(power, 1.0) / FULL_SCALE**2), 1)
+
+
+def _loud(levels: list) -> list:
+    """Где запись звучит: [начало, конец] в секундах. Порог — от громких мест самой записи, паузы до 1 с не рвут."""
+    floor = max(SILENCE_DB, sorted(levels)[int(0.9 * (len(levels) - 1))] - QUIET_DB)
+    spans: list = []
+    for second, level in enumerate(levels):
+        if level < floor:
+            continue
+        if spans and second - spans[-1][1] <= 1:
+            spans[-1][1] = second + 1
+        else:
+            spans.append([second, second + 1])
+    return spans
+
+
+def _peak(levels: list) -> list:
+    """Самые громкие ``PEAK_SECONDS`` секунд подряд."""
+    width = min(PEAK_SECONDS, len(levels))
+    start = max(range(len(levels) - width + 1), key=lambda at: sum(levels[at : at + width]))
+    return [start, start + width]
+
+
+def told(result: dict) -> list:
+    """Разбор ``describe`` строками для задачи агента; что угадала модель, помечено."""
+    if not result:
+        return []
+    lines = [", ".join(_facts(result))]
+    if result.get("seen"):
+        people = {True: "Видны люди", False: "Людей не видно"}.get(result.get("people"), "Есть ли люди — не ясно")
+        screen = f"; на экранах читается «{result['screen_text']}»" if result.get("screen_text") else ""
+        seen = result["seen"].rstrip(" .")
+        lines.append(f"на кадрах (описала модель, может ошибаться): {seen}. {people}{screen}")
+    if result.get("speech"):
+        said = "; ".join(f"{_clock(start)}–{_clock(end)} с «{text}»" for start, end, text in result["speech"])
+        lines.append(f"речь (распознана автоматически, слова могут быть неверны): {_clip(said, 700)}")
+    if result.get("robot"):  # studio_robot_log.attach
+        events = "; ".join(f"{start}–{end} с {what}" for start, end, what in result["robot"])
+        lines.append(f"по журналу робота (слова и названия точные, время ±2 с): {_clip(events, 900)}")
+    if result.get("loud"):
+        spans = sorted(sorted(result["loud"], key=lambda span: span[0] - span[1])[:SPANS_SHOWN])
+        heard = ", ".join(f"{start}–{end}" for start, end in spans)
+        lines.append(f"звучит: {heard} с; громче всего {result['peak'][0]}–{result['peak'][1]} с")
+    return lines + result["errors"]
+
+
+def _facts(result: dict) -> list:
+    """«видео 77 с», «480×852», «со звуком» — без догадок."""
+    seconds, size = result.get("seconds"), result.get("size") or [None]
+    facts = [f"{result['what']} {_clock(seconds)} с" if seconds else result["what"]]
+    if all(size):
+        facts.append(f"{size[0]}×{size[1]}")
+    if result["what"] == "видео":
+        facts.append("со звуком" if result.get("sound") else "без звука")
+    return facts
+
+
+def _clock(seconds: float) -> str:
+    """Секунды для окна клипа: с десятыми, целые — без них."""
+    return f"{round(float(seconds), 1):g}"
+
+
+# --------------------------------------------------------------------------- для поста по одному файлу
 
 
 def watch(path: Path, progress, out_dir: Path) -> dict:

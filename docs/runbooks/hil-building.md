@@ -73,7 +73,8 @@
 
 1. Замок стенда — свой: первое слово `stand.lock` = `BUILDING_OWNER`. Скрипт замок не берёт, только сверяет
    (как `hil-checks`). Деплой не идёт, робот на кирпичах.
-2. Ключи в `authorized_keys` Main Pi, Vision Pi, Sound Pi и песочницы. Пароли нельзя.
+2. Вход по ключу на Main Pi, Vision Pi, Sound Pi (список ключей плат — [ssh-keys.md](ssh-keys.md)) и на песочницу
+   (её `~/.ssh/authorized_keys`). Пароли нельзя.
 3. Образ `rob_box_sim:hil` на песочнице есть (тот же, что для `hil-video`). Новые модули `rob_box_sim`
    (план, вердикты, рекордер) едут копией из чекаута (`pylib`), образ пересобирать не нужно.
 4. Чекаут оператора — develop с влитым #4568 (в пакете `rob_box_sim` есть модуль `loc_metrics`).
@@ -152,7 +153,7 @@ scripts/hil/hil.sh off
   (`building_run.random_starts`: свободные позы, зазор корпуса ≥ 0.35 м, разнос ≥ 6 м, попеременно запад и
   одинаковое крыло, сид `BUILDING_SEED`), потом похищения `kidnap_similar` (из `room_203` к `room_210`, через
   15 с — на два кабинета вдоль крыла) и `kidnap_far` (из деканата к библиотеке, через 15 с — в холл). Телепорт —
-  `ign service /world/building/set_pose` для модели `rob_box`, шаг ждёт скачка истины.
+  `gz service /world/building/set_pose` для модели `rob_box`, шаг ждёт скачка истины.
 - **voice** (`BUILDING_VOICE=1`). Реплики из `BUILDING_VOICE_TARGETS` (`имя=фраза|…`) уходят в диалог через
   `scripts/robot_dev/inject.sh`; шаг `arrive` ждёт до 300 с, пока истина окажется у точки. Робот не поехал
   (модель не позвала тул) — `NOT_TRIGGERED`, а не PASS.

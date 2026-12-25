@@ -3,7 +3,8 @@
 ``scenarios/reverse.yaml`` — цели позади с тем же курсом: дерево разворота не делает и отдаёт путь контроллеру
 ``FollowPathBackUp``. ``scenarios/turn_around.yaml`` — цели позади со встречным курсом: дерево разворачивает корпус
 перед ``FollowPath``. Правило выбора — ``rob_box_teleop.turn_in_place.turn_before_follow``; здесь его условия
-записаны геометрией сценария, чтобы правка целей не увела сценарий от того, ради чего он сделан.
+записаны геометрией сценария, чтобы правка целей не увела сценарий от того, ради чего он сделан. Мир
+``low_behind`` из ``baseline.yaml`` — ход назад мимо коробки, которой лидар не видит (#6972).
 """
 
 from __future__ import annotations
@@ -21,12 +22,15 @@ REPO = Path(__file__).resolve().parents[3]
 SIM = REPO / "src" / "rob_box_sim"
 REVERSE = SIM / "scenarios" / "reverse.yaml"
 TURN_AROUND = SIM / "scenarios" / "turn_around.yaml"
+BASELINE = SIM / "scenarios" / "baseline.yaml"
 #: Длина корпуса (footprint nav2_params.yaml): путь короче неё дерево «позади» не считает.
 BODY_LENGTH_M = 0.61
 #: Граница «сдай назад» / «разворот перед дорогой» — rob_box_teleop.turn_in_place.BACK_UP_MAX_M.
 BACK_UP_MAX_M = 3.0
 #: Ближе к курсу путь считается путём сбоку, его ведёт ``FollowPath``, — turn_in_place.BACK_UP_BEARING_RAD.
 BACK_UP_BEARING_RAD = math.radians(130.0)
+#: Столько сторож близости помнит на ходу точку дальномера, с, — rob_box_teleop.floor_points.KEEP_S.
+GUARD_KEEP_S = 3.0
 
 
 def _wrap(angle: float) -> float:
@@ -92,3 +96,27 @@ def test_first_goal_of_both_polygon_scenarios_is_a_plain_forward_run():
     for path in (REVERSE, TURN_AROUND):
         start, goal = next(_legs(path, "polygon"))
         assert _bearing(start, goal) == 0.0 and goal["yaw"] == 0.0
+
+
+def _low_box():
+    (box,) = [b for b in load_world_boxes(SIM / "worlds" / "low_behind.sdf") if b.height < 0.5]
+    return box
+
+
+def test_low_behind_goal_is_a_back_up_past_the_box():
+    start, goal = next(_legs(BASELINE, "low_behind"))
+    assert abs(_bearing(start, goal)) > BACK_UP_BEARING_RAD
+    assert goal["yaw"] == start["yaw"]
+    assert BODY_LENGTH_M < _distance(start, goal) <= BACK_UP_MAX_M
+    box = _low_box()
+    assert goal["x"] < box.cx - box.sx / 2 - BODY_LENGTH_M, "цель — за коробкой"
+    assert clearance(Pose2D(goal["x"], goal["y"], goal["yaw"]), [box]) > 0.3
+
+
+def test_low_behind_stick_pushes_into_the_box_longer_than_the_guard_remembers():
+    """Встать мало: стоп должен держаться, пока держат стик, хотя коробка давно в слепом клине датчиков."""
+    home, stick = list(_legs(BASELINE, "low_behind"))[-1]
+    assert (home["x"], home["y"], home["yaw"]) == (0.0, 0.0, 0.0), "стик — с места спавна, спиной к коробке"
+    assert stick["drive"] < 0
+    until_contact = clearance(Pose2D(0, 0, 0), [_low_box()]) / abs(stick["drive"])
+    assert stick["seconds"] - until_contact > GUARD_KEEP_S

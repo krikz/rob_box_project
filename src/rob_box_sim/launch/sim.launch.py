@@ -30,7 +30,7 @@ gz_ros2_control и spawn берут URDF у него, а не у ``/robot_state_
 (``/ceiling_camera/image_raw``, ``/ceiling_camera/camera_info``) — метки AprilTag на потолке мира стенда.
 
 Дальномеры у пола (``SIM_TOF=2|4|8`` в окружении, #6972): мост облаков датчиков и rob_box_sim.tof_cloud — цели и
-свободные лучи для карт Nav2. В HIL их нет: карты строит nav2 робота, а кадров ``tof_*`` в его URDF нет.
+свободные лучи для карт Nav2 и сторожа близости. В HIL их нет: там стек робота, а кадров ``tof_*`` в его URDF нет.
 
 Человек (``SIM_PERSON=x,y`` в окружении, #6080): столб config/person.sdf перед роботом и мост его скорости и
 истинного места - стенд слежения rob_box_sim.follow_bench. В HIL его нет.

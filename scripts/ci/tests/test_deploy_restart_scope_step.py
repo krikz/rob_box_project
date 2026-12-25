@@ -5,7 +5,7 @@
 он — шаг снимает стек (с отчётом об остановке) и поднимает его целиком, как раньше. Ключ ``all`` — прежний порядок
 без изменений. Умолчание — ``changed`` (с 17.12.2026, после выкаток №46–№50).
 
-Шаги исполняются через bash как написаны в workflow; ``sshpass``, ``docker`` и скрипты платы — подставные.
+Шаги исполняются через bash как написаны в workflow; ``ssh``, ``docker`` и скрипты платы — подставные.
 """
 
 from __future__ import annotations
@@ -24,8 +24,8 @@ WORKFLOW = REPO_ROOT / ".github" / "workflows" / "L-Deploy and Verify.yml"
 BOARDS = {"Vision Pi": "vision", "Sound Pi": "sound", "Main Pi": "main"}
 needs_bash = pytest.mark.skipif(os.name != "posix" or shutil.which("bash") is None, reason="нужен bash и POSIX")
 
-# sshpass -p open ssh <настройки> ros2@плата '<команда>': команда исполняется здесь же.
-FAKE_SSHPASS = r"""#!/usr/bin/env bash
+# ssh <настройки> ros2@плата '<команда>': команда исполняется здесь же.
+FAKE_SSH = r"""#!/usr/bin/env bash
 exec bash -c "${@: -1}"
 """
 FAKE_DOCKER = r"""#!/usr/bin/env bash
@@ -73,7 +73,7 @@ def _board(tmp_path: Path, role: str) -> dict[str, str]:
         (scripts / name).write_text(FAKE_SCRIPT.format(name=name, rc_var=rc_var), encoding="utf-8")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for name, body in (("sshpass", FAKE_SSHPASS), ("docker", FAKE_DOCKER)):
+    for name, body in (("ssh", FAKE_SSH), ("docker", FAKE_DOCKER)):
         (bin_dir / name).write_text(body, encoding="utf-8")
         (bin_dir / name).chmod(0o755)
     return {

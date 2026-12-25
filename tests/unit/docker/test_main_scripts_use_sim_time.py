@@ -110,7 +110,7 @@ kill() { :; }
 
 SIM_SWITCHES = (
     "USE_SIM_TIME", "URDF_SIM", "NAV2_PARAMS_OVERLAYS", "NAV2_SMOOTH_CMD_VEL", "NAV2_BEHAVIOR_BARE_FOOTPRINT",
-    "NAV2_SPEED_OVERLAY", "RTABMAP_START_MODE",
+    "NAV2_SPEED_OVERLAY", "TOF_SENSORS", "RTABMAP_START_MODE",
     "RTABMAP_SIM_TAG_LINEAR_VARIANCE",
     "RTABMAP_TAG_ANGULAR_VARIANCE",
     "RTABMAP_ODOM_LOG_LEVEL",
@@ -909,6 +909,76 @@ def test_nav2_speed_zones_missing_mask_fails_loudly():
     r = run_script("nav2/start_nav2_direct.sh", {"NAV2_SPEED_MASK_YAML": "/nonexistent/mask.yaml"})
     assert r.returncode != 0
     assert "NAV2_SPEED_MASK_YAML='/nonexistent/mask.yaml'" in r.stdout
+    assert not any(line.startswith("RUN: ros2 run") for line in r.stdout.splitlines())
+
+
+# ── Дальномеры у пола (#6972) ────────────────────────────────────────────────
+# TOF_SENSORS ставит compose из docker/main/.env: 0 — датчиков нет, и команды узлов ровно прежние. 2, 4, 8 — карты
+# читают облака датчиков (tof.yaml), рядом с узлами Nav2 идёт tof_forget.py: срок жизни меток в глобальной карте.
+
+TOF_OVERLAY = "/config/nav2/tof.yaml"
+TOF_FORGET = "RUN: python3 /scripts/tof_forget.py --ros-args "
+RSP_SCRIPT = "robot_state_publisher/start_robot_state_publisher.sh"
+RSP_XACRO = "XACRO: /workspace/src/rob_box_description/urdf/rob_box.xacro"
+
+
+@pytest.mark.parametrize("value", ["", "0"])
+def test_without_rangefinders_the_robot_gets_the_old_commands(value):
+    nav2 = run_script("nav2/start_nav2_direct.sh", {"TOF_SENSORS": value})
+    assert nav2.returncode == 0, nav2.stdout
+    assert commands(nav2.stdout) == nav2_expected("")
+    rsp = run_script(RSP_SCRIPT, {"TOF_SENSORS": value})
+    assert rsp.returncode == 0, rsp.stdout
+    assert commands(rsp.stdout) == RSP_EXPECTED
+
+
+@pytest.mark.parametrize("value", ["2", "4", "8"])
+@pytest.mark.parametrize("sim, sim_args", [({}, ""), ({"USE_SIM_TIME": "true"}, "-p use_sim_time:=true ")])
+def test_rangefinders_add_their_overlay_to_every_node_and_the_forgetting_node(value, sim, sim_args):
+    r = run_script("nav2/start_nav2_direct.sh", {"TOF_SENSORS": value, **sim})
+    assert r.returncode == 0, r.stdout
+    nodes = [
+        line.replace(f"--params-file {PARAMS} ", f"--params-file {PARAMS} --params-file {TOF_OVERLAY} ")
+        for line in nav2_expected(sim_args)
+    ]
+    assert commands(r.stdout) == sorted([*nodes, f"{TOF_FORGET}{sim_args}-r __node:=tof_forget"])
+    assert f"Дальномеры у пола: {value}, оверлей {TOF_OVERLAY}" in r.stdout
+
+
+def test_rangefinders_overlay_goes_between_the_sim_overlays_and_the_speed():
+    """Список слоёв глобальной карты в оверлее датчиков полный: оверлей сима после него снял бы слой."""
+    a = (SIM_NAV2 / "global_static.yaml").as_posix()
+    switches = {
+        "TOF_SENSORS": "4",
+        "NAV2_PARAMS_OVERLAYS": a,
+        "NAV2_SPEED_MASK_YAML": "/config/nav2/speed_mask.yaml",
+        "NAV2_SPEED_OVERLAY": SPEED_OVERLAY,
+    }
+    r = run_script("nav2/start_nav2_direct.sh", switches)
+    assert r.returncode == 0, r.stdout
+    files = [PARAMS, a, "/config/nav2/speed_zones.yaml", TOF_OVERLAY, SPEED_OVERLAY]
+    expected = "--ros-args " + "".join(f"--params-file {name} " for name in files)
+    nodes = [line for line in nav2_node_lines(r.stdout) if not _is_speed_mask_line(line) and TOF_FORGET not in line]
+    assert len(nodes) == len(NAV2_NODES) + 1
+    for line in nodes:
+        assert expected in line, line
+
+
+def test_rangefinder_links_go_into_the_urdf():
+    r = run_script(RSP_SCRIPT, {"TOF_SENSORS": "4"})
+    assert r.returncode == 0, r.stdout
+    assert f"{RSP_XACRO} tof_sensors:=4" in commands(r.stdout)
+    # В симе раскладку берёт из окружения сам rob_box.xacro (SIM_TOF), аргумент робота он там не слушает.
+    sim = run_script(RSP_SCRIPT, {"TOF_SENSORS": "4", "URDF_SIM": "true"})
+    assert f"{RSP_XACRO} sim:=true tof_sensors:=4" in commands(sim.stdout)
+
+
+@pytest.mark.parametrize("value", ["3", "four", "true", "-2"])
+def test_bad_number_of_rangefinders_fails_loudly(value):
+    """Без датчиков, которые заказали, молча не едем. В URDF такое значение отвергает сам xacro (test_xacro_sim_arg)."""
+    r = run_script("nav2/start_nav2_direct.sh", {"TOF_SENSORS": value})
+    assert r.returncode != 0
+    assert f"TOF_SENSORS='{value}'" in r.stdout
     assert not any(line.startswith("RUN: ros2 run") for line in r.stdout.splitlines())
 
 

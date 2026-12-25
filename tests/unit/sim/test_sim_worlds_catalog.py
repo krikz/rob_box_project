@@ -68,6 +68,13 @@ def test_low_obstacle_is_below_lidar_but_hits_body():
     assert abs(low[0].cy) < low[0].sy / 2 and 0 < low[0].cx < 5
 
 
+def test_low_behind_is_the_same_trouble_on_the_way_back():
+    (low,) = [b for b in load_world_boxes(WORLDS / "low_behind.sdf") if b.height < 0.5]
+    assert ROBOT_BODY_BOTTOM_Z < low.height < SIM_LIDAR_Z
+    # на прямой от спавна к цели (-2.8, 0)
+    assert abs(low.cy) < low.sy / 2 and -2.8 < low.cx < 0
+
+
 def test_sdf_parser_composes_model_link_collision_poses():
     text = """<sdf version="1.8"><world name="w">
       <model name="m"><pose>1 0 0 0 0 1.5707963</pose>

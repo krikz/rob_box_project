@@ -9,7 +9,7 @@ import pytest
 from rob_box_mcp_tools.engine.gen.audio import SERVER_WAV
 from rob_box_mcp_tools.engine.gen.choir import KIND
 from rob_box_mcp_tools.engine.gen.choir_levels import choir_levels
-from rob_box_mcp_tools.engine.gen.library_play import play_library_track
+from rob_box_mcp_tools.engine.gen.library_play import content_fact, play_library_track
 from rob_box_music import knowledge as kn
 
 from .test_engine_player_owner import FakeAdapter, _owner, _program
@@ -75,9 +75,28 @@ def test_same_title_or_unknown_audio_format_keeps_regular_playback(tmp_path, kin
     assert result.success and "choir_levels" not in json.loads(states[-1])["dj"]
 
 
+@pytest.mark.parametrize("kind,content", [(KIND, "song"), ("song", "song"), ("robot_song", "song"),
+                                          ("cover", "piece"), ("instrumental", "нет")])
+def test_started_of_a_cached_record_says_whether_a_voice_or_a_piece_came_in(tmp_path, kind, content):
+    """24.12 12:53Z: хор встал посреди рэпа, и 15 с звучали два голоса. По ``content`` события ``started`` чтение
+    уступает (ADR-0150 §5.6.4); инструментал - фон, поля нет."""
+    adapter = FakeAdapter()
+    owner, _, events, _ = _owner(adapter)
+    assert play_library_track(SimpleNamespace(_player_owner=owner), _library(tmp_path, kind), "record").success
+    adapter.fire()
+    assert events[0]["event"] == "started" and events[0].get("content", "нет") == content
+
+
+@pytest.mark.parametrize("info,content", [({"is_instrumental": True}, {}),
+                                          ({"kind": "", "is_instrumental": True}, {}),
+                                          ({"is_instrumental": False}, {"content": "song"})])
+def test_old_records_without_a_kind_are_told_by_the_instrumental_flag(info, content):
+    assert content_fact(info) == content
+
+
 def test_bridge_and_replacement_do_not_inherit_the_choir(tmp_path):
     adapter = FakeAdapter()
-    owner, states, _, _ = _owner(adapter)
+    owner, states, events, _ = _owner(adapter)
     node, library = SimpleNamespace(_player_owner=owner), _library(tmp_path)
     play_library_track(node, library, "choir")
     owner.play(_program(), once=True)
@@ -88,3 +107,4 @@ def test_bridge_and_replacement_do_not_inherit_the_choir(tmp_path):
     result = play_library_track(node, library, "bridge", hold=lambda _, program, facts: owner.play(program, dj=facts))
     adapter.fire()
     assert result.success and "choir_levels" not in json.loads(states[-1])["dj"]
+    assert "content" not in events[-1]  # мост ожидания - фон: чтение вслух ему не уступает

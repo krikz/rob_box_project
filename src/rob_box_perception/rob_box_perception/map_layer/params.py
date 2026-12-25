@@ -165,3 +165,37 @@ class GateParams:
         _require(self.max_jump_m > 0 and self.max_jump_deg > 0, "пороги скачка > 0")
         _require(self.settle_sec >= 0, "settle_sec >= 0")
         _require(self.hold_sec > 0, "hold_sec > 0")
+
+
+@dataclass(frozen=True)
+class WallParams:
+    """Стены карты (ADR-0169 §2.6): какой ряд занятых клеток считать стеной."""
+
+    #: Стены видно хотя бы на столько, м. Начальное значение ADR.
+    min_length_m: float = 1.0
+    #: Клетка дальше этого от прямой — уже не эта стена, м: толщина стены в две клетки и дрожание лидара.
+    on_line_m: float = 0.10
+    #: Второй стены ближе этого нет, м: у толстой стены на карте два края.
+    same_wall_m: float = 0.20
+    #: Просвет на прямой шире этого — дверь: по ту сторону стена другая, м. Уже 0,6 м дверей не бывает.
+    door_m: float = 0.5
+    #: Столько стены может прятаться за мебелью, если по обе стороны её видно не меньше второго, м.
+    hidden_m: float = 3.0
+    anchor_m: float = 0.4
+    #: Доля занятых среди виденных клеток. Ниже — ряд ножек или край кустов, а не стена.
+    min_density: float = 0.6
+    #: Мебель посреди комнаты: островок толще первого и мельче второго, м. Перегородка в доме — 0,1 м.
+    thick_m: float = 0.25
+    room_m: float = 2.0
+    #: Шаг угла, градусы: дальше прямую уточняют сами клетки. Замер: шаг 1° даёт те же стены вдвое дольше.
+    angle_step_deg: float = 2.0
+    #: С этого значения клетка карты занята.
+    occupied_from: int = ViewParams.occupied_from
+
+    def __post_init__(self) -> None:
+        _require(0 < self.on_line_m <= self.same_wall_m, "0 < on_line_m <= same_wall_m")
+        _require(0 < self.door_m < self.min_length_m, "0 < door_m < min_length_m")
+        _require(self.hidden_m >= 0 and self.anchor_m >= 0, "hidden_m >= 0, anchor_m >= 0")
+        _require(0 < self.min_density <= 1, "0 < min_density <= 1")
+        _require(0 < self.thick_m < self.room_m, "0 < thick_m < room_m")
+        _require(0 < self.angle_step_deg <= 10, "0 < angle_step_deg <= 10")

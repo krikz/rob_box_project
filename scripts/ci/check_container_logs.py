@@ -30,7 +30,10 @@ check_container_status.sh.
     в deploy-issue.
   * сбой SSH при чтении логов одного контейнера не валит шаг и не молчит:
     ::warning:: с именем контейнера и кодом (раньше `set -e` обрывал весь шаг
-    на первом `No such container`).
+    на первом `No such container`);
+  * код 255 — это сам ssh: связь с платой оборвалась. Ждём и повторяем команду, как
+    board_ssh.sh; плата промолчала всё ожидание — одна critical-находка «журналы не
+    проверены», а не «ошибок нет» (карточка #7176).
 
 Контейнеры, которых выкатка не пересоздавала (restart_scope=changed, #6110, #6130):
   * их StartedAt раньше начала выкатки (DEPLOY_STARTED_AT). Окно журнала — с начала
@@ -45,10 +48,11 @@ check_container_status.sh.
     блок BEFORE DEPLOY, без счётчиков (17.12.2026, выкатка №47: «proximity_guard (1369s ago):
     нет свежих скана…» — с конца стенда HIL, за 19 минут до выкатки).
 
-Окружение: PI_HOST, PI_USER, PI_PASSWORD, PI_COMPOSE_DIR, PI_SSH_OPTS, SCOPE
+Окружение: PI_HOST, PI_USER, PI_COMPOSE_DIR, PI_SSH_OPTS (в них же ключ входа), SCOPE
 (main|vision|sound), LOGS_FILE (по умолчанию <SCOPE>_logs.txt), GITHUB_OUTPUT
 (опционально), DEPLOY_STARTED_AT (опционально, UTC вида 2026-12-17T13:56:41Z —
-начало выкатки).
+начало выкатки), BOARD_SILENT_WAIT_S и BOARD_SILENT_POLL_S (опционально — сколько
+секунд ждать замолчавшую плату и с каким шагом).
 """
 
 from __future__ import annotations
@@ -59,13 +63,17 @@ import os
 import re
 import shlex
 import subprocess
-import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
 SEPARATOR = "---[...SKIPPED MIDDLE LOGS...]---"
 SSH_CALL_TIMEOUT_SEC = 120
+SSH_SILENT = 255  # код самого ssh: до платы не дошли или связь оборвалась
+# Обрывы Wi-Fi в мастерской длятся 60–115 с, перезагрузка платы — около двух минут.
+BOARD_SILENT_WAIT_SEC = 180.0
+BOARD_SILENT_POLL_SEC = 5.0
 # Сколько отработанных рестартом строк показать в сводке. Больше — шум
 # карточки; сам факт рестарта в заголовке блока виден и без списка.
 RECOVERED_LINES_LIMIT = 5
@@ -95,9 +103,46 @@ _spec.loader.exec_module(dedup)
 RemoteRunner = Callable[[str], "tuple[int, str]"]
 
 
-def make_ssh_runner(host: str, user: str, password: str, ssh_opts: str) -> RemoteRunner:
+class BoardSilent(Exception):
+    """Плата молчала по ssh всё отведённое ожидание: журналы не прочитаны."""
+
+    def __init__(self, spent_s: float) -> None:
+        super().__init__(f"плата не ответила по ssh за {spent_s:.0f} с: журналы не проверены")
+
+
+def make_ssh_runner(
+    host: str,
+    user: str,
+    ssh_opts: str,
+    *,
+    silent_wait_s: float = BOARD_SILENT_WAIT_SEC,
+    silent_poll_s: float = BOARD_SILENT_POLL_SEC,
+) -> RemoteRunner:
+    """Команды на плате по ssh; обрыв связи пережидаем и спрашиваем снова — все они только читают.
+
+    Ожидание одно на все команды. Кончилось — ``BoardSilent``.
+    """
+    spent = 0.0
+
     def run(command: str) -> tuple[int, str]:
-        argv = ["sshpass", "-p", password, "ssh", *shlex.split(ssh_opts), f"{user}@{host}", command]
+        nonlocal spent
+        while True:
+            started = time.monotonic()
+            rc, out = run_once(command)
+            if rc != SSH_SILENT:
+                return rc, out
+            if spent >= silent_wait_s:
+                raise BoardSilent(spent)
+            print(
+                f"📡 плата не отвечает по ssh (молчит {spent:.0f} с из {silent_wait_s:.0f});"
+                f" повтор через {silent_poll_s:.0f} с"
+            )
+            time.sleep(silent_poll_s)
+            # Не меньше секунды за проход: при нулевой паузе цикл иначе не кончится.
+            spent += max(time.monotonic() - started, 1.0)
+
+    def run_once(command: str) -> tuple[int, str]:
+        argv = ["ssh", *shlex.split(ssh_opts), f"{user}@{host}", command]
         try:
             proc = subprocess.run(
                 argv,
@@ -110,8 +155,7 @@ def make_ssh_runner(host: str, user: str, password: str, ssh_opts: str) -> Remot
             )
         except subprocess.TimeoutExpired:
             return 124, ""
-        if proc.stderr:
-            sys.stderr.write(proc.stderr)
+        # stderr не печатаем: журнал открытый, а compose может процитировать в нём .env.secrets.
         return proc.returncode, proc.stdout
 
     return run
@@ -378,16 +422,35 @@ def check_logs(
     }
 
 
+def unread_result(reason: str) -> dict:
+    """Итог замолчавшей платы: прочитанное до обрыва — не весь журнал, «ошибок нет» сказать нельзя."""
+    return {
+        "critical": 1,
+        "warning": 0,
+        "report": ["=== ssh ===", reason, ""],
+        "findings": [("ssh", "critical", reason)],
+    }
+
+
 def main() -> int:
     env = os.environ
     scope = env["SCOPE"]
-    run = make_ssh_runner(env["PI_HOST"], env["PI_USER"], env["PI_PASSWORD"], env["PI_SSH_OPTS"])
-    result = check_logs(
-        run,
-        scope=scope,
-        compose_dir=env["PI_COMPOSE_DIR"],
-        deploy_started_at=env.get("DEPLOY_STARTED_AT") or None,
+    run = make_ssh_runner(
+        env["PI_HOST"],
+        env["PI_USER"],
+        env["PI_SSH_OPTS"],
+        silent_wait_s=float(env.get("BOARD_SILENT_WAIT_S") or BOARD_SILENT_WAIT_SEC),
+        silent_poll_s=float(env.get("BOARD_SILENT_POLL_S") or BOARD_SILENT_POLL_SEC),
     )
+    try:
+        result = check_logs(
+            run,
+            scope=scope,
+            compose_dir=env["PI_COMPOSE_DIR"],
+            deploy_started_at=env.get("DEPLOY_STARTED_AT") or None,
+        )
+    except BoardSilent as silent:
+        result = unread_result(str(silent))
 
     logs_file = Path(env.get("LOGS_FILE") or f"{scope}_logs.txt")
     text = "\n".join(result["report"])

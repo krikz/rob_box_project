@@ -513,3 +513,70 @@ def test_4085_foreign_started_before_the_tool_answer_is_not_the_beat(loop):
     _read_to_the_end(host, node)
     _settle(loop)
     assert host.block.ended and [c.name for c in tools.calls] == ["request_music"]
+
+
+# --- ADR-0150 §5.6.4 (24.12): чтение уступает песне и пьесе, заказанным посреди него ---------------------------------
+
+
+def _reading(loop: Any) -> tuple:
+    """Рэп под свой бит, звучит первая реплика. Хост стоит в ноде: событие плеера приходит сообщением топика."""
+    host, node, tools, _ = _host(loop, STARTED)
+    node._tool_executor = types.SimpleNamespace(performer=host)
+    host.start(RAP, "t1")
+    _settle(loop)
+    lead = _lead(node)
+    host.on_speech("synthesized", lead.speech_id, duration_ms=700)
+    host.on_speech("started", lead.speech_id, duration_ms=700)
+    return host, node, tools, lead
+
+
+def _music_came(node: Any, track_id: str, ts: float, **fields: Any) -> None:
+    """``started`` чужой музыки - так, как его печатает владелец плеера."""
+    from rob_box_dialog_host.music_player_state import build_music_event_payload
+    from rob_box_voice.core import plan_host
+
+    payload = build_music_event_payload("started", track_id, ts=ts, bpm=96.0, beat_at=ts + 0.5, bar_beats=4.0, **fields)
+    plan_host.on_music_event(node, types.SimpleNamespace(data=payload))
+
+
+def test_a_song_ordered_amid_the_reading_silences_it_at_once(loop):
+    """24.12 12:53Z: робот читал рэп, «робот, хором спой эту песню» - хор встал, и 15 с звучали два голоса. Плеер
+    сказал, что встала песня, - чтение замолкает сразу, саму песню конец чтения не трогает."""
+    host, node, tools, lead = _reading(loop)
+    node.now_s = 1003.0
+    _music_came(node, "gen_05bf5fe1_1798116796", ts=1003.0, content="song")
+    _settle(loop)
+    assert host.block.ended and host.block.end_reason == "stopped"
+    assert node.cancels()[0].speech_id == lead.speech_id
+    assert {c.boundary for c in node.cancels()} == {M.SpeechCancel.BOUNDARY_NOW}
+    assert [c.name for c in tools.calls] == ["request_music"]  # нашего бита на деке уже нет, песню не снимаем
+
+
+def test_a_piece_in_place_of_the_beat_lets_the_sentence_finish(loop):
+    """21.12 09:18Z: «возьми Продиджи произведение» - рэп читался ещё 40 с поверх «Firestarter». Пьеса сменила бит
+    чтения: звучащее предложение договаривается, остальное не звучит, пьеса играет дальше."""
+    host, node, tools, lead = _reading(loop)
+    node.now_s = 1003.0
+    _music_came(node, "classic:firestar:A:b3930000", ts=1003.0, content="piece")
+    assert not host.block.ended
+    first = node.cancels()[0]
+    assert (first.speech_id, first.boundary) == (lead.speech_id, M.SpeechCancel.BOUNDARY_AS_REQUESTED)
+    host.on_speech("finished", lead.speech_id)
+    _settle(loop)
+    assert host.block.ended and host.block.end_reason == "stopped"
+    assert [r.speech_id for r in node.requests() if r.commit] == [lead.speech_id]
+    assert [c.name for c in tools.calls] == ["request_music"]
+
+
+@pytest.mark.parametrize("ts,fields", [
+    (999.0, {"content": "song"}),  # встала раньше чтения: её заказала та же команда - «агитируй толпу под Калинку»
+    (1003.0, {}),  # бит, сет, трек под настроение: фон
+])
+def test_earlier_song_and_background_music_do_not_stop_the_reading(loop, ts, fields):
+    host, node, tools, _ = _reading(loop)
+    node.now_s = 1003.0
+    _music_came(node, "other", ts=ts, **fields)
+    _settle(loop)
+    assert node.cancels() == [] and not host.block.ended
+    _read_to_the_end(host, node)
+    assert host.block.ended and host.block.end_reason == "done"

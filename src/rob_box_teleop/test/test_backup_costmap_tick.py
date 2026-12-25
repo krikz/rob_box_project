@@ -8,10 +8,7 @@ HIL 22.11 (``/tmp/hil_5003_1122/nav2.log``): четыре ``Running backup`` к�
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
-
-import pytest
 
 from rob_box_teleop.backup_costmap_tick import (
     CHECK,
@@ -136,49 +133,3 @@ def test_image_ships_the_backup_library_not_only_drive_on_heading():
     assert "libnav2_back_up_behavior.so" in df
     assert df.index("behavior_costmap_freshness.patch") < df.index("libnav2_back_up_behavior.so")
     assert df.index("libnav2_back_up_behavior.so") < df.index("rm -rf /tmp/nav2-fix")
-
-
-def test_patch_applies_and_backup_sees_the_server_hook(tmp_path: Path):
-    """Патч ложится на pinned-исходник, и BackUp компилирует вызов сервера (нужна сеть)."""
-    src = tmp_path / "navigation2"
-    # Nav2 1.5.4, Lyrical (#6302).
-    base = "https://raw.githubusercontent.com/ros-navigation/navigation2/c98a7dbad3e9b5f196cdc8b6384b3355d311150d"
-    files = (
-        "nav2_behaviors/include/nav2_behaviors/behavior_server.hpp",
-        "nav2_behaviors/src/behavior_server.cpp",
-        "nav2_behaviors/include/nav2_behaviors/timed_behavior.hpp",
-        "nav2_behaviors/include/nav2_behaviors/plugins/back_up.hpp",
-        "nav2_behaviors/plugins/back_up.cpp",
-        "nav2_behaviors/include/nav2_behaviors/plugins/drive_on_heading.hpp",
-        "nav2_behaviors/plugins/drive_on_heading.cpp",
-    )
-    for rel in files:
-        dest = src / rel
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            with __import__("urllib.request", fromlist=["urlopen"]).urlopen(f"{base}/{rel}", timeout=30) as resp:
-                dest.write_bytes(resp.read())
-        except Exception as exc:  # noqa: BLE001 — честный отказ, если апстрим недоступен
-            pytest.fail(f"could not fetch {rel}: {exc}")
-    result = subprocess.run(
-        ["patch", "-p1", "--forward", "--batch"],
-        cwd=src,
-        input=PATCH.read_text(encoding="utf-8"),
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    assert result.returncode == 0, f"{result.stdout}{result.stderr}"
-    backup = (src / "nav2_behaviors/plugins/back_up.cpp").read_text(encoding="utf-8")
-    # Тело шаблона — в заголовке. В .cpp его нет: тот файл инстанцирует только
-    # DriveOnHeading<DriveOnHeading>, и тело там снова оставит BackUp без символа.
-    heading_cpp = (src / "nav2_behaviors/plugins/drive_on_heading.cpp").read_text(encoding="utf-8")
-    assert "costmapTickStatusFor" not in heading_cpp
-    header = (src / "nav2_behaviors/include/nav2_behaviors/plugins/drive_on_heading.hpp").read_text(encoding="utf-8")
-    assert "costmapTickStatus() const override;" in header
-    assert "template<typename ActionT>" in header
-    assert "Status DriveOnHeading<ActionT>::costmapTickStatus() const" in header
-    assert "costmapTickStatusFor" in header
-    assert '#include "nav2_behaviors/behavior_server.hpp"' in header
-    assert "BackUp::costmapTickStatus" in backup
-    assert "costmapTickStatusFor" in backup

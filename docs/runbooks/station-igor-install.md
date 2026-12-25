@@ -1,6 +1,8 @@
 # Игорёк на колонке: установка, обновление, диагностика (runbook)
 
-Дата: 2026-11-08. Собрано на двух колонках: `10.1.1.13` (первая, Amlogic) и `10.1.1.141` (вторая, Unisoc).
+Дата: 2026-11-08, дополнено 2026-12-25. Собрано на двух колонках: `10.1.1.13` (первая, Amlogic) и `10.1.1.141`
+(вторая, Unisoc). Вторая в декабре уехала и нам больше недоступна; где ниже назван её адрес — это запись о том, что
+на ней проверяли в ноябре.
 Рут колонки — отдельный runbook: [yandex-station-root.md](yandex-station-root.md).
 Репозиторий хоста — `krikz/rob_box_station` (границы — ADR-0167).
 
@@ -14,6 +16,7 @@
 /data/opt/rbx/station_setup.py    страница :8080 и Improv по Bluetooth
 /data/opt/rbx/settings.json       настройки со страницы: RBX_WAKE, RBX_VOLUME, RBX_LED, RBX_VOICE
 /data/opt/rbx/VERSION             тег, с которого залит код
+/data/opt/rbx/library/songs.db    библиотека настоящих мелодий; кладём руками, см. ниже
 /data/opt/rbx_host                маркер автозапуска (нет маркера — хост не поднимется сам)
 /data/opt/yandex_off              маркер глушения Алисы
 /tmp/station.log                  лог хоста (при рестарте сдвигается в station.log.1)
@@ -28,38 +31,79 @@ curl -sL https://raw.githubusercontent.com/krikz/rob_box_station/main/install.sh
 ```
 
 Переменные: `TAG=vX.Y.Z` — конкретный тег, `RUNTIME_URL=https://…` — свой адрес рунтайма,
-`NEED_MB=NN` — порог свободного места на `/data` (по умолчанию 55 МБ), `DRY_RUN=1` — показать шаги,
-`FORCE_RUNTIME=1` — переставить Питон и колёса.
+`NEED_MB=NN` — порог свободного места на `/data` (сам считает по тому, чего на колонке ещё нет), `DRY_RUN=1` —
+показать шаги, `FORCE_RUNTIME=1`, `FORCE_CORE=1`, `FORCE_KWS=1` — переставить Питон с колёсами, ядро, модель вейка.
 
 Что делает скрипт по шагам: проверяет вход по SSH → берёт **последний тег** (`api.github.com/repos/<repo>/tags`) →
-если нет `/data/opt/python` и `rbx/core`, ставит рунтайм (ассет `station-runtime-armv7.tar.gz` из релиза) →
+чего на колонке нет, качает из релиза, сверяет с `SHA256SUMS` и ставит: Питон с колёсами
+(`station-runtime-armv7.tar.gz`), ядро диалога (`station-core.tar.gz`), модель вейка (`station-kws-armv7.tar.gz`) →
 заливает код тега в `/data/opt/rbx` → ставит `S99zzyandexoff` и `S99zzzrbxhost` → создаёт пустой `.env`,
 если его нет → запускает глушение Алисы и хост.
 
 ## Чего `install.sh` НЕ делает (важно)
 
-1. **Не ставит ядро диалога** `rbx/core`. Репозиторий `krikz/rob_box_dialog_core` пока пуст (Ш2 из ADR-0167
-   не сделан), поэтому на чистой колонке после установки путь `/data/opt/rbx/core/scripts/dialogue/` отсутствует,
-   и шаг с `.env` падает: `can't create …/.env: nonexistent directory`. На `10.1.1.141` ядро перенесено
-   со старой колонки:
-
-   ```bash
-   ssh -p 2222 root@10.1.1.141 'killall python3.12'
-   # потоком через ПК: с живой колонки в новую, без ключей и байткода
-   ssh -p 2222 root@10.1.1.13  'cd /data/opt/rbx && tar cf - --exclude=__pycache__ --exclude=*.pyc --exclude=.env core' \
-     | ssh -p 2222 root@10.1.1.141 'cd /data/opt/rbx && tar xf -'
-   ```
-
-2. **Не переносит ключи и настройки**: `.env` создаётся пустым (шаблон), `settings.json` не создаётся вообще.
+1. **Не переносит ключи и настройки**: `.env` создаётся пустым (шаблон), `settings.json` не создаётся вообще.
    Без ключей хост не поднимется — с версии v0.1.7 он хотя бы отдаёт страницу :8080, чтобы ключи вписать.
 
-3. **Не чистит** предыдущую установку: распаковывает поверх, файлы, удалённые из нового тега, остаются.
+2. **Не чистит** предыдущую установку: распаковывает поверх, файлы, удалённые из нового тега, остаются.
+
+3. **Не ставит библиотеку мелодий**: в релизах её нет, см. следующий раздел.
+
+## Библиотека настоящих мелодий
+
+Своих песен у колонки двенадцать (`assets/songs.json` в её репозитории). Ещё около 10 900 пьес — куплет, аккорды,
+имена, автор — лежат одним файлом `/data/opt/rbx/library/songs.db` (1,8 МБ), и поёт их та же программа. Ноты чужие,
+поэтому файла нет ни в репозитории, ни в релизах: его собирает `scripts/music/melody_pack` из каталога партитур и
+рингтонов робота, а на колонку кладём руками. Обновление и `install.sh` его не трогают; без него колонка поёт только
+свои двенадцать.
+
+Сборка — из корня `rob_box_project`, рядом клон `rob_box_station`: вид записи берётся из его `station_library.py`,
+поэтому файл собирать той же версией, что стоит на колонке.
+
+```bash
+bash scripts/testing/install_dialog_core.sh   # rob_box_music и rob_box_core — пакеты ядра диалога
+export PYTHONPATH=$PWD/scripts/music:$PWD/src/rob_box_mcp_tools:$PWD/src/rob_box_nav_common
+W=../melodies; mkdir -p $W/scores
+scp ros2@10.1.1.22:/opt/rob_box/scores/score_index.db $W/
+D=src/rob_box_mcp_tools/rob_box_mcp_tools/data
+build="python -m melody_pack.build --station ../rob_box_station --index $W/score_index.db --scores $W/scores \
+  --rings $D/rtttl_melodies.jsonl.gz --russian $D/rtttl_ru.jsonl --out $W/songs.db"
+
+# 1. какие партитуры нужны (13 тысяч из 139) — и только их забрать с робота
+$build --need $W/need.txt
+ssh ros2@10.1.1.22 'cd /opt/rob_box/scores && tar czf - -T -' < $W/need.txt | tar xzf - -C $W/scores
+
+# 2. затакты: в библиотеке робота их нет, исходные .mxl лежат на katana
+scp scripts/music/melody_pack/pickups.py $W/need.txt ros2@192.168.2.122:/tmp/
+ssh -n ros2@192.168.2.122 'python3 /tmp/pickups.py --root ~/pr6 --selection ~/pr6/selection.jsonl \
+  --names /tmp/need.txt --out /tmp/pickups.jsonl --jobs 10'
+scp ros2@192.168.2.122:/tmp/pickups.jsonl $W/
+
+# 3. сама сборка: первый раз около шести минут на девяти процессах
+$build --pickups $W/pickups.jsonl --parsed $W/parsed.pkl --report $W/report.jsonl --jobs 9
+```
+
+Установка — рядом, сверка суммы и подмена: оборванная закачка не испортит прежний файл.
+
+```bash
+sum=$(sha256sum < $W/songs.db)
+ssh -p 2222 root@<IP> "cd /data/opt/rbx && mkdir -p library && cat > library/songs.new &&
+  [ \"\$(sha256sum < library/songs.new)\" = \"$sum\" ] && mv library/songs.new library/songs.db" < $W/songs.db
+ssh -n -p 2222 root@<IP> 'DELAY=0 /etc/init.d/S99zzzrbxhost restart'
+ssh -n -p 2222 root@<IP> 'grep 🎵 /tmp/station.log'   # … песен в песеннике: 12, мелодий в библиотеке: 10871
+```
+
+Известные вещи выписаны нами: `known.txt` — как пьесу зовут по-русски, из какой записи её брать и с какой доли,
+`people.txt` — авторы. Русские песни, которых в каталогах почти нет, набраны нотами в `rtttl_ru.jsonl` — это файл
+робота, библиотека берёт их оттуда вместе с именами. Поправили строку или ноты — собрать ещё раз с тем же
+`--parsed`: остальное второй раз не разбирается. Поправили разбор нот (`lines.py`, `versions.py`, `cut.py`) —
+`parsed.pkl` удалить. Что из чего взято — в отчёте `report.jsonl`.
 
 ## Ключи и настройки
 
 - `.env` — `/data/opt/rbx/core/scripts/dialogue/.env`, права `0600 root`. Минимум для работы: `MINIMAX_API_KEY`
-  (STT/TTS) и `DEEPSEEK_API_KEY` (LLM). Остальные (`JEV_*`, `KIE_API`, `YANDEX_API_KEY`, `YANDEX_FOLDER_ID`,
-  `MUSIC_CHOOSER_SHADOW`) — для прочих сервисов, для распознавания не используются.
+  (STT/TTS) и `DEEPSEEK_API_KEY` (LLM). `YANDEX_API_KEY` с `YANDEX_FOLDER_ID` — запасное распознавание. Остальные
+  (`JEV_*`, `KIE_API`, `MUSIC_CHOOSER_SHADOW`) — для прочих сервисов.
 - `settings.json` — выбор голоса и громкости. Голос «Весельчак» (`English_Jovialman`) появляется на странице
   только если в коде есть этот id (тег v0.1.7+), и **выбранным** он становится лишь после записи `RBX_VOICE`
   в `settings.json` (страница пишет туда при сохранении; перенос файла с другой колонки тоже работает).
@@ -108,10 +152,10 @@ MiniMax STT режет одновременные запросы с одного
 
 То есть 429 **транзиентный**, и его имеет смысл пережидать (ретрай), а не молчать 20 с.
 
-**Резервный провайдер:** у колонки только MiniMax (`stt_providers/minimax_provider.py`), Яндекса для STT нет.
-Механика MiniMax → Yandex → Vosk написана для робота (`rob_box_voice/stt_fallback.py`, `stt_node.py`) и на
-колонке не запустится: в `site` нет ни `grpc` (Yandex v3), ни `vosk`. Но **Yandex SpeechKit REST v1 работает
-с нашим ключом** — проверено 08.11 на `10.1.1.141`:
+**Резервный провайдер — сделан**: с версии v0.1.14 при `429`, ошибке сети и молчании MiniMax фразу разбирает Яндекс
+(`station_stt.py` в `rob_box_station`, ключи `YANDEX_API_KEY` и `YANDEX_FOLDER_ID` — на странице настроек).
+Механику робота (`rob_box_voice/stt_fallback.py`) на колонку не взять: в `site` нет ни `grpc` (Yandex v3), ни `vosk`.
+Поэтому там Yandex SpeechKit REST v1 — обычный HTTP; проверка ключа 08.11 на `10.1.1.141`:
 
 ```
 ключ задан: True   folder задан: True
@@ -119,8 +163,7 @@ POST https://stt.api.cloud.yandex.net/speech/v1/stt:recognize  (lpcm 16k, 1 c т
 HTTP 200   body: {"result":""}
 ```
 
-REST v1 — обычный HTTP (`httpx` на колонке уже есть), лимит 1 МБ на запрос: фраза 12 с × 16 кГц × 2 байта
-= 384 КБ, влезает. Это дешёвый путь сделать fallback на Яндекса без gRPC.
+Лимит REST v1 — 1 МБ на запрос: фраза 12 с × 16 кГц × 2 байта = 384 КБ, влезает.
 
 ## Рунтайм-ассет
 

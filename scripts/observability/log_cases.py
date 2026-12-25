@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Кейсы смотрителя логов (#4033, шаг 2а): серии сбоев и странные распознавания, дедуп по сигнатуре.
+"""Кейсы смотрителя логов (#4033): сбои, странные распознавания, отказы и «не умею», дедуп по сигнатуре.
 
 Поверх детекторов ``scripts/dialog/turn_failures.py`` (их не трогает). Из строк берёт только коды: причину
-серии, слова команды, которых не хватило или которые лишние, имя тула вне среза. Полную фразу в кейс не
-кладёт. Сигнатура — sha256 от (вид, нормализованный код, источник): одинаковые кейсы схлопываются в частоту
-и первое/последнее время. Длительность серии в сигнатуру не входит (две серии одной причины — один кейс),
-в журнале остаётся самая длинная.
+серии, слова команды, которых не хватило или которые лишние, имя тула вне среза, отказ тула, исход хода, тему из
+слов самого робота (``log_requests.py``). Фразу человека в кейс не кладёт. Сигнатура — sha256 от (вид,
+нормализованный код, источник): одинаковые кейсы схлопываются в частоту и первое/последнее время. Длительность серии
+в сигнатуру не входит (две серии одной причины — один кейс), в журнале остаётся самая длинная.
 
-Фраза целиком — только в приватный каталог и только вместе с пометкой харнесса ``🧪 [e2e]`` в том же окне.
+``times`` — время каждого случая вне окон харнесса: по ним карточка (``log_card.py``) считает просьбы людей, а не
+сценарии марафона, и не считает дважды то, что попало в два соседних прогона.
+
+Фраза целиком — только в приватный каталог и только из окна харнесса (``🧪 [e2e] e2e-БД: <файл>`` … ``off``).
 Реплики людей мастерской в репо не попадают: журнал пишется вне репо, в сводке — счётчики и коды.
 """
 
@@ -29,15 +32,22 @@ for _pkg in ("rob_box_dialog",):
     if _src not in sys.path:
         sys.path.insert(0, _src)
 sys.path.insert(0, str(REPO / "scripts" / "dialog"))
+import log_requests as lr  # noqa: E402
 import turn_failures as tf  # noqa: E402
 
 from rob_box_dialog import knowledge as kn  # noqa: E402
 from rob_box_dialog.words import name_tokens  # noqa: E402
 
-SCHEMA = 1
+SCHEMA = 2
+#: Время в журнале: строка сравнивается как время.
+ISO = "%Y-%m-%dT%H:%M:%SZ"
 CASE_SERIES, CASE_ODD, CASE_UNCOVERED = "series", "odd_stt", "uncovered"
+#: Просили, а робот не умеет (код — тема); тул отказал (``<тул>:<код>``); облако распознавания не ответило; ход упал
+#: или ответ модели чинил код.
+CASE_CANNOT, CASE_REFUSED, CASE_STT_CLOUD, CASE_TURN = "cannot", "refused", "stt_cloud", "turn"
 SOURCE_LOKI = "loki:voice-assistant"
-HARNESS_MARK = "🧪 [e2e]"
+#: Одна просьба даёт до двух строк с одной темой: ответ модели и он же в озвучке. С повтором в тот же миг — одна.
+SAME_REQUEST_S = 60.0
 #: Короткая фраза: длиннее — болтовня, где слово команды попалось по пути, а не искажение команды.
 MAX_TOKENS = 6
 #: Лишних слов больше двух — уже не «недослышал команду», а другая речь.
@@ -49,6 +59,9 @@ _QUOTED = re.compile(r"'([^']*)'")
 _ACCEPTED = "-> accepted"
 _WIDENED = re.compile(r"tool_not_available → в запрос добавлены тулы \[([^\]]*)\]")
 _TOOL_NAME = re.compile(r"'([A-Za-z_][A-Za-z0-9_]*)'")
+_TURN_OUTCOME = re.compile(r"📊 \[turn\] turn_id=.*?\bstatus=(\S+) .*\breason=(\S+)")
+#: Причины конца хода, где ответ модели не годился и его поправил код (ядро: ``command``, ``chain``, ``query``).
+REPAIRED_PREFIXES: Tuple[str, ...] = ("invalid_salvaged:", "chain_salvaged:", "query_fallback:", "recognized:unknown")
 
 _FILLER: Set[str] = {
     w.lower().replace("ё", "е") for w in (*kn.GRAMMAR_FILLER, *kn.STOP_LEAD_WORDS, *kn.ADDRESS_FILLER_WORDS)
@@ -57,7 +70,7 @@ _WAKE: Set[str] = {w.lower().replace("ё", "е") for w in (*kn.WAKE_SLIP_TARGETS
 
 
 def _iso(ts: float) -> str:
-    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime(ISO)
 
 
 def _signature(kind: str, code: str, source: str) -> str:
@@ -187,9 +200,21 @@ def _accepted_text(line: str) -> str:
     return found.group(1) if found else ""
 
 
+@dataclass(frozen=True)
+class Found:
+    """Один случай до дедупа. ``sample`` — фраза человека; ``public`` — код можно показать вне хоста."""
+
+    kind: str
+    code: str
+    ts: float
+    sample: str = ""
+    duration: int = 0
+    public: bool = True
+
+
 @dataclass
 class Case:
-    """Кейс после дедупа: вид, код без текста, источник, частота, первое и последнее время."""
+    """Кейс после дедупа: вид, код без текста, источник, частота, время случаев; ``times`` — только вне харнесса."""
 
     kind: str
     code: str
@@ -199,16 +224,22 @@ class Case:
     last_ts: float = 0.0
     duration_s: int = 0
     signature: str = ""
+    public: bool = True
+    times: List[float] = field(default_factory=list)
     samples: List[str] = field(default_factory=list)
 
-    def add(self, ts: float, sample: str = "", duration: int = 0) -> None:
+    def add(self, found: Found, harness: bool) -> None:
+        """Случай в кейс. Фраза запоминается только из окна харнесса, время для карточки — только вне его."""
         if not self.count:
-            self.first_ts = ts
+            self.first_ts = found.ts
         self.count += 1
-        self.last_ts = ts
-        self.duration_s = max(self.duration_s, duration)
-        if sample and sample not in self.samples:
-            self.samples.append(sample)
+        self.last_ts = found.ts
+        self.duration_s = max(self.duration_s, found.duration)
+        self.public = self.public and found.public
+        if not harness:
+            self.times.append(found.ts)
+        elif found.sample and found.sample not in self.samples:
+            self.samples.append(found.sample)
 
     def as_dict(self, with_samples: bool) -> Dict[str, object]:
         out: Dict[str, object] = {
@@ -219,6 +250,8 @@ class Case:
             "count": self.count,
             "first_utc": _iso(self.first_ts),
             "last_utc": _iso(self.last_ts),
+            "public": self.public,
+            "times": sorted({_iso(ts) for ts in self.times}),
         }
         if self.duration_s:
             out["duration_s"] = self.duration_s
@@ -227,77 +260,108 @@ class Case:
         return out
 
 
-def _series_cases(verdicts: Sequence[tf.Verdict]) -> List[Tuple[str, str, float, int]]:
+def _series_cases(verdicts: Sequence[tf.Verdict]) -> List[Found]:
     """Серия сбоя: вид, причина без длительности (она не в сигнатуре), время конца, длина серии."""
-    out: List[Tuple[str, str, float, int]] = []
+    out: List[Found] = []
     for verdict in verdicts:
         if verdict.kind == tf.DEAF:
             duration = max(0, int(round(verdict.ts - verdict.since))) if verdict.since else 0
-            out.append((CASE_SERIES, f"deaf:{verdict.reason}", verdict.ts, duration))
+            out.append(Found(CASE_SERIES, f"deaf:{verdict.reason}", verdict.ts, duration=duration))
         elif verdict.kind == tf.NO_SPEECH:
-            out.append((CASE_SERIES, f"no_speech:{verdict.reason}", verdict.ts, 0))
+            out.append(Found(CASE_SERIES, f"no_speech:{verdict.reason}", verdict.ts))
     return out
 
 
-def _line_cases(lines: Iterable[str]) -> Tuple[List[Tuple[str, str, float, str]], bool, bool]:
-    """Кейсы строк и два флага: была ли пометка харнесса, была ли хоть одна строка стека."""
-    out: List[Tuple[str, str, float, str]] = []
-    harness = False
-    saw = False
+def _saw_stack(lines: Iterable[str]) -> bool:
+    """Есть ли в окне хоть одна строка голосового стека: пустое окно — не «0 кейсов»."""
+    return any("[stt_attempt]" in line or "[dialog_node]" in line for line in lines)
+
+
+def _line_cases(lines: Iterable[str]) -> List[Found]:
+    """Кейсы строк. Ответ модели (``LLM RESPONSE``) метки времени не несёт — берётся время строки перед ним."""
+    out: List[Found] = []
+    asked: Dict[str, float] = {}
+    ts: Optional[float] = None
     for line in lines:
-        if HARNESS_MARK in line:
-            harness = True
         stamp = tf._TS.search(line)  # noqa: SLF001 - та же метка времени, что у детекторов
-        if not stamp:
+        ts = float(stamp.group(1)) if stamp else ts
+        if ts is None:
             continue
-        saw = saw or "[stt_attempt]" in line or "[dialog_node]" in line
-        ts = float(stamp.group(1))
-        tools = _widened_tools(line)
-        if tools:
-            out.append((CASE_UNCOVERED, f"tool_not_available:{','.join(tools)}", ts, ""))
-        text = _accepted_text(line)
-        if not text:
-            continue
-        code = _odd_code(name_tokens(text))
-        if code is not None:
-            out.append((CASE_ODD, code, ts, text))
-    return out, harness, saw
+        if stamp:
+            out.extend(_coded(line, ts))
+        out.extend(_asked(line, ts, asked))
+    return out
+
+
+def _coded(line: str, ts: float) -> List[Found]:
+    """Кейсы из кодов строки: тул вне среза, отказ тула, исход хода, распознавание."""
+    out: List[Found] = []
+    tools = _widened_tools(line)
+    if tools:
+        out.append(Found(CASE_UNCOVERED, f"tool_not_available:{','.join(tools)}", ts))
+    refused = lr.refusal(line)
+    if refused:
+        out.append(Found(CASE_REFUSED, refused, ts))
+    outcome = _turn_code(line)
+    if outcome:
+        out.append(Found(CASE_TURN, outcome, ts))
+    attempt = tf._STT_ATTEMPT.search(line)  # noqa: SLF001 - тот же разбор попытки, что у детекторов
+    if attempt and tf.stt_cloud_failed(attempt.group(1)):
+        out.append(Found(CASE_STT_CLOUD, "no_answer", ts))
+    text = _accepted_text(line)
+    code = _odd_code(name_tokens(text)) if text else None
+    if code is not None:
+        out.append(Found(CASE_ODD, code, ts, sample=text))
+    return out
+
+
+def _turn_code(line: str) -> Optional[str]:
+    """``failed:<причина>`` упавшего хода, ``repaired:<причина>`` — ответ модели поправил код; иначе ``None``."""
+    found = _TURN_OUTCOME.search(line)
+    if not found:
+        return None
+    status, reason = found.groups()
+    if status == "failed":
+        return f"failed:{reason}"
+    return f"repaired:{reason}" if reason.startswith(REPAIRED_PREFIXES) else None
+
+
+def _asked(line: str, ts: float, asked: Dict[str, float]) -> List[Found]:
+    """Темы «не умею» из слов робота. ``asked`` — когда тема звучала последний раз: повтор за минуту не считается."""
+    out: List[Found] = []
+    for reply in lr.said(line):
+        for topic in lr.topics(reply):
+            before = asked.get(topic.text)
+            asked[topic.text] = ts
+            if before is None or ts - before > SAME_REQUEST_S:
+                out.append(Found(CASE_CANNOT, topic.text, ts, public=topic.public))
+    return out
 
 
 def build_cases(lines: Iterable[str]) -> Tuple[List[Case], bool]:
     """Строки окна → кейсы по сигнатуре и признак окна харнесса."""
     kept = list(lines)
+    windows = lr.harness_windows(kept)
     grouped: Dict[str, Case] = {}
-    for kind, code, ts, duration in _series_cases(tf.detect(tf.events_from_log(kept))):
-        _add(grouped, kind, code, ts, "", duration)
-    line_cases, harness, _saw = _line_cases(kept)
-    for kind, code, ts, sample in line_cases:
-        _add(grouped, kind, code, ts, sample, 0)
+    for found in [*_series_cases(tf.detect(tf.events_from_log(kept))), *_line_cases(kept)]:
+        signature = _signature(found.kind, found.code, SOURCE_LOKI)
+        case = grouped.setdefault(signature, Case(found.kind, found.code, SOURCE_LOKI, signature=signature))
+        case.add(found, any(start <= found.ts <= end for start, end in windows))
     cases = sorted(grouped.values(), key=lambda c: (-c.count, c.kind, c.code))
-    return cases, harness
-
-
-def _add(grouped: Dict[str, Case], kind: str, code: str, ts: float, sample: str, duration: int) -> None:
-    signature = _signature(kind, code, SOURCE_LOKI)
-    case = grouped.get(signature)
-    if case is None:
-        case = Case(kind, code, SOURCE_LOKI, signature=signature)
-        grouped[signature] = case
-    case.add(ts, sample, duration)
+    return cases, bool(windows)
 
 
 def cases_summary(lines: Iterable[str], start_s: float, end_s: float, min_count: int = 1) -> Dict[str, object]:
     """Сводка кейсов: только счётчики и коды. Нет строк стека → ``status=no_events``."""
     kept = list(lines)
     cases, harness = build_cases(kept)
-    _line, _mark, saw = _line_cases(kept)
     shown = [c for c in cases if c.count >= min_count]
     by_kind = Counter(c.kind for c in shown)
     return {
         "schema": SCHEMA,
         "mode": "cases",
         "window": {"start_utc": _iso(start_s), "end_utc": _iso(end_s)},
-        "status": "ok" if saw or shown else "no_events",
+        "status": "ok" if shown or _saw_stack(kept) else "no_events",
         "harness_window": harness,
         "cases": {
             "total": len(shown),

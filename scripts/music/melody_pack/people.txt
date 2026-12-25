@@ -1,0 +1,227 @@
+# Авторы и исполнители: как их пишут каталоги и как их зовут люди.
+#
+#     слова, без которых это не он; то же иначе : слова, которые рядом с ними бывают | как зовут; как ещё
+#
+# Первая буква вместо слова справа от «:» годится: «J. S. Bach» — это Бах, а «C. P. E. Bach» — нет.
+
+# --- классика
+bach: johann sebastian johan | Бах; Иоганн Себастьян Бах
+beethoven: ludwig van | Бетховен; Людвиг ван Бетховен
+mozart: wolfgang amadeus | Моцарт; Вольфганг Амадей Моцарт
+chopin: frederic fryderyk frederick | Шопен; Фредерик Шопен
+tchaikovsky; tschaikowsky; tchaikowsky; tchaikovski; чайковский: pyotr peter piotr petr ilyich ilich iljitsch iljitch петр ильич | Чайковский; Пётр Ильич Чайковский
+vivaldi: antonio | Вивальди; Антонио Вивальди
+handel; haendel: georg george friedrich frideric frederick frederic friederich | Гендель; Георг Фридрих Гендель
+haydn: joseph franz josef | Гайдн; Йозеф Гайдн
+schubert: franz peter | Шуберт; Франц Шуберт
+schumann: robert | Шуман; Роберт Шуман
+brahms: johannes | Брамс; Иоганнес Брамс
+liszt: franz ferenc | Лист; Ференц Лист
+wagner: richard | Вагнер; Рихард Вагнер
+verdi: giuseppe | Верди; Джузеппе Верди
+puccini: giacomo | Пуччини; Джакомо Пуччини
+rossini: gioachino gioacchino antonio | Россини; Джоаккино Россини
+bizet: georges | Бизе; Жорж Бизе
+grieg: edvard hagerup | Григ; Эдвард Григ
+mendelssohn: felix bartholdy | Мендельсон; Феликс Мендельсон
+debussy: claude achille | Дебюсси; Клод Дебюсси
+ravel: maurice | Равель; Морис Равель
+satie: erik eric | Сати; Эрик Сати
+saint saens: camille | Сен-Санс; Камиль Сен-Санс
+offenbach: jacques | Оффенбах; Жак Оффенбах
+strauss: johann ii jr sohn son vater | Штраус; Иоганн Штраус
+richard strauss | Рихард Штраус
+paganini: niccolo nicolo nicolas | Паганини; Никколо Паганини
+rachmaninoff; rachmaninov; rachmaninow; рахманинов: sergei sergey serge s сергей | Рахманинов; Сергей Рахманинов
+rimsky korsakov; rimski korsakov; римский корсаков: nikolai nicolai nikolay николай | Римский-Корсаков; Николай Римский-Корсаков
+mussorgsky; musorgsky; moussorgsky; мусоргский: modest модест petrovich | Мусоргский; Модест Мусоргский
+prokofiev; prokofieff; прокофьев: sergei sergey serge сергей | Прокофьев; Сергей Прокофьев
+shostakovich; schostakowitsch; шостакович: dmitri dmitry dmitrij дмитрий dimitri | Шостакович; Дмитрий Шостакович
+khachaturian; хачатурян: aram арам | Хачатурян; Арам Хачатурян
+glinka; глинка: mikhail michail михаил | Глинка; Михаил Глинка
+borodin; бородин: alexander aleksandr александр | Бородин; Александр Бородин
+scriabin; skrjabin; скрябин: alexander aleksandr александр | Скрябин; Александр Скрябин
+stravinsky; strawinsky; стравинский: igor игорь | Стравинский; Игорь Стравинский
+sviridov; свиридов: georgy georgi георгий | Свиридов; Георгий Свиридов
+dvorak: antonin anton | Дворжак; Антонин Дворжак
+holst: gustav | Холст; Густав Холст
+elgar: edward sir | Элгар; Эдуард Элгар
+mahler: gustav | Малер; Густав Малер
+orff: carl | Орф; Карл Орф
+albinoni: tomaso | Альбинони; Томазо Альбинони
+pachelbel: johann | Пахельбель; Иоганн Пахельбель
+purcell: henry | Пёрселл; Генри Пёрселл
+faure: gabriel | Форе; Габриэль Форе
+piazzolla: astor | Пьяццолла; Астор Пьяццолла
+gardel: carlos | Гардель; Карлос Гардель
+joplin: scott | Скотт Джоплин; Джоплин
+gershwin: george | Гершвин; Джордж Гершвин
+bartok: bela | Барток; Бела Барток
+sibelius: jean | Сибелиус; Ян Сибелиус
+monti: vittorio | Монти; Витторио Монти
+oginski; oginsky; огинский: michal kleofas михал | Огинский; Михаил Огинский
+
+# --- кино, игры, театр
+john williams: | Джон Уильямс; Джон Вильямс
+zimmer: hans | Ханс Циммер; Циммер
+morricone: ennio | Эннио Морриконе; Морриконе
+nino rota: | Нино Рота
+hisaishi: joe | Джо Хисаиси; Хисаиси
+mancini: henry | Генри Манчини; Манчини
+elfman: danny | Дэнни Эльфман; Эльфман
+silvestri: alan | Алан Сильвестри
+howard shore: | Говард Шор
+djawadi: ramin | Рамин Джавади
+badelt: klaus | Клаус Бадельт
+james horner: | Джеймс Хорнер
+badalamenti: angelo | Анджело Бадаламенти
+soule: jeremy | Джереми Соул
+toby fox: | Тоби Фокс
+kondo: koji | Кодзи Кондо
+uematsu: nobuo | Нобуо Уэмацу
+c418: | Си 418; C418
+tiersen: yann | Ян Тирсен; Тирсен
+einaudi: ludovico | Людовико Эйнауди; Эйнауди
+yiruma: | Йирума; Ирума
+vangelis: | Вангелис
+jean michel jarre: | Жан-Мишель Жарр
+lloyd webber: andrew | Эндрю Ллойд Уэббер; Уэббер
+menken: alan | Алан Менкен
+moroder: giorgio | Джорджо Мородер
+
+# --- рок
+beatles; lennon mccartney: the john paul and | Битлз; The Beatles; Битлы
+queen: | Квин; Queen
+nirvana: | Нирвана; Nirvana
+kurt cobain: | Курт Кобейн; Нирвана
+metallica: | Металлика; Metallica
+rammstein: | Рамштайн; Раммштайн; Rammstein
+ac dc; acdc: | Эй-Си Ди-Си; AC/DC
+pink floyd: | Пинк Флойд; Pink Floyd
+led zeppelin: | Лед Зеппелин; Led Zeppelin
+deep purple: | Дип Пёрпл; Deep Purple
+scorpions: the | Скорпионс; Скорпионы; Scorpions
+rolling stones: the | Роллинг Стоунз; Роллинги; The Rolling Stones
+guns roses: n and | Ганз эн Роузес; Guns N' Roses
+bon jovi: jon | Бон Джови; Bon Jovi
+aerosmith: | Аэросмит; Aerosmith
+iron maiden: | Айрон Мейден; Iron Maiden
+black sabbath: | Блэк Саббат; Black Sabbath
+ozzy osbourne: | Оззи Осборн; Ozzy Osbourne
+nightwish: | Найтвиш; Nightwish
+linkin park: | Линкин Парк; Linkin Park
+system down: of a | Систем оф э Даун; System of a Down
+red hot chili peppers; red hot chilli peppers: | Ред Хот Чили Пепперс; Перцы; Red Hot Chili Peppers
+green day: | Грин Дей; Green Day
+offspring: the | Оффспринг; The Offspring
+foo fighters: | Фу Файтерс; Foo Fighters
+radiohead: | Радиохед; Radiohead
+muse: | Мьюз; Muse
+coldplay: | Колдплей; Coldplay
+oasis: | Оазис; Oasis
+u2: | Ю Ту; U2
+r e m; rem: | Ар И Эм; R.E.M.
+depeche mode: | Депеш Мод; Depeche Mode
+doors: the | Дорз; The Doors
+police: the | Полис; The Police
+animals: the | Энималс; The Animals
+cranberries: the | Крэнберрис; The Cranberries
+cure: the | Кьюр; The Cure
+eagles: the | Иглз; Eagles
+evanescence: | Эванесенс; Evanescence
+placebo: | Плацебо; Placebo
+korn: | Корн; Korn
+slipknot: | Слипкнот; Slipknot
+limp bizkit: | Лимп Бизкит; Limp Bizkit
+marilyn manson: | Мэрилин Мэнсон; Marilyn Manson
+jimi hendrix: | Джими Хендрикс; Хендрикс
+eric clapton: | Эрик Клэптон; Клэптон
+santana: carlos | Сантана; Карлос Сантана
+bob dylan: | Боб Дилан; Дилан
+david bowie: | Дэвид Боуи; Боуи
+john lennon: | Джон Леннон; Леннон
+paul mccartney: | Пол Маккартни; Маккартни
+leonard cohen: | Леонард Коэн; Коэн
+simon garfunkel: and paul | Саймон и Гарфанкел
+genesis: | Дженезис; Genesis
+dire straits: | Дайр Стрейтс; Dire Straits
+sting: | Стинг; Sting
+
+# --- поп, танцы, джаз, рэп
+abba: | АББА; ABBA
+michael jackson: | Майкл Джексон; Джексон
+madonna: | Мадонна
+britney spears: | Бритни Спирс; Бритни
+lady gaga: | Леди Гага
+rihanna: | Рианна
+shakira: | Шакира
+beyonce: | Бейонсе
+adele: | Адель
+billie eilish: | Билли Айлиш
+ed sheeran: | Эд Ширан
+imagine dragons: | Имэджин Дрэгонс; Имаджин Драгонс
+twenty one pilots: | Твенти Уан Пайлотс
+katy perry: | Кэти Перри
+justin bieber: | Джастин Бибер
+justin timberlake: | Джастин Тимберлейк
+elvis presley; elvis: | Элвис Пресли; Элвис; Пресли
+frank sinatra: | Фрэнк Синатра; Синатра
+louis armstrong: | Луи Армстронг; Армстронг
+glenn miller: | Гленн Миллер
+ray charles: | Рэй Чарльз
+stevie wonder: | Стиви Уандер
+elton john: | Элтон Джон
+george michael: | Джордж Майкл
+wham: | Уэм; Wham!
+bob marley: | Боб Марли
+phil collins: | Фил Коллинз
+celine dion: | Селин Дион
+whitney houston: | Уитни Хьюстон
+mariah carey: | Мэрайя Кэри
+robbie williams: | Робби Уильямс
+enrique iglesias: | Энрике Иглесиас
+ricky martin: | Рики Мартин
+bee gees: the | Би Джиз; Bee Gees
+boney m: | Бони Эм; Boney M.
+modern talking: | Модерн Токинг; Modern Talking
+ace base: of | Эйс оф Бейс; Ace of Base
+eurythmics: | Юритмикс; Eurythmics
+spice girls: | Спайс Гёрлз; Перчинки
+backstreet boys: | Бэкстрит Бойз; Backstreet Boys
+eiffel 65: | Эйфель 65; Eiffel 65
+daft punk: | Дафт Панк; Daft Punk
+prodigy: the | Продиджи; The Prodigy
+kraftwerk: | Крафтверк; Kraftwerk
+scooter: | Скутер; Scooter
+gorillaz: | Гориллаз; Gorillaz
+darude: | Даруде; Darude
+eminem: | Эминем; Eminem
+50 cent: | Фифти Сент; 50 Cent
+2 pac; 2pac; tupac: shakur | Тупак; 2Pac
+dr dre: | Доктор Дре; Dr. Dre
+snoop dogg; snoop doggy dogg: | Снуп Догг; Snoop Dogg
+bts: | Би-Ти-Эс; BTS
+tarkan: | Таркан; Tarkan
+edith piaf: | Эдит Пиаф; Пиаф
+joe dassin: | Джо Дассен
+adriano celentano; celentano: | Адриано Челентано; Челентано
+toto cutugno: | Тото Кутуньо
+andrea bocelli: | Андреа Бочелли
+johnny cash: | Джонни Кэш
+irving berlin: | Ирвинг Берлин
+
+# --- наши
+кино; kino; цои; tsoi; tsoy; цой: виктор viktor victor | Кино; Виктор Цой; Цой
+тату; tatu; t a t u: | Тату; t.A.T.u.
+блантер; blanter: матвей matvey | Матвей Блантер
+соловьев седой: василий | Соловьёв-Седой
+дунаевскии; дунаевский; dunayevsky: исаак isaak | Исаак Дунаевский; Дунаевский
+шаинский; shainsky: владимир vladimir | Владимир Шаинский; Шаинский
+крылатов; krylatov: евгений yevgeny | Евгений Крылатов; Крылатов
+паулс; pauls: раймонд raimonds | Раймонд Паулс; Паулс
+тухманов; tukhmanov: давид david | Давид Тухманов
+александров; alexandrov; aleksandrov: александр alexander aleksandr a | Александр Александров
+пахмутова; pakhmutova: александра aleksandra | Александра Пахмутова; Пахмутова
+леонтович; leontovych; leontovich: николай mykola | Николай Леонтович; Леонтович
+агапкин; agapkin: василий vasily | Василий Агапкин
+любэ; lyube; lube: | Любэ

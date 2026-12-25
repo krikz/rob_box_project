@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from rob_box_mcp_tools.core.rtttl_library import RtttlLibrary
+from rob_box_mcp_tools.core.rtttl_library import RtttlLibrary, _default_archive
 from rob_box_mcp_tools.engine.engine_tools import title_without_engine
 from rob_box_voice.core.media_command_grammar import parse_media_command
 
@@ -19,7 +19,8 @@ pytestmark = pytest.mark.unit
 
 @pytest.fixture(scope="module")
 def archive(tmp_path_factory):
-    return RtttlLibrary(db_path=str(tmp_path_factory.mktemp("engine_words") / "voice_memory.db"))
+    """Свой архив — без русских песен: слов «танец маленьких утят» он не знает."""
+    return RtttlLibrary(str(tmp_path_factory.mktemp("engine_words") / "voice_memory.db"), str(_default_archive()))
 
 
 def _slots(parser, phrase):

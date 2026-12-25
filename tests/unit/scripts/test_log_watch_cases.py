@@ -7,6 +7,8 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "scripts" / "observability"))
 
@@ -35,6 +37,20 @@ def _widened(ts: float, tools: str) -> str:
     return _dialog(ts, f"🧾 [command] tool_not_available → в запрос добавлены тулы [{tools}]")
 
 
+def _refused(ts: float) -> str:
+    tail = "approach_person 0123456789ab/0 rejected person_not_in_view"
+    return _dialog(ts, f"📨 [execute] событие {tail} ход_ждёт=True запрос=True")
+
+
+def _voiced(ts: float, reply: str) -> str:
+    return _dialog(ts, f"🔊 TTS: speech_id=ab12, gain=1.0, text='{reply}'")
+
+
+def _turn_end(ts: float, status: str, reason: str) -> str:
+    head = "📊 [turn] turn_id=0123456789ab epoch=1 agent=personality stage=done"
+    return _dialog(ts, f"{head} status={status} latency_ms=1 llm_calls=1 llm_provider=x tokens=1 reason={reason}")
+
+
 DEAF = [
     _stt(B + 0.0, f"yandex:empty(1ms) -> rejected {SECRET}"),
     _stt(B + 10.0, "minimax:dead(0ms)->yandex:timeout(9ms) -> rejected"),
@@ -47,13 +63,67 @@ ODD = [
 ]
 
 
+def _only(lines, kind):
+    """Единственный кейс вида ``kind`` в окне."""
+    cases, _ = lc.build_cases(lines)
+    (case,) = [case for case in cases if case.kind == kind]
+    return case
+
+
 def test_series_case_carries_reason_and_duration():
-    cases, _ = lc.build_cases(DEAF)
-    assert len(cases) == 1
-    case = cases[0]
-    assert case.kind == "series" and case.code.startswith("deaf:")
+    case = _only(DEAF, "series")
+    assert case.code.startswith("deaf:")
     assert "stt_rejected=3" in case.code and "duration_s" not in case.code
     assert case.duration_s == 20 and case.signature
+
+
+def test_phrases_the_cloud_did_not_answer_are_one_case():
+    """Первая фраза ``DEAF`` отклонена как пустая — облако ответило, она в счёт потерянных не идёт."""
+    lost = _only(DEAF, "stt_cloud")
+    assert lost.code == "no_answer" and lost.times == [B + 10.0, B + 20.0]
+
+
+def test_a_refused_tool_is_a_case_with_its_code():
+    case = _only([_refused(B), _refused(B + 90000.0)], "refused")
+    assert case.code == "approach_person:person_not_in_view" and case.count == 2
+
+
+def test_a_request_is_counted_once_though_the_robot_says_it_twice():
+    """Ответ модели и он же в озвучке — одна просьба; ответ модели метки времени не несёт, время — строки до него."""
+    answer = "[dialog_node-3] 🔎 LLM RESPONSE: content='Не умею варить кофе.' finish=stop"
+    lines = [_accepted(B, CLEAN), answer, _voiced(B + 5.0, "Не умею варить кофе.")]
+    case = _only([*lines, _voiced(B + 100.0, "Кофе варить не умею.")], "cannot")
+    assert case.code == "варить кофе" and case.times == [B, B + 100.0]
+
+
+@pytest.mark.parametrize(
+    "status, reason, code",
+    [
+        ("failed", "deadline", "failed:deadline"),
+        ("finished", "invalid_salvaged:bad_segments", "repaired:invalid_salvaged:bad_segments"),
+    ],
+)
+def test_a_failed_turn_and_an_answer_fixed_by_the_code_are_cases(status, reason, code):
+    assert _only([_turn_end(B, status, reason)], "turn").code == code
+
+
+def test_a_turn_that_went_well_is_not_a_case():
+    cases, _ = lc.build_cases([_turn_end(B, "finished", "-")])
+    assert [case for case in cases if case.kind == "turn"] == []
+
+
+def test_times_are_of_people_not_of_the_marathon():
+    """Марафон просит по сценарию: в журнале его случаи посчитаны, во времена для карточки не идут."""
+    lines = [
+        _refused(B),
+        _dialog(B + 10.0, "🧪 [e2e] e2e-БД: /tmp/a.db"),
+        _refused(B + 20.0),
+        _dialog(B + 30.0, "🧪 [e2e] e2e-БД: off"),
+        _refused(B + 40.0),
+    ]
+    case = _only(lines, "refused")
+    assert case.count == 3 and case.times == [B, B + 40.0]
+    assert case.as_dict(False)["times"] == [lc._iso(B), lc._iso(B + 40.0)]
 
 
 def test_signature_is_stable_twelve_hex_and_splits_inputs():

@@ -18,10 +18,13 @@
 #     второй подтверждающей пробы при healthy zenoh-router. Таймаут (-1)
 #     рестарт не лечит. После рестарта старая запись Health.Log не принимается;
 #   * за остальные контейнеры гейт не отвечает: кто не в норме по замеру
-#     статуса, перечислен в unresolved, и живой nav2 их не оправдывает.
+#     статуса, перечислен в unresolved, и живой nav2 их не оправдывает;
+#   * код 255 — это ssh, а не nav2: гейт ждёт плату и спрашивает снова, а не
+#     дождался — отдаёт board_silent=true, а не «контейнера нет» (карточка #7176).
 #
-# docker/sshpass мокаются через PATH. stdout скрипта — одна JSON-строка
-# {ok, reason, unresolved}; exit 0 всегда, шаг воркфлоу валит джобу по .ok.
+# docker/ssh мокаются через PATH. stdout скрипта — одна JSON-строка
+# {ok, reason, unresolved, board_silent}; exit 0 всегда, шаг воркфлоу валит
+# джобу по .ok.
 #
 # Run:
 #   bash scripts/ci/tests/test_wait_nav2_active.sh
@@ -41,13 +44,21 @@ command -v python3 >/dev/null 2>&1 || { echo "FATAL: python3 не найден �
 MOCK_BIN="$(mktemp -d)"
 trap 'rm -rf "$MOCK_BIN"' EXIT
 
-# Mock sshpass. По удалённой команде выбирает фикстуру:
+# Mock ssh. По удалённой команде выбирает фикстуру:
 #   * `docker restart nav2` — пишет метку в $FIXTURE_DIR/.restarts, ничего не печатает;
 #   * `zenoh-router`        — отдаёт router_N.txt (состояние healthcheck роутера);
 #   * всё остальное (nav2)  — отдаёт sample_N.txt (сырой docker inspect).
 # Счётчики раздельные: перезапуск не съедает замер, а проба роутера — нет.
-cat >"$MOCK_BIN/sshpass" <<'SSHPASS_EOF'
+# Код возврата вызова N — N-я строка router_codes.txt / ssh_codes.txt, после конца
+# списка — последняя; файла нет — 0. Вызов с 255 тоже считается.
+cat >"$MOCK_BIN/ssh" <<'SSH_EOF'
 #!/usr/bin/env bash
+finish() {  # $1=файл кодов $2=номер вызова
+    if [ -s "$1" ]; then
+        exit "$(head -n "$2" "$1" | tail -n 1)"
+    fi
+    exit 0
+}
 case "$*" in
     *"docker restart nav2"*)
         printf 'restart\n' >> "$FIXTURE_DIR/.restarts"
@@ -60,7 +71,7 @@ case "$*" in
         echo "$n" > "$calls_file"
         f="$FIXTURE_DIR/router_${n}.txt"
         [ -f "$f" ] && cat "$f"
-        exit 0
+        finish "$FIXTURE_DIR/router_codes.txt" "$n"
         ;;
 esac
 calls_file="$FIXTURE_DIR/.calls"
@@ -71,8 +82,9 @@ sample_file="$FIXTURE_DIR/sample_${n}.txt"
 if [ -f "$sample_file" ]; then
     cat "$sample_file"
 fi
-SSHPASS_EOF
-chmod +x "$MOCK_BIN/sshpass"
+finish "$FIXTURE_DIR/ssh_codes.txt" "$n"
+SSH_EOF
+chmod +x "$MOCK_BIN/ssh"
 
 TOTAL=0
 FAILED=0
@@ -134,8 +146,14 @@ assert_contains() {  # $1=haystack $2=needle $3=label
 
 # Дополнительные фикстуры и env для следующего вызова run_case.
 #   ROUTER_FIXTURES — содержимое router_1, router_2, ... (состояние роутера);
+#   SSH_CODES       — коды ssh на вопросы про nav2 по порядку (пусто — все 0);
+#   ROUTER_CODES    — то же на вопросы про роутер;
+#   EXPECT_SILENT   — ожидаемый board_silent (по умолчанию плата отвечает);
 #   EXTRA_ENV       — пары VAR=VALUE поверх базового env (например, рубильник).
 ROUTER_FIXTURES=()
+SSH_CODES=()
+ROUTER_CODES=()
+EXPECT_SILENT="false"
 EXTRA_ENV=()
 LAST_STDERR=""
 LAST_RESULT=""
@@ -168,12 +186,21 @@ run_case() {
         i=$((i + 1))
     done
     ROUTER_FIXTURES=()
+    if [ "${#SSH_CODES[@]}" -gt 0 ]; then
+        printf '%s\n' "${SSH_CODES[@]}" > "$fixture_dir/ssh_codes.txt"
+    fi
+    SSH_CODES=()
+    if [ "${#ROUTER_CODES[@]}" -gt 0 ]; then
+        printf '%s\n' "${ROUTER_CODES[@]}" > "$fixture_dir/router_codes.txt"
+    fi
+    ROUTER_CODES=()
+    local expect_silent="$EXPECT_SILENT"
+    EXPECT_SILENT="false"
 
     local env_block=(
         "PATH=$MOCK_BIN:$PATH"
         "PI_HOST=10.1.1.10"
         "PI_USER=ros2"
-        "PI_PASSWORD=open"
         "PI_COMPOSE_DIR=/tmp"
         "PI_SSH_OPTS=-o StrictHostKeyChecking=no"
         "FIXTURE_DIR=$fixture_dir"
@@ -182,6 +209,9 @@ run_case() {
         # а реальные 25s раздули бы прогон.
         "PROBE_SLACK_S=0"
         "MAX_WAIT_S=180"
+        # Обрыв ssh: по умолчанию не ждём ни секунды, кейсы R и T просят своё.
+        "BOARD_SILENT_WAIT_S=0"
+        "BOARD_SILENT_POLL_S=0"
         "${EXTRA_ENV[@]}"
     )
     EXTRA_ENV=()
@@ -206,6 +236,7 @@ run_case() {
         return
     fi
     assert_eq "$(printf '%s' "$LAST_RESULT" | jq -r '.ok')" "$expect_ok" "ok"
+    assert_eq "$(printf '%s' "$LAST_RESULT" | jq -r '.board_silent')" "$expect_silent" "board_silent"
 }
 
 assert_unresolved() {  # $1=ожидаемый JSON-массив $2=label
@@ -398,6 +429,43 @@ run_case false "$NO_PENDING" "$FIX1" "$FIX1" "$FIX_STALE" "$FIX_STALE" -- \
 assert_eq "$LAST_RESTARTS" "1" "restart count (Q)"
 assert_contains "$LAST_STDERR" "no fresh healthcheck probe after restart" "budget fail names missing fresh probe (Q)"
 
+# --- обрыв связи с платой: код 255 — это ssh, а не nav2 (карточка #7176) ------
+# R: связь оборвалась посреди первого ответа, а в нём rc=1. Половина ответа не
+# вердикт: гейт ждёт плату, спрашивает снова и решает по второму ответу.
+SSH_CODES=(255 0)
+EXTRA_ENV=("BOARD_SILENT_WAIT_S=3")
+run_case true "$NO_PENDING" "$FIX1" "$FIX2" -- \
+    "R: ssh dropped mid-answer, the next answer says ExitCode=0 → ok=true (#7176)"
+assert_contains "$LAST_STDERR" "плата не отвечает по ssh" "the wait for the board is logged (R)"
+
+# S: плата молчит до конца. О nav2 не известно ничего: ни «жив» (хотя в
+# оборванном ответе rc=0), ни «контейнера нет», как писала карточка #7176.
+SSH_CODES=(255)
+EXPECT_SILENT="true"
+run_case false "$NO_PENDING" "$FIX2" -- \
+    "S: the board never answers → ok=false, board_silent=true (#7176)"
+assert_contains "$LAST_RESULT" "плата не ответила по ssh" "JSON reason names the silent board (S)"
+assert_eq "$(grep -cF 'container absent' <<<"$LAST_RESULT" || true)" "0" \
+    "a silent board is not 'nav2 container absent' (S)"
+
+# T: nav2 ответил rc=1, а на вопросе про роутер связь оборвалась. Вердикт о nav2
+# остаётся, роутер — unknown, и рестарта нет даже с включённым рубильником.
+ROUTER_FIXTURES=("healthy")
+ROUTER_CODES=(255)
+EXTRA_ENV=("NAV2_RESTART_ON_FAIL=1" "CONFIRM_WAIT_S=0")
+run_case false "$NO_PENDING" "$FIX1" -- \
+    "T: ExitCode=1, the router question got no answer → ok=false, no restart (#7176)"
+assert_eq "$LAST_RESTARTS" "0" "restart count (T)"
+assert_contains "$LAST_RESULT" "ExitCode=1" "JSON reason still names ExitCode (T)"
+assert_contains "$LAST_RESULT" "zenoh-router=unknown" "unanswered router is unknown, not healthy (T)"
+
+# U: замер статуса платы не дождался, а гейт ответ получил. Живой nav2 говорит
+# только о себе: остальные контейнеры так никто и не проверил.
+SILENT_STATUS='{"healthy":false,"failed_count":0,"failed":[],"pending_start":false,"pending":[],"board_silent":true}'
+run_case true "$SILENT_STATUS" "$FIX2" -- \
+    "U: the status sample got no answer, nav2 ExitCode=0 → ok=true, but the board is not proven (#7176)"
+assert_unresolved '["замер статуса: плата не ответила"]' "U"
+
 # --- таблица решения: nav2_action без робота ---------------------------------
 # Чистая функция решения скармливается напрямую (source и вызов), без ssh.
 # shellcheck disable=SC1090
@@ -435,6 +503,10 @@ assert_eq "$(unresolved_names "$FAILED_NAV2" false)" '["nav2"]' \
 assert_eq "$(unresolved_names "$FAILED_NAV2" true)" "[]" "unresolved: nav2 restarted by the gate → excused"
 assert_eq "$(unresolved_names '{"failed":["rtabmap"],"pending":[{"name":"nav2"},{"name":"perception"}]}' false)" \
     '["rtabmap","perception"]' "unresolved: failed and pending neighbours, nav2 window excused"
+assert_eq "$(unresolved_names '{"failed":[],"pending":[],"board_silent":true}' true)" \
+    '["замер статуса: плата не ответила"]' "unresolved: unanswered status sample → nobody was checked"
+assert_eq "$(unresolved_names '{"failed":[],"pending":[],"board_silent":false}' false)" "[]" \
+    "unresolved: the board answered and nobody failed → empty"
 # Нет списка упавших — ошибка, а не «все живы».
 assert_eq "$(unresolved_names '{"pending":[]}' false >/dev/null 2>&1 && echo ok || echo error)" "error" \
     "unresolved: no failed list in STATUS_JSON → error, not empty"

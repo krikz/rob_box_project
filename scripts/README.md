@@ -21,7 +21,7 @@
 | [`monitoring/`](monitoring/) | Слепок платы одной командой и сторож старта Vision Pi. Как читать слепок — [runbook](../docs/runbooks/board-not-responding.md) | `board_snapshot.sh` |
 | [`music/`](music/) | Библиотеки партитур и сэмплов, громкость, замеры живого сета | `build_score_library.py`, `live_dj/README.md` |
 | [`nav2/`](nav2/) | Проверка образа `nav2` без робота | `controller_image_check/README.md` |
-| [`observability/`](observability/) | Сбои диалога за сутки по журналам из Loki | `log_watch.py` |
+| [`observability/`](observability/) | Сбои диалога по журналам из Loki и карточка «чего просили, а робот не смог». Порядок — [runbook](../docs/runbooks/log-watch.md) | `log_watch.py`, `log_card.py` |
 | [`quest/`](quest/) | Консоль оператора: шлюз между роботом и площадкой, проверки после выкатки, замеры остановки. Порядок — [runbook](../docs/runbooks/quest-site-probe.md) | `render_site_gateway.py`, `site_trial_checks.py` |
 | [`research/`](research/) | Замеры моделей на размеченных наборах | `jev_eval.py`, `music_eval.py` |
 | [`robot_dev/`](robot_dev/) | Работа с живым роботом: код в контейнер без сборки, фраза голосом или в диалог, проверки до и после выкатки | `hotpatch.sh`, `say.sh`, `inject.sh`, `deploy_gate.py`, `tgsend.sh` |

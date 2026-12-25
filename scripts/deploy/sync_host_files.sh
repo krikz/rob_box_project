@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ============================================================================
-# sync_host_files.sh — хостовые файлы платы приводятся к чекауту (#4375, #4533, #5324, #5349, #5364, #5384, #5535,
-# #5611, #5711, #5952).
+# sync_host_files.sh — хостовые файлы платы приводятся к чекауту (#4375, #4533, #5324, #5349, #5364, #5384, #5400,
+# #5535, #5611, #5711, #5952).
 #
 # Зачем. Юнит автозапуска `robbox-<роль>.service`, агент доставки chuangong,
 # настройка needrestart и срок старта containerd лежат вне чекаута (/etc/systemd/system,
@@ -88,6 +88,10 @@
 #      тормозят холодный старт (#4533; пока только Vision Pi: snapd, ModemManager, udisks2, apport). Ещё не
 #      замаскированные — `systemctl mask --now`: маска и остановка, контейнеры не трогаются. Службы, которых на
 #      плате нет, пропускаются. Маску скрипт не снимает: убрать строку из списка — снять руками (`unmask`).
+#  14. Ключи ssh. host/common/ssh/authorized_keys → /home/ros2/.ssh/authorized_keys: один список на три платы, файл
+#      заменяется целиком (#5400). Ставит host/common/ssh/install_authorized_keys.sh: он проверяет список до замены,
+#      негодный не ставит, прежний оставляет рядом (authorized_keys.prev). sudo не нужен: файл принадлежит ros2.
+#      sshd не перезапускается, открытые сеансы не рвутся. Как добавить или снять ключ — docs/runbooks/ssh-keys.md.
 #
 # Юнит и агента, которых на плате нет, скрипт не ставит: первая установка —
 # дело scripts/setup/setup_node.sh. Файл needrestart ставится и тогда, когда его
@@ -102,7 +106,7 @@
 # обновляется, только если оно на плате уже стоит: первый раз его ставит setup_node.sh. Юнит ровной
 # отправки ставится и тогда, когда его на плате ещё нет (признак — программа /usr/sbin/tc). Файл ARP
 # ставится, если на плате есть каталог /etc/sysctl.d. Запись загрузки — если ядро платы считает давление
-# (/proc/pressure/io).
+# (/proc/pressure/io). Ключи ssh — если на плате есть каталог /home/ros2.
 #
 # Параметры:
 #   --role <роль>    main | vision | sound
@@ -190,6 +194,10 @@ BOOT_TRACE_SCRIPT_DST="$root/usr/local/sbin/robbox-boot-trace"
 BOOT_TRACE_UNIT="robbox-boot-trace.service"
 BOOT_TRACE_PSI="$root/proc/pressure/io"
 MASKED_UNITS_SRC="$REPO/host/$role/masked-units.txt"
+AUTHORIZED_KEYS_SRC="$REPO/host/common/ssh/authorized_keys"
+AUTHORIZED_KEYS_INSTALLER="$REPO/host/common/ssh/install_authorized_keys.sh"
+AUTHORIZED_KEYS_HOME="$root/home/ros2"
+AUTHORIZED_KEYS_DST="$AUTHORIZED_KEYS_HOME/.ssh/authorized_keys"
 
 pending=0
 synced=0
@@ -1070,6 +1078,46 @@ sync_masked_units() {
     echo "  замаскированы и остановлены: ${todo[*]}; контейнеры не трогались"
 }
 
+# as_root здесь не нужен и вреден: файл, записанный от root, sshd у ros2 не прочитает.
+sync_authorized_keys() {
+    local name="ключи ssh authorized_keys"
+    local -a install=(bash "$AUTHORIZED_KEYS_INSTALLER" --src "$AUTHORIZED_KEYS_SRC" --dst "$AUTHORIZED_KEYS_DST")
+    if [ ! -f "$AUTHORIZED_KEYS_SRC" ]; then
+        echo "= $name: в чекауте нет host/common/ssh/authorized_keys — пропуск"
+        return 0
+    fi
+    if [ ! -d "$AUTHORIZED_KEYS_HOME" ]; then
+        echo "— $name: на плате нет /home/ros2 — пропуск"
+        return 0
+    fi
+    if cmp -s "$AUTHORIZED_KEYS_SRC" "$AUTHORIZED_KEYS_DST"; then
+        echo "= $name: совпадает с чекаутом"
+        return 0
+    fi
+    if [ -f "$AUTHORIZED_KEYS_DST" ]; then
+        echo "~ $name: отличается от чекаута"
+    else
+        echo "~ $name: на плате списка нет"
+    fi
+    if [ "$apply" -ne 1 ]; then
+        if ! "${install[@]}" --show; then
+            echo "✗ $name: этот список на плату не встанет" >&2
+            return 1
+        fi
+        pending=$((pending + 1))
+        return 0
+    fi
+    if ! "${install[@]}"; then
+        echo "✗ $name: установка не удалась" >&2
+        return 1
+    fi
+    if ! cmp -s "$AUTHORIZED_KEYS_SRC" "$AUTHORIZED_KEYS_DST"; then
+        echo "✗ $name: после установки файл на плате не равен файлу из чекаута" >&2
+        return 1
+    fi
+    synced=$((synced + 1))
+}
+
 sync_unit || failed=$((failed + 1))
 sync_agent || failed=$((failed + 1))
 sync_needrestart || failed=$((failed + 1))
@@ -1083,9 +1131,10 @@ sync_tcp_pacing || failed=$((failed + 1))
 sync_arp_sysctl || failed=$((failed + 1))
 sync_boot_trace || failed=$((failed + 1))
 sync_masked_units || failed=$((failed + 1))
+sync_authorized_keys || failed=$((failed + 1))
 
 if [ "$failed" -ne 0 ]; then
-    echo "sync_host_files: не удалось привести к чекауту: $failed из 13. Плата работает на прежних файлах" >&2
+    echo "sync_host_files: не удалось привести к чекауту: $failed из 14. Плата работает на прежних файлах" >&2
     exit 1
 fi
 if [ "$pending" -ne 0 ]; then

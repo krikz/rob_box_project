@@ -205,6 +205,7 @@ def test_instrument_order_bridges_with_our_synth_then_the_cover_takes_the_deck(t
     rig.clock.run_until(rig.clock.beat + 2 * bridge["form_beats"])
     live = [e for e in rig.events if e["event"] == "started"][-1]
     assert live["track_id"] == req.hold.live_id and live["deck"] == "B" and live["start_beat"] - ready <= 8
+    assert bridge["content"] == live["content"] == "piece"  # названная пьеса - и наша версия, и кавер
     assert said == [f"А вот живая версия «{data['title']}» на гитаре."]
 
 

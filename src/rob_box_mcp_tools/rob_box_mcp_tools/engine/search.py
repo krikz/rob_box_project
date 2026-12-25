@@ -21,15 +21,17 @@ import functools
 import re
 from collections import deque
 from dataclasses import dataclass, replace
-from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from rob_box_dialog.knowledge import MUSIC_STYLE_STEMS
 from rob_box_music import knowledge as kn
 from rob_box_music.instruments import edit_distance, instrument_word
 from rob_box_music.works import ru_phrase_by_query, word_links
 from rob_box_music.rtttl import CONTOUR_NOTES, THEME_HOOKS, consensus_order, contour  # noqa: F401
 
 from ..core.rtttl_library import _alias_normalize, melody_quality, tagged
-from ..core.translit_ru import strip_version_tail, transliterate_ru
+from ..core.ru_song_names import ru_song
+from ..core.translit_ru import stem, strip_version_tail, transliterate_ru
 
 #: Доля значимых слов запроса, которую должна покрыть запись, чтобы считаться найденной.
 FOUND_MIN = 0.5
@@ -54,11 +56,6 @@ _STYLE_RE = re.compile("|".join(kn.SEARCH_STYLE_PATTERNS), re.IGNORECASE)
 #: «duck» ≠ «Ducktoy» (06.10); длинное — и внутри слова («mario» в «Supermario Brothers»).
 _WHOLE_WORD_MAX = 4
 _CYR_RE = re.compile(r"[а-я]")
-#: Падежные и родовые окончания, длинные первыми; основа короче трёх букв не остаётся.
-_ENDINGS = tuple(sorted((
-    "иями", "ями", "ами", "ого", "его", "ому", "ему", "ыми", "ими", "ией", "ах", "ях", "ов", "ев", "ей", "ой", "ий",
-    "ый", "ая", "яя", "ое", "ее", "ую", "юю", "ом", "ем", "ам", "ям", "ия", "ие", "ию", "ии", "ы", "и", "а", "я",
-    "у", "ю", "е", "о", "ь", "й"), key=len, reverse=True))
 _ADJ_ENDINGS = ("ый", "ий", "ой", "ая", "яя", "ое", "ее", "ые", "ие", "ых", "их", "ым", "им")
 #: Звуковой ключ латиницы: русский транслит и английское написание одного слова совпадают («кристмас» и «крисмас» —
 #: Christmas: «ch» перед «r» читается «к», «t» в «stm» не слышна).
@@ -66,16 +63,6 @@ _KEY_RULES = (("chr", "kr"), ("stm", "sm"), ("dzh", "j"), ("zh", "j"), ("dg", "j
               ("kh", "h"), ("ph", "f"), ("th", "t"), ("ck", "k"), ("c", "k"), ("q", "k"), ("x", "ks"), ("w", "v"),
               ("y", "i"), ("ee", "i"), ("oo", "u"))
 _IDENTITY = ("name", "title", "artist", "rtttl_name")
-
-
-def stem(word: str) -> str:
-    """Основа русского слова: снято одно окончание из :data:`_ENDINGS`; латиница — как есть."""
-    if not _CYR_RE.search(word):
-        return word
-    for end in _ENDINGS:
-        if word.endswith(end) and len(word) - len(end) >= 3:
-            return word[:-len(end)]
-    return word
 
 
 def sound_key(latin: str) -> str:
@@ -320,7 +307,11 @@ def ranked(library: Any, query_terms: List[Term], direct: Optional[Dict[str, Any
 
 
 def find(library: Any, text: str, limit: int = 5) -> Found:
-    """Мелодия по словам человека: ``found``, ``confidence``, ``record`` и до ``limit - 1`` альтернатив."""
+    """Мелодия по словам человека: ``found``, ``confidence``, ``record`` и до ``limit - 1`` альтернатив. Русскую песню
+    узнаёт указатель имён (:mod:`..core.ru_song_names`): в словаре архива её слов нет (#3609)."""
+    own = ru_song(library, text)
+    if own is not None:
+        return Found(True, 1.0, own, (), own["name"])
     query_terms = terms(library, text)
     if not query_terms:
         return Found(False, 0.0, None)
@@ -669,6 +660,8 @@ class ThemeHits:
     #: строки поиска, по которым искались эти мелодии (:func:`part_query`); ими же ищутся партитуры
     #: (``score_library.ScoreIndex``) — одно разрешение темы на оба каталога (#3512)
     query: Optional["ThemeQuery"] = None
+    #: слова исполнителя и слова названия, когда их назвала сама запись (``engine.full_names``, #3609)
+    signed: Optional[Tuple[Tuple[Term, ...], Tuple[Term, ...]]] = None
 
 
 @dataclass(frozen=True)
@@ -915,7 +908,50 @@ def by_part(lists: Sequence[Sequence[str]], names: Sequence[str]) -> Tuple[Tuple
     return tuple(out)
 
 
-def theme_search(library: Any, theme: str, limit: int = THEME_HOOKS) -> ThemeHits:
+#: Наши песни на тему сета (``core.ru_song_groups.set_group``): ``тема -> name``; не о них — пусто.
+Ours = Callable[[str], Sequence[str]]
+
+
+def _ours_only(library: Any, theme: str, whole: ThemeHits, query: PartQuery, ours: Ours) -> Optional[ThemeHits]:
+    """Вся тема — наши песни: «новогодний», «советские мультфильмы», «Шаинский». Их слов нет в названиях, и поиск по
+    словам отдаёт пусто или случайное (#3609). ``None`` — тему разбирает он: одну песню он и сам находит, а жанр
+    («фильмы»), точное название и перечисление групп («новогодние и детские») — не про это."""
+    songs = tuple(ours(theme))
+    if len(songs) < 2:
+        songs = () if whole.names else songs or _of_film(theme, ours)
+    if not songs or query.genre_only or (whole.exact and whole.names[0] not in songs) or _groups(library, theme, ours):
+        return None
+    one = len(songs) == 1
+    return ThemeHits(songs[:THEME_LIST_HOOKS], one, named=True,
+                     query=ThemeQuery(theme, (query if one else PartQuery(theme),)))
+
+
+def _of_film(theme: str, ours: Ours) -> Tuple[str, ...]:
+    """Песни фильма, в названии которого стоят слова темы: «Иван Васильевич»; «кино» — всех фильмов. «Электроника» —
+    стиль, а не «Приключения Электроника»."""
+    style = all(word.startswith(MUSIC_STYLE_STEMS) for word in title_key(theme).split())
+    return () if style else tuple(ours(f"из {theme}"))
+
+
+def _groups(library: Any, theme: str, ours: Ours) -> bool:
+    """Тема перечисляет группы наших песен: каждая часть — своя."""
+    parts = _split(library, theme)
+    return len(parts) > 1 and all(map(ours, parts))
+
+
+def _part_hits(library: Any, query: PartQuery, limit: int, ours: Ours) -> Tuple[Sequence[str], PartQuery]:
+    """Мелодии части темы-перечисления и строки, по которым искать её партитуры: у группы наших песен их нет. К
+    жанру «кино» наши фильмы добавляются."""
+    songs = tuple(ours(query.text))
+    if len(songs) > 1 and not query.genre_only:
+        return songs, PartQuery(query.text)
+    songs = songs or _of_film(query.text, ours)
+    if query.genre_only:
+        return tuple(round_robin((songs, genre_hooks(library, query.genre)), THEME_LIST_HOOKS)), query
+    return _whole_search(library, query.text, limit, found_min=1.0, query_terms=query.terms).names or songs, query
+
+
+def theme_search(library: Any, theme: str, limit: int = THEME_HOOKS, ours: Ours = lambda _theme: ()) -> ThemeHits:
     """Мелодии по словам темы сета для хука, лучшие первыми.
 
     Точное совпадение темы с названием записи — приоритет (#3427, :func:`_whole_search`). Тема-перечисление
@@ -927,29 +963,32 @@ def theme_search(library: Any, theme: str, limit: int = THEME_HOOKS) -> ThemeHit
     ``missing`` (в лог), не подменяется. Ни одной мелодии — пусто, сет возьмёт пул по хешу темы.
 
     Строки поиска каждой части — :func:`part_query`; они же уходят в ``ThemeHits.query`` — по ним ищутся партитуры
-    (#3512), второго разбора темы нет."""
+    (#3512), второго разбора темы нет. ``ours`` — наши песни на тему или на её часть (:func:`_ours_only`)."""
     whole_query = part_query(library, theme)
     whole = _whole_search(library, theme, limit, query_terms=whole_query.terms)
+    group = _ours_only(library, theme, whole, whole_query, ours)
+    if group is not None:
+        return group
     parts = [] if whole.exact else theme_parts(library, theme)
     if len(parts) < 2 and not (parts and _genre_only(library, parts[0])):
         return replace(whole, query=ThemeQuery(theme, (whole_query,)))
-    queries = tuple(part_query(library, p) for p in parts)
+    queries = []
     found = []
     missing = []
-    for q in queries:
-        names = genre_hooks(library, q.genre) if q.genre_only else _whole_search(
-            library, q.text, limit, found_min=1.0, query_terms=q.terms).names
+    for part in parts:
+        names, query = _part_hits(library, part_query(library, part), limit, ours)
+        queries.append(query)
         if names:
             found.append(names)
         else:
-            missing.append(q.text)
+            missing.append(part)
     spanning = _whole_search(library, theme, limit, found_min=1.0, query_terms=whole_query.terms).names \
         if len(parts) >= 2 else ()
     if spanning and spanning not in found:  # запись темы целиком — первой; совпавшая с частью не дублируется
         found.insert(0, spanning)
     names = tuple(round_robin(found, THEME_LIST_HOOKS))
     return ThemeHits(names, False, tuple(missing), by_part(found, names), named=True,
-                     query=ThemeQuery(theme, queries))
+                     query=ThemeQuery(theme, tuple(queries)))
 
 
 def theme_hooks(library: Any, theme: str, limit: int = THEME_HOOKS) -> Tuple[str, ...]:

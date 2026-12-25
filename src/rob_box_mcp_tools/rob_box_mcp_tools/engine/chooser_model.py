@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import logging
+import os
 import random
 import time
 from typing import Any, Callable, List, Mapping, Optional, Sequence, Tuple
@@ -41,7 +42,7 @@ from rob_box_harness.decision import (
     jev_from_env,
 )
 from rob_box_harness.decision import ChoiceQuestion as ModelQuestion
-from rob_box_harness.decision.chat_choice import chat_choice_from_env
+from rob_box_harness.decision.chat_choice import DEFAULT_PROVIDER, MODEL_ENV, PROVIDER_ENV, chat_choice_from_env
 from rob_box_music.choice import (Choice, ChoiceQuestion, Chooser, DeterministicChooser, Option, dice, penalty, points,
                                   score)
 from rob_box_music.knowledge import CHOOSER_DEADLINE_MS, CHOOSER_LLM_DEADLINE_MS, CHOOSER_WEIGHTS, HOOK_FRESH_SETS
@@ -60,6 +61,9 @@ DEFAULT_MODE = CHAIN_MODE
 STAGE_LABELS = {"jev": "jev", "llm_harness": "llm"}
 STAGE_DEADLINE_MS = {"jev": CHOOSER_DEADLINE_MS, "llm_harness": CHOOSER_LLM_DEADLINE_MS}
 PROVIDERS = ("jev", "llm_harness")
+#: Провайдер ``llm_harness`` → старшая модель того же сервера: ею пишут слова песен. Быстрая, которой выбирают,
+#: рифмует слабее и путает ударения, а старшая без рассуждения отвечает за 3-6 с (замер на роботе 24.12).
+WRITER_MODELS: Mapping[str, str] = {"deepseek": "deepseek-v4-pro"}
 QUESTION_ID = "pick"
 _W = CHOOSER_WEIGHTS
 #: Промпт V1 (замер координатора на живом Jev 12.10: 6/6 случаев, у V0 «Токкату играли 2 раза» проваливался): очки
@@ -152,6 +156,15 @@ def build_provider(kind: str, env: Optional[Mapping[str, str]] = None, *,
     if kind == "llm_harness":
         return chat_choice_from_env(env, timeout_s=timeout_s, **kwargs)
     raise ValueError(f"неизвестный провайдер выбора {kind!r}; есть {PROVIDERS}")
+
+
+def writer_model(env: Optional[Mapping[str, str]] = None) -> str:
+    """Какой моделью ``llm_harness`` писать слова песни; «» — той же, что выбирает. Модель, названная в
+    ``LLM_HARNESS_MODEL``, главнее таблицы: её выбрал человек."""
+    settings = os.environ if env is None else env
+    if settings.get(MODEL_ENV, "").strip():
+        return ""
+    return WRITER_MODELS.get(settings.get(PROVIDER_ENV, "").strip().lower() or DEFAULT_PROVIDER, "")
 
 
 def run_sync(coro: Any) -> Any:
@@ -333,8 +346,6 @@ def chooser_from_env(mode: str = DEFAULT_MODE, env: Optional[Mapping[str, str]] 
     цепочка Jev → LLM → кубик). Ключи провайдеров - из env. ``MUSIC_CHOOSER_SHADOW=<провайдер>`` - тень модели при
     детерминированном режиме (отладка). Неизвестный режим / нет ключа - детерминированный (или ступень пропущена)
     и одна строка в лог."""
-    import os
-
     env = os.environ if env is None else env
     mode = (mode or "").strip().lower() or DEFAULT_MODE
     if mode in (JEV_MODE, CHAIN_MODE):
@@ -362,4 +373,4 @@ __all__ = ["CHAIN_MODE", "CHOOSER_MODES", "ChainModel", "DEFAULT_MODE", "DETERMI
            "ModelUnavailable", "PROVIDERS", "SHADOW_ENV", "ShadowModel", "build_provider", "chain_from_env",
            "chooser_from_env", "describe", "played_text", "plays_note", "points_text", "run_sync", "session_text",
            "to_model_question",
-           "to_model_state"]
+           "to_model_state", "WRITER_MODELS", "writer_model"]

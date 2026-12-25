@@ -444,11 +444,12 @@ def test_real_robot_urdf_ignores_sim_ceiling_camera():
     assert _xacro("sim_ceiling_camera:=true") == golden
 
 
-# ── Дальномеры у пола (#6972): только по раскладке sim_tof / SIM_TOF ──
+# ── Дальномеры у пола (#6972): роботу - tof_sensors (TOF_SENSORS), симу - sim_tof (SIM_TOF) ──
 
 TOF_FRONT = {"front_left", "front_right"}
 TOF_REAR = {"rear_left", "rear_right"}
 TOF_SIDES = {"left_front", "left_rear", "right_front", "right_rear"}
+TOF_LAYOUTS = [("2", TOF_FRONT), ("4", TOF_FRONT | TOF_REAR), ("8", TOF_FRONT | TOF_REAR | TOF_SIDES)]
 
 
 def _floor(urdf: ET.Element) -> float:
@@ -468,15 +469,12 @@ def _tof(urdf: ET.Element) -> dict[str, tuple[ET.Element, ET.Element]]:
 
 @pytest.mark.parametrize("env", [{}, {"SIM_TOF": ""}, {"SIM_TOF": "none"}])
 def test_sim_has_no_tof_sensors_by_default(env):
-    """Как на роботе: дальномеров у пола на нём нет."""
     urdf = ET.fromstring(_xacro_env(env, "sim:=true"))
     assert _tof(urdf) == {}
     assert [link.get("name") for link in urdf.findall("link") if link.get("name").startswith("tof_")] == []
 
 
-@pytest.mark.parametrize(
-    "layout,places", [("2", TOF_FRONT), ("4", TOF_FRONT | TOF_REAR), ("8", TOF_FRONT | TOF_REAR | TOF_SIDES)]
-)
+@pytest.mark.parametrize("layout,places", TOF_LAYOUTS)
 def test_tof_layout_puts_sensors_on_the_hull_looking_out_and_down(layout, places):
     urdf = ET.fromstring(_xacro_env({"SIM_TOF": layout}, "sim:=true"))
     assert _tof(urdf).keys() == places
@@ -541,3 +539,43 @@ def test_real_robot_urdf_ignores_sim_tof():
     golden = _strip_banner(GOLDEN.read_text(encoding="utf-8"))
     assert _xacro_env({"SIM_TOF": "8"}) == golden
     assert _xacro("sim_tof:=8") == golden
+
+
+def _tof_joints(urdf: ET.Element) -> dict[str, str]:
+    """Соединения дальномеров с корпусом целиком: место, поворот, тип."""
+    return {
+        joint.get("name"): ET.canonicalize(ET.tostring(joint, encoding="unicode"), strip_text=True)
+        for joint in urdf.findall("joint")
+        if joint.get("name").startswith("tof_")
+    }
+
+
+@pytest.mark.parametrize("layout,places", TOF_LAYOUTS)
+def test_robot_has_the_sensors_where_the_sim_has_them(layout, places):
+    """Высоту, наклон и раскладку проверил сим; облака робота привязаны к этим же звеньям."""
+    robot = ET.fromstring(_xacro_env({}, f"tof_sensors:={layout}"))
+    assert _tof_joints(robot).keys() == {f"tof_{place}_joint" for place in places}
+    assert _tof_joints(robot) == _tof_joints(ET.fromstring(_xacro_env({"SIM_TOF": layout}, "sim:=true")))
+    # кроме звеньев и их соединений - ничего: ни датчиков Gazebo, ни других отличий от робота без них
+    for part in list(robot):
+        if part.get("name", "").startswith("tof_"):
+            robot.remove(part)
+    golden = GOLDEN.read_text(encoding="utf-8")
+    assert ET.canonicalize(ET.tostring(robot, encoding="unicode"), strip_text=True) == ET.canonicalize(
+        golden, strip_text=True
+    )
+
+
+@pytest.mark.parametrize("layout", ["", "0"])
+def test_robot_without_sensors_is_the_robot_of_the_golden_file(layout):
+    assert _xacro_env({}, f"tof_sensors:={layout}") == _strip_banner(GOLDEN.read_text(encoding="utf-8"))
+
+
+def test_unknown_layout_of_the_robot_stops_the_build_of_the_urdf():
+    with pytest.raises(subprocess.CalledProcessError) as failure:
+        _xacro_env({}, "tof_sensors:=3")
+    assert "TOF_SENSORS=3" in failure.value.stderr
+
+
+def test_sim_ignores_the_setting_of_the_robot():
+    assert _xacro_env({}, "sim:=true", "tof_sensors:=8") == _xacro_env({}, "sim:=true")

@@ -7,13 +7,15 @@
   4. Точки чужой карты местом не служат; нет позы робота — сказано и это.
   5. Пропавший предмет не называется, но спросили про него по кличке — сказано, что пропал. Тот, что потом не нашёлся,
      — с оговоркой.
-  6. Слой молчит — отказ, а не «ничего нет».
+  6. Предмет у стены так и назван, а «что у стены» — только такие. Стен слой ещё не нашёл — сказано и это.
+  7. Слой молчит — отказ, а не «ничего нет».
 
 Здесь же — какому предмету дают кличку (``pointed``): «этот» — тому, что перед роботом, остальное — как в вопросе.
 """
 
 from __future__ import annotations
 
+import json
 import math
 import sys
 from dataclasses import asdict
@@ -47,6 +49,8 @@ LOST = MapPose("no_transform")
 KITCHEN = {"name": "кухня", "x": 5.0, "y": 0.0}
 HALL = {"name": "холл", "x": 0.0, "y": -1.0}
 HOME = {"name": "дом", "db_path": "/maps/home.db"}
+#: Стена за кухней, шесть метров.
+WALL = {"x1": 7.0, "y1": -3.0, "x2": 7.0, "y2": 3.0}
 
 
 def an_item(class_name, x, y, nickname="", features=(), state=map_layer_status.CONFIRMED, minutes_ago=10, former=()):
@@ -62,14 +66,14 @@ def an_item(class_name, x, y, nickname="", features=(), state=map_layer_status.C
     }
 
 
-def heard(items, why=""):
+def heard(items, why="", walls=()):
     """Сообщение слоя карты ``home`` — тем же путём, что на роботе. ``why`` — слой сейчас не отмечает."""
-    return map_layer_status.parse(map_layer_status.payload(NOW, "home", not why, why, items))
+    return map_layer_status.parse(map_layer_status.payload(NOW, "home", not why, why, items, walls=walls))
 
 
-def ask(items, target="", near="", pose=HERE, active=HOME, points=(KITCHEN, HALL), why=""):
+def ask(items, target="", near="", pose=HERE, active=HOME, points=(KITCHEN, HALL), why="", walls=()):
     """Ответ тула."""
-    layer = heard(items, why)
+    layer = heard(items, why, walls)
     place = map_items.place_of(layer["map"], active, points)
     return map_items.answer(layer, place, lambda: pose, NOW, target, near)
 
@@ -229,6 +233,64 @@ def test_refusal_says_what_there_is_instead(target, near, expected):
     assert data == {"map_name": "дом", "total": 0, "items": []}
 
 
+def test_item_by_a_wall_is_told_so():
+    message, data = ask([an_item("couch", 6.1, 0.0), an_item("chair", 0.0, 1.0)], walls=[WALL])
+    assert message == (
+        "На карте «дом»: стул — 2.0 м от точки «холл», от меня 1.0 м слева; "
+        "диван — у стены, 1.1 м от точки «кухня», от меня 6.1 м впереди"
+    )
+    assert [item.get("by_wall") for item in data["items"]] == [None, True]
+
+
+@pytest.mark.parametrize(
+    "x, y, by_wall",
+    [
+        (6.1, 0.0, True),
+        (7.9, 0.0, True),
+        (5.9, 0.0, False),
+        (7.0, 3.9, True),
+        (7.0, 4.1, False),
+        (7.0, -3.9, True),
+        (7.0, -4.1, False),
+    ],
+    ids=["спинкой к ней", "по ту сторону", "в метре с лишним", "у края", "за краем", "у начала", "до начала"],
+)
+def test_by_a_wall_is_within_a_metre_of_it(x, y, by_wall):
+    """Место предмета — его лицо: до стены остаётся ещё сам предмет."""
+    (item,) = ask([an_item("couch", x, y)], walls=[WALL])[1]["items"]
+    assert item.get("by_wall", False) is by_wall
+
+
+@pytest.mark.parametrize("near", ["стена", "у стены", "к стенке"])
+def test_near_a_wall_lists_only_what_stands_there_nearest_to_the_robot_first(near):
+    items = [an_item("couch", 7.5, 0.0), an_item("chair", 6.5, -2.0), an_item("bed", 1.0, 0.0)]
+    message, data = ask(items, near=near, walls=[WALL])
+    assert [item["name"] for item in data["items"]] == ["стул", "диван"]
+    assert "диван — у стены, 2.5 м от точки «кухня», от меня 7.5 м впереди" in message
+    assert ask(items, near=near, walls=[WALL], points=())[1] == data  # точек на карте может и не быть
+
+
+@pytest.mark.parametrize(
+    "target, walls, expected",
+    [
+        ("", [WALL], "На карте «дом»: у стены ничего не отмечено"),
+        ("стул", [WALL], "На карте «дом»: у стены не отмечено: стул"),
+        ("стул", [], "На карте «дом» стен пока не нашёл"),
+    ],
+)
+def test_nothing_by_a_wall_and_no_walls_yet_are_different_answers(target, walls, expected):
+    message, data = ask([an_item("chair", 1.0, 0.0)], target=target, near="стены", walls=walls)
+    assert (message, data["total"]) == (expected, 0)
+
+
+@pytest.mark.parametrize("near", ["стены славы", "Стенки"])
+def test_name_given_by_a_person_is_not_a_wall(near):
+    """Точку назвали «стена славы», диван — Стенкой: рядом с ними, а не у любой стены."""
+    points = [{"name": "стена славы", "x": -6.0, "y": 0.0}]
+    items = [an_item("couch", -5.0, 0.0, "Стенка"), an_item("chair", -4.0, 0.0), an_item("bed", 6.5, 0.0)]
+    assert "стул" in [item["name"] for item in ask(items, near=near, points=points, walls=[WALL])[1]["items"]]
+
+
 def test_item_is_told_with_its_nickname_and_the_features_when_asked_about_it():
     """Приметы — в ответ на вопрос о самом предмете: в перечне всего, что стоит, они заслонили бы места."""
     items = [an_item("couch", 6.0, 0.0, "Барсик", ["рыжая обивка", "клетчатый плед"]), an_item("chair", 0.0, 1.0)]
@@ -372,8 +434,8 @@ LOST_SINK = an_item("sink", 2.0, 0.0, "Мойдодыр", state=map_layer_status
 
 
 def pointed(target, near=""):
-    """Диванов на карте два, стул один, раковина Мойдодыр с неё пропала."""
-    layer = heard([BARSIK, an_item("couch", -6.0, 0.0), STOOL, LOST_SINK])
+    """Диванов на карте два, и Барсик — у стены; стул один, раковина Мойдодыр с карты пропала."""
+    layer = heard([BARSIK, an_item("couch", -6.0, 0.0), STOOL, LOST_SINK], walls=[WALL])
     place = map_items.place_of(layer["map"], HOME, (KITCHEN, HALL))
     return map_items.pointed(layer, place, lambda: HERE, NOW, target, near)
 
@@ -402,6 +464,7 @@ def test_item_shown_by_hand_or_new_to_the_map_is_left_to_the_camera(target, clas
         ("этому Барсику", "", BARSIK),
         ("диван Рыжик", "", BARSIK),
         ("диван", "кухни", BARSIK),
+        ("диван", "стены", BARSIK),
     ],
 )
 def test_item_named_by_words_is_the_one_on_the_map(target, near, item):
@@ -410,7 +473,7 @@ def test_item_named_by_words_is_the_one_on_the_map(target, near, item):
 
 def test_several_items_of_the_kind_are_listed_to_choose_from():
     couches = pointed("диван")
-    assert couches.trouble.startswith("На карте «дом» несколько: диван Барсик — 1.0 м от точки «кухня»")
+    assert couches.trouble.startswith("На карте «дом» несколько: диван Барсик — у стены, 1.0 м от точки «кухня»")
     assert [option.get("nickname") for option in couches.options] == ["Барсик", None]
     assert (couches.item_id, couches.class_name) == ("", "")
 
@@ -513,11 +576,13 @@ def test_item_written_by_the_layer_node_has_every_field_the_tool_reads(server):
     assert "диван Барсик (рыжая обивка) — 1.0 м от точки «кухня»" in server.tool.execute(target="Барсик").message
 
 
-def test_layer_that_does_not_send_portraits_yet_is_read_as_before(server):
+def test_layer_that_does_not_send_portraits_and_walls_yet_is_read_as_before(server):
     """Слой на Main и тул на Sound обновляются не в одну минуту."""
     couch = an_item("couch", 6.0, 0.0)
     del couch["portrait"]
-    hear(server, map_layer_status.payload(NOW, "home", True, "", [couch]))
+    message = json.loads(map_layer_status.payload(NOW, "home", True, "", [couch]))
+    del message["walls"]
+    hear(server, json.dumps(message))
     assert "диван — 1.0 м от точки «кухня»" in server.tool.execute(target="диван").message
 
 

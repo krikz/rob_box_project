@@ -512,7 +512,10 @@ global_costmap:
 planner_server:
   ros__parameters:
     bond_heartbeat_period: 0.5  # #5301, см. lifecycle_manager_navigation
-    expected_planner_frequency: 20.0
+    # Порог предупреждения «Planner loop missed its desired rate», на сам план не влияет. Дерево просит план раз
+    # в секунду (follow_person — два), план по этажу считается 0.1 с. С 20 Гц предупреждал о каждом: 2156 строк
+    # за ночь езды 23.12.2026, а медленнее 5 Гц был 31.
+    expected_planner_frequency: 5.0
     use_sim_time: false
     # Полная очистка глобальной карты (ClearGlobalCostmap-Context дерева) роняет её до следующего обновления, а оно
     # раз в секунду: карта снова готова через 0.6–1.6 с. С умолчанием 1.0 планировщик сдавался в 5 случаях из 16

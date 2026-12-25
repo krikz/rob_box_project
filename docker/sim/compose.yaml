@@ -45,15 +45,15 @@
 #   SIM_DRI_CARD       DRM-карта для EGL Gazebo    (/dev/dri/card0)
 #   SIM_DRI_RENDER     render-node                 (/dev/dri/renderD128)
 #   SIM_WORLD          мир из src/rob_box_sim/worlds без .sdf (polygon):
-#                      polygon | polygon_tags | polygon_dock | turn90 | corridor | low_obstacle | dead_end | building |
-#                      local/<мир из карты робота>
+#                      polygon | polygon_tags | polygon_dock | turn90 | corridor | low_obstacle | low_behind |
+#                      dead_end | building | local/<мир из карты робота>
 #   SIM_SPAWN_X/_Y/_YAW поза спавна робота в мире (0 0 0)
 #   SIM_CAMERA         true — камера OAK-D в URDF и мост картинки (false: рендер дорог, RTF)
 #   SIM_CAMERA_YAW_ERROR  поворот оси камеры относительно URDF, рад (0) — гипотеза калибровки, #4346
 #   SIM_CAMERA_TILT_UP_DEG  добавочный наклон камеры OAK-D вверх к проставке 15°, градусы (0) — URDF сима, #5790
 #   SIM_CAMERA_HZ, SIM_CAMERA_WIDTH, SIM_CAMERA_HEIGHT  частота и размер кадра сенсора камеры (5, 640, 360)
 #   SIM_CEILING_CAMERA true — потолочная камера в URDF и мост её кадра (#5877); SIM_CEILING_CAMERA_HZ — частота (5)
-#   SIM_TOF            2 | 4 | 8 — дальномеры у пола в URDF и в картах Nav2 (пусто — без них, как на роботе), #6972
+#   SIM_TOF            2 | 4 | 8 — дальномеры у пола в URDF, в картах Nav2 и у сторожа корпуса (пусто — без них), #6972
 #   SIM_TOF_HEIGHT, SIM_TOF_PITCH_DEG, SIM_TOF_RANGE  высота, м, наклон вниз, град, и дальность, м (0.15, 8, 1.3)
 #   SIM_PERSON         "x,y" — человек перед роботом для стенда слежения (пусто — нет), #6080
 #   SIM_APRILTAG_SIZE  size apriltag_node, м (0.119 — как на роботе; 0.16 — как до 11.03.2026)
@@ -96,8 +96,10 @@ x-sim-env: &sim_env
   # Потолочная камера в сим-URDF (#5877): сенсор ceiling_camera_sensor, кадр в /ceiling_camera/image_raw.
   SIM_CEILING_CAMERA: ${SIM_CEILING_CAMERA:-false}
   SIM_CEILING_CAMERA_HZ: ${SIM_CEILING_CAMERA_HZ:-5}
-  # Дальномеры у пола в сим-URDF (#6972): датчики sim_tof_sensor, облака для Nav2 — rob_box_sim.tof_cloud.
+  # Дальномеры у пола (#6972): датчики ставит tof_sensor в rob_box.xacro, облака собирает rob_box_sim.tof_cloud.
+  # Облака Nav2 и сторож корпуса включают той же переменной, что на роботе (TOF_SENSORS из docker/main/.env).
   SIM_TOF: ${SIM_TOF:-}
+  TOF_SENSORS: ${SIM_TOF:-}
   SIM_TOF_HEIGHT: ${SIM_TOF_HEIGHT:-0.15}
   SIM_TOF_PITCH_DEG: ${SIM_TOF_PITCH_DEG:-8}
   SIM_TOF_RANGE: ${SIM_TOF_RANGE:-1.3}
@@ -242,7 +244,6 @@ services:
         /sim_nav2/controller_${SIM_CONTROLLER:-dwb}.yaml
         /sim_nav2/planner_${SIM_PLANNER:-navfn}.yaml
         /sim_nav2/footprint_${SIM_FOOTPRINT:-urdf}.yaml
-        ${SIM_TOF:+/sim_nav2/tof.yaml}
       NAV2_SMOOTH_CMD_VEL: ${SIM_SMOOTH_CMD_VEL:-true}
       NAV2_BEHAVIOR_BARE_FOOTPRINT: ${SIM_BEHAVIOR_BARE_FOOTPRINT:-true}
       NAV2_SPEED_OVERLAY: ${SIM_SPEED_OVERLAY:-}
