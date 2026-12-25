@@ -2,7 +2,8 @@
 
 Кандидаты строит код (``works.WorkRef``): слова заказа делятся на композитора и название (композитор — слово, которое
 в поле «композитор» каталога встречается чаще, чем в названиях; без индекса партитур — слово из ``artist`` записей
-RTTTL, найденных поиском), тональность — слот. Партитуры — ``ScoreLibrary.work_candidates`` (поле ``composer``,
+RTTTL, найденных поиском); пьесы с таким автором и названием нет — слова делит запись, где стоят они все
+(:func:`as_written`). Тональность — слот. Партитуры — ``ScoreLibrary.work_candidates`` (поле ``composer``,
 слово целиком), записи RTTTL — находки поиска темы и ``theme_links``, проверенные по ``artist``: «Mundian To Bach Ke»
 (Panjabi MC) при «сыграй Баха» — не кандидат. Выбор — ``choice.DeterministicChooser`` (признаки §3.3, недавнее из
 ``music_history``); названо произведение — уровни: его партитуры, его RTTTL, затем остальное (ближайшее по
@@ -119,6 +120,34 @@ def with_short_words(ref: WorkRef, work: str, scores: Any) -> WorkRef:
     return whole if exact else ref
 
 
+def in_catalog(ref: WorkRef, scores: Any, records: Mapping[str, Mapping[str, Any]]) -> bool:
+    """Есть партитура или запись с полным названием заказа — и его автора, если он назван (тональность не в счёт)."""
+    ref = replace(ref, key="")
+    return any(c.title_match >= TITLE_EXACT for c in (*ref.rtttl(records), *scores.work_candidates(ref)))
+
+
+def divided_by(record: Mapping[str, Any], said: Sequence[WorkWord]) -> Optional[Tuple[Tuple[WorkWord, ...], ...]]:
+    """``(слова автора, слова названия)`` заказа по записи ``record``, где стоят они все; ``None`` — стоят не все."""
+    title = tuple(word for word in said if word.named_in(record.get("title")))
+    rest = tuple(word for word in said if word not in title)
+    return (rest, title) if all(word.named_in(record.get("artist")) for word in rest) else None
+
+
+def as_written(ref: WorkRef, scores: Any, records: Mapping[str, Mapping[str, Any]]) -> WorkRef:
+    """Пьесы с таким автором и названием в каталоге нет — слова поделены неверно, если есть запись, где стоят они все:
+    кто автор, говорит она (#3609). «Spice» и «Girls» чаще бывают в названиях, а «Holler» поют «Spice Girls»; Jean —
+    автор многих партитур, а «Billie Jean» — название. Нет записи — довольно партитуры, которая так называется. Нет и
+    её («вальс Глазунова») — слова остаются, как поделены."""
+    if not ref.title or in_catalog(ref, scores, records):
+        return ref
+    said = (*ref.composer, *ref.title)
+    parts = next(filter(None, (divided_by(record, said) for record in records.values())), None)
+    if parts:
+        return replace(ref, composer=parts[0], title=parts[1])
+    whole = replace(ref, composer=(), title=said)
+    return whole if in_catalog(whole, scores, {}) else ref
+
+
 @dataclass(frozen=True)
 class AnyOf(WorkRef):
     """Заказ любой пьесы из находок («новогоднюю песню», :mod:`.full_names`): ни автора, ни названия в нём нет."""
@@ -129,7 +158,7 @@ def order_ref(hits: ThemeHits, work: str, key: str, scores: Any, records: Mappin
     (``ThemeHits.signed``, :mod:`.full_names`); нет такой — :func:`work_ref`, а не названо ничего — :class:`AnyOf`."""
     if hits.signed is None:
         words = tuple(map(spelled, query_terms(hits, work)))
-        return with_short_words(work_ref(words, key, scores, records), work, scores)
+        return as_written(with_short_words(work_ref(words, key, scores, records), work, scores), scores, records)
     composer, title = (tuple(map(work_word, words)) for words in hits.signed)
     return WorkRef(composer, title, key) if composer or title else AnyOf(key=key)
 
