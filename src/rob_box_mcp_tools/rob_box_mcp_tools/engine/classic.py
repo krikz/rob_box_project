@@ -33,10 +33,11 @@ from rob_box_music.instruments import LeadChoice
 from rob_box_music.material import ScoreMaterial
 from rob_box_music.render.program import Program
 from rob_box_music.render.renardo import render
+from rob_box_music.spoken_title import spoken_title
 from rob_box_music.works import RTTTL, SCORE, clean_identity
 
 from ..core.rtttl_compose import melody_to_compose_params, rtttl_to_melody
-from ..core.rtttl_library import human_track_title, match_info, spoken_title
+from ..core.rtttl_library import human_track_title, match_info
 from .search import find
 
 
