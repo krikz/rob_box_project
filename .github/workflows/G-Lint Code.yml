@@ -376,6 +376,7 @@ jobs:
             scripts/ci/tests/test_registry_name_one_source.py \
             scripts/ci/tests/test_architecture_audit_board_targets.py \
             scripts/ci/tests/test_deploy_host_override.py \
+            scripts/ci/tests/test_board_known_hosts.py \
             scripts/ci/tests/test_build_checkout_lag.py \
             scripts/ci/tests/test_binfmt_qemu.py \
             scripts/ci/tests/test_diagnose_runner_network.py \
@@ -1081,8 +1082,8 @@ jobs:
       - name: Deploy board targets and role check (issue #4375)
         run: |
           shellcheck scripts/ci/board_ssh_targets.sh scripts/deploy/check_board_role.sh
-          # #5400: без ключа выкатка не войдёт ни на одну плату — замечание shellcheck блокирует.
-          shellcheck scripts/deploy/deploy_key.sh
+          # #5400: без ключа выкатка не войдёт ни на одну плату, без ключей плат — тоже: замечание блокирует.
+          shellcheck scripts/deploy/deploy_key.sh scripts/ci/board_known_hosts.sh
           # #6302: замок выкаток останавливает деплой до первого изменения на роботе — замечание shellcheck блокирует.
           shellcheck scripts/deploy/check_deploy_freeze.sh
           # #5411: диагностика сети раннера идёт на сборочной машине — замечание shellcheck блокирует.

@@ -249,6 +249,10 @@ jobs:
           deploy_key="${RUNNER_TEMP:?}/robbox_deploy_key"
           bash scripts/deploy/deploy_key.sh "$deploy_key" host/common/ssh/authorized_keys
 
+          # А плата входит в доверие своим ключом: за её адресом чужая машина — ssh отказывает до первой команды.
+          known_hosts="${RUNNER_TEMP}/robbox_known_hosts"
+          printf '%s\n' "$board_targets" | bash scripts/ci/board_known_hosts.sh host/common/ssh/board_host_keys "$known_hosts"
+
           # SSH options: timeout protection against WiFi flakiness / Pi unresponsiveness
           # ConnectTimeout=10      — fail fast if Pi unreachable
           # ServerAliveInterval=5  — send keepalive every 5s to detect broken connections
@@ -259,8 +263,9 @@ jobs:
           #                          Ответы sshd плат от метки избавляет host/common/ssh/10-ipqos-none.conf.
           # IdentitiesOnly, BatchMode — вход только ключом выкатки (#5400). Плата его не приняла — ssh сразу
           #                          отказывает, пароль не спрашивает.
+          # StrictHostKeyChecking, *KnownHostsFile — ключ самой платы обязан совпасть со списком из репозитория.
           # ssh_target_opts пуст или `-F <файл настроек ssh> ` для плат за пробросом портов (см. выше).
-          echo "SSH_OPTS=${ssh_target_opts}-i ${deploy_key} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 -o IPQoS=none" >> $GITHUB_ENV
+          echo "SSH_OPTS=${ssh_target_opts}-i ${deploy_key} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${known_hosts} -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 -o IPQoS=none" >> $GITHUB_ENV
 
       # Issue #5110 / #4653: fail-closed предпроверка пинов. Это замена слепого
       # бана local+production (снят в шаге Setup решением Шифу 22.11.2026):
@@ -2136,4 +2141,4 @@ jobs:
       - name: "Remove the deploy key (#5400)"
         if: always()
         run: |
-          rm -f "${RUNNER_TEMP:?}/robbox_deploy_key"
+          rm -f "${RUNNER_TEMP:?}/robbox_deploy_key" "${RUNNER_TEMP:?}/robbox_known_hosts"
