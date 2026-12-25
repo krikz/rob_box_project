@@ -294,10 +294,8 @@ def test_command_on_the_board_host_is_left_as_is():
     assert snapshot.remote_command(["hostname"], "", 30) == "hostname"
 
 
-def test_ssh_calls_the_board_by_its_name_from_the_config_and_does_not_mark_packets(monkeypatch):
+def test_ssh_calls_the_board_by_its_name_from_the_config_and_does_not_mark_packets():
     """После переезда плата видна через проброс порта: адрес и порт — в файле настроек ssh (#4375)."""
-    monkeypatch.delenv("SSHPASS", raising=False)
-
     argv = snapshot.ssh_command("ros2@robbox-main", "hostname", "/tmp/robbox_audit_ssh_config")
 
     assert argv[:3] == ["ssh", "-F", "/tmp/robbox_audit_ssh_config"]
@@ -307,13 +305,16 @@ def test_ssh_calls_the_board_by_its_name_from_the_config_and_does_not_mark_packe
     assert "-F" not in snapshot.ssh_command("ros2@10.1.1.10", "hostname"), "без файла настроек ключа -F нет"
 
 
-def test_password_goes_through_sshpass_from_the_environment(monkeypatch):
+def test_ssh_takes_only_the_given_key_and_never_asks_for_a_password(monkeypatch):
+    """Вход на платы — ключом (#5400): пароль из окружения больше ничего не значит."""
     monkeypatch.setenv("SSHPASS", "secret")
-    monkeypatch.setattr(snapshot.shutil, "which", lambda name: "/usr/bin/sshpass")
 
-    argv = snapshot.ssh_command("ros2@robbox-main", "hostname")
+    argv = snapshot.ssh_command("ros2@robbox-main", "hostname", "/tmp/config", "/tmp/key")
 
-    assert argv[:3] == ["sshpass", "-e", "ssh"] and "secret" not in argv
+    assert argv[:7] == ["ssh", "-F", "/tmp/config", "-i", "/tmp/key", "-o", "IdentitiesOnly=yes"]
+    assert "BatchMode=yes" in argv
+    own_keys = snapshot.ssh_command("ros2@robbox-main", "hostname")
+    assert own_keys[0] == "ssh" and "-i" not in own_keys, "без --ssh-key — ключи того, кто запустил"
 
 
 class RecordingRunner(FakeRunner):
@@ -328,23 +329,27 @@ class RecordingRunner(FakeRunner):
         return super().__call__(args, timeout=timeout, **kwargs)
 
 
-def test_ssh_config_reaches_every_remote_call(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("option", "argument", "value"),
+    [("--ssh-config", "ssh_config", "/tmp/robbox_audit_ssh_config"), ("--ssh-key", "ssh_key", "/tmp/robbox_audit_key")],
+)
+def test_ssh_options_reach_every_remote_call(monkeypatch, tmp_path, option, argument, value):
     scan = FIXTURE.read_text(encoding="utf-8")
     runner = RecordingRunner(fake_batch_output({"/scan": (scan, 0), "/x": (scan, 0)}))
 
-    run_main(monkeypatch, tmp_path, runner, "--ssh-config", "/tmp/robbox_audit_ssh_config")
+    run_main(monkeypatch, tmp_path, runner, option, value)
 
-    assert runner.kwargs and all(kwargs.get("ssh_config") == "/tmp/robbox_audit_ssh_config" for kwargs in runner.kwargs)
+    assert runner.kwargs and all(kwargs.get(argument) == value for kwargs in runner.kwargs)
     assert all(kwargs["host"] == "pi" and kwargs["container"] == "nav2" for kwargs in runner.kwargs)
 
 
-def test_without_ssh_config_the_runner_is_called_as_before(monkeypatch, tmp_path):
+def test_without_ssh_options_the_runner_is_called_as_before(monkeypatch, tmp_path):
     scan = FIXTURE.read_text(encoding="utf-8")
     runner = RecordingRunner(fake_batch_output({"/scan": (scan, 0), "/x": (scan, 0)}))
 
     run_main(monkeypatch, tmp_path, runner)
 
-    assert all("ssh_config" not in kwargs for kwargs in runner.kwargs)
+    assert all("ssh_config" not in kwargs and "ssh_key" not in kwargs for kwargs in runner.kwargs)
 
 
 def test_ros2_daemon_is_stopped_before_the_first_call_and_after_the_last_one(monkeypatch, tmp_path):
