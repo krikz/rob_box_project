@@ -26,6 +26,7 @@ from rob_box_music.arrange.song_words import AskAll, write_song
 from rob_box_music.source import CACHE
 
 from .choir_find import Found, Tune, asked_piece, known_tune, piece_of, spoken_name
+from .choir_group import choir_of_group
 from .choir_judge import Judge
 from .choir_request import EITHER, NEW, TITLE_WORDS_MAX, TOPIC, ChoirRequest, choir_request
 from .engine_tools import SOURCE_DECLINED, classic_outcome, play_bridged, tool_result, unstage
@@ -163,10 +164,10 @@ class ChoirOrder:
             return tool_result({"ok": True, "pending": self._pending, "source_message": self._promise}, WHAT)
         asked, deck = choir_request(text, heard), self._deck(tool)
         to = Listener(chat or "", asked.file, asked.seconds)
-        ready = self._ready(asked, deck)
+        ready, names = self._choose(tool, asked, deck)
         self._log().info(f"🎶 [choir] просьба: {asked.how} названия={list(asked.names)} тема={asked.topic!r} "
                          f"мелодия={asked.tune!r} срок={asked.seconds} файл={asked.file} "
-                         f"готовый={ready['id'] if ready else '—'}")
+                         f"готовый={ready['id'] if ready else '—'} ноты={list(names)}")
         if ready is not None:
             return self._sing(ready, to)
         why = self._cannot()
@@ -174,18 +175,25 @@ class ChoirOrder:
             return declined(why)
         if asked.how in (NEW, TOPIC):
             return self._compose(tool, asked, turn, to)
-        return self._order(tool, asked, asked.names or deck or (FIRST_SONG,), turn, to)
+        return self._order(tool, asked, names, turn, to)
 
     @staticmethod
     def _deck(tool: Any) -> Tuple[str, ...]:
         name = deck_name(tool._owner.now_playing())  # noqa: SLF001 — заказ того же тула
         return (name,) if name else ()
 
-    def _ready(self, asked: ChoirRequest, deck: Tuple[str, ...]) -> Optional[Dict[str, Any]]:
-        """Готовый хор просьбы; просят сочинить — всегда новый."""
+    def _choose(self, tool: Any, asked: ChoirRequest,
+                deck: Tuple[str, ...]) -> Tuple[Optional[Dict[str, Any]], Tuple[str, ...]]:
+        """Готовый хор просьбы и названия, по которым искать ноты, если его нет; просят сочинить — всегда новый."""
         if asked.how == NEW:
-            return None
-        return self._maker.named(asked.names) if asked.names else self._unnamed(asked.said, deck)
+            return None, ()
+        if not asked.names:
+            return self._unnamed(asked.said, deck), deck or (FIRST_SONG,)
+        said = "" if asked.how == TOPIC else asked.names[-1]  # любую из группы просит человек, а не модель
+        ready, song = choir_of_group(said, self._maker.shelf(), lambda: not self._cannot(),
+                                     tool._seed())  # noqa: SLF001 — кубик заказа
+        names = (song,) if song else asked.names
+        return ready or self._maker.named(names), names
 
     def _unnamed(self, said: str, deck: Tuple[str, ...]) -> Optional[Dict[str, Any]]:
         """Готовый хор без названия: повтор, затем то, что играет, затем давно не петый. ``None`` — раскладывать."""

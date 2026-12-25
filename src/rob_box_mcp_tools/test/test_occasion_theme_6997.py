@@ -57,6 +57,17 @@ def test_new_is_not_new_year(text, theme):
     assert (match_row(heard) == "winter") is bool(theme)
 
 
+@pytest.mark.parametrize("text,theme", [
+    ("включи классику на новый год", "классику новый год"),
+    ("включи сет марио на новый год", "марио новый год"),
+    ("поставь что-нибудь весёлое на новый год", "весёлое новый год"),
+    ("включи диско на новый год", "новый год"),  # жанр — не тема: его слышат отдельно
+    ("давай сет 80-х на новый год", "80 новый год"),
+])
+def test_new_year_does_not_hide_the_words_beside_it(text, theme):
+    assert heard_theme(text) == theme
+
+
 def test_new_year_is_known_as_two_words():
     assert theme_support("новый год", "включи музыку на новый год")
     assert theme_support("новому году", "сет к новому году")
