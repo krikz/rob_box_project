@@ -227,6 +227,7 @@ docker inspect zenoh-site-gateway --format '{{.State.Health.Status}}'   # ждё
 | Контейнеры | Упал с ошибкой, перезапускается по кругу, `unhealthy`, не успел подняться за свой `start_period`; обязательного нет или он не запущен | да |
 | `nav2` на Main Pi | Не активен `controller_server`, `planner_server` или `bt_navigator` | да |
 | Журналы | Строки с критическими ошибками | да |
+| Контейнеры, `nav2`, журналы | Плата молчала по ssh дольше трёх минут: проверять было нечего | да |
 | Журналы | Предупреждения | нет |
 | Топики ROS | Не видно картинки камеры или `/voice/stt/utterance`, на Main Pi не больше пяти топиков | нет |
 | Консоль площадки | Проверки `scripts/quest/site_trial_checks.py` | нет |
@@ -235,7 +236,11 @@ docker inspect zenoh-site-gateway --format '{{.State.Health.Status}}'   # ждё
   и тот, что перезапускается. Конца `start_period` он ждёт до 180 секунд.
 - Обязательные контейнеры — сервисы из compose платы без `profiles`. Их список записан в шаге выкатки
   (`EXPECTED_CONTAINERS`). Меняете сервисы в compose — поправьте и список: расхождение ловит
-  `scripts/testing/test_deploy_workflow_cleanup.py`. Плата не ответила по ssh — не в норме все сразу.
+  `scripts/testing/test_deploy_workflow_cleanup.py`.
+- Связь с платой оборвалась посреди проверок — они ждут её до 180 секунд и спрашивают снова
+  (`scripts/ci/board_ssh.sh`). Так и не ответила — в итоге `unknown`, в карточке «плата не ответила по
+  ssh»; упавшими её контейнеры не называем. Плата снова в сети — проверьте её сами: выкатка к этому
+  времени уже закончилась, и её контейнеры могут быть в порядке.
 - `nav2` проверяет `scripts/ci/wait_nav2_active.sh`. Итог — строкой `--- nav2 gate ---`; поле `unresolved`
   называет остальные упавшие контейнеры Main Pi.
 - Журналы разбирает `scripts/ci/check_container_logs.py`: с последнего запуска контейнера, а у тех, что не

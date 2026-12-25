@@ -32,13 +32,19 @@
 #      — только по пробе, начатой не раньше StartedAt нового запуска: старая
 #      запись Health.Log не принимается.
 #
-# stdout — одна JSON-строка {ok: bool, reason: str, unresolved: [имя]}. exit 0
-# всегда: вызывающий валит шаг по .ok, чтобы диагностика успела напечататься.
+# stdout — одна JSON-строка {ok: bool, reason: str, unresolved: [имя],
+# board_silent: bool}. exit 0 всегда: вызывающий валит шаг по .ok, чтобы
+# диагностика успела напечататься.
 # unresolved — кто в замере статуса (STATUS_JSON) не в норме и кого живой nav2
 # не оправдывает: при непустом списке плата не здорова, хотя .ok=true.
+# board_silent=true — плата не ответила по ssh за BOARD_SILENT_WAIT_S (обрывы
+# ждёт board_ssh.sh): .ok=false, но это не диагноз nav2 (карточка #7176).
 # docker/sshpass берутся из PATH — тесты подменяют их mock-скриптом.
 # ============================================================================
 set -euo pipefail
+
+# shellcheck source=scripts/ci/board_ssh.sh
+source "$(dirname "${BASH_SOURCE[0]}")/board_ssh.sh"
 
 # Запас после конца start_period: healthcheck nav2 — interval 15s, timeout 10s
 # (docker/main/docker-compose.yaml). Меньше — и замер попадёт между концом окна
@@ -57,22 +63,25 @@ CONFIRM_WAIT_S="${CONFIRM_WAIT_S:-15}"
 
 log() { printf '[wait_nav2_active] %s\n' "$*" >&2; }
 
-# JSON одного контейнера nav2: StartedAt, StartPeriod, последний ExitCode
-# healthcheck (-1, если проб ещё не было). Пусто — контейнера нет.
+# JSON одного контейнера nav2 — в raw: StartedAt, StartPeriod, последний ExitCode
+# healthcheck (-1, если проб ещё не было). Пусто — контейнера нет. Плата, которая так и
+# не ответила по ssh, — не «контейнера нет»: о nav2 тогда не известно ничего.
+# raw и board_silent — локальные переменные main. Звать не из $(…): см. board_ssh.sh.
 inspect_nav2() {
-    # shellcheck disable=SC2086  # PI_SSH_OPTS — список опций ssh, сплит нужен
-    sshpass -p "$PI_PASSWORD" ssh $PI_SSH_OPTS "${PI_USER}@${PI_HOST}" \
-        "cd ${PI_COMPOSE_DIR} && cid=\$(docker compose ps -aq nav2) && [ -n \"\$cid\" ] && docker inspect --format '{{json .}}' \"\$cid\"" \
-        2>/dev/null || true
+    local rc=0
+    board_ask "cd ${PI_COMPOSE_DIR} && cid=\$(docker compose ps -aq nav2) && [ -n \"\$cid\" ] && docker inspect --format '{{json .}}' \"\$cid\"" || rc=$?
+    if [ "$rc" -eq 255 ]; then
+        board_silent="true"
+        emit false "плата не ответила по ssh за ${BOARD_SILENT_SPENT_S} с; состояние nav2 неизвестно"
+    fi
+    raw="$BOARD_ANSWER"
 }
 
-# Состояние healthcheck zenoh-router на том же Pi: healthy / starting /
-# unhealthy / пусто (контейнера нет или healthcheck не описан).
+# Состояние healthcheck zenoh-router на том же Pi — в router (локальная main): healthy /
+# starting / unhealthy / unknown (контейнера нет, healthcheck не описан, нет ответа).
 router_health() {
-    # shellcheck disable=SC2086  # PI_SSH_OPTS — список опций ssh, сплит нужен
-    sshpass -p "$PI_PASSWORD" ssh $PI_SSH_OPTS "${PI_USER}@${PI_HOST}" \
-        "cd ${PI_COMPOSE_DIR} && rid=\$(docker compose ps -aq zenoh-router) && [ -n \"\$rid\" ] && docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}' \"\$rid\"" \
-        2>/dev/null || true
+    board_ask "cd ${PI_COMPOSE_DIR} && rid=\$(docker compose ps -aq zenoh-router) && [ -n \"\$rid\" ] && docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}' \"\$rid\"" || true
+    router="${BOARD_ANSWER:-unknown}"
 }
 
 # Один перезапуск nav2 на Pi. Роутер не трогаем.
@@ -145,21 +154,25 @@ nav2_action() {
 # был pending (окна гейт дождался) или гейт его перезапустил ($2=true). Упавший
 # по статусу nav2 без нашего рестарта остаётся: Docker при авторестарте не
 # чистит Health.Log, и ExitCode=0 может быть пробой прошлого запуска.
+# Замер статуса, на который плата не ответила (board_silent), никого не проверил:
+# failed и pending там пусты, но за остальные контейнеры живой nav2 не ручается.
 # Нет списка failed или самого STATUS_JSON — ошибка jq, а не пустой ответ:
 # «не знаем» не равно «жив». STATUS_JSON идёт через --argjson, а не через stdin:
 # на пустом stdin jq 1.6 молча выходит с кодом 0 даже с -e.
 unresolved_names() {  # $1=STATUS_JSON $2=restarted (true|false)
     jq -nc --argjson status "$1" --argjson restarted "$2" '
         [$status.failed[] | select(. != "nav2" or ($restarted | not))]
-        + [$status.pending[].name | select(. != "nav2")]'
+        + [$status.pending[].name | select(. != "nav2")]
+        + (if $status.board_silent == true then ["замер статуса: плата не ответила"] else [] end)'
 }
 
-# status_json и restarted — локальные переменные main, откуда зовут emit.
+# status_json, restarted и board_silent — локальные переменные main, откуда зовут emit.
 emit() {  # $1=ok(true|false) $2=reason
     local unresolved
     unresolved="$(unresolved_names "$status_json" "$restarted")"
     jq -nc --argjson ok "$1" --arg reason "$2" --argjson unresolved "$unresolved" \
-        '{ok:$ok, reason:$reason, unresolved:$unresolved}'
+        --argjson board_silent "$board_silent" \
+        '{ok:$ok, reason:$reason, unresolved:$unresolved, board_silent:$board_silent}'
     exit 0
 }
 
@@ -187,10 +200,11 @@ main() {
 
     local raw nav started_at period_ns exit_code health probe_start restarted router action
     local confirmed fresh
+    local board_silent="false"
     restarted="false"
     confirmed="false"
 
-    raw="$(inspect_nav2)"
+    inspect_nav2
     if [ "$pending" = "true" ]; then
         nav="$(printf '%s' "$raw" | project_nav2)"
         started_at="$(printf '%s' "$nav" | jq -r '.started_at // empty')"
@@ -208,7 +222,7 @@ main() {
                 sleep "$wait_s"
             fi
         fi
-        raw="$(inspect_nav2)"
+        inspect_nav2
     fi
 
     while :; do
@@ -257,7 +271,7 @@ main() {
                 fi
                 log "nav2 inside start_period (age=${age_s}s period=${period_s}s); waiting ${wait_s}s"
                 sleep "$wait_s"
-                raw="$(inspect_nav2)"
+                inspect_nav2
                 continue
             fi
         fi
@@ -284,7 +298,7 @@ main() {
             fi
             log "probe Start=${probe_start:-<none>} is older than StartedAt=${started_at}; waiting ${wait_s}s for a fresh probe"
             sleep "$wait_s"
-            raw="$(inspect_nav2)"
+            inspect_nav2
             continue
         fi
 
@@ -293,8 +307,7 @@ main() {
         # влияет на решение.
         router="unknown"
         if [ "$exit_code" != "0" ]; then
-            router="$(router_health)"
-            [ -n "$router" ] || router="unknown"
+            router_health
         fi
 
         action="$(nav2_action "$exit_code" "false" "$router" "$restarted" "$confirmed")"
@@ -318,7 +331,7 @@ main() {
                 fi
                 log "nav2 healthcheck ExitCode=${exit_code} — ждём ${wait_s}s и мерим снова, рестарта ещё нет"
                 sleep "$wait_s"
-                raw="$(inspect_nav2)"
+                inspect_nav2
                 ;;
             restart)
                 # Провал подтверждён второй пробой, роутер healthy, рубильник
@@ -338,7 +351,7 @@ main() {
                     restart_budget="$MAX_WAIT_S"
                 fi
                 deadline=$(( $(date +%s) + restart_budget ))
-                raw="$(inspect_nav2)"
+                inspect_nav2
                 ;;
             fail)
                 emit false "nav2 healthcheck ExitCode=${exit_code} (want 0: controller_server, planner_server, bt_navigator active; zenoh-router=${router})"

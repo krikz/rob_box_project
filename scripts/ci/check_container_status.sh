@@ -56,7 +56,8 @@
 #     PI_COMPOSE_DIR, PI_SSH_OPTS);
 #   * печатает JSON-результат `{healthy: bool, failed_count: int,
 #     failed: [имя], pending_start: bool,
-#     pending: [{name, started_at, start_period_ns}]}`
+#     pending: [{name, started_at, start_period_ns}],
+#     board_silent: bool}`
 #     в stdout — workflow его парсит и пишет outputs. По именам в failed
 #     гейт nav2 (wait_nav2_active.sh) видит, кого, кроме nav2, он не
 #     проверял. К финальному JSON
@@ -64,6 +65,9 @@
 #     окон и перемерил (issue #5114, приёмка #5118). Поле остаётся для
 #     диагностики — true, только если ожидание упёрлось в
 #     MAX_PENDING_WAIT_S, а контейнер всё ещё starting внутри окна.
+#   * board_silent=true — плата не ответила по ssh за BOARD_SILENT_WAIT_S
+#     (обрывы ждёт board_ssh.sh). Состояние контейнеров неизвестно: healthy=false,
+#     но failed пуст — упавшими их называть нечем (карточка #7176).
 #   * в stderr — диагностика (как в workflow).
 #   * EXPECTED_CONTAINERS (env, опционально) — обязательные контейнеры платы:
 #     каждый есть в compose ps -a и работает. Пропавший, не запущенный (created),
@@ -72,6 +76,9 @@
 # Для тестов: docker-inspect мокается через PATH (`docker` → test wrapper).
 # ============================================================================
 set -euo pipefail
+
+# shellcheck source=scripts/ci/board_ssh.sh
+source "$(dirname "${BASH_SOURCE[0]}")/board_ssh.sh"
 
 CONFIRM_INTERVAL="${CONFIRM_INTERVAL:-15}"
 # Ожидание конца start_period, когда замер поймал health=starting внутри окна
@@ -97,27 +104,28 @@ SUMMARY_FILE="${SUMMARY_FILE:-/tmp/${PI_HOST//./_}_status_summary.txt}"
 # --- helpers ----------------------------------------------------------------
 log() { printf '[check_container_status] %s %s\n' "$(date -Iseconds)" "$*" >&2; }
 
-# Снять JSON `docker inspect` для всех контейнеров compose-проекта.
-# Возвращает JSON-массив объектов {name, status, restarting, health,
-# restarts, exitcode, started_at, start_period_ns} (по одному на контейнер).
+# Снять `docker inspect` всех контейнеров compose-проекта в SAMPLE: по одному JSON-объекту
+# {name, status, restarting, health, restarts, exitcode, started_at, start_period_ns}
+# на контейнер.
 # started_at — State.StartedAt (RFC3339Nano); start_period_ns —
 # Config.Healthcheck.StartPeriod в наносекундах (0, если healthcheck нет).
 #
+# Код 255 — плата так и не ответила по ssh, замера нет. Звать не из $(…): см. board_ssh.sh.
+#
 # Команда `docker inspect` берётся из PATH — для тестов подменяется
 # mock-скриптом, который читает заранее заданные JSON из fixture-файла.
-sample_containers() {
-    local json rc=0
-    json="$(sshpass -p "$PI_PASSWORD" ssh $PI_SSH_OPTS "${PI_USER}@${PI_HOST}" \
-        "cd ${PI_COMPOSE_DIR} && cids=\$(docker compose ps -aq) && for cid in \$cids; do docker inspect --format '{{json .}}' \"\$cid\"; done" \
-        2>/dev/null)" || rc=$?
-    # Текст ошибки не печатаем: журнал открытый, а compose может процитировать в ней .env.secrets.
-    [ "$rc" -eq 0 ] || log "⚠️ замер не снят целиком: код $rc (255 — плата не ответила по ssh)"
-    [ -n "$json" ] || return 0
+take_sample() {
+    local rc=0
+    SAMPLE=""
+    board_ask "cd ${PI_COMPOSE_DIR} && cids=\$(docker compose ps -aq) && for cid in \$cids; do docker inspect --format '{{json .}}' \"\$cid\"; done" || rc=$?
+    [ "$rc" -ne 255 ] || return 255
+    [ "$rc" -eq 0 ] || log "⚠️ замер не снят целиком: код $rc"
+    [ -n "$BOARD_ANSWER" ] || return 0
 
     # -s, не потоковый jq: docker inspect пишет один JSON на строку, но мок и
     # редкий inspect отдают один объект без завершающего перевода строки, и
     # потоковый jq тогда молча ничего не печатает. Перемер читал бы пустоту.
-    printf '%s\n' "$json" | jq -sc '.[] | {
+    SAMPLE="$(printf '%s\n' "$BOARD_ANSWER" | jq -sc '.[] | {
         name: (.Name | ltrimstr("/")),
         status: .State.Status,
         restarting: .State.Restarting,
@@ -126,7 +134,21 @@ sample_containers() {
         exitcode: .State.ExitCode,
         started_at: (.State.StartedAt // ""),
         start_period_ns: (.Config.Healthcheck.StartPeriod // 0)
-    }' 2>/dev/null || true
+    }' 2>/dev/null || true)"
+}
+
+# Вердикт, когда плата промолчала всё ожидание. О контейнерах не известно ничего, поэтому
+# упавшим не назван ни один; непроверенная выкатка при этом не здорова.
+silent_board_verdict() {
+    local reason="плата не ответила по ssh за ${BOARD_SILENT_SPENT_S} с; состояние контейнеров неизвестно"
+    log "❌ $reason"
+    {
+        echo "=== ssh ==="
+        echo "Reason: $reason"
+        echo ""
+    } > "$SUMMARY_FILE"
+    jq -nc '{healthy: false, failed_count: 0, failed: [], pending_start: false, pending: [], board_silent: true}'
+    exit 0
 }
 
 # true, если замер unhealthy попал ВНУТРЬ start_period контейнера
@@ -151,7 +173,8 @@ EXPECTED_NAMES="$(printf '%s\n' ${EXPECTED_CONTAINERS:-})"
 log "🔍 Checking container status on ${PI_HOST} (compose: ${PI_COMPOSE_DIR})"
 
 log "📸 Sample #1 (t=0s)..."
-SAMPLE1="$(sample_containers)"
+take_sample || silent_board_verdict
+SAMPLE1="$SAMPLE"
 [ -n "$SAMPLE1" ] || log "(empty sample #1)"
 # Печатаем каждую запись в STDERR (логи, не данные) — чтобы stdout оставался
 # «чистым» для вызывающего (subshell вытаскивает оттуда JSON).
@@ -163,7 +186,8 @@ log "⏳ Waiting ${CONFIRM_INTERVAL}s before confirming (avoid a mid-crash-loop 
 sleep "$CONFIRM_INTERVAL"
 
 log "📸 Sample #2 (t=${CONFIRM_INTERVAL}s)..."
-SAMPLE2="$(sample_containers)"
+take_sample || silent_board_verdict
+SAMPLE2="$SAMPLE"
 [ -n "$SAMPLE2" ] || log "(empty sample #2)"
 if [ -n "$SAMPLE2" ]; then
     echo "$SAMPLE2" | jq -r '"  \(.name): status=\(.status) restarting=\(.restarting) health=\(.health) restarts=\(.restarts)"' >&2 2>/dev/null || log "(jq projection failed for sample #2)"
@@ -259,10 +283,11 @@ for name in $NAMES; do
 done
 # Внутри classify_samples: перемер после ожидания окна обнуляет FAILED_COUNT,
 # и проверка обязана пройтись по свежему списку, а не по первому.
-# Без EXPECTED_CONTAINERS узел, где `compose up` ничего не поднял (стек исчез,
-# плата не ответила), отчитывается `healthy: true` по пустому списку — ровно та
-# «зелёная галочка без evidence», которую ADR-0018 запрещает. Список задаёт шаг
-# выкатки: сервисы без profile из compose платы, сверяет test_deploy_workflow_cleanup.py.
+# Без EXPECTED_CONTAINERS узел, где `compose up` ничего не поднял (стек исчез),
+# отчитывается `healthy: true` по пустому списку — ровно та «зелёная галочка без
+# evidence», которую ADR-0018 запрещает. Список задаёт шаг выкатки: сервисы без
+# profile из compose платы, сверяет test_deploy_workflow_cleanup.py.
+# Плата, не ответившая по ssh, сюда не доходит — см. silent_board_verdict.
 for expected in $EXPECTED_NAMES; do
     # Here-string, а не `printf … | grep -q`: grep выходит на первом совпадении, printf ловит SIGPIPE,
     # и под pipefail живой контейнер изредка объявлялся пропавшим.
@@ -270,7 +295,7 @@ for expected in $EXPECTED_NAMES; do
         continue
     fi
     REASON="expected container is absent from 'docker compose ps -a' (never created or removed)"
-    [ -n "$NAMES" ] || REASON="'docker compose ps -a' returned nothing (stack is down or the board did not answer)"
+    [ -n "$NAMES" ] || REASON="'docker compose ps -a' returned nothing (stack is down)"
     FAILED_COUNT=$((FAILED_COUNT + 1))
     FAILED_NAMES+="$expected"$'\n'
     log "❌ $expected: $REASON"
@@ -322,8 +347,9 @@ while [ "$FAILED_COUNT" -eq 0 ] && [ -s "$PENDING_FILE" ] && [ "$waited_s" -lt "
     waited_s=$((waited_s + step_s))
     # Свежий замер становится обоими сэмплами: двухзамерное подтверждение
     # между ними уже было, здесь нужен вердикт после конца окна.
-    SAMPLE1="$(sample_containers)"
-    SAMPLE2="$SAMPLE1"
+    take_sample || silent_board_verdict
+    SAMPLE1="$SAMPLE"
+    SAMPLE2="$SAMPLE"
     : > "$PENDING_FILE"
     : > "$SUMMARY_FILE"
     FAILED_COUNT=0
@@ -353,7 +379,8 @@ jq -nc \
     --argjson failed "$FAILED_JSON" \
     --argjson pending_start "$( [ "$PENDING_START" = "true" ] && echo true || echo false )" \
     --argjson pending "$PENDING_JSON" \
-    '{healthy: $healthy, failed_count: $failed_count, failed: $failed, pending_start: $pending_start, pending: $pending}'
+    '{healthy: $healthy, failed_count: $failed_count, failed: $failed, pending_start: $pending_start, pending: $pending,
+      board_silent: false}'
 
 # Код выхода 0 и при упавших контейнерах: вердикт — в JSON выше, по нему
 # workflow пишет *_healthy.

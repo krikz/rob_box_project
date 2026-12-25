@@ -1553,9 +1553,10 @@ jobs:
         # и CI G-Check-Container-Status-Tests. Здесь только тонкий wrapper:
         # выставляем env и парсим JSON-результат.
         # EXPECTED_CONTAINERS — обязательные контейнеры платы, сервисы её compose без
-        # profile: без списка упавший целиком стек и плата, не ответившая по ssh, дают
-        # зелёный статус. Расхождение с compose ловит в CI
-        # scripts/testing/test_deploy_workflow_cleanup.py.
+        # profile: без списка упавший целиком стек даёт зелёный статус. Расхождение с
+        # compose ловит в CI scripts/testing/test_deploy_workflow_cleanup.py.
+        # Плата, не ответившая по ssh (board_silent), — «unknown»: зелёным статус не
+        # станет, но и упавшими её контейнеры не называем (карточка #7176).
         run: |
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           echo "🔍 Checking Vision Pi container status..."
@@ -1579,7 +1580,7 @@ jobs:
           # Гарантируем наличие файла (на случай если скрипт упал до записи)
           touch vision_status_summary.txt
 
-          VISION_HEALTHY=$(jq -r '.healthy' /tmp/vision_status.json)
+          VISION_HEALTHY=$(jq -r 'if .board_silent then "unknown" else .healthy end' /tmp/vision_status.json)
           VISION_FAILED_COUNT=$(jq -r '.failed_count' /tmp/vision_status.json)
 
           echo "vision_healthy=$VISION_HEALTHY" >> $GITHUB_OUTPUT
@@ -1587,6 +1588,9 @@ jobs:
 
           if [ "$VISION_HEALTHY" = "true" ]; then
             echo "✅ All Vision Pi containers running and confirmed stable"
+          elif [ "$VISION_HEALTHY" = "unknown" ]; then
+            echo "❌ Vision Pi не ответила по ssh — состояние контейнеров неизвестно"
+            cat vision_status_summary.txt
           else
             echo "❌ $VISION_FAILED_COUNT container(s) unhealthy on Vision Pi"
             echo "--- vision_status_summary.txt ---"
@@ -1615,7 +1619,7 @@ jobs:
 
           touch sound_status_summary.txt
 
-          SOUND_HEALTHY=$(jq -r '.healthy' /tmp/sound_status.json)
+          SOUND_HEALTHY=$(jq -r 'if .board_silent then "unknown" else .healthy end' /tmp/sound_status.json)
           SOUND_FAILED_COUNT=$(jq -r '.failed_count' /tmp/sound_status.json)
 
           echo "sound_healthy=$SOUND_HEALTHY" >> $GITHUB_OUTPUT
@@ -1623,6 +1627,9 @@ jobs:
 
           if [ "$SOUND_HEALTHY" = "true" ]; then
             echo "✅ All Sound Pi containers running and confirmed stable"
+          elif [ "$SOUND_HEALTHY" = "unknown" ]; then
+            echo "❌ Sound Pi не ответила по ssh — состояние контейнеров неизвестно"
+            cat sound_status_summary.txt
           else
             echo "❌ $SOUND_FAILED_COUNT container(s) unhealthy on Sound Pi"
             echo "--- sound_status_summary.txt ---"
@@ -1658,7 +1665,7 @@ jobs:
 
           touch main_status_summary.txt
 
-          MAIN_HEALTHY=$(jq -r '.healthy' /tmp/main_status.json)
+          MAIN_HEALTHY=$(jq -r 'if .board_silent then "unknown" else .healthy end' /tmp/main_status.json)
           MAIN_FAILED_COUNT=$(jq -r '.failed_count' /tmp/main_status.json)
 
           echo "main_healthy=$MAIN_HEALTHY" >> $GITHUB_OUTPUT
@@ -1666,6 +1673,9 @@ jobs:
 
           if [ "$MAIN_HEALTHY" = "true" ]; then
             echo "✅ All Main Pi containers running and confirmed stable"
+          elif [ "$MAIN_HEALTHY" = "unknown" ]; then
+            echo "❌ Main Pi не ответила по ssh — состояние контейнеров неизвестно"
+            cat main_status_summary.txt
           else
             echo "❌ $MAIN_FAILED_COUNT container(s) unhealthy on Main Pi"
             echo "--- main_status_summary.txt ---"
@@ -1696,8 +1706,17 @@ jobs:
           echo "--- nav2 gate ---"
           cat /tmp/nav2_gate.json
           if [ "$(jq -r '.ok' /tmp/nav2_gate.json)" != "true" ]; then
-            echo "❌ nav2 is not active: $(jq -r '.reason' /tmp/nav2_gate.json)"
-            echo "main_healthy=false" >> $GITHUB_OUTPUT
+            GATE_REASON="$(jq -r '.reason' /tmp/nav2_gate.json)"
+            if [ "$(jq -r '.board_silent' /tmp/nav2_gate.json)" = "true" ]; then
+              echo "❌ $GATE_REASON"
+              echo "main_healthy=unknown" >> $GITHUB_OUTPUT
+            else
+              echo "❌ nav2 is not active: $GATE_REASON"
+              echo "main_healthy=false" >> $GITHUB_OUTPUT
+            fi
+            # Карточку выкатки собирают из этого файла: без строки провал одного гейта
+            # приходил в неё без причины.
+            printf '=== nav2 gate ===\nReason: %s\n\n' "$GATE_REASON" >> main_status_summary.txt
             exit 1
           fi
           # Гейт прошёл — это ответ только про nav2. main_healthy=true пишем,
@@ -2036,7 +2055,7 @@ jobs:
                 *) SCOPE_LABEL="Main Pi" ;;
               esac
               {
-                echo "### ${SCOPE_LABEL}: unhealthy/restart-looping containers"
+                echo "### ${SCOPE_LABEL}: container status"
                 echo '```'
                 cat "$f"
                 echo '```'
