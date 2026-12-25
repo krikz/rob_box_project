@@ -13,7 +13,8 @@
      (``/rtabmap/rtabmap/set_mode_mapping``): карта мира с нуля;
   3. по очереди шлёт цели сценария (система ``map`` = мир: спавн в (0, 0, 0)),
      пишет истинную позу, TF ``map → base_footprint``, ``/cmd_vel``, ``/scan``,
-     число recovery; по таймауту — отмена и статус TIMEOUT;
+     число recovery; по таймауту — отмена и статус TIMEOUT. Цель с ``spin`` — разворот
+     на месте, с ``drive`` — команда, как со стика джойстика, мимо Nav2;
   4. после провала при ``stop_on_failure`` остальные цели — SKIPPED;
   5. в конце снимает ``/rtabmap/map`` и сверяет с миром (map_check);
   6. пишет ``<out>/<мир>.json``, ``.csv``, ``.md`` и ``<мир>_map.pgm``; после каждой цели —
@@ -43,6 +44,9 @@ from rob_box_sim.world_sdf import load_world_boxes
 DEFAULT_SCENARIOS = "/ws/install/rob_box_sim/share/rob_box_sim/scenarios/baseline.yaml"
 SET_MAPPING_SERVICE = "/rtabmap/rtabmap/set_mode_mapping"
 GLOBAL_COSTMAP_TOPIC = "/global_costmap/costmap"
+# Стик джойстика: вход twist_mux со сроком 0.5 с и приоритетом ниже стопа сторожа близости.
+DRIVE_TOPIC = "cmd_vel_joy"
+DRIVE_PERIOD_S = 0.05
 
 
 def load_scenario(path: Path, world: str, worlds_dir: Path) -> dict:
@@ -231,6 +235,39 @@ def run_spin(nav, recorder: Recorder, name: str, angle: float, timeout_s: float)
     return rec
 
 
+def run_drive(nav, recorder: Recorder, name: str, speed: float, seconds: float) -> GoalRecord:
+    """Цель ``drive``: ``seconds`` секунд команды ``speed`` м/с, как со стика, мимо Nav2.
+
+    Остановить робота может только сторож близости, поэтому SUCCEEDED значит лишь «команду
+    держали весь срок»: встал ли робот перед предметом, говорят зазор и столкновения.
+    Цель — точка, куда он доехал бы без стопа.
+    """
+    import rclpy
+    from geometry_msgs.msg import Twist
+
+    x, y, yaw = recorder.last_truth or (0.0, 0.0, 0.0)
+    ahead = speed * seconds
+    goal = Pose2D(x + ahead * math.cos(yaw), y + ahead * math.sin(yaw), yaw)
+    command = Twist()
+    command.linear.x = speed
+    stick = nav.create_publisher(Twist, DRIVE_TOPIC, 10)
+    rec = GoalRecord(name, goal, "SUCCEEDED", recorder.now(), recorder.now())
+    recorder.rec = rec
+    wall0, sent = time.monotonic(), -math.inf
+    while recorder.now() - rec.t_start < seconds:
+        if recorder.now() - sent >= DRIVE_PERIOD_S:
+            sent = recorder.now()
+            stick.publish(command)
+        rclpy.spin_once(nav, timeout_sec=0.01)
+    stick.publish(Twist())
+    _spin_for(nav, 1.0)
+    nav.destroy_publisher(stick)
+    rec.t_end = recorder.now()
+    rec.wall_s = time.monotonic() - wall0
+    recorder.rec = None
+    return rec
+
+
 def dump_costmap(nav, recorder: Recorder, out: Path, stem: str) -> int | None:
     """Глобальная costmap в миг провала: значения клеток (pgm) и стоимость под роботом.
 
@@ -326,6 +363,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[bench] {g['name']}: spin {g['spin']} рад на месте", flush=True)
             rec = run_spin(nav, recorder, g["name"], float(g["spin"]), float(sc["timeout_base_s"]))
             failed = failed or rec.status != "SUCCEEDED"
+        elif "drive" in g:
+            print(f"[bench] {g['name']}: стик {g['drive']} м/с, {g['seconds']} с", flush=True)
+            rec = run_drive(nav, recorder, g["name"], float(g["drive"]), float(g["seconds"]))
         else:
             start = Pose2D(*recorder.last_truth) if recorder.last_truth else Pose2D(0, 0, 0)
             timeout = timeout_for(sc, start, goal)

@@ -832,6 +832,12 @@ class TestFloorRangefinders(_BridgeCase):
         obstacles, clear = self._see([m.TOF_NO_DATA] * 8 + [NOTHING] * 56)
         self.assertEqual((len(obstacles), len(clear)), (0, 56), 'по зоне без данных стирать нельзя')
 
+    def test_frame_without_data_is_not_an_empty_view(self) -> None:
+        self._tick(self.hub.tof(0, [m.TOF_NO_DATA] * 64, simulated=False))
+        self.assertEqual((self.obstacles, self.clear), ([], []))
+        obstacles, clear = self._see([700] + [m.TOF_NO_DATA] * 63)
+        self.assertEqual((len(obstacles), len(clear)), (1, 1), 'одной измеренной зоны хватает')
+
     def test_only_real_frames_of_expected_sensors_become_clouds(self) -> None:
         self._tick(
             self.hub.tof(0, [700] * 64, simulated=True),
@@ -866,6 +872,14 @@ class TestFloorRangefinders(_BridgeCase):
         health = self._health()
         self.assertEqual((health['status'], health['tof_silent']), (STATUS_HEALTHY, []))
         self.assertIn('floor rangefinders are all sending again', self._logged('info'))
+
+    def test_sensor_that_measures_nothing_is_silent(self) -> None:
+        blind = self.hub.tof(1, [m.TOF_NO_DATA] * 64, simulated=False)
+        self._tick(self.hub.info(), self.hub.status(tof_mask=0x0F), *self._frames(0, 1, 2, 3))
+        self._tick(self.hub.status(uptime_ms=9000, tof_mask=0x0F), *self._frames(0, 2, 3), blind,
+                   advance=tof_clouds.SILENT_AFTER + 1.0)
+        health = self._health()
+        self.assertEqual((health['status'], health['tof_silent']), (STATUS_DEGRADED, ['front_right']))
 
     def test_sensors_have_time_to_start(self) -> None:
         self._tick(self.hub.info(), self.hub.status(), advance=tof_clouds.SILENT_AFTER - 1.0)

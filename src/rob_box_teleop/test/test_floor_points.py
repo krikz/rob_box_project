@@ -1,9 +1,9 @@
 """Дальномеры у пола в стороже близости (#6972): езда на то, чего лидар не видит, правила памяти, журнал.
 
-Узел настоящий, на заглушках rclpy (conftest). Вокруг него — модель: коробки на полу, дальномеры 8×8 на местах из
-rob_box.xacro, лидар на 0.56 м, робот с пределами diff_drive_controller. Задержки взяты худшие: кадр дальномера доходит
-до сторожа через 0.2 с после съёмки, а штамп у него на 0.1 с позже неё (его ставит мост платы, приняв кадр); скан
-идёт 0.1 с, стоп до колёс — 0.07 с.
+Узел настоящий, на заглушках rclpy (conftest). Вокруг него — модель: коробки на полу (человек — тоже: ботинок и
+голень), дальномеры 8×8 на местах из rob_box.xacro, лидар на 0.56 м, робот с пределами diff_drive_controller. Задержки
+взяты худшие: кадр дальномера доходит до сторожа через 0.2 с после съёмки, а штамп у него на 0.1 с позже неё (его
+ставит мост платы, приняв кадр); скан идёт 0.1 с, стоп до колёс — 0.07 с.
 """
 
 import math
@@ -147,14 +147,18 @@ class World:
     def __init__(self, node, frames, boxes):
         self.node = node
         self.frames = frames
-        self.boxes = boxes
-        self.edges = np.vstack([self._edge(*box) for box in boxes])
+        self.place(*boxes)
         self.axis, self.yaw = np.zeros(2), 0.0  # ось разворота в мире и курс
         self.v = self.w = 0.0
         self._ticks = 0
         self._stopped_since = None
         self._on_the_way = []
         self._noise = np.random.default_rng(6972)
+
+    def place(self, *boxes):
+        """Теперь вокруг робота стоит это."""
+        self.boxes = boxes
+        self.edges = np.vstack([self._edge(*box) for box in boxes])
 
     def run(self, seconds, v=0.0, w=0.0):
         """``seconds`` секунд команды ``(v, w)``; на сколько метров корпус подошёл к коробкам, 0 — касание."""
@@ -261,6 +265,12 @@ def box(size, near):
     return (near, near + size, -size / 2, size / 2, size)
 
 
+def leg(toe, across=0.0):
+    """Нога человека лицом к роботу: ботинок носком на ``toe`` м от начала координат и голень, видная лидару."""
+    sides = across - 0.05, across + 0.05
+    return (toe, toe + 0.28, *sides, 0.10), (toe + 0.16, toe + 0.27, *sides, 1.7)
+
+
 def stops(node):
     return [line for line in told(node, "warning", "🛡️ зона ") if "→ stop" in line]
 
@@ -286,6 +296,41 @@ def test_without_rangefinders_the_same_box_is_run_over(world):
 def test_driving_back_is_covered_by_the_rear_pair(world, sensors, run_over):
     ride = world(sensors, (-1.1, -1.0, -0.05, 0.05, 0.10))
     assert (ride.run(0.7 / 0.15 + 3.0, -0.15) == 0.0) is run_over
+
+
+@pytest.mark.parametrize("pause", [3.0, 8.0])
+def test_box_the_robot_has_stood_at_is_not_run_over(world, pause):
+    """Подъехал на 0.35 м — стопа ещё нет, а ящик уже в клине между датчиками; постоял и поехал дальше."""
+    ride = world(4, box(0.10, 1.2))
+    assert 0.3 < ride.run(1.85, 0.3) and ride.run(pause) < 0.4
+    assert ride.run(5.0, 0.2) > 0.05
+    assert ride.node.tracker.stopping
+
+
+def test_box_is_not_forgotten_however_long_the_command_pushes(world):
+    ride = world(4, box(0.10, 1.2))
+    ride.run(4.0, 0.3)
+    assert ride.node.tracker.stopping
+    ride.node.clock += 60.0  # минута в стопе, кадров и сканов не было
+    assert ride.run(2.0, 0.3) > 0.05
+
+
+def test_narrow_thing_is_not_forgotten_on_the_slowest_way(world):
+    """Ножка в 3 см посередине уходит в клин за 0.6 м до корпуса: на 0.05 м/с до неё ещё восемь секунд."""
+    ride = world(4, (1.05, 1.08, -0.015, 0.015, 0.10))
+    assert ride.run(17.0, 0.05) > 0.05
+    assert ride.node.tracker.stopping
+
+
+def test_robot_goes_on_when_the_person_it_stopped_for_has_left(world):
+    """Ботинок посередине остался бы в памяти клина, и робот стоял бы, пока держится команда."""
+    wall = (4.0, 4.1, -2.0, 2.0, CEILING)
+    ride = world(4, wall, *leg(1.2, -0.09), *leg(1.2, 0.09))
+    assert ride.run(12.0, 0.3) > 0.05
+    assert ride.node.tracker.stopping
+    ride.place(wall)
+    ride.run(4.0, 0.3)
+    assert ride.axis[0] > 1.0
 
 
 @pytest.mark.parametrize("sensors", [0, 4])
@@ -341,28 +386,63 @@ def test_sensor_is_believed_about_what_it_sees_now(guard_with):
     assert len(near(node, 0.2)) == 0
 
 
-def slipped_into_the_wedge(node):
-    """Ящик посередине: за секунду хода ушёл в клин между датчиками, 0.2 м до корпуса."""
+def slipped_into_the_wedge(node, behind=math.inf):
+    """Предмет посередине: за секунду хода ушёл в клин между датчиками, 0.2 м до корпуса.
+
+    ``behind`` — на сколько дальше него лидар видит преграду повыше: голень над ботинком, стену за ящиком.
+    """
     show(node, "tof_front_left", [(1.1, 0.0, 0.1)])
-    near(node)
+    near(node, scan=np.array([[1.1 + behind, 0.0]]))
     show(node, "tof_front_left", [], late=-1.0)
     show(node, "tof_front_right", [], late=-1.0)
-    return near(node, 1.0, (0.6, 0.0))
+    return near(node, 1.0, (0.6, 0.0), scan=np.array([[0.5 + behind, 0.0]]))
 
 
-def test_box_between_the_sensors_is_remembered_for_three_seconds(guard_with):
+@pytest.mark.parametrize(
+    "vel, seconds",
+    [
+        ((0.0, 0.0), 20.0),
+        ((0.05, 0.0), 8.0),
+        ((-0.1, 0.0), 4.0),
+        ((0.0, -0.2), 4.0),
+        ((0.2, 0.0), 2.0),
+        ((0.8, 0.0), 2.0),
+    ],
+)
+def test_box_between_the_sensors_is_remembered_by_the_way_to_it(guard_with, vel, seconds):
+    """Секунда из трёх ушла на подъезд. Две оставшиеся на 0.2 м/с и быстрее идут по часам, медленнее — по пути."""
     node = guard_with(4)
     assert slipped_into_the_wedge(node) == points((0.5, 0.0))
-    assert near(node, 1.9) == points((0.5, 0.0))
-    assert len(near(node, 0.2)) == 0
+    assert len(near(node, seconds - 0.1, vel)) == 1
+    assert len(near(node, 0.2, vel)) == 0
 
 
 def test_box_between_the_sensors_is_not_forgotten_while_the_stop_holds(guard_with):
-    """Иначе робот постоял бы три секунды и поехал на ящик."""
+    """Иначе робот постоял бы у ящика и поехал на него."""
     node = guard_with(4)
     slipped_into_the_wedge(node)
-    assert near(node, 10.0, holding=True) == points((0.5, 0.0))
-    assert len(near(node, 2.1)) == 0
+    assert near(node, 100.0, holding=True) == points((0.5, 0.0))
+    assert len(near(node, 20.1)) == 0
+
+
+def test_boot_is_forgotten_a_second_after_the_shin_above_it_has_gone(guard_with):
+    """Стоп держится, и по часам точка не стареет; мигнувшая на миг голень — не ушедший человек."""
+    node = guard_with(4)
+    slipped_into_the_wedge(node, behind=0.4)
+    for _ in range(5):
+        assert len(near(node, 0.9, holding=True)) == 1
+        assert len(near(node, 0.1, holding=True, scan=np.array([[0.9, 0.0]]))) == 1
+    assert len(near(node, 0.9, holding=True)) == 1
+    assert len(near(node, 0.2, holding=True)) == 0
+
+
+@pytest.mark.parametrize("behind", [0.5, math.inf])
+def test_box_does_not_leave_with_a_passer_by(guard_with, behind):
+    """Голени при точке не было, когда её увидели: прохожий постоял у ящика и ушёл, а ящик остался."""
+    node = guard_with(4)
+    slipped_into_the_wedge(node, behind)
+    near(node, 0.5, holding=True, scan=np.array([[0.6, 0.0]]))
+    assert len(near(node, 10.0, holding=True)) == 1
 
 
 def test_low_thing_the_rays_pass_over_is_remembered(guard_with):
@@ -372,6 +452,10 @@ def test_low_thing_the_rays_pass_over_is_remembered(guard_with):
     near(node)
     show(node, "tof_front_left", [], late=-0.8)
     assert near(node, 0.8, (0.6, 0.0)) == points((0.42, 0.25))
+    show(node, "tof_front_left", [(0.42, 0.25, 0.14)])
+    near(node)
+    show(node, "tof_front_left", [])
+    assert near(node) == points((0.42, 0.25))  # то, что мелькнуло прямо над порогом, его не стёрло
 
 
 def test_point_back_in_the_view_is_no_longer_a_memory(guard_with):
@@ -386,7 +470,8 @@ def test_late_frame_is_moved_to_where_the_robot_has_come(guard_with):
     node = guard_with(4)
     show(node, "tof_front_left", [(0.9, 0.3, 0.1)], late=0.4)
     assert near(node, vel=(0.5, 0.0)) == points((0.7, 0.3))
-    assert len(near(node, 2.7)) == 0  # три секунды — от съёмки, а не от прихода кадра
+    assert len(near(node, 2.5, (0.5, 0.0))) == 1
+    assert len(near(node, 0.2, (0.5, 0.0))) == 0  # три секунды — от съёмки, а не от прихода кадра
 
 
 def test_view_of_a_late_frame_is_where_the_sensor_was(guard_with):
@@ -423,12 +508,15 @@ def test_obstacle_the_lidar_sees_too_is_left_to_the_lidar(guard_with):
     (seen,) = near(node, scan=np.array([[0.95, 0.31]]))
     assert seen == pytest.approx((0.9, 0.2), abs=1e-6)
     assert node.floor.saw(tuple(seen)) and not node.floor.saw((seen[0], 0.31))
+    show(node, "tof_front_left", [(0.9, 0.3, 0.1)], late=0.4)  # на ходу кадр сличается там, куда робот уже доехал
+    assert len(near(node, vel=(0.5, 0.0), scan=np.array([[0.7, 0.3]]))) == 0
 
 
 def test_reflection_of_the_own_body_does_not_hide_a_box_at_the_bumper(guard_with):
     node = guard_with(4)
     show(node, "tof_front_left", [(0.37, 0.25, 0.1)])
     assert len(near(node, scan=np.array([[node.body.x_max - 0.02, 0.25]]))) == 1
+    assert len(near(node, 10.0, holding=True)) == 1  # и голенью при ящике отблеск не считается
 
 
 def test_bump_the_wheels_roll_over_is_not_an_obstacle(guard_with):
@@ -450,14 +538,14 @@ def test_thing_on_the_edge_of_the_view_does_not_pile_up_while_the_stop_holds(gua
     assert len(seen) == 1
 
 
-def test_clock_that_went_back_starts_the_three_seconds_anew(guard_with):
+def test_clock_that_went_back_starts_the_memory_anew(guard_with):
     """Сим перезапустили — время снова с нуля."""
     node = guard_with(4)
     show(node, "tof_front_left", [(0.9, 0.3, 0.1)])
     near(node)
     assert len(near(node, -900.0)) == 1
-    assert len(near(node, 2.9)) == 1
-    assert len(near(node, 0.2)) == 0
+    assert len(near(node, 29.0)) == 1
+    assert len(near(node, 2.0)) == 0
     assert told(node, "warning", "молчат или отстают")
 
 
@@ -531,7 +619,7 @@ def test_frame_older_than_a_second_is_as_good_as_none(guard_with):
     """Плата отстала: её точки — уже не то, что вокруг робота."""
     node = guard_with(2)
     assert feed(node, 3.0, *list(MOUNTS)[:2], late=0.9) > 0
-    assert feed(node, 5.0, *list(MOUNTS)[:2], late=1.1) == 0
+    assert feed(node, 25.0, *list(MOUNTS)[:2], late=1.1) == 0
     assert len(told(node, "warning", "молчат или отстают")) == 1
 
 

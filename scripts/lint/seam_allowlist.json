@@ -5,7 +5,7 @@
     "/cmd_vel_voice": "Потребитель — twist_mux (внешний скомпилированный ROS2-узел, не Python/не в src/), арбитрирует источники скорости. Конфиг: docker/main/config/twist_mux/twist_mux.yaml.",
     "/cmd_vel_web": "Потребитель — twist_mux, см. /cmd_vel_voice. Конфиг: docker/main/config/twist_mux/twist_mux.yaml (topic: cmd_vel_web).",
     "cmd_vel_emergency": "Потребитель — twist_mux, см. /cmd_vel_voice. Конфиг: docker/main/config/twist_mux/twist_mux.yaml (topic: cmd_vel_emergency).",
-    "cmd_vel_joy": "Потребитель — twist_mux, см. /cmd_vel_voice. Конфиг: docker/main/config/twist_mux/twist_mux.yaml (topic: cmd_vel_joy). В симе им же едет замер торможения src/rob_box_sim/rob_box_sim/follow_bench.py (#6080).",
+    "cmd_vel_joy": "Потребитель — twist_mux, см. /cmd_vel_voice. Конфиг: docker/main/config/twist_mux/twist_mux.yaml (topic: cmd_vel_joy). В симе им же едут замер торможения src/rob_box_sim/rob_box_sim/follow_bench.py (#6080) и цель drive стенда nav_bench.py (#6972).",
     "cmd_vel_quest": "Потребитель — twist_mux, см. /cmd_vel_voice. Конфиг: docker/main/config/twist_mux/twist_mux.yaml (topic: cmd_vel_quest).",
     "/joystick_lock": "Потребитель — twist_mux (lock-топик мультиплексора), внешний узел. Конфиг: docker/main/config/twist_mux/twist_mux.yaml.",
     "/teleop_lock": "Потребитель — twist_mux (lock-топик мультиплексора), внешний узел, зеркалит /joystick_lock по семантике «у меня руль». Конфиг: docker/main/config/twist_mux/twist_mux.yaml. Источник — avatar_arbiter (LockManager.holder(Floor.TELEOP), ADR-0081 R1/R3, #2191).",

@@ -34,6 +34,17 @@ worlds:
     goals:
       - {name: through_low_box, x: 5.0, y: 0.0, yaw: 0.0}
 
+  # Низкая коробка позади (worlds_catalog.low_behind, #6972): лидар её не видит, видят задние
+  # дальномеры у пола (SIM_TOF=4). Цель за коробкой с тем же курсом робот берёт задним ходом.
+  # stick_back — стик назад мимо Nav2: до коробки 1.05 м, дальше команду держат ещё ~6 с,
+  # остановить робота может только сторож близости.
+  low_behind:
+    stop_on_failure: false
+    goals:
+      - {name: back_past_box, x: -2.8, y: 0.0, yaw: 0.0}
+      - {name: home, x: 0.0, y: 0.0, yaw: 0.0}
+      - {name: stick_back, x: 0.0, y: 0.0, yaw: 0.0, drive: -0.3, seconds: 10}
+
   # Мир из карты робота: не в git (карта дома), строится
   # python3 -m rob_box_sim.grid_to_sdf ... src/rob_box_sim/worlds/local --name robot_map.
   # Цели — точки маршрута реального робота, файл пишет тот же генератор.
