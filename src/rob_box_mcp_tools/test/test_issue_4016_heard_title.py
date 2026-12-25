@@ -172,11 +172,12 @@ def test_sing_request_with_an_unclear_title_does_not_start_a_song(tmp_path, arch
 
 # ── ревью #4124: заказы, которые на develop играли верно, не переспрашиваются ─────────────────────────────────
 
-@pytest.mark.parametrize("text, title, query", [("имперский марш дарта вейдера", "Имперский марш", "imperial march"),
+@pytest.mark.parametrize("text, title, query", [("имперский марш энакина скайуокера", "Имперский марш",
+                                                  "imperial march"),
                                                 ("музыку как у марио только быстрее", "Марио", "mario"),
                                                 ("марио только быстрее", "Марио", "mario")])
 def test_known_piece_with_an_explanation_plays_and_is_not_asked_back(tmp_path, archive, text, title, query):
-    """Пояснение после названия («дарта вейдера», «только быстрее») — не название: непонятые слова после последнего
+    """Пояснение после названия («энакина скайуокера», «только быстрее») — не название: непонятые слова после последнего
     понятого не делают его неясным. Заказ играет (как на develop) и с LLM, которая опоздала (24.10: late=4/4)."""
     heard = heard_title(archive, text)
     assert not heard.unclear and not heard.truncated
@@ -189,8 +190,8 @@ def test_known_piece_with_an_explanation_plays_and_is_not_asked_back(tmp_path, a
 
 def test_library_alias_is_understood_as_a_whole(archive):
     """«имперский марш» — алиас библиотеки (imperial march): поодиночке «имперский» архиву непонятно, целиком —
-    понятно. Автор перед названием («дарта вейдера имперский марш») заказ неясным не делает: два на два."""
-    heard = heard_title(archive, "дарта вейдера имперский марш")
+    понятно. Имя перед названием («энакина скайуокера имперский марш») заказ неясным не делает: два на два."""
+    heard = heard_title(archive, "энакина скайуокера имперский марш")
     assert (heard.known, heard.unknown) == (2, 2) and not heard.unclear
 
 
