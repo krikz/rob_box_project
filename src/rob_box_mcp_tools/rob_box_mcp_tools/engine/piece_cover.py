@@ -21,6 +21,7 @@ from rob_box_music import knowledge as kn
 from rob_box_music.arrange.hook import tune_groups
 from rob_box_music.source import CoverWork, Route, cover_failed_text, cover_ready_text
 
+from ..core.ru_song_groups import set_songs
 from .classic import pick_record, rank_scores, score_songs
 from .gen.cover import RTTTL_SOURCE, CoverResult, Sources, melody_notes
 from .score_library import PlanMaterials
@@ -44,11 +45,11 @@ def cover_work(staged: Optional[Mapping[str, Any]]) -> Optional[CoverWork]:
 Records = Callable[[Sequence[str]], Mapping[str, Tuple[Mapping[str, Any], str]]]
 
 
-def theme_pieces(profile: Any, rtttls: Mapping[str, str]) -> List[Tuple[str, ...]]:
+def theme_pieces(profile: Any, rtttls: Mapping[str, str], ours: bool = False) -> List[Tuple[str, ...]]:
     """Произведения темы (В16): хуки по мелодии (``hook.tune_groups``), первым — произведение с ранним хуком строки
     таблицы тем (её первый хук — главная тема: ``space`` → starwars_6), дальше — в порядке поиска; не больше
-    ``SET_COVER_PIECES``."""
-    lead = kn.THEMES[profile.row].hooks if profile.row in kn.THEMES else ()
+    ``SET_COVER_PIECES``. ``ours`` — тема о группе наших песен («новогодний»): главной среди них нет."""
+    lead = kn.THEMES[profile.row].hooks if profile.row in kn.THEMES and not ours else ()
     groups = tune_groups(rtttls)
     rank = [min((lead.index(h) for h in g if h in lead), default=len(lead)) for g in groups]
     return [g for _r, _i, g in sorted(zip(rank, range(len(groups)), groups))][:kn.SET_COVER_PIECES]
@@ -108,7 +109,8 @@ def theme_covers(dj: Any, theme: str, seed: int, log: Any = _LOG,
         return []
     loaded = PlanMaterials(dj._scores, ids, log) if ids else {}  # noqa: SLF001
     out, said = [], []
-    for piece in theme_pieces(profile, {h: str(found[h][0]["rtttl"]) for h in hooks if h in found}):
+    ours = len(set_songs(theme)) > 1
+    for piece in theme_pieces(profile, {h: str(found[h][0]["rtttl"]) for h in hooks if h in found}, ours):
         cover, line = _piece_cover(piece, found, loaded, ids, theme, seed)
         said.append(f"{line} [{', '.join(piece)}]")
         if cover is not None:

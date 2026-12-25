@@ -51,6 +51,7 @@ from rob_box_music.theme import (ThemeProfile, match_style_text, match_window_te
                                  style_for)
 
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
+from ..core.ru_song_groups import set_group
 from rob_box_music.request_slots import RequestSlots
 from rob_box_music.source import (CACHE, COVER_AND_VOCAL, GEN_KINDS, GENERATE, SYNTH, Route, SourceAsk, ask_engine,
                                   blank_engine, cache_text, cover_and_vocal_text, decline_text, engine_route,
@@ -279,11 +280,11 @@ def word_hooks(library_factory: Callable[[], Any]) -> WordHooks:
 
 
 def theme_finder(library_factory: Callable[[], Any], links: Optional[ThemeLinks] = None,
-                 ask: bool = True, wait_s: Optional[float] = None) -> ThemeFinder:
+                 ask: bool = True, wait_s: Optional[float] = None, groups: bool = False) -> ThemeFinder:
     """``тема -> ThemeHits`` по её словам (``engine.search.theme_search``); библиотека — при первой теме. Часть без
     находок — через связи реестра и проверенные каталогом строки поиска LLM (``engine.theme_links``, #3493); ``ask=False`` — без вопроса LLM (одиночная пьеса: ответ
     не ждётся на пути звука, #3608), только хранилище связей; ``wait_s`` — сколько ждать LLM (нет — как у сета, ``0`` —
-    только фоном, одиночный трек)."""
+    только фоном, одиночный трек); ``groups`` — и наши песни на тему («новогодний», ``ru_song_groups.set_group``)."""
     box: Dict[str, Any] = {}
 
     def find(theme: str) -> ThemeHits:
@@ -292,7 +293,8 @@ def theme_finder(library_factory: Callable[[], Any], links: Optional[ThemeLinks]
             return ThemeHits()
         if "lib" not in box:
             box["lib"] = library_factory()
-        hits = theme_search(box["lib"], theme)
+        ours = {"ours": partial(set_group, box["lib"])} if groups else {}
+        hits = theme_search(box["lib"], theme, **ours)
         if links is None:
             return hits
         try:
@@ -311,9 +313,9 @@ def theme_finders(library_factory: Callable[[], Any], links: Optional[ThemeLinks
     спрашивает LLM только фоном (``THEME_ASK_WAIT_TRACK_S``, #3960 п.2). Подставной ``finder`` (тесты) заменяет все."""
     if finder is not None:
         return finder, finder, finder, finder
-    quick = theme_finder(library_factory, links, ask=False)
-    return (theme_finder(library_factory, links), whole_order(library_factory, quick), quick,
-            theme_finder(library_factory, links, wait_s=kn.THEME_ASK_WAIT_TRACK_S))
+    of_theme = partial(theme_finder, library_factory, links, groups=True)
+    of_piece = whole_order(library_factory, theme_finder(library_factory, links, ask=False))
+    return of_theme(), of_piece, of_theme(ask=False), of_theme(wait_s=kn.THEME_ASK_WAIT_TRACK_S)
 
 
 def single_track_find(dj: Any, theme: str, mood: Optional[str], find: Optional[ThemeFinder] = None) -> ThemeFinder:
