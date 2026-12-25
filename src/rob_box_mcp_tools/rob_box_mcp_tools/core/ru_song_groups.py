@@ -13,19 +13,24 @@
 останется новогодней, когда в фильмах такой нет. Любое слово не о песнях («русский **рок**», «военный **марш**»,
 «детский **альбом**») — заказ не группы, его разбирает обычный поиск; назвал человек песню
 (:func:`.ru_song_names.named`) — играет она одна.
+
+У сета тема короче заказа: «новогодний», «советские мультфильмы» — :func:`set_group`; какие слова реплики о группе —
+:func:`group_words`.
 """
 
 from __future__ import annotations
 
+import random
 from collections import defaultdict
 from functools import lru_cache
 from itertools import chain
-from typing import Any, Dict, FrozenSet, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Set, Tuple
+from typing import (Any, Dict, FrozenSet, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set,
+                    Tuple)
 
 from .rtttl_ru import slug, songs
 from .ru_song_names import _SERVICE, _base, _words, held, named
 
-__all__ = ["about_music", "called", "group", "ru_group", "title_of"]
+__all__ = ["about_music", "called", "group", "group_words", "ru_group", "set_group", "set_songs", "title_of"]
 
 #: Слова заказа подряд, основами.
 Key = Tuple[str, ...]
@@ -44,11 +49,12 @@ class _Mark(NamedTuple):
 #: Метка — какими словами такие песни просят. ``ours`` — все, кроме ``world``; ``soviet`` — из них те, у которых есть
 #: автор: народные старше.
 _ASKED = (
-    ("christmas", ("новогодняя", "новый год", "рождество", "рождественская", "зимняя", "ёлочная", "дед мороз",
-                   "christmas", "new year")),
+    ("christmas", ("новогодняя", "новогодняя ночь", "новый год", "рождество", "рождественская", "зимняя", "ёлочная",
+                   "дед мороз", "christmas", "new year")),
     ("kids", ("детская", "дети", "детишки", "детство", "детский сад", "малыши", "ребёнок", "внуки")),
-    ("folk", ("народная", "застольная")),
-    ("war", ("военная", "военных лет", "военных годов", "фронтовая", "девятое мая", "9 мая")),
+    ("folk", ("народная", "застольная", "славянская")),
+    ("war", ("военная", "военных лет", "военных годов", "фронтовая", "патриотическая", "девятое мая", "9 мая",
+             "день победы", "дню победы", "дня победы")),
     ("ours", ("русская", "российская", "отечественная")),
     ("soviet", ("советская", "советский союз", "ссср")),
     ("tv", ("мультфильм", "мультик", "мультяшная", "мультипликационная")),
@@ -69,7 +75,7 @@ _MUSIC = frozenset(map(_base, ("песня", "мелодия", "музыка", "
 _NEUTRAL = (_SERVICE | _MUSIC | frozenset(map(_base, (
     "вещь", "хит", "трек", "весёлая", "грустная", "красивая", "хорошая", "знакомая", "классная", "праздничная",
     "душевная", "самая", "любая", "какая", "нибудь", "что", "или", "для", "гости", "под", "одна", "другая",
-    "композитор", "автор", "время", "времена"))
+    "композитор", "автор", "время", "времена", "праздник", "вечеринка", "утренник", "дискотека", "корпоратив"))
 )) - frozenset(map(_base, ("классика", "классическая", "classic", "classical", "чиптюн", "chiptune", "геймер", "gamer",
                            "gamers")))
 
@@ -90,19 +96,27 @@ def _signed(artist: str) -> Iterator[Tuple[Key, str]]:
 
 
 def _titled(film: str, source: bool) -> Iterator[Tuple[Key, str]]:
-    """Как зовут фильм. Выпало из названия короткое слово («**Ну**, погоди») — в ``spelled`` оно; после «из»
-    (``source``) хватает и части названия."""
+    """Как зовут фильм. Выпало из названия короткое слово («**Ну**, погоди») — в ``spelled`` оно: «погода» — не
+    фильм; после «из» (``source``) хватает и части названия."""
     key = _key(film)
     short = next((word for word in film.lower().split() if not _key(word)), "")
     yield key, short.strip(",")
     if source:
-        yield from ((part, "") for part in _parts(key))
+        yield from ((part, "") for part in _parts(film))
 
 
-def _parts(film: Key) -> Iterator[Key]:
-    """Слова названия подряд: «из Простоквашино», «из Ивана Васильевича». Одни общие слова — не название."""
-    runs = (film[at:end] for at in range(len(film)) for end in range(at + 1, len(film) + 1))
-    return (run for run in runs if not _NEUTRAL.issuperset(run))
+def _parts(film: str) -> Iterator[Key]:
+    """Слова названия подряд: «из Ивана Васильевича». Одно — только имя: «из Электроника», а «солнце» и «судьба» —
+    ещё не фильм; одни общие слова — тоже."""
+    key, words = _key(film), film.split()
+    names = {_key(word) for word in (words[1:] if len(key) > 1 else words) if word.istitle()}
+    runs = (key[at:end] for at, end in _runs(len(key), len(key)))
+    return (run for run in runs if (len(run) > 1 or run in names) and not _NEUTRAL.issuperset(run))
+
+
+def _runs(count: int, longest: int) -> Iterator[Tuple[int, int]]:
+    """Начало и конец всех отрезков из ``count`` слов подряд, не длиннее ``longest``."""
+    return ((at, end) for at in range(count) for end in range(at + 1, min(at + longest, count) + 1))
 
 
 @lru_cache(maxsize=1)
@@ -190,11 +204,16 @@ def _unsaid(said: Set[str]) -> Iterator[FrozenSet[str]]:
         yield tagged["all"] - tagged["kids"]
 
 
-@lru_cache(maxsize=256)
 def group(text: str) -> Tuple[str, ...]:
     """``name`` песен, любую из которых просит ``text``, в порядке файла; просят не группу — ``()``."""
+    return () if named(text) else _found(text)
+
+
+@lru_cache(maxsize=256)
+def _found(text: str) -> Tuple[str, ...]:
+    """``name`` песен по меткам заказа ``text``, в порядке файла."""
     marks = _marks(text)
-    if not marks or named(text):
+    if not marks:
         return ()
     wishes = [mark.songs for mark in marks if mark.kind in _WISHES]
     found = frozenset.intersection(*([mark.songs for mark in marks if mark.kind not in _WISHES] or wishes))
@@ -214,3 +233,35 @@ def called(text: str) -> Tuple[str, ...]:
 def ru_group(library: Any, work: str) -> Tuple[str, ...]:
     """Песни группы, которую просит заказ ``work``, — те, что у библиотеки есть (:func:`group`)."""
     return tuple(name for name in group(work) if held(library, name))
+
+
+@lru_cache(maxsize=1)
+def _waltzes() -> FrozenSet[str]:
+    """Песни на три четверти: такт у треков сета — четыре."""
+    return frozenset({"wewishyo", *(slug(song["names"][0]) for song in songs() if song["meter"] == "3/4")})
+
+
+def set_songs(theme: str) -> Tuple[str, ...]:
+    """``name`` песен сета на тему ``theme``, в порядке файла. «День Победы» — и сама песня, и военные."""
+    asked = {named(theme), *_found(f"песни {theme}")} - _waltzes()
+    return tuple(name for name in _titles() if name in asked)
+
+
+def set_group(library: Any, theme: str, rng: Any = random) -> Tuple[str, ...]:
+    """Песни сета, те, что у библиотеки есть (:func:`set_songs`): названная первой, остальные — каждый раз в другом
+    порядке, иначе все сеты на одну тему начинались бы одинаково."""
+    names = [name for name in set_songs(theme) if held(library, name)]
+    first = named(theme)
+    return tuple(sorted(rng.sample(names, len(names)), key=lambda name: name != first))
+
+
+def group_words(words: Sequence[str]) -> FrozenSet[int]:
+    """Номера слов реплики, которыми названа группа: «**советских** песен», «песни **военных лет**»."""
+    index, heard = _index(False, True), [word.replace("ё", "е") for word in words]
+    out: Set[int] = set()
+    for at, end in _runs(len(words), max(map(len, index))):
+        # «гостьи из будущего» — предлог внутри названия, «из советских» — снаружи
+        mark = index.get(_key(" ".join(words[at:end]))) if _key(words[at]) and _key(words[end - 1]) else None
+        if mark and _heard(mark, heard):
+            out.update(range(at, end))
+    return frozenset(out)
