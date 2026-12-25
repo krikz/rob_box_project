@@ -45,6 +45,7 @@ import studio_inbox as inbox  # noqa: E402
 import studio_jobs as jobs  # noqa: E402
 import studio_media as smedia  # noqa: E402
 import studio_progress as sp  # noqa: E402
+import studio_queue as channel_queue  # noqa: E402
 import studio_reply as reply  # noqa: E402
 import studio_robot_log as robot_log  # noqa: E402
 
@@ -472,6 +473,26 @@ def _files_said(files: list, home: str, lost: list = (), now: Optional[float] = 
     return [*lines, ""] if lines else []
 
 
+def _queue_said(home: str) -> list:
+    """Очередь канала в задаче: на «что выйдет?» агент отвечает по ней, а новый порядок просит файлом.
+
+    Простые просьбы («пост про хор первым») код понимает сам и до агента не доводит (``studio_queue_words``)."""
+    try:
+        plan = channel_queue.current()
+    except (OSError, ValueError):
+        return []  # очередь не читается: об этом в журнале скажет публикатор, задаче она не мешает
+    if not plan:
+        return ["Очередь канала пуста: одобренных постов нет.", ""]
+    lines = ["Очередь канала — одобренные посты, по одному в слот (вт, чт, сб в 11:00 по GMT+1). Номера — для тебя:"]
+    lines += [f"- {lib.number_of(post)}: {lib.slot_text(slot)} — «{lib.headline(post.body)}»" for post, slot in plan]
+    return [
+        *lines,
+        f"Просит другой порядок выхода — запиши его в {home}/out/queue.json: {{\"order\": [номера подряд]}}; кого не",
+        "назвал, встанут следом, как стояли. Переставит студия и сама покажет ему итог.",
+        "",
+    ]
+
+
 def prompt(job: str, notes: list, files: list, history: list, drafts: list = (), lost: list = ()) -> str:
     home = f"{CONTAINER_JOBS}/{job}"
     lines = [BRIEF.read_text(encoding="utf-8").replace("{JOB}", home), "", "## Задача", ""]
@@ -489,6 +510,7 @@ def prompt(job: str, notes: list, files: list, history: list, drafts: list = (),
         lines += ["Просьба о черновике — сделай его новый вариант и укажи в post.json \"replaces\": \"<id>\":"
                   " студия заменит черновик. Меняешь только текст — поле media не пиши, медиа останется."
                   " Без replaces — новый пост.", ""]  # fmt: skip
+    lines += _queue_said(home)
     if notes:
         lines += ["Шифу написал:", *[f"«{note}»" for note in notes], ""]
     lines += _files_said(files, home, lost)
@@ -656,6 +678,22 @@ def collect(root: Path) -> tuple:
     if name and media is None:
         return answer, post, [f"медиа {name} не в out/ задачи или не фото/GIF/видео"]
     return answer, post, problems(post, root)
+
+
+def queue_order(root: Path) -> Optional[dict]:
+    """Порядок очереди от агента (out/queue.json) — просьбой для ``studio_queue.job``. None — о порядке он не просил.
+
+    Песочнице верят не на слово: номера сверяются с очередью, любой чужой — и порядок не меняется вовсе."""
+    path = root / "out" / "queue.json"
+    if not path.is_file():
+        return None
+    try:
+        order = json.loads(path.read_text(encoding="utf-8"))["order"]
+        names = {lib.number_of(post): post.name for post, _slot in channel_queue.current()}
+        posts = [names[int(number)] for number in order]
+    except (OSError, ValueError, TypeError, KeyError):
+        posts = []
+    return {"do": "head", "posts": posts} if posts else {"do": "unclear"}
 
 
 def _media(folder: Path, name: str) -> Optional[Path]:
@@ -830,10 +868,11 @@ def _work(
             handle_file.writelines(f"- {item}\n" for item in found)
         result = run(root, runner, quota)
         answer, post, found = collect(root)
+    order = queue_order(root)
     made = "есть" if post else "нет"
     code, seconds = result.get("code"), result.get("seconds")
     out(f"[studio-agent] задача {job}: код {code}, {seconds} с, пост {made}, замечаний {len(found)}")
-    if post is None and not answer and not found:
+    if post is None and not answer and not found and not order:
         progress.fail(result.get("reason") or "агент закончил без ответа и без поста")
         return False
     if found:
@@ -851,8 +890,10 @@ def _work(
         _drop(state_path, task, draft=post_id)  # черновик у Шифу: перезапуск до ответа не должен прислать второй
     done = "Готово: черновик выше, кнопки на нём" if post_id else "Готово"
     progress.finish(f"{done}. {look.PEOPLE_LINES[True]}" if post_id and people else done)
-    if answer:
+    if answer and not (order and post is None):  # про очередь говорит код — то, что на диске, а не слова агента
         cs._say(bot, answer)
         with cs.st.state_transaction(state_path) as current:
             current.setdefault("messages", []).append({"at": None, "role": "studio", "text": answer[:2000]})
+    if order:
+        channel_queue.job(bot, state_path, order, out)
     return True

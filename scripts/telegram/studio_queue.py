@@ -53,6 +53,7 @@ APPROVE_FIRST = (
     "«Поставить первым»."
 )
 LOST = "Эту просьбу я уже выполнил или забыл. Напиши ещё раз, какой пост куда поставить."
+UNCLEAR = "Не понял, какой порядок нужен, очередь не менял. Напиши проще, например: «пост про хор первым»."
 EMPTY = "Очередь пуста: одобренных постов нет."
 
 
@@ -290,7 +291,7 @@ def job(bot, state_path: Path, request: dict, out=print) -> None:
 
 def _done(state_path: Path, request: dict) -> tuple:
     """(ответ, кнопки)."""
-    said = {"approve": APPROVE_FIRST, "lost": LOST}.get(request["do"])
+    said = {"approve": APPROVE_FIRST, "lost": LOST, "unclear": UNCLEAR}.get(request["do"])
     if said:
         return said, None
     if request["do"] == "show":
