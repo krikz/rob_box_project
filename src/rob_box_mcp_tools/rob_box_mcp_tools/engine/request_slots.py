@@ -7,11 +7,11 @@
 1. **Код первым.** Название берёт грамматика заказа (``MediaCommand``: инструмент, стиль, настроение — её слоты),
    слова названия — словарь поиска (``search.terms``: семена реестра, алиасы, слова архива RTTTL, исправление
    безударной гласной #3602). Все слова известны — LLM не зовётся (``source=code``): «сыграй к Элизе».
-2. **Название каталога словами человека.** Русская песня библиотеки (:meth:`Catalog.own`: «голубой вагон») дальше не
-   разбирается. Слово архиву RTTTL не знакомо, а пьеса с таким названием есть (``named``: ``piece.whole_title``) —
-   «на сопках маньчжурии»; или знакомо каждое, но вместе они — одно название («happy new year» — не «Happy»). Она и
-   играет: LLM перевела бы название («в лесу родилась ёлочка» — «The Little Fir Tree») на пьесу, которая не собралась
-   (живой заказ 24.12).
+2. **Название каталога словами человека.** Русская песня библиотеки (:meth:`Catalog.own`: «голубой вагон») и любая из
+   группы (:meth:`Catalog.group`: «новогоднюю песню», «из мультфильма») дальше не разбираются. Слово архиву RTTTL не
+   знакомо, а пьеса с таким названием есть (``named``: ``piece.whole_title``) — «на сопках маньчжурии»; или знакомо
+   каждое, но вместе они — одно название («happy new year» — не «Happy»). Она и играет: LLM перевела бы название («в
+   лесу родилась ёлочка» — «The Little Fir Tree») на пьесу, которая не собралась (живой заказ 24.12).
 3. **Непонятые слова** (нет написания в архиве: «полет», «ебанем») — в строку поиска не идут (на них
    ``theme_search`` тратил 1.8 с на сегментацию, #3608); есть кэш разборов этой фразы — он (``source=cache``);
    иначе LLM, ждём не дольше :data:`knowledge.REQUEST_SLOTS_WAIT_MS` (провайдер — LLM-ступени выбора, ``llm_harness``).
@@ -62,6 +62,7 @@ from rob_box_music import request_slots as rs
 from rob_box_music.works import WorkRef, WorkWord
 
 from ..core.rtttl_library import artist_named
+from ..core.ru_song_groups import ru_group
 from ..core.ru_song_names import ru_song
 from ..core.translit_ru import strip_version_tail
 from .full_names import address, artist_only, same_artist
@@ -163,6 +164,10 @@ class Catalog:
         """Заказ назвал русскую песню библиотеки (:mod:`..core.ru_song_names`)."""
         return ru_song(self._library(), work) is not None
 
+    def group(self, work: str) -> bool:
+        """Заказ просит любую песню группы: «новогоднюю», «из мультфильма» (:mod:`..core.ru_song_groups`)."""
+        return bool(ru_group(self._library(), work))
+
     def work(self, title: str, composer: str) -> bool:
         """Произведение есть в каталоге: русская песня, запись RTTTL со всеми словами названия или партитура с полным
         совпадением."""
@@ -250,6 +255,8 @@ class RequestSlotParser:
         code = _code(work, words, command)
         if self.own(work):
             return self._done(work, _by_words(code), "code", started)
+        if self.group(work):  # пьеса не названа: ``work_confirmed`` нет, выберет кубик
+            return self._done(work, replace(code, query=work), "code", started)
         quick = self._answers.about(text, work, code.unknown)  # LLM думает, пока код слушает (#4124)
         order = _Order(words, code, self._catalog.heard(work, text))
         slots, source, again = self._read(text, order, quick, started + wait_s,
@@ -304,6 +311,10 @@ class RequestSlotParser:
     def own(self, work: str) -> bool:
         """Заказ назвал русскую песню библиотеки: слова его разбирать незачем, архив их и не знает."""
         return self._catalog.own(work)
+
+    def group(self, work: str) -> bool:
+        """Заказ просит любую песню группы — разбирать в нём тоже нечего (:meth:`Catalog.group`)."""
+        return self._catalog.group(work)
 
     def words(self, work: str) -> Tuple[Term, ...]:
         """Слова названия с написаниями в архиве."""

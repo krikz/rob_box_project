@@ -27,7 +27,7 @@ from typing import Any, FrozenSet, List, Optional, Tuple
 from rob_box_dialog.words import level_phrases, level_word
 from rob_box_music import knowledge as kn
 from rob_box_music.sound_ask import blank_sound
-from rob_box_music.theme import match_row, match_style
+from rob_box_music.theme import match_row, match_style, new_year_spans
 from rob_box_music.universes import is_mood, universe_of, universe_spans, words_of
 from rob_box_music.works import theme_seeds
 
@@ -187,7 +187,8 @@ def _phrase_span_indices(words: List[str]) -> set:
 
 
 def _known_theme_indices(words: List[str], candidates: List[int]) -> set:
-    """Индексы опорных слов темы без style-alias; составные алиасы вселенных и точные фразы реестра — целыми span’ами."""
+    """Индексы опорных слов темы без style-alias; составные алиасы вселенных, точные фразы реестра и «новый год» —
+    целыми span’ами."""
     known = {i for i in candidates if words[i].isascii() or _registry_word(words[i])
              or bool(genre_of(words[i]) or is_mood(words[i]) or match_row(words[i]) is not None)}
     for i in candidates:
@@ -196,6 +197,8 @@ def _known_theme_indices(words: List[str], candidates: List[int]) -> set:
     known.update(_query_span_indices(words), _phrase_span_indices(words))
     for first, last, _key in universe_spans(words):
         known.update(range(first, last))
+    for first in new_year_spans(words):
+        known.update((first, first + 1))
     return known
 
 
@@ -335,7 +338,8 @@ def theme_support(heard: str, heard_text: Optional[str]) -> bool:
         return False
     said = [w for w, _s, _e in words_of(heard_text or "")]
     led = words[0] in said and any(w in THEME_LEADS for w in said[:said.index(words[0])])
-    return any(_known_word(w) for w in words) or led or bool(SET_WORDS.intersection(said))
+    known = match_row(" ".join(words)) is not None or any(_known_word(w) for w in words)  # «новый год» — парой слов
+    return known or led or bool(SET_WORDS.intersection(said))
 
 
 def confirmed_by_words(theme: Optional[str], heard_text: Optional[str]) -> bool:

@@ -13,6 +13,7 @@ from rob_box_dialog.words import name_tokens
 from rob_box_music.request_slots import RequestSlots
 from rob_box_music.works import SCORE, key_slot
 
+from ..core.ru_song_groups import group
 from .choir_judge import Judge
 from .classic import ClassicPick
 from .gen.choir import ChoirPiece
@@ -48,14 +49,15 @@ def asked_piece(tool: Any, name: str, judge: Optional[Judge] = None) -> Optional
     """Пьеса названия — поиск, что у «сыграй …», но без подмены похожей (``PieceChain.asked``). Слова, которых архив не
     знает, разбирает LLM; не разобрала — ``None``. ``tool`` — ``RequestMusicTool``: поиск его.
     Находку проверяет ``judge``, если каталог не узнал названия сам. Не то — поиск ещё раз, по тому, что просили на
-    самом деле: «продиджи брэйс» — «The Prodigy Breathe»."""
+    самом деле: «продиджи брэйс» — «The Prodigy Breathe». Просят любую песню группы («детскую песенку») — верна
+    каждая, проверять нечего."""
     work, key = key_slot(title_without_engine(name))
     parser = tool._slots  # noqa: SLF001 — разбор названия того же тула
     slots = parser.parse(f"сыграй {name}", work, wait_s=NAME_WAIT_S) if parser else RequestSlots(work, work=work)
     if slots.doubt:
         return None
     found = tool._pieces.asked(slots.query, key, tool._seed(), slots.work_confirmed)  # noqa: SLF001
-    if found is None or judge is None or (slots.work_confirmed and slots.source == CODE):
+    if found is None or judge is None or group(work) or (slots.work_confirmed and slots.source == CODE):
         return found
     said = judge(name, found[0])
     if said.same or not said.wanted:
@@ -66,9 +68,10 @@ def asked_piece(tool: Any, name: str, judge: Optional[Judge] = None) -> Optional
 
 
 def piece_of(tool: Any, pick: ClassicPick, names: Sequence[str]) -> ChoirPiece:
-    """Ноты найденной пьесы (рингтон или партитура) и названия, по которым её найдут снова."""
+    """Ноты найденной пьесы (рингтон или партитура) и названия, по которым её найдут снова. «Новогодняя песня» — не
+    название: по нему готовой всегда бралась бы эта же."""
     title, source_id = str(pick.title or ""), str(pick.melody_id)
-    known = tuple(dict.fromkeys(name for name in (*names, spoken_name(title)) if name))
+    known = tuple(dict.fromkeys(name for name in (*names, spoken_name(title)) if name and not group(name)))
     if pick.source == SCORE:
         path, genres = tool._dj._scores.source(source_id)  # noqa: SLF001
         return ChoirPiece(title, source_id, known, score=str(path), genres=genres, work=pick.work)

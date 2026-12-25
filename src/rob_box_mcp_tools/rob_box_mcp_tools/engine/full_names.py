@@ -20,7 +20,8 @@
 «композитор» партитур — чужой.
 
 Русскую песню узнаёт указатель имён (:mod:`..core.ru_song_names`), и слова названия у заказа тогда её собственные
-(:func:`_own_song`): человек называет песню и строчкой, и половиной названия, а партитуры ищутся по всему.
+(:func:`_own_song`): человек называет песню и строчкой, и половиной названия, а партитуры ищутся по всему. Просят
+любую из группы («новогоднюю песню», :mod:`..core.ru_song_groups`) — находки заказа и есть вся группа (:func:`_any_of`).
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequ
 from rob_box_music.works import PEOPLE_STOP, TITLE_STOP, key_slot
 
 from ..core.rtttl_library import named_records
+from ..core.ru_song_groups import ru_group
 from ..core.ru_song_names import ru_song
 from ..core.translit_ru import transliterate_ru
 from .search import _MAX_ALTS, _STOP, _WORD_RE, PartQuery, Term, ThemeHits, ThemeQuery, _normal, _vocab, stem, title_key
@@ -183,9 +185,20 @@ def artist_only(library: Any, work: str) -> str:
     return next(str(record["artist"]) for record in records if _spell(words, _artist(record)))
 
 
+def _any_of(work: str, names: Tuple[str, ...]) -> ThemeHits:
+    """Находки заказа ``work``, который просит любую из песен ``names``. Ни автора, ни названия он не называет — выбор
+    остаётся за кубиком (:mod:`.piece`)."""
+    return ThemeHits(names=names, query=ThemeQuery(work, (PartQuery(work),)), signed=((), ()))
+
+
 def whole_order(library: Callable[[], Any], find: Callable[[str], ThemeHits]) -> Callable[[str], ThemeHits]:
-    """Поиск одиночной пьесы: ``find`` и записи, где стоят все слова заказа (тональность — не слово названия)."""
-    return lambda work: with_full_names(library(), key_slot(work)[0], find(work))
+    """Поиск одиночной пьесы: ``find`` и записи, где стоят все слова заказа (тональность — не слово названия). Заказ
+    любой песни из группы искать незачем."""
+    def look(work: str) -> ThemeHits:
+        title = key_slot(work)[0]
+        group = ru_group(library(), title)
+        return _any_of(title, group) if group else with_full_names(library(), title, find(work))
+    return look
 
 
 __all__ = ["FULL_MAX", "Signed", "address", "artist_only", "divided", "every_word", "named_in_full", "same_artist",
