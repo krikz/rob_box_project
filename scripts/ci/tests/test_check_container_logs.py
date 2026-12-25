@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "check_container_logs.py"
 _spec = importlib.util.spec_from_file_location("check_container_logs", SCRIPT)
@@ -195,7 +198,7 @@ def test_no_restart_keeps_previous_behavior():
 
 
 def test_failed_ps_does_not_crash_and_is_not_silent(capsys):
-    _, result = run({}, ps_rc=255)
+    _, result = run({}, ps_rc=1)
     assert result["critical"] == 0
     assert "::warning" in capsys.readouterr().out
 
@@ -286,6 +289,170 @@ def test_ssh_runner_builds_sshpass_argv_and_maps_timeout(monkeypatch):
 
     monkeypatch.setattr(MODULE.subprocess, "run", boom)
     assert run_remote("uptime") == (124, "")
+
+
+# --- плата замолчала посреди проверки (run 51742133981, 25.12.2026, карточка #7176) -------------
+#
+# Код 255 — это сам ssh: о журналах такой ответ не говорит ничего. Прежде пустой ответ
+# читался как «ошибок нет», и шаг писал «✅ No critical errors or warnings found».
+
+SILENT = (255, "")
+
+
+class Board:
+    """Плата за ssh и часы раннера. ``answers`` — (код, stdout) по порядку, последний повторяется."""
+
+    def __init__(self, *answers, ssh_takes_s: float = 0.0):
+        self.answers = list(answers)
+        self.ssh_takes_s = ssh_takes_s
+        self.now = 1000.0
+        self.asked: list[str] = []
+        self.pauses: list[float] = []
+
+    def run(self, argv, **_kwargs):
+        self.asked.append(argv[-1])
+        self.now += self.ssh_takes_s
+        code, stdout = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        return subprocess.CompletedProcess(argv, code, stdout=stdout, stderr="compose цитирует .env.secrets")
+
+    def sleep(self, seconds: float) -> None:
+        self.pauses.append(seconds)
+        self.now += seconds
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+def behind_ssh(monkeypatch, board: Board) -> None:
+    monkeypatch.setattr(MODULE, "time", board)
+    monkeypatch.setattr(MODULE.subprocess, "run", board.run)
+
+
+def board_runner(monkeypatch, board: Board, **waits):
+    behind_ssh(monkeypatch, board)
+    return MODULE.make_ssh_runner("10.1.1.10", "ros2", "open", "", **waits)
+
+
+def test_dropped_link_is_waited_out_and_the_command_is_asked_again(monkeypatch, capsys):
+    """Связь оборвалась посреди ответа: половину выбрасываем, ответ берём со следующей попытки."""
+    board = Board((255, "половина журнала"), SILENT, (0, "журнал"))
+    run_remote = board_runner(monkeypatch, board)
+
+    assert run_remote("docker logs x") == (0, "журнал")
+    assert board.asked == ["docker logs x"] * 3
+    assert board.pauses == [MODULE.BOARD_SILENT_POLL_SEC] * 2
+    assert "📡 плата не отвечает по ssh (молчит 5 с из 180); повтор через 5 с" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("code", [0, 1, 124, 127, 141, 254])
+def test_answer_of_the_board_itself_is_not_asked_again(monkeypatch, code):
+    board = Board((code, "ответ"))
+    run_remote = board_runner(monkeypatch, board)
+
+    assert run_remote("docker inspect x") == (code, "ответ")
+    assert len(board.asked) == 1 and board.pauses == []
+
+
+def test_waiting_is_one_for_all_commands(monkeypatch):
+    """Иначе плата, пропавшая насовсем, держала бы шаг по три минуты на каждый контейнер."""
+    board = Board(SILENT, SILENT, (0, "ответ"), SILENT)
+    run_remote = board_runner(monkeypatch, board, silent_wait_s=12.0, silent_poll_s=5.0)
+
+    assert run_remote("первая") == (0, "ответ")
+    with pytest.raises(MODULE.BoardSilent, match="плата не ответила по ssh за 15 с: журналы не проверены"):
+        run_remote("вторая")
+    assert board.asked == ["первая"] * 3 + ["вторая"] * 2
+
+
+@pytest.mark.parametrize(
+    ("ssh_takes_s", "poll_s", "asked"),
+    [
+        (15.0, 5.0, 4),  # ssh сам замечает обрыв за 15 с: проход — 20 с
+        (0.0, 0.0, 61),  # ни паузы, ни времени в ssh: проход считается за секунду
+    ],
+)
+def test_waiting_counts_time_inside_ssh_and_always_ends(monkeypatch, ssh_takes_s, poll_s, asked):
+    board = Board(SILENT, ssh_takes_s=ssh_takes_s)
+    run_remote = board_runner(monkeypatch, board, silent_wait_s=60.0, silent_poll_s=poll_s)
+
+    with pytest.raises(MODULE.BoardSilent):
+        run_remote("docker logs x")
+    assert len(board.asked) == asked
+
+
+def test_stderr_of_the_board_stays_out_of_the_public_log(monkeypatch, capsys):
+    board = Board(SILENT, (1, ""))
+    run_remote = board_runner(monkeypatch, board)
+
+    assert run_remote("docker compose ps") == (1, "")
+    printed = capsys.readouterr()
+    assert ".env.secrets" not in printed.out + printed.err
+
+
+def run_main(monkeypatch, tmp_path, board: Board, **extra_env):
+    """main() как в шаге выкатки; возвращает (outputs, текст отчёта)."""
+    out = tmp_path / "gh_output"
+    logs = tmp_path / "main_logs.txt"
+    behind_ssh(monkeypatch, board)
+    env = {
+        "SCOPE": "main",
+        "PI_HOST": "10.1.1.10",
+        "PI_USER": "ros2",
+        "PI_PASSWORD": "open",
+        "PI_SSH_OPTS": "",
+        "PI_COMPOSE_DIR": "~/rob_box_project/docker/main",
+        "LOGS_FILE": str(logs),
+        "GITHUB_OUTPUT": str(out),
+        **extra_env,
+    }
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    assert MODULE.main() == 0
+    return out.read_text(encoding="utf-8").splitlines(), logs.read_text(encoding="utf-8")
+
+
+ONE_CONTAINER = (0, json.dumps({"Name": "nav2", "State": "running"}))
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        (SILENT,),  # молчит с первого вопроса
+        (ONE_CONTAINER, SILENT),  # список контейнеров отдала, журналы — нет
+        (ONE_CONTAINER, (0, f"{STARTED_AT} 0"), (0, "[ERROR] nav2 crashed: segfault"), SILENT),
+    ],
+)
+def test_silent_board_is_a_finding_and_never_clean_logs(monkeypatch, tmp_path, capsys, answers):
+    board = Board(*answers)
+    outputs, report = run_main(monkeypatch, tmp_path, board, BOARD_SILENT_WAIT_S="20", BOARD_SILENT_POLL_S="10")
+
+    assert outputs == ["critical_count=1", "warning_count=0"]
+    assert report == "=== ssh ===\nплата не ответила по ssh за 20 с: журналы не проверены\n\n"
+    assert board.pauses == [10.0, 10.0]
+    printed = capsys.readouterr().out
+    assert "журналы не проверены" in printed
+    assert "No critical errors" not in printed
+
+
+def test_board_that_came_back_is_checked_as_usual(monkeypatch, tmp_path):
+    board = Board(SILENT, ONE_CONTAINER, (0, f"{STARTED_AT} 0"), SILENT, (0, "[INFO] nav2 up"))
+    outputs, report = run_main(monkeypatch, tmp_path, board)
+
+    assert outputs == ["critical_count=0", "warning_count=0"]
+    assert report == ""
+    assert len(board.pauses) == 2
+
+
+@pytest.mark.parametrize("extra_env", [{}, {"BOARD_SILENT_WAIT_S": "", "BOARD_SILENT_POLL_S": ""}])
+def test_default_waiting_is_longer_than_the_known_outages(monkeypatch, tmp_path, extra_env):
+    """Обрывы Wi-Fi в мастерской — 60–115 с: ожидания без настроек должно хватать."""
+    for name in ("BOARD_SILENT_WAIT_S", "BOARD_SILENT_POLL_S"):
+        monkeypatch.delenv(name, raising=False)
+    board = Board(SILENT)
+    _, report = run_main(monkeypatch, tmp_path, board, **extra_env)
+
+    assert "за 180 с" in report
+    assert sum(board.pauses) == 180.0
 
 
 def test_giant_initial_conf_line_is_clipped_in_the_report_only():

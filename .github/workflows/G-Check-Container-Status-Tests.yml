@@ -24,6 +24,7 @@ on:
       - develop
       - main
     paths:
+      - 'scripts/ci/board_ssh.sh'
       - 'scripts/ci/check_container_status.sh'
       - 'scripts/ci/tests/test_check_container_status.sh'
       - 'scripts/ci/wait_nav2_active.sh'
@@ -80,6 +81,7 @@ jobs:
           # SC2030/SC2031 — ложные для подоболочек (нет в нашем коде, но
           # shellcheck старой версии ругается на subshell-сценарии).
           shellcheck -e SC2086,SC2030,SC2031 \
+            scripts/ci/board_ssh.sh \
             scripts/ci/check_container_status.sh \
             scripts/ci/tests/test_check_container_status.sh \
             scripts/ci/wait_nav2_active.sh \

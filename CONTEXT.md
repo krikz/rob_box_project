@@ -1141,7 +1141,8 @@ adoption `previous=null`. Mutable `external_images`, compose override, ошиб�
 а валит шаг с причиной (решение Шифу 23.11, #5149). Ручной рубильник `NAV2_RESTART_ON_FAIL`
 (вход `nav2_restart_on_fail` у `L: Deploy and Verify`) — один рестарт после второй подтверждающей
 пробы, если zenoh-router уже healthy. Отвечает только за nav2: другой упавший контейнер Main Pi
-оставляет выкатку красной. _Avoid_: «гейт сам поднимет nav2».
+оставляет выкатку красной. Плата не ответила по ssh — тоже не диагноз nav2: гейт отвечает
+`board_silent: true`. _Avoid_: «гейт сам поднимет nav2».
 
 ---
 
