@@ -19,7 +19,7 @@ setup(
     package_data={
         # Каталоги сэмплов (DJ_Dave, FX, лупы) живут в rob_box_music; старый санитайзер Renardo-кода удалён (#3614).
         'rob_box_mcp_tools.data': ['*.yaml', '*.txt', 'rtttl_melodies.jsonl.gz', 'rtttl_ru.jsonl',
-                                   'slot_answers.json'],
+                                   'slot_answers.json', 'chord_tables.json'],
     },
     data_files=[
         ('share/ament_index/resource_index/packages',

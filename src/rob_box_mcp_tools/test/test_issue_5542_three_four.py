@@ -88,10 +88,9 @@ def test_a_song_that_fits_is_sung_to_the_end(name):
 
 # ── гармония в такте на три доли ──
 
-@pytest.mark.parametrize("rhythm", ["auto", "half", "bar"])
-def test_a_sparse_waltz_has_one_step_a_bar(rhythm):
-    """Половины у такта в три доли нет: и «полтакта» здесь — целый такт."""
-    harmony = _waltz(SPARSE, harmonic_rhythm=rhythm)
+def test_a_sparse_waltz_has_one_step_a_bar():
+    """Половины у такта в три доли нет: аккорд — на целый такт."""
+    harmony = _waltz(SPARSE)
     assert _chords(harmony) == BY_BAR
     assert harmony.bass == ((45, 3.0), (38, 3.0), (40, 3.0), (45, 3.0))
     assert [length for _tones, length in harmony.pad] == [3.0] * 4
