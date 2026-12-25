@@ -282,6 +282,9 @@ jobs:
       # test_sync_host_files.py — юнит автозапуска, агент chuangong и настройка needrestart на плате следуют
       # чекауту (скрипт идёт через bash в подменённом корне); test_deploy_host_files_step.py — шаги деплоя,
       # которые его зовут; test_setup_needrestart.py — тот же файл needrestart на новой плате (#5364).
+      # test_install_authorized_keys.py — список ключей ssh для плат (#5400): установщик идёт через bash, а пускает
+      # по списку настоящий sshd из образа раннера на 127.0.0.1; test_setup_authorized_keys.py — тот же список на
+      # новой плате.
       # test_setup_sound_udev.py — правило udev платы датчиков на новом Sound Pi ставится из чекаута (#5611).
       # test_deploy_sensor_bridge_step.py — деплой поднимает мост платы датчиков всегда, плату мост ждёт сам (#5611).
       # test_check_rmw_zenoh_set.py — страж набора: одна версия rmw_zenoh во всех образах робота и связанная
@@ -336,12 +339,14 @@ jobs:
             scripts/setup/tests/test_setup_node_wifi_psk.py \
             scripts/setup/tests/test_set_katana_address.py \
             scripts/setup/tests/test_setup_needrestart.py \
+            scripts/setup/tests/test_setup_authorized_keys.py \
             scripts/setup/tests/test_setup_sound_udev.py \
             scripts/setup/tests/test_setup_memory_cgroup.py \
             scripts/setup/tests/test_setup_chuangong_defaults.py \
             scripts/setup/tests/test_main_can_overlays.py \
             scripts/setup/tests/test_main_piboot_layout.py \
             scripts/deploy/tests/test_sync_host_files.py \
+            scripts/deploy/tests/test_install_authorized_keys.py \
             scripts/deploy/tests/test_pin_checkout.py \
             scripts/deploy/tests/test_plan_recreate.py \
             scripts/ci/tests/test_deploy_restart_scope_step.py \
@@ -1031,6 +1036,8 @@ jobs:
           shellcheck scripts/deploy/deployed_env.sh scripts/deploy/tests/test_deployed_env.sh
           # #4375: скрипт идёт на плате с sudo — замечание shellcheck блокирует.
           shellcheck scripts/deploy/sync_host_files.sh
+          # #5400: ошибка в установщике ключей закрывает вход на плату — замечание shellcheck блокирует.
+          shellcheck host/common/ssh/install_authorized_keys.sh
           # #5725: отметка тихого старта пишется на плате, запасным путём - через sudo.
           shellcheck scripts/deploy/quiet_start_marker.sh
           # Алиасы оператора на плате (rbstart, rbupdate): стек поднимается с окружением деплоя,

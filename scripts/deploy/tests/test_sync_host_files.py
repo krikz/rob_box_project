@@ -1,7 +1,7 @@
 """scripts/deploy/sync_host_files.sh: юнит автозапуска, агент chuangong, настройка needrestart, срок старта
-containerd, таймер часов, починка журналов контейнеров, файл sshd, настройки chrony, правило udev платы датчиков
-юнит ровной отправки TCP и настройка ARP на плате следуют чекауту (#4375, #5324, #5349, #5364, #5384, #5535, #5611,
-#5711, #5952).
+containerd, таймер часов, починка журналов контейнеров, файл sshd, настройки chrony, правило udev платы датчиков,
+юнит ровной отправки TCP, настройка ARP и список ключей ssh на плате следуют чекауту (#4375, #5324, #5349, #5364,
+#5384, #5400, #5535, #5611, #5711, #5952).
 
 Скрипт идёт по-настоящему, через bash, на «плате» в каталоге теста (``--root``). ``systemctl``, ``sshd``, ``udevadm``,
 ``sysctl``, ``ip`` и ``ping`` подменены в PATH и пишут свои аргументы в журнал; повышения прав нет. Агента ставит настоящий
@@ -37,6 +37,7 @@ SENSOR_HUB_UDEV_SRC = REPO / "host" / "sound" / "udev" / "99-robbox-sensor-hub.r
 TCP_PACING_UNIT = "robbox-tcp-pacing.service"
 TCP_PACING_SRC = REPO / "host" / "main" / "net" / TCP_PACING_UNIT
 ARP_SYSCTL_SRC = REPO / "host" / "common" / "sysctl" / "60-robbox-arp.conf"
+AUTHORIZED_KEYS_SRC = REPO / "host" / "common" / "ssh" / "authorized_keys"
 pytestmark = pytest.mark.skipif(os.name != "posix" or shutil.which("bash") is None, reason="нужен bash и POSIX")
 
 OLD_UNIT = "[Service]\nExecStart=/usr/bin/docker compose up -d --pull never\n"
@@ -259,6 +260,9 @@ class Board:
         self.arp_sysctl = self.sysctl_dir / "60-robbox-arp.conf"
         self.sysctl_state = tmp_path / "sysctl.state"
         self.sysctl_state.write_text(KERNEL_ARP_DEFAULTS, encoding="utf-8")
+        # Каталога /home/ros2 нет, пока тест не скажет, что он на плате есть.
+        self.home = self.root / "home/ros2"
+        self.authorized_keys = self.home / ".ssh/authorized_keys"
         self.log = tmp_path / "calls.log"
         self.bin = tmp_path / "bin"
         self.systemd.mkdir(parents=True)
@@ -323,6 +327,14 @@ class Board:
         self.sysctl_dir.mkdir(parents=True, exist_ok=True)
         if text is not None:
             self.arp_sysctl.write_text(text, encoding="utf-8")
+
+    def install_home(self, keys: str | None = None) -> None:
+        """Каталог ros2 на плате есть; с ``keys`` — ещё и список ключей ssh с таким содержимым."""
+        self.home.mkdir(parents=True, exist_ok=True)
+        if keys is not None:
+            self.authorized_keys.parent.mkdir(exist_ok=True)
+            self.authorized_keys.write_text(keys, encoding="utf-8")
+            self.authorized_keys.chmod(0o600)
 
     def kernel(self, key: str) -> str | None:
         """Действующее значение net.ipv4.conf.all.<key> в «ядре» подменённого sysctl."""
@@ -598,7 +610,7 @@ def test_failed_unit_install_is_an_error_and_the_agent_is_still_synced(tmp_path)
     assert "установка не удалась" in result.stderr
     assert board.unit.read_text(encoding="utf-8") == OLD_UNIT
     assert board.agent_files() == checkout_agent(), "сбой одного файла не оставляет второй отставшим"
-    assert "не удалось привести к чекауту: 1 из 13" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
 
 
 def test_failed_daemon_reload_is_an_error(tmp_path):
@@ -762,7 +774,7 @@ def test_failed_needrestart_install_is_an_error_and_the_rest_is_still_synced(tmp
 
     assert result.returncode == 1
     assert "needrestart 50-robbox.conf: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 13" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
     assert not board.needrestart.exists()
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
 
@@ -862,7 +874,7 @@ def test_failed_containerd_timeout_install_is_an_error_and_the_rest_is_still_syn
 
     assert result.returncode == 1
     assert "containerd 10-robbox-start-timeout.conf: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 13" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
     assert not board.containerd_timeout.exists()
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
 
@@ -968,7 +980,7 @@ def test_failed_clock_timer_start_is_an_error(tmp_path):
 
     assert result.returncode == 1
     assert "таймер не включился" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 13" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
 
 
 def test_docker_log_repair_is_installed_and_enabled_on_a_board_that_has_docker(tmp_path):
@@ -1059,7 +1071,7 @@ def test_failed_docker_log_repair_enable_is_an_error(tmp_path):
 
     assert result.returncode == 1
     assert "юнит не включился" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 13" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
 
 
 @pytest.mark.parametrize("role", ["main", "vision", "sound"])
@@ -1151,7 +1163,7 @@ def test_boot_trace_unit_that_does_not_switch_on_is_an_error(tmp_path):
 
     assert result.returncode == 1
     assert "юнит не включился" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 13" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
 
 
 def test_sshd_file_stops_the_marking_and_sets_nothing_else() -> None:
@@ -1280,7 +1292,7 @@ def test_settings_that_sshd_rejects_do_not_stay_on_the_board(tmp_path):
 
     assert result.returncode == 1
     assert "sshd -t не принял настройки с новым файлом; на плате возвращено прежнее состояние" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 13" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
     assert not board.sshd_ipqos.exists()
     assert "systemctl reload ssh" not in board.calls("systemctl"), "работающий sshd непринятых настроек не читает"
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
@@ -1371,7 +1383,7 @@ def test_failed_sshd_file_install_is_an_error_and_the_rest_is_still_synced(tmp_p
 
     assert result.returncode == 1
     assert "sshd 10-ipqos-none.conf: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 13" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
     assert not board.sshd_ipqos.exists()
     assert board.calls("sshd") == [], "файл не встал: проверять и перечитывать нечего"
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
@@ -1532,7 +1544,7 @@ def test_chrony_conf_written_for_another_role_is_an_error_and_is_not_touched(tmp
 
     assert result.returncode == 1
     assert "настройки chrony: файл на плате написан для роли «main», а плата — sound; файл не тронут" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 13" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
     assert board.chrony_conf.read_text(encoding="utf-8") == for_main
     assert board.calls() == []
 
@@ -1554,7 +1566,7 @@ def test_settings_that_chronyd_rejects_bring_the_previous_file_back_and_chrony_r
 
     assert result.returncode == 1
     assert "chrony с новыми настройками не стартовал; прежний файл возвращён, chrony стартовал с ним" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 13" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
     assert board.chrony_conf.read_text(encoding="utf-8") == old
     # Второй запуск — `restart`, а не `try-restart`: после неудачного старта служба уже не работает.
     assert board.calls("systemctl") == [
@@ -1600,7 +1612,7 @@ def test_failed_chrony_conf_install_is_an_error_and_the_rest_is_still_synced(tmp
 
     assert result.returncode == 1
     assert "настройки chrony: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 13" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
     assert board.chrony_conf.read_text(encoding="utf-8") == old
     assert "systemctl restart chrony" not in board.calls("systemctl"), "файл не встал: перезапускать нечего"
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
@@ -1717,7 +1729,7 @@ def test_failed_sensor_hub_rule_install_is_an_error_and_the_rest_is_still_synced
 
     assert result.returncode == 1
     assert "udev 99-robbox-sensor-hub.rules: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 13" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
     assert board.sensor_hub_udev.read_text(encoding="utf-8") == BOARD_SENSOR_HUB_RULE
     assert board.calls("udevadm") == [], "правила не перечитываются, если файл не установлен"
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
@@ -1865,7 +1877,7 @@ def test_failed_pacing_unit_install_is_an_error_and_the_rest_is_still_synced(tmp
 
     assert result.returncode == 1
     assert f"ровная отправка {TCP_PACING_UNIT}: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 13" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
     assert not board.tcp_pacing.exists()
     assert f"systemctl enable --now {TCP_PACING_UNIT}" not in board.calls("systemctl"), "нет файла — нечего включать"
     assert board.unit.read_bytes() == (REPO / "host/main/robbox-main.service").read_bytes()
@@ -1990,7 +2002,7 @@ def test_arp_file_the_kernel_did_not_take_is_rolled_back(tmp_path, env, reason):
     assert result.returncode == 1
     assert reason in result.stderr, result.stderr
     assert "прежний файл и прежние значения ядра возвращены" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 13" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
     assert board.arp_sysctl.read_text(encoding="utf-8") == "# прежний файл\nnet.ipv4.conf.all.arp_ignore = 0\n"
     assert (board.kernel("arp_ignore"), board.kernel("arp_announce")) == ("0", "0")
     assert board.calls("ping") == [], "шлюз не спрашивают, если настройка не встала"
@@ -2137,4 +2149,148 @@ def test_failed_masking_is_an_error(tmp_path, env, message):
 
     assert result.returncode == 1
     assert message in result.stderr
-    assert "не удалось привести к чекауту: 1 из 13" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
+
+
+# -- 14. ключи ssh (#5400) ----------------------------------------------------------------------------------------
+
+needs_ssh_keygen = pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="нужен ssh-keygen")
+
+
+def key_with_comment(tmp_path: Path, comment: str) -> tuple[str, str]:
+    """Свежий ключ с подписью ``comment``: строка для authorized_keys и отпечаток."""
+    key = tmp_path / "stray_key"
+    subprocess.run(
+        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", str(key)],
+        stdin=subprocess.DEVNULL,
+        timeout=30,
+        check=True,
+    )
+    return key.with_suffix(".pub").read_text(encoding="utf-8"), fingerprint(key.with_suffix(".pub"))
+
+
+def fingerprint(path: Path) -> str:
+    shown = subprocess.run(
+        ["ssh-keygen", "-l", "-f", str(path)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30
+    )
+    return shown.stdout.split()[1]
+
+
+def checkout_keys() -> str:
+    return AUTHORIZED_KEYS_SRC.read_text(encoding="utf-8")
+
+
+def checkout_keys_without(name: str) -> str:
+    """Список из чекаута, каким он был до ключа ``name``."""
+    kept = [line for line in checkout_keys().splitlines(keepends=True) if not line.endswith(f" {name}\n")]
+    assert "".join(kept) != checkout_keys(), name
+    return "".join(kept)
+
+
+def test_board_without_the_ros2_home_gets_no_key_list(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert "— ключи ssh authorized_keys: на плате нет /home/ros2 — пропуск" in result.stdout
+    assert not board.home.exists()
+
+
+def test_matching_key_list_is_left_alone(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_home(checkout_keys())
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert "= ключи ssh authorized_keys: совпадает с чекаутом" in result.stdout
+    assert "расхождений нет" in result.stdout
+    assert [path.name for path in board.authorized_keys.parent.iterdir()] == ["authorized_keys"]
+
+
+@needs_ssh_keygen
+def test_show_names_the_new_key_and_only_the_fingerprint_of_a_removed_one(tmp_path):
+    """Журнал выкатки в GitHub открыт всем, а в подписи старого ключа бывает почта."""
+    stray, stray_fingerprint = key_with_comment(tmp_path, "someone@example.com")
+    before = checkout_keys_without("hil-sandbox") + stray
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_home(before)
+
+    result = board.run()
+
+    assert result.returncode == 0, result.stderr
+    assert "~ ключи ssh authorized_keys: отличается от чекаута" in result.stdout
+    changes = [line.strip() for line in result.stdout.splitlines() if "SHA256:" in line]
+    assert len(changes) == 2, result.stdout
+    assert re.fullmatch(r"\+ SHA256:\S+ hil-sandbox", changes[0])
+    assert changes[1] == f"- {stray_fingerprint}"
+    assert "someone@example.com" not in result.stdout + result.stderr
+    assert "Расхождений: 1" in result.stdout
+    assert board.authorized_keys.read_text(encoding="utf-8") == before
+    assert [path.name for path in board.authorized_keys.parent.iterdir()] == ["authorized_keys"]
+
+
+@needs_ssh_keygen
+def test_apply_replaces_the_key_list_without_sudo_and_keeps_the_old_one(tmp_path):
+    """От root файл лёг бы с владельцем root, и sshd у ros2 его не прочитал бы: вход по ключам закрылся бы всем."""
+    before = checkout_keys_without("hil-sandbox")
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_home(before)
+
+    result = board.run("--apply", SYNC_HOST_SUDO="fake-sudo")
+
+    assert result.returncode == 0, result.stderr
+    assert board.calls("sudo") == []
+    assert board.authorized_keys.read_bytes() == AUTHORIZED_KEYS_SRC.read_bytes()
+    assert oct(board.authorized_keys.stat().st_mode & 0o777) == "0o600"
+    assert oct(board.authorized_keys.parent.stat().st_mode & 0o777) == "0o700"
+    previous = board.authorized_keys.with_name("authorized_keys.prev")
+    assert previous.read_text(encoding="utf-8") == before
+    assert sorted(path.name for path in previous.parent.iterdir()) == ["authorized_keys", "authorized_keys.prev"]
+    assert "приведено к чекауту: 1" in result.stdout
+    again = board.run("--apply", SYNC_HOST_SUDO="fake-sudo")
+    assert "= ключи ssh authorized_keys: совпадает с чекаутом" in again.stdout
+    assert previous.read_text(encoding="utf-8") == before, "повторная выкатка прежний список не затирает"
+
+
+@needs_ssh_keygen
+def test_first_key_list_creates_the_ssh_directory(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_home()
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert "~ ключи ssh authorized_keys: на плате списка нет" in result.stdout
+    assert board.authorized_keys.read_bytes() == AUTHORIZED_KEYS_SRC.read_bytes()
+    assert [path.name for path in board.authorized_keys.parent.iterdir()] == ["authorized_keys"]
+
+
+@pytest.mark.parametrize("args", [(), ("--apply",)])
+def test_rejected_key_list_leaves_the_board_as_it_was(tmp_path, args):
+    """Список, который ssh-keygen не читает, не ставится — и об этом видно уже в показе."""
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_home("прежний список\n")
+    (board.bin / "ssh-keygen").write_text("#!/bin/sh\nexit 255\n", encoding="utf-8")
+    (board.bin / "ssh-keygen").chmod(0o755)
+
+    result = board.run(*args)
+
+    assert result.returncode == 1
+    assert "✗ ключи ssh authorized_keys: " in result.stderr
+    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
+    assert board.authorized_keys.read_text(encoding="utf-8") == "прежний список\n"
+    assert [path.name for path in board.authorized_keys.parent.iterdir()] == ["authorized_keys"]

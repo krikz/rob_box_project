@@ -1083,9 +1083,11 @@ production+local разрешена только при зелёной пред�
 `current`/`previous` агента chuangong.
 
 **Хостовые файлы платы** — то, что роль держит на плате вне чекаута и что переживает деплой: юнит автозапуска
-`/etc/systemd/system/robbox-<роль>.service` (источник — `host/<роль>/`) и агент chuangong в `/opt/rob_box/chuangong`
-(источник — `host/chuangong/`). К чекауту их приводит `scripts/deploy/sync_host_files.sh` — шаг деплоя `develop` и `main`
-(#4375). _Не путать_ с настройками платы, которые чекауту не принадлежат и скриптом не меняются:
+`/etc/systemd/system/robbox-<роль>.service` (источник — `host/<роль>/`), агент chuangong в `/opt/rob_box/chuangong`
+(источник — `host/chuangong/`), список ключей ssh `/home/ros2/.ssh/authorized_keys` (источник —
+`host/common/ssh/authorized_keys`, один на три платы, #5400) и другие; все названы в шапке
+`scripts/deploy/sync_host_files.sh`. Этот скрипт приводит их к чекауту — шаг деплоя `develop` и `main` (#4375).
+_Не путать_ с настройками платы, которые чекауту не принадлежат и скриптом не меняются:
 `/etc/chuangong/chuangong.env`, `/etc/docker/daemon.json`, `.env.secrets`.
 
 **katana** — сборочная машина площадки. На ней работают реестр образов (порт 5000; для Main Pi он же зеркало
