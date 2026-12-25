@@ -7,9 +7,9 @@
 1. **Грамматика** (:func:`named_order`): реплика целиком — глагол заказа и название. Тема, «ещё», стиль, жанр, «спой»,
    генерация, правка играющего — не сюда.
 2. **Каталог** (``RequestSlotParser.plain``): архив знает каждое слово названия, и на слух оно не спорно. Понятие
-   («космос», :func:`.search.names_theme`) — тема, а не пьеса. Слово архиву не знакомо («в лесу родилась ёлочка»,
-   «ласт кристмас») — решает разбор заказа: подтвердил он произведение за :data:`_ASK_S` — заказ известен, а ответ
-   остаётся в его кэше.
+   («космос», :func:`.search.names_theme`) — тема, а не пьеса. Слово архиву не знакомо («ласт кристмас») — решает
+   разбор заказа: подтвердил он произведение за :data:`_ASK_S` — заказ известен, а ответ остаётся в его кэше. Русская
+   песня библиотеки (``own``: «голубой вагон») известна сразу; одно её слово («облака») — если глагол о музыке (п. 3).
 3. **О музыке ли речь**: назван инструмент или слово, которым называют только музыку (:func:`.search.names_music`:
    «тетрис», «Моцарта»). Без них решает глагол: «сыграть» можно только музыку, а «включить» — и свет, и сирену.
    «Сыграть в …» — игра («в города»), если пьесы с таким названием нет («в лесу родилась ёлочка» — есть).
@@ -63,6 +63,11 @@ def _plays(text: str) -> bool:
     return order_verb(text).startswith(_PLAY_VERBS)
 
 
+def _asks_to_play(slots: Any, text: str, name: str, work: str) -> bool:
+    """Глагол реплики говорит о музыке сам: «сыграй», но не «включи» и не игра («сыграй в города»)."""
+    return _plays(text) and (not name.startswith(_GAME_LEAD) or slots.whole(work))
+
+
 def knows_order(slots: Any, pieces: Any, text: str) -> bool:
     """Реплика ``text`` — заказ точно названной пьесы. ``slots`` — ``RequestSlotParser`` (``None`` — судить слова
     нечем), ``pieces`` — ``PieceChain``."""
@@ -70,6 +75,8 @@ def knows_order(slots: Any, pieces: Any, text: str) -> bool:
     if order is None or slots is None:
         return False
     work, key = key_slot(title_without_engine(order.name))
+    if slots.own(work):
+        return len(work.split()) > 1 or _plays(text)
     words = slots.words(work)
     if not words or any(names_theme(term) for term in words):
         return False
@@ -77,7 +84,7 @@ def knows_order(slots: Any, pieces: Any, text: str) -> bool:
     if plain and names_alias(plain):
         return True
     music = bool(order.instrument) or any(names_music(term) for term in words)
-    if not music and (not _plays(text) or (order.name.startswith(_GAME_LEAD) and not slots.whole(work))):
+    if not music and not _asks_to_play(slots, text, order.name, work):
         return False
     if plain:
         return pieces.knows(work, key, music)

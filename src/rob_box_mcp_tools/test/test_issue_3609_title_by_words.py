@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from rob_box_mcp_tools.core.rtttl_library import RtttlLibrary
+from rob_box_mcp_tools.core.rtttl_library import RtttlLibrary, _default_archive
 from rob_box_mcp_tools.engine import request_slots, slot_answers
 from rob_box_mcp_tools.engine.classic import classic_picker
 from rob_box_mcp_tools.engine.engine_tools import UNBUILT_TEXT, DjSetTool, library_records, theme_finder, word_hooks
@@ -82,7 +82,8 @@ def slot_parser(archive, scores, pieces, model=None, spawn=lambda fn: fn()):
 
 @pytest.fixture(scope="module")
 def archive(tmp_path_factory):
-    return RtttlLibrary(db_path=str(tmp_path_factory.mktemp("by_words") / "voice_memory.db"))
+    """Свой архив — без русских песен (:mod:`.test_issue_3609_russian_songs`): «ёлочку» здесь знают одни партитуры."""
+    return RtttlLibrary(str(tmp_path_factory.mktemp("by_words") / "voice_memory.db"), str(_default_archive()))
 
 
 @pytest.fixture(scope="module")

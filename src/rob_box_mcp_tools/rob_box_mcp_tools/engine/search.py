@@ -29,7 +29,8 @@ from rob_box_music.works import ru_phrase_by_query, word_links
 from rob_box_music.rtttl import CONTOUR_NOTES, THEME_HOOKS, consensus_order, contour  # noqa: F401
 
 from ..core.rtttl_library import _alias_normalize, melody_quality, tagged
-from ..core.translit_ru import strip_version_tail, transliterate_ru
+from ..core.ru_song_names import ru_song
+from ..core.translit_ru import stem, strip_version_tail, transliterate_ru
 
 #: Доля значимых слов запроса, которую должна покрыть запись, чтобы считаться найденной.
 FOUND_MIN = 0.5
@@ -54,11 +55,6 @@ _STYLE_RE = re.compile("|".join(kn.SEARCH_STYLE_PATTERNS), re.IGNORECASE)
 #: «duck» ≠ «Ducktoy» (06.10); длинное — и внутри слова («mario» в «Supermario Brothers»).
 _WHOLE_WORD_MAX = 4
 _CYR_RE = re.compile(r"[а-я]")
-#: Падежные и родовые окончания, длинные первыми; основа короче трёх букв не остаётся.
-_ENDINGS = tuple(sorted((
-    "иями", "ями", "ами", "ого", "его", "ому", "ему", "ыми", "ими", "ией", "ах", "ях", "ов", "ев", "ей", "ой", "ий",
-    "ый", "ая", "яя", "ое", "ее", "ую", "юю", "ом", "ем", "ам", "ям", "ия", "ие", "ию", "ии", "ы", "и", "а", "я",
-    "у", "ю", "е", "о", "ь", "й"), key=len, reverse=True))
 _ADJ_ENDINGS = ("ый", "ий", "ой", "ая", "яя", "ое", "ее", "ые", "ие", "ых", "их", "ым", "им")
 #: Звуковой ключ латиницы: русский транслит и английское написание одного слова совпадают («кристмас» и «крисмас» —
 #: Christmas: «ch» перед «r» читается «к», «t» в «stm» не слышна).
@@ -66,16 +62,6 @@ _KEY_RULES = (("chr", "kr"), ("stm", "sm"), ("dzh", "j"), ("zh", "j"), ("dg", "j
               ("kh", "h"), ("ph", "f"), ("th", "t"), ("ck", "k"), ("c", "k"), ("q", "k"), ("x", "ks"), ("w", "v"),
               ("y", "i"), ("ee", "i"), ("oo", "u"))
 _IDENTITY = ("name", "title", "artist", "rtttl_name")
-
-
-def stem(word: str) -> str:
-    """Основа русского слова: снято одно окончание из :data:`_ENDINGS`; латиница — как есть."""
-    if not _CYR_RE.search(word):
-        return word
-    for end in _ENDINGS:
-        if word.endswith(end) and len(word) - len(end) >= 3:
-            return word[:-len(end)]
-    return word
 
 
 def sound_key(latin: str) -> str:
@@ -320,7 +306,11 @@ def ranked(library: Any, query_terms: List[Term], direct: Optional[Dict[str, Any
 
 
 def find(library: Any, text: str, limit: int = 5) -> Found:
-    """Мелодия по словам человека: ``found``, ``confidence``, ``record`` и до ``limit - 1`` альтернатив."""
+    """Мелодия по словам человека: ``found``, ``confidence``, ``record`` и до ``limit - 1`` альтернатив. Русскую песню
+    узнаёт указатель имён (:mod:`..core.ru_song_names`): в словаре архива её слов нет (#3609)."""
+    own = ru_song(library, text)
+    if own is not None:
+        return Found(True, 1.0, own, (), own["name"])
     query_terms = terms(library, text)
     if not query_terms:
         return Found(False, 0.0, None)

@@ -8,6 +8,10 @@ Pi его мало) лежат только слова названий, по н
 (:mod:`.rtttl_names`: ``LIKE`` по всей таблице на каждое слово стоил 0,6 с
 на заказ, #3609).
 
+Русские песни (:mod:`.rtttl_ru`) в базу не попадают: их слова меняли бы
+разбор заказов к архиву. Отдаёт их :meth:`RtttlLibrary.get` — по точному
+имени, которое по словам человека находит :mod:`.ru_song_names`.
+
 Формат строки JSONL в архиве:
     {"name": slug, "title": "...", "artist": "...", "source": "...",
      "tags": [...], "rtttl": "Name:d=4,o=5,b=...:ноты"}
@@ -33,6 +37,7 @@ from rob_box_core.tools_db import tools_db_path
 from rob_box_music import knowledge as kn
 from rob_box_music.works import alias_pairs, ru_phrase_by_query
 
+from . import rtttl_ru
 from .rtttl_names import ArchiveNames
 from .translit_ru import strip_version_tail, transliterate_ru
 
@@ -672,6 +677,11 @@ def artist_named(library: "RtttlLibrary", name: str) -> str:
         return library._names.artist(library._conn, name)
 
 
+def _is_garbage(row: sqlite3.Row) -> bool:
+    """Запись в денилисте (:data:`_GARBAGE_NAMES`)."""
+    return (row["name"] or "").strip().lower() in _GARBAGE_NAMES
+
+
 class RtttlLibrary:
     """Мигратор архива RTTTL-мелодий + поиск через SQLite (без in-memory).
 
@@ -700,6 +710,8 @@ class RtttlLibrary:
         # #3399 — слова архива для разбора русских слов запроса (``engine.search``), см. _ArchiveWords.
         self.vocabulary = _ArchiveWords(self)
         self._names = ArchiveNames()
+        # #3609 — русские песни, ``{name: запись}``; при своём архиве (тесты) только он.
+        self._ru_songs = {} if archive_path else rtttl_ru.records()
 
         os.makedirs(os.path.dirname(self._db_path) or ".", exist_ok=True)
         self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
@@ -827,10 +839,6 @@ class RtttlLibrary:
                 score += 1
         return score
 
-    @staticmethod
-    def _is_garbage(row: sqlite3.Row) -> bool:
-        return (row["name"] or "").strip().lower() in _GARBAGE_NAMES
-
     @classmethod
     def _best_in_bucket(
         cls, rows: List[sqlite3.Row], tokens: List[str]
@@ -858,7 +866,7 @@ class RtttlLibrary:
             return None
         max_score = max(s for s, _row in scored)
         bucket = [row for s, row in scored if s == max_score]
-        non_garbage = [row for row in bucket if not cls._is_garbage(row)]
+        non_garbage = [row for row in bucket if not _is_garbage(row)]
         pool = non_garbage or bucket
         return max(pool, key=lambda row: _melody_quality(_row_rtttl(row)))
 
@@ -875,6 +883,8 @@ class RtttlLibrary:
 
     def get(self, name: str) -> Optional[Dict[str, Any]]:
         """Найти одну мелодию (точное имя → лучший по токенам запроса).
+
+        Русская песня (#3609) отдаётся только по точному имени.
 
         Точное совпадение имени обычно возвращается сразу (прямая
         адресация: ``get('russiann')`` честно находит ``russiann``). Но
@@ -905,6 +915,8 @@ class RtttlLibrary:
         модель сверять их с тем, что просил юзер, вместо того чтобы
         молча доверять первому результату.
         """
+        if name in self._ru_songs:
+            return dict(self._ru_songs[name])
         q = _normalize(name)
         tokens = _tokens(q)
         if not tokens:
@@ -913,7 +925,7 @@ class RtttlLibrary:
             exact = self._conn.execute(
                 "SELECT * FROM rtttl_melodies WHERE lower(name) = ? LIMIT 1", (q,)
             ).fetchone()
-            if exact is not None and not self._is_garbage(exact):
+            if exact is not None and not _is_garbage(exact):
                 return self._to_dict(exact, include_rtttl=True)
             rows = self._candidates(tokens, cap=2000)
         pool = list(rows)
@@ -997,7 +1009,7 @@ class RtttlLibrary:
             if match <= 0:
                 continue
             quality = _melody_quality(_row_rtttl(row))
-            scored.append((match, self._is_garbage(row), row, quality))
+            scored.append((match, _is_garbage(row), row, quality))
 
         def _sort_key(item: tuple) -> tuple:
             match, garbage, row, quality = item
