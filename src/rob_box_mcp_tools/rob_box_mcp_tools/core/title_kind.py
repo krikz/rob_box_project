@@ -3,6 +3,8 @@
 «Фильм», «сериал», «саундтрек» называют не пьесу, а где она звучит. Разбор заказа считал их словами названия: каталог
 «фильма» не знает, и верный ответ модели из одного слова («The Matrix» на «фильма матрица») выглядел потерей второго.
 Слово рода уходит вместе с предлогом и описанием: «из старого советского фильма», «к игре», «саундтрек».
+
+«Группа», «певица», «репертуар» говорят о другом: следом стоит имя, а не название (:func:`performer`).
 """
 
 from __future__ import annotations
@@ -12,7 +14,7 @@ from typing import List, Sequence, Tuple
 
 from .ru_song_names import _base
 
-__all__ = ["ADJECTIVE_ENDS", "bare_title", "title_forms"]
+__all__ = ["ADJECTIVE_ENDS", "bare_title", "performer", "title_forms"]
 
 #: Окончания прилагательных: «красивый», «советского».
 ADJECTIVE_ENDS = ("ый", "ий", "ой", "ая", "яя", "ое", "ее", "ые", "ие", "ую", "юю", "ого", "его", "ым", "им", "ых",
@@ -31,6 +33,10 @@ _GAME, _GAMES = _base("игра"), ("престолов", "в", "на")
 _FROM = frozenset(("из", "с", "со", "к", "ко", "от", "для"))
 #: «Песня про рекламу» — о ней, а не из неё.
 _ABOUT = frozenset(("про", "о", "об"))
+#: Кто исполняет: следом стоит имя — «песню группы Kiss», «что-нибудь из репертуара Queen».
+_PERFORMERS = frozenset(map(_base, (
+    "группа", "певец", "певица", "исполнитель", "исполнительница", "артист", "артистка", "музыкант", "рэпер", "ансамбль",
+    "дуэт", "репертуар", "творчество")))
 #: То же самое в названиях от модели: «Twin Peaks Theme», «Star Wars Main Title».
 _ENGLISH = frozenset(("theme", "main", "title", "soundtrack", "ost", "intro", "opening", "from"))
 
@@ -72,6 +78,18 @@ def _kind(word: str, before: str, after: Sequence[str]) -> bool:
         return False
     named = base == _GAME and after[:1] and after[0] in _GAMES
     return base in _KINDS or base in _MAYBE and before in _FROM and bool(after) and not named
+
+
+def performer(work: str) -> str:
+    """Имя, перед которым заказ сказал, что это исполнитель: «английской группы queen», «из репертуара queen» — «queen».
+    Такого слова нет, перед ним стоит что-то ещё или после него ничего — «». Имя ли это, решает каталог: «группа крови» —
+    песня."""
+    words = work.split()
+    said = [place for place, word in enumerate(words) if _base(word.lower()) in _PERFORMERS]
+    if not said:
+        return ""
+    before = [word for place, word in enumerate(words[:said[-1]]) if place not in said]
+    return " ".join(words[said[-1] + 1:]) if all(w in _FROM or w.endswith(_ENDS) for w in before) else ""
 
 
 def title_forms(title: str) -> Tuple[str, ...]:

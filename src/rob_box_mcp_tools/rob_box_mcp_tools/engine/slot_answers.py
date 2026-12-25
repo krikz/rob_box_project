@@ -161,15 +161,19 @@ class SlotAnswers:
         return {**(self._artist(fields, key) or self._piece(fields, key, think)), "thought": think}
 
     def _artist(self, fields: Mapping[str, Any], key: str) -> Optional[Dict[str, Any]]:
-        """LLM записала исполнителя архива в поле «произведение» («доктора дре» — work «Dr. Dre»): это автор, а
-        названия она не сказала. ``None`` — не тот случай. Остались непонятые слова не из имени («доктор дре
-        **абырвалг**») — они и есть название: спросить ещё раз."""
-        name = "" if fields["composer"] or not fields["work"] else self._catalog.artist(fields["work"])
+        """LLM записала исполнителя архива в поле «произведение» («доктора дре» — work «Dr. Dre», «битлов» — «Beatles»):
+        это автор, а названия она не сказала. ``None`` — не тот случай; одним словом зовётся и пьеса («Rocky») — каталог
+        её знает. Остались непонятые слова не из имени («доктор дре **абырвалг**») — они и есть название: спросить ещё
+        раз."""
+        title, words = fields["work"], self._words(key)
+        if fields["composer"] or not title or (len(terms(None, title)) == 1 and self._catalog.work(title, "")):
+            return None
+        name = self._catalog.artist(title)
         if not name:
             return None
-        rest = [t for t in beyond(unknown(self._words(key)), name) if not wish(t.word)]
+        rest = [t for t in beyond(unknown(words), name) if not wish(t.word)] if len(words) > 1 else []
         return {**fields, "composer": name, "work": "", "work_confirmed": False, "said": "",
-                "rejected": (f"work={fields['work']}",) if rest else ()}
+                "rejected": (f"work={title}",) if rest else ()}
 
     def _piece(self, fields: Mapping[str, Any], key: str, think: bool) -> Dict[str, Any]:
         """Автор и произведение ответа, подтверждённые каталогом (название — как оно там записано:

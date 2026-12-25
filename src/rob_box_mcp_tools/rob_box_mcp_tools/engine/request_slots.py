@@ -7,8 +7,9 @@
 1. **Код первым.** Название берёт грамматика заказа (``MediaCommand``: инструмент, стиль, настроение — её слоты),
    слова названия — словарь поиска (``search.terms``: семена реестра, алиасы, слова архива RTTTL, исправление
    безударной гласной #3602). Все слова известны — LLM не зовётся (``source=code``): «сыграй к Элизе».
-2. **Название каталога словами человека.** Русская песня библиотеки (:meth:`Catalog.own`: «голубой вагон») и любая из
-   группы (:meth:`Catalog.group`: «новогоднюю песню», «из мультфильма») дальше не разбираются. Слово архиву RTTTL не
+2. **Название каталога словами человека.** Русская песня библиотеки (:meth:`Catalog.own`: «голубой вагон»), любая из
+   группы (:meth:`Catalog.group`: «новогоднюю песню», «из мультфильма») и любая исполнителя, если назван он один
+   (:meth:`Catalog.artist`: «Queen», «песню группы Kiss»), дальше не разбираются. Слово архиву RTTTL не
    знакомо, а пьеса с таким названием есть (``named``: ``piece.whole_title``) — «на сопках маньчжурии»; или знакомо
    каждое, но вместе они — одно название («happy new year» — не «Happy»). Она и играет: LLM перевела бы название («в
    лесу родилась ёлочка» — «The Little Fir Tree») на пьесу, которая не собралась (живой заказ 24.12).
@@ -293,7 +294,7 @@ class RequestSlotParser:
         words = self.words(work)
         if self.own(work):
             return self._done(work, _by_words(_code(work, words, command)), "code", started)
-        if self.group(work):  # пьеса не названа: ``work_confirmed`` нет, выберет кубик
+        if self.group(work) or self.artist(work):  # пьеса не названа: ``work_confirmed`` нет, выберет ``Chooser``
             return self._done(work, replace(_code(work, words, command), query=work), "code", started)
         title, ask = bare_title(work), partial(self._answers.about, text, work)
         code = _code(title, words, command)
@@ -360,6 +361,11 @@ class RequestSlotParser:
     def group(self, work: str) -> bool:
         """Заказ просит любую песню группы — разбирать в нём тоже нечего (:meth:`Catalog.group`)."""
         return self._catalog.group(work)
+
+    def artist(self, work: str) -> bool:
+        """Заказ назвал исполнителя архива и больше ничего («Queen», «песню группы Kiss»): играть можно любую его пьесу,
+        спрашивать модель не о чем (:meth:`Catalog.artist`)."""
+        return bool(self._catalog.artist(work))
 
     def called(self, words: Sequence[Term]) -> bool:
         """Запись архива зовётся или подписана ровно словами ``words`` (:meth:`Catalog.called`)."""

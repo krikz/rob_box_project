@@ -27,7 +27,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 from rob_box_music.choice import (DETERMINISTIC, Choice, ChoiceQuestion, DeterministicChooser, Option, play_stats,
                                   recency)
 from rob_box_music.instruments import LeadChoice
-from rob_box_music.knowledge import TITLE_EXACT, TITLE_PARTIAL
+from rob_box_music.knowledge import TITLE_EXACT, TITLE_PARTIAL, WORK_SCORE_CANDIDATES
 from rob_box_music.rtttl import CONTOUR_NOTES, contour
 from rob_box_music.spoken_title import spoken_title
 from rob_box_music.works import RTTTL, SCORE, WorkCandidate, WorkRef, WorkWord, hook_words
@@ -37,7 +37,7 @@ from .chooser_model import ChainModel
 from .classic import ClassicPick, PieceMemory, pick_piece, pick_record, pick_score
 from .full_names import address, spelled
 from .piece_tune import PieceTune, first_question, piece_tune
-from .same_piece import exactly_named, names_whole
+from .same_piece import exactly_named, names_whole, signed_alone
 from .score_library import PlanMaterials
 from .search import Term, ThemeHits, part_query, short_words
 
@@ -52,6 +52,8 @@ _LOG_CANDIDATES = 8
 _FOUND_S = 10.0
 #: Сколько подходящих пьес пробовать собрать синтом, прежде чем петь без него (:meth:`PieceChain.asked`).
 ASKED_TRIES = 6
+#: Столько партитур с именем из заказа смотреть, чтобы среди чужих нашлись его собственные (:func:`own_scores`).
+_SIGNED_SCORES = 64
 
 
 def _played_mark(option: Option) -> str:
@@ -153,6 +155,20 @@ class AnyOf(WorkRef):
     """Заказ любой пьесы из находок («новогоднюю песню», :mod:`.full_names`): ни автора, ни названия в нём нет."""
 
 
+@dataclass(frozen=True)
+class OneName(WorkRef):
+    """Заказ любой пьесы исполнителя, названного одним словом: «Queen», «стинга» (:func:`.full_names.lone_name`)."""
+
+
+def own_scores(scores: Any, ref: WorkRef, hooks: Sequence[frozenset]) -> List[WorkCandidate]:
+    """Партитуры заказа. Имя из одного слова каталог находит и в чужих («Pink Floyd», «Danny Elfman»): из найденных
+    остаются подписанные только им (:func:`.same_piece.signed_alone`)."""
+    if not isinstance(ref, OneName):
+        return scores.work_candidates(ref, hooks=hooks)
+    found = scores.work_candidates(ref, _SIGNED_SCORES, hooks=hooks)
+    return [c for c in found if signed_alone(ref.composer[0], c.composer)][:WORK_SCORE_CANDIDATES]
+
+
 def order_ref(hits: ThemeHits, work: str, key: str, scores: Any, records: Mapping[str, Mapping[str, Any]]) -> WorkRef:
     """Заказ словами каталога: кто исполнитель, а что название, сказала сама запись, где стоят все его слова
     (``ThemeHits.signed``, :mod:`.full_names`); нет такой — :func:`work_ref`, а не названо ничего — :class:`AnyOf`."""
@@ -160,6 +176,8 @@ def order_ref(hits: ThemeHits, work: str, key: str, scores: Any, records: Mappin
         words = tuple(map(spelled, query_terms(hits, work)))
         return as_written(with_short_words(work_ref(words, key, scores, records), work, scores), scores, records)
     composer, title = (tuple(map(work_word, words)) for words in hits.signed)
+    if len(composer) == 1 and not title:
+        return OneName(composer, title, key)
     return WorkRef(composer, title, key) if composer or title else AnyOf(key=key)
 
 
@@ -417,7 +435,7 @@ class PieceChain:
         marks.append(time.perf_counter())
         rtttl = ref.rtttl(plain)
         hooks = hook_words(plain[c.id] for c in rtttl)  # узнаваемость партитуры — хук того же произведения (#3577)
-        found = scores.work_candidates(ref, hooks=hooks)
+        found = own_scores(scores, ref, hooks)
         marks.append(time.perf_counter())
         steps = zip(("поиск мелодий", "слова заказа", "партитуры"), marks, marks[1:])  # где уходит бюджет (#3608)
         self._log().info(f"🎼 [classic] кандидаты «{work}» по шагам: "
