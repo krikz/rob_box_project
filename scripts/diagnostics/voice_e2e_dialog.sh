@@ -28,7 +28,6 @@
 # Env:
 #   ROBOT_HOST          IP робота (default 10.1.1.22)
 #   ROBOT_USER          SSH user (default ros2)
-#   SSHPASS             SSH password (default open)
 #   PHASE_TEXT          STT-фраза (default 'робок расскажи длинный анекдот')
 #   REACTION_TIMEOUT_S  Сколько ждать полный цикл (default 150)
 #   LLM_MIN_CHARS       Ниже этой длины ответа тест считается inconclusive
@@ -44,14 +43,14 @@ set -u
 
 ROBOT_HOST="${ROBOT_HOST:-10.1.1.22}"
 ROBOT_USER="${ROBOT_USER:-ros2}"
-SSHPASS="${SSHPASS:-open}"
 PHASE_TEXT="${PHASE_TEXT:-робок расскажи длинный анекдот}"
 REACTION_TIMEOUT_S="${REACTION_TIMEOUT_S:-150}"
 LLM_MIN_CHARS="${LLM_MIN_CHARS:-500}"
 
 # SSH-префикс. ВАЖНО (ретро t_0a5d65af): locale-префикс нельзя класть в
 # переменную — bash выполняет его как команду. Только литералом.
-ROBOT_SSH="sshpass -p ${SSHPASS} ssh -o StrictHostKeyChecking=no ${ROBOT_USER}@${ROBOT_HOST}"
+# Вход — ключом компьютера, с которого запускаете (docs/runbooks/ssh-keys.md). -n: ssh не читает stdin сценария.
+ROBOT_SSH="ssh -n -o BatchMode=yes -o StrictHostKeyChecking=no ${ROBOT_USER}@${ROBOT_HOST}"
 
 log() { echo ">>> $*"; }
 die() { echo "FATAL: $*" >&2; exit 4; }

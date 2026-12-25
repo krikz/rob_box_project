@@ -28,7 +28,7 @@
 
 ```bash
 # SSH на Main Pi
-sshpass -p 'open' ssh ros2@10.1.1.20
+ssh ros2@10.1.1.20
 
 # Включить джойстик в режим pairing
 
@@ -74,7 +74,7 @@ git push origin develop
 
 ```bash
 # SSH на Main Pi
-sshpass -p 'open' ssh ros2@10.1.1.20
+ssh ros2@10.1.1.20
 
 cd ~/rob_box_project/docker/main
 
