@@ -1716,7 +1716,7 @@
       "execution_type": "fast",
       "event_source": "/voice/music/event",
       "name": "music_library",
-      "description": "Библиотека сгенерированной музыки робота (/data/music_library). action: list — «что у тебя есть сгенерированного»; search — найти трек по слову (query); info — подробности одного трека; play — включить трек по track_id (стоп — stop_music); rate — «этот трек нравится / не нравится» (verdict like / dislike; трек, который не нравится, больше не включается, но не удаляется); update — переименовать, теги, настроение, жанр, заметка; delete — удалить трек насовсем: без confirm тул только спрашивает (needs_confirmation), confirm=true — после «да» человека. track_id для info / update / delete — только из ответа list / search, не выдумывай (иначе unknown_track). «Эта песня» / «только что сочинённая» — track_ref=last_generated (track_id не нужен: тул сам берёт трек, сочинённый только что). Ответ содержит фразу, которую надо сказать.",
+      "description": "Библиотека сгенерированной музыки робота (/data/music_library). action: list — «что у тебя есть сгенерированного»; search — найти трек по слову (query); info — подробности одного трека; play — включить трек по track_id (стоп — stop_music); rate — «этот трек нравится / не нравится» (verdict like / dislike; трек, который не нравится, больше не включается, но не удаляется); update — переименовать, теги, настроение, жанр, заметка; delete — удалить трек насовсем: без confirm тул только спрашивает (needs_confirmation), confirm=true — после «да» человека; send — прислать запись файлом в чат Телеграма, откуда просят («пришли мне эту песню», «скинь файл»): без track_id — ту, что играет или только что звучала. track_id для info / update / delete / send — только из ответа list / search, не выдумывай (иначе unknown_track). «Эта песня» / «только что сочинённая» — track_ref=last_generated (track_id не нужен: тул сам берёт трек, сочинённый только что). Ответ содержит фразу, которую надо сказать.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1730,17 +1730,18 @@
               "play",
               "rate",
               "update",
-              "delete"
+              "delete",
+              "send"
             ]
           },
           "track_id": {
             "type": "string",
-            "description": "UUID трека из ответа list / search (info, play, update, delete; у rate — по умолчанию играющий сейчас или последний игравший).",
+            "description": "UUID трека из ответа list / search (info, play, update, delete; у rate и send — по умолчанию играющий сейчас или последний игравший).",
             "default": ""
           },
           "track_ref": {
             "type": "string",
-            "description": "last_generated — «эта / только что сочинённая песня» (info, play, update, delete, rate): трек, сочинённый последним, вместо track_id. Свежего нет — работает track_id.",
+            "description": "last_generated — «эта / только что сочинённая песня» (info, play, update, delete, rate, send): трек, сочинённый последним, вместо track_id. Свежего нет — работает track_id.",
             "enum": [
               "",
               "last_generated"

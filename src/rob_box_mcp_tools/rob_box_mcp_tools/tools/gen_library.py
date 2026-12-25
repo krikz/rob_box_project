@@ -13,6 +13,7 @@ gen_library.py — один узкий тул ``music_library`` над кэше�
   rate    — «нравится» / «не нравится»: рейтинг в БД; без ``track_id`` — играющий сейчас или последний
   update  — title / tags / mood / genre / notes
   delete  — удалить трек (SQLite + каталог с mp3 и wav)
+  send    — запись трека файлом в чат, откуда просят (#5542)
 
 ``track_ref="last_generated"`` (#4216) - «эта песня» сразу после генерации: тул сам берёт id только что сочинённого
 трека (``GeneratedMusicLibrary.generated``) и им заменяет ``track_id`` модели; свежего нет - ссылка пуста, ``track_id``
@@ -27,6 +28,10 @@ gen_library.py — один узкий тул ``music_library`` над кэше�
 (:class:`NamedTracks`, #4025: n710 23.10 стёр посторонний трек по id, которого в ходе не было). ``delete`` необратим
 (кредиты на перегенерацию стоят денег) и идёт в два вызова: без ``confirm`` тул отвечает ``needs_confirmation`` с
 названием трека, ``confirm=true`` принимается только после такого вопроса (:class:`DeleteConfirmation`).
+
+``send`` («пришли мне файл этой песни», #5542) шлёт запись в чат Телеграма, откуда просят: чат приходит скрытым
+аргументом хода ``chat`` (``llm_adapter.TURN_CONTEXT_ARGS``), голосом его нет. Без названного ``track_id`` песню берёт
+код: играющую, иначе только что сочинённую, иначе последнюю игравшую. Играет синт — записи нет, так и говорим.
 
 Внутренние исполнители (кавер, песня, сет, путь) тул не зовут — они вызывают
 ``engine.gen.library_play.play_library_track`` напрямую.
@@ -47,12 +52,15 @@ from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
 from ..engine.gen.last_generated import topic_stems
 from ..engine.gen.library import GeneratedMusicLibrary
 from ..engine.gen.library_play import play_library_track
+from ..engine.gen.song_post import FILE_LOST, NO_CHAT, NO_FILE, NO_TRACK, SongPost
 
 #: Действия, которым нужен ``track_id`` (rate берёт играющий / последний, если id не назван).
 _NEEDS_TRACK = ("info", "play", "update", "delete")
+#: Запись файлом в чат: песню без имени берёт код (:class:`SongPost`).
+_SEND = "send"
 _VERDICT_RATING = {"like": kn.RATING_LIKE, "dislike": kn.RATING_DISLIKE}
 #: Действия, где ``track_id`` обязан быть из ответа самого тула (``list`` / ``search``), а не из памяти модели (#4025).
-_NAMED_ONLY = ("info", "update", "delete")
+_NAMED_ONLY = ("info", "update", "delete", _SEND)
 #: ``track_ref`` тула: «эта / только что сочинённая песня» (#4216). Не id, а ссылка: id подставляет код из
 #: ``GeneratedMusicLibrary.generated``, а не модель по названию из списка (в библиотеке бывает несколько версий с
 #: одним названием; n707/n708 29.10: взята вчерашняя, а не сочинённая минуту назад).
@@ -67,7 +75,7 @@ _SAME_TITLE_ACTIONS = ("info", "play")
 #: Сверку с каталогом и таблицей диалога держит ``test/test_tools/test_gen_library.py``.
 UNKNOWN_TRACK = "unknown_track"
 NEEDS_CONFIRMATION = "needs_confirmation"
-REFUSAL_REASONS: Tuple[str, ...] = (UNKNOWN_TRACK, NEEDS_CONFIRMATION)
+REFUSAL_REASONS: Tuple[str, ...] = (UNKNOWN_TRACK, NEEDS_CONFIRMATION, NO_CHAT, NO_FILE, NO_TRACK, FILE_LOST)
 #: Сколько названных id помнит окно: до 100 строк на вызов ``list`` / ``search``, последние вызовы разговора.
 NAMED_WINDOW_MAX = 200
 #: Вопрос «удалить?» ждёт ответа человека не дольше этого (с, по часам тула); дальше спрашиваем заново.
@@ -145,11 +153,12 @@ class MusicLibraryTool(MCPTool):
     event_source = "/voice/music/event"
 
     def __init__(self, node: Any, library: GeneratedMusicLibrary, clock: Callable[[], float] = time.time,
-                 run: Callable[..., Any] = subprocess.run) -> None:
+                 run: Callable[..., Any] = subprocess.run, post: Optional[Callable[..., Any]] = None) -> None:
         super().__init__(node)
         self._library = library
         self._clock = clock
         self._run = run  # запуск ffmpeg (декод mp3 → wav сервера); тесты подставляют свой
+        self._song_post = SongPost(library, self._deck, post)  # запись файлом в чат, откуда просят (#5542)
         self._named = NamedTracks()  # id из ответов list / search: только их принимают info / update / delete (#4025)
         self._delete_question = DeleteConfirmation(clock)
 
@@ -165,8 +174,10 @@ class MusicLibraryTool(MCPTool):
             "play — включить трек по track_id (стоп — stop_music); rate — «этот трек нравится / не нравится» "
             "(verdict like / dislike; трек, который не нравится, больше не включается, но не удаляется); "
             "update — переименовать, теги, настроение, жанр, заметка; delete — удалить трек насовсем: "
-            "без confirm тул только спрашивает (needs_confirmation), confirm=true — после «да» человека. "
-            "track_id для info / update / delete — только из ответа list / search, не выдумывай "
+            "без confirm тул только спрашивает (needs_confirmation), confirm=true — после «да» человека; "
+            "send — прислать запись файлом в чат Телеграма, откуда просят («пришли мне эту песню», «скинь файл»): "
+            "без track_id — ту, что играет или только что звучала. "
+            "track_id для info / update / delete / send — только из ответа list / search, не выдумывай "
             "(иначе unknown_track). «Эта песня» / «только что сочинённая» — track_ref=last_generated "
             "(track_id не нужен: тул сам берёт трек, сочинённый только что). "
             "Ответ содержит фразу, которую надо сказать."
@@ -178,17 +189,17 @@ class MusicLibraryTool(MCPTool):
             MCPToolParameter(
                 name="action", type="string", required=True,
                 description="Что сделать с библиотекой.",
-                enum=["list", "search", "info", "play", "rate", "update", "delete"],
+                enum=["list", "search", "info", "play", "rate", "update", "delete", "send"],
             ),
             MCPToolParameter(
                 name="track_id", type="string", required=False, default="",
-                description="UUID трека из ответа list / search (info, play, update, delete; у rate — по умолчанию "
-                            "играющий сейчас или последний игравший).",
+                description="UUID трека из ответа list / search (info, play, update, delete; у rate и send — по "
+                            "умолчанию играющий сейчас или последний игравший).",
             ),
             MCPToolParameter(
                 name="track_ref", type="string", required=False, default="",
-                description="last_generated — «эта / только что сочинённая песня» (info, play, update, delete, rate): "
-                            "трек, сочинённый последним, вместо track_id. Свежего нет — работает track_id.",
+                description="last_generated — «эта / только что сочинённая песня» (info, play, update, delete, rate, "
+                            "send): трек, сочинённый последним, вместо track_id. Свежего нет — работает track_id.",
                 enum=["", "last_generated"],
             ),
             MCPToolParameter(
@@ -251,13 +262,13 @@ class MusicLibraryTool(MCPTool):
         track_id = bound
         handler = {
             "list": self._list, "search": self._search, "info": self._info, "play": self._play,
-            "rate": self._rate, "update": self._update, "delete": self._delete,
+            "rate": self._rate, "update": self._update, "delete": self._delete, _SEND: self._send,
         }.get(str(action))
         if handler is None:
             return MCPToolResult(success=False, error=f"неизвестное действие '{action}'")
         if action in _NEEDS_TRACK and not track_id:
             return MCPToolResult(success=False, error=f"для '{action}' нужен track_id (из list / search)")
-        if action in _NAMED_ONLY and track_id not in self._named:
+        if action in _NAMED_ONLY and track_id and track_id not in self._named:
             return _refused(UNKNOWN_TRACK, f"Трек {track_id!r} я не называл: track_id берётся только из ответа "
                             "list / search этого разговора.", track_id=track_id,
                             hint="сначала action=list или search, track_id — из их ответа")
@@ -267,7 +278,9 @@ class MusicLibraryTool(MCPTool):
         """``track_id`` уже подставлен кодом: сервер зовёт :meth:`bind_arguments` ДО ``execute`` (М8 29.10, n707:
         ``info`` с ``track_ref=last_generated`` пришёл со свежим id, ``bound == track_id``, гард #4025 его отверг).
         Признак - ссылка ``last_generated`` либо ``info`` / ``play`` с id, равным свежесочинённому: свежий id код
-        знает сам, выдуманный id так не проходит."""
+        знает сам, выдуманный id так не проходит. У ``send`` - id песни, которую код взял бы и сам."""
+        if action == _SEND:
+            return track_id == self._song_post.pick()
         fresh = self._library.generated.fresh()
         return bool(fresh) and track_id == fresh and (track_ref == LAST_GENERATED_REF or action in _SAME_TITLE_ACTIONS)
 
@@ -281,7 +294,9 @@ class MusicLibraryTool(MCPTool):
     def _bound_track(self, action: str, track_id: str, track_ref: Any) -> str:
         """``track_id`` с учётом свежесочинённого трека: ссылка ``last_generated`` - он; ``info`` / ``play`` на другую
         версию той же песни (то же название либо тема, что совпала со свежим в недавнем ``search``:
-        ``LastGenerated.twin``) - тоже он; иначе ``track_id`` как был."""
+        ``LastGenerated.twin``) - тоже он; иначе ``track_id`` как был. Для ``send`` - :meth:`SongPost.pick`."""
+        if action == _SEND:
+            return self._song_post.pick(track_id, track_ref == LAST_GENERATED_REF)
         generated = self._library.generated
         fresh = generated.fresh()
         if not fresh or track_id == fresh:
@@ -289,6 +304,11 @@ class MusicLibraryTool(MCPTool):
         if track_ref == LAST_GENERATED_REF or (action in _SAME_TITLE_ACTIONS and track_id and generated.twin(track_id)):
             return fresh
         return track_id
+
+    def _deck(self) -> Dict[str, Any]:
+        """Факты деки: ``playing`` и ``library_id``, когда играет запись; владельца плеера нет - пусто."""
+        owner = getattr(self.node, "_player_owner", None)
+        return dict(owner.now_playing()) if owner is not None else {}
 
     # ── Действия ──────────────────────────────────────────────────────────
 
@@ -349,13 +369,21 @@ class MusicLibraryTool(MCPTool):
 
     def _current_track_id(self) -> Optional[str]:
         """Играющий трек кэша (факты владельца), иначе последний игравший."""
-        owner = getattr(self.node, "_player_owner", None)
-        if owner is not None:
-            facts = owner.now_playing()
-            if facts.get("playing") and facts.get("library_id"):
-                return str(facts["library_id"])
+        deck = self._deck()
+        if deck.get("playing") and deck.get("library_id"):
+            return str(deck["library_id"])
         last = self._library.meta.last_played()
         return str(last["id"]) if last else None
+
+    def _send(self, track_id: str = "", chat: Any = "", **_: Any) -> MCPToolResult:
+        """Запись трека - файлом в чат ``chat``, откуда просят (#5542)."""
+        from rob_box_dialog_host.media_phrases import library_send_text, library_unsent_text
+
+        why, title = self._song_post.send(track_id, str(chat or ""))
+        if why:
+            return _refused(why, library_unsent_text(why, title), title=title)
+        return MCPToolResult(success=True, data={"library_id": track_id, "title": title},
+                             message=library_send_text(title))
 
     def _update(self, track_id: str, title: str = "", tags: str = "", mood: str = "", genre: str = "",
                 notes: str = "", **_: Any) -> MCPToolResult:

@@ -241,7 +241,7 @@ class TestToolShape:
     def test_one_narrow_tool_with_closed_action_enum(self, tool):
         action = next(p for p in tool.parameters if p.name == "action")
         assert tool.name == "music_library" and action.required
-        assert action.enum == ["list", "search", "info", "play", "rate", "update", "delete"]
+        assert action.enum == ["list", "search", "info", "play", "rate", "update", "delete", "send"]
         verdict = next(p for p in tool.parameters if p.name == "verdict")
         assert verdict.enum == ["", "like", "dislike"]
         assert all(p.description for p in tool.parameters)

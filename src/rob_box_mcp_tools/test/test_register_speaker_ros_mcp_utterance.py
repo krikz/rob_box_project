@@ -363,10 +363,14 @@ def test_heard_text_rides_hidden_to_dj_set() -> None:
         "action": "start", "theme": "космос"}
 
 
-def test_the_chat_of_a_song_file_is_the_one_that_asked() -> None:
+@pytest.mark.parametrize(("tool", "asked"), [
+    ("request_music", {"intent": "melody", "text": "калинку"}),  # «спой хором … и пришли сюда файл»
+    ("music_library", {"action": "send"}),  # «пришли мне файл этой песни»
+])
+def test_the_chat_of_a_song_file_is_the_one_that_asked(tool, asked) -> None:
     """#5542: песня уходит файлом в чат хода; чат, присланный LLM, вырезается — и голосом его нет вовсе."""
     from rob_box_mcp_tools.llm_adapter import apply_turn_context
 
-    llm = {"intent": "melody", "text": "калинку", "chat": "telegram:1"}
-    assert apply_turn_context("request_music", llm, lambda: {"chat": "telegram:42"})["chat"] == "telegram:42"
-    assert "chat" not in apply_turn_context("request_music", llm, lambda: {"chat": None})
+    llm = {**asked, "chat": "telegram:1"}
+    assert apply_turn_context(tool, llm, lambda: {"chat": "telegram:42"}) == {**asked, "chat": "telegram:42"}
+    assert apply_turn_context(tool, llm, lambda: {"chat": None}) == asked
