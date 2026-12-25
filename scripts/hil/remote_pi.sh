@@ -87,7 +87,7 @@ case "$cmd" in
             docker ps -a --filter "label=com.docker.compose.project.working_dir=$dir" \
                 --format '{{.Label "com.docker.compose.service"}} {{.ID}}' \
                 | while read -r service id; do
-                    [ -n "$service" ] && [ -n "$id" ] || continue
+                    if [ -z "$service" ] || [ -z "$id" ]; then continue; fi
                     image=$(docker inspect -f '{{.Config.Image}}' "$id" 2>/dev/null) || continue
                     [ -n "$image" ] || continue
                     printf '%s %s\n' "$service" "$image"

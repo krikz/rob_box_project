@@ -1102,13 +1102,16 @@ jobs:
       # ros2-control; деплой падает при замке /tmp/hil.lock. Фейковые ssh/docker.
       # Ступень 12 §4.5 (сторож «вслепую», #6614): run_blind_step.sh не шлёт команд без изоляции и возвращает
       # частоту /scan trap'ом при любом сбое; вердикт — набор №9 (tests/unit/scripts/test_hil_blind_verdict.py).
+      # Ступени 4–7 там же: run_nav_steps.sh не шлёт целей без изоляции; вердикт — набор №8
+      # (tests/unit/scripts/test_hil_nav_steps_verdict.py).
       - name: HIL switch + deploy lock (epic #4371)
         run: |
           bash scripts/hil/tests/test_hil.sh
           bash scripts/hil/tests/test_created_rm.sh
           bash scripts/hil/tests/test_goal_behind_wall.sh
           bash scripts/hil/tests/test_blind_step.sh
-          shellcheck scripts/hil/hil.sh scripts/hil/remote_pi.sh scripts/hil/hil.conf scripts/hil/tests/test_hil.sh scripts/hil/tests/test_created_rm.sh scripts/hil/goal_behind_wall/goal_behind_wall.sh scripts/hil/tests/test_goal_behind_wall.sh scripts/hil/blind/run_blind_step.sh scripts/hil/tests/test_blind_step.sh scripts/deploy/check_hil_lock.sh scripts/deploy/remove_dead_mapping_state.sh scripts/deploy/tests/test_remove_dead_mapping_state.sh scripts/deploy/docker_prune_safe.sh scripts/deploy/tests/test_docker_prune_safe.sh scripts/deploy/tests/fake_docker_prune_safe.sh docker/sim/hil_run.sh
+          bash scripts/hil/tests/test_nav_steps.sh
+          shellcheck scripts/hil/hil.sh scripts/hil/remote_pi.sh scripts/hil/hil.conf scripts/hil/tests/test_hil.sh scripts/hil/tests/test_created_rm.sh scripts/hil/goal_behind_wall/goal_behind_wall.sh scripts/hil/tests/test_goal_behind_wall.sh scripts/hil/lib/isolation.sh scripts/hil/blind/run_blind_step.sh scripts/hil/tests/test_blind_step.sh scripts/hil/ladder/run_nav_steps.sh scripts/hil/tests/test_nav_steps.sh scripts/deploy/check_hil_lock.sh scripts/deploy/remove_dead_mapping_state.sh scripts/deploy/tests/test_remove_dead_mapping_state.sh scripts/deploy/docker_prune_safe.sh scripts/deploy/tests/test_docker_prune_safe.sh scripts/deploy/tests/fake_docker_prune_safe.sh docker/sim/hil_run.sh
 
       # Issue #4492: ключ студии канала на хостах — только чтение через forced command.
       # Тест гоняет гейт с фейковыми docker/scp/git: разрешённое проходит, обходы
