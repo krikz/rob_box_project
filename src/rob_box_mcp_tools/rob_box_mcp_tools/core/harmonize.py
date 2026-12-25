@@ -33,9 +33,8 @@
 Каждое музыкальное авто-решение раскладки — отдельное поле
 :class:`HarmonizeOptions` (тональность, аккорды, гармонический ритм,
 плотность, бас, подходы, пэд, регистр пэда, ударные, октава и выбросы
-темы). Значение по умолчанию каждой ручки — ``auto``, то есть ровно
-сегодняшнее поведение: golden-снимок ``test_arranger_golden`` обязан
-совпадать байт-в-байт. Не-``auto`` значение — осознанный выбор вызывающего
+темы). Значение по умолчанию каждой ручки — ``auto``: решает код.
+Не-``auto`` значение — осознанный выбор вызывающего
 (модели, с PR-4), а не новая эвристика: код исполняет его буквально.
 Итог каждой ручки пишется в ``Harmonization.decisions`` и оттуда — в
 строку «Решения по умолчанию» партитуры (:mod:`core.score_sheet`). Ручки,
@@ -637,12 +636,19 @@ def _best_chord(
     return best
 
 
+def _half_bar(per_bar: float) -> float:
+    """Полтакта; такт, который пополам на целые доли не делится (3/4), — целиком."""
+    half = per_bar / 2.0
+    return half if half.is_integer() else float(per_bar)
+
+
 def _pick_chords(
     timed: Sequence[Tuple[float, Optional[int], float]],
     total_beats: float,
     root: str,
     scale: str,
     options: Optional["HarmonizeOptions"] = None,
+    per_bar: float = BEATS_PER_BAR,
 ) -> Tuple[ChordWindow, ...]:
     """Выбрать гармонию: аккорд на каждые полтакта, соседние одинаковые слить.
 
@@ -651,7 +657,8 @@ def _pick_chords(
     усредняются, побеждает тоника, и тема получает один аккорд на всю
     длину. Слияние соседних одинаковых окон возвращает целый такт там, где
     половины согласны, — то есть частота смены гармонии определяется самой
-    мелодией, а не сеткой.
+    мелодией, а не сеткой. У вальса половины такта нет: окно — такт
+    (:func:`_half_bar`).
 
     Скор окна: длительности нот, попавших в аккорд (корень весомее), бонус
     за совпадение с первой нотой окна, бонус тонике на стыке лупа, штрафы
@@ -666,10 +673,10 @@ def _pick_chords(
     intervals = SCALE_INTERVALS.get(scale, SCALE_INTERVALS["minor"])
     root_semitone = VALID_ROOTS.index(root) if root in VALID_ROOTS else 0
     if options.chords:
-        window = float(BEATS_PER_BAR)
-        picked = _explicit_windows(options.chords, total_beats)
+        window = float(per_bar)
+        picked = _explicit_windows(options.chords, total_beats, per_bar)
     else:
-        window = BEATS_PER_BAR if options.harmonic_rhythm == "bar" else BEATS_PER_BAR / 2.0
+        window = per_bar if options.harmonic_rhythm == "bar" else _half_bar(per_bar)
         picked = _auto_windows(
             timed, total_beats, root_semitone, intervals, window,
             0.0 if options.harmonic_rhythm == "half" else _CHANGE_PENALTY,
@@ -724,7 +731,7 @@ def _auto_windows(
 
 
 def _explicit_windows(
-    names: Sequence[str], total_beats: float
+    names: Sequence[str], total_beats: float, per_bar: float = BEATS_PER_BAR
 ) -> List[Tuple[float, Tuple[int, ...]]]:
     """Аккорды по тактам от вызывающего (ADR-0132 PR-3), по кругу.
 
@@ -732,7 +739,7 @@ def _explicit_windows(
         ValueError: аккордов больше, чем тактов в теме, — лишние не
             прозвучали бы ни разу, а молча выбрасывать их нельзя.
     """
-    bars = max(1, int(round(total_beats / BEATS_PER_BAR)))
+    bars = max(1, int(round(total_beats / per_bar)))
     if len(names) > bars:
         raise ValueError(
             f"chords: {len(names)} аккордов на тему из {bars} тактов — "
@@ -740,7 +747,7 @@ def _explicit_windows(
         )
     triads = [parse_chord(name) for name in names]
     return [
-        (float(bar * BEATS_PER_BAR), triads[bar % len(triads)])
+        (float(bar * per_bar), triads[bar % len(triads)])
         for bar in range(bars)
     ]
 
@@ -981,11 +988,11 @@ _BASS_STYLE_SHAPES: Dict[str, Tuple[int, ...]] = {
 }
 
 
-def _bass_shape(style: str, dense: bool) -> Tuple[int, ...]:
-    """Форма басовой линии для ``bass_style`` (ADR-0132 PR-3)."""
+def _bass_shape(style: str, dense: bool, per_bar: float = BEATS_PER_BAR) -> Tuple[int, ...]:
+    """Форма басовой линии для ``bass_style`` (ADR-0132 PR-3); плотная — на такт: в трёх долях без терции."""
     if style in _BASS_STYLE_SHAPES:
         return _BASS_STYLE_SHAPES[style]
-    return _BASS_SHAPE_DENSE if dense else _BASS_SHAPE_SPARSE
+    return _BASS_SHAPE_DENSE[:int(per_bar)] if dense else _BASS_SHAPE_SPARSE
 
 
 def _wants_approach(
@@ -1017,6 +1024,7 @@ def _styled_bass(
     scale_pcs: frozenset,
     options: "HarmonizeOptions",
     tonic_pc: int,
+    per_bar: float = BEATS_PER_BAR,
 ) -> Tuple[Tuple[Tuple[Optional[int], float], ...], int]:
     """Бас по ручкам ``bass_style``/``bass_approach`` (ADR-0132 PR-3).
 
@@ -1029,7 +1037,7 @@ def _styled_bass(
     if options.bass_style == "pedal":
         return _pedal_bass(chords, tonic_pc), 0
     return _bass_line(
-        chords, dense, scale_pcs, style=options.bass_style, approach=options.bass_approach
+        chords, dense, scale_pcs, style=options.bass_style, approach=options.bass_approach, per_bar=per_bar
     )
 
 
@@ -1039,6 +1047,7 @@ def _bass_line(
     scale_pcs: frozenset,
     style: str = "auto",
     approach: str = "auto",
+    per_bar: float = BEATS_PER_BAR,
 ) -> Tuple[Tuple[Tuple[Optional[int], float], ...], int]:
     """Бас и число поставленных нот-подходов (ADR-0132: видно в партитуре).
 
@@ -1047,7 +1056,8 @@ def _bass_line(
     ``dense`` (плотная тема, атака почти на каждой доле — марш, чиптюн)
     даёт бас четвертями: ровный шаг держит такую тему лучше, чем половины,
     под которыми она рассыпается. Разреженная тема получает половины,
-    чтобы бас не забивал её собственное движение.
+    чтобы бас не забивал её собственное движение, а разреженный вальс —
+    ноту на такт (:func:`_half_bar`).
 
     Перед сменой гармонии последняя нота окна ДЕЛИТСЯ: тон аккорда звучит
     до последней восьмой, а в неё ложится подход к корню следующего
@@ -1067,8 +1077,8 @@ def _bass_line(
     ``style`` (:func:`_bass_shape`) и ``approach`` (:func:`_wants_approach`)
     — ручки ADR-0132 PR-3; ``auto`` у обеих — поведение выше.
     """
-    step = 1.0 if dense else 2.0
-    shape = _bass_shape(style, dense)
+    step = 1.0 if dense else _half_bar(per_bar)
+    shape = _bass_shape(style, dense, per_bar)
     out: List[Tuple[Optional[int], float]] = []
     approaches = 0
     for index, chord in enumerate(chords):
@@ -1105,7 +1115,7 @@ def _scale_pitch_classes(root: str, scale: str) -> frozenset:
 
 
 def _styled_pad(
-    chords: Sequence[ChordWindow], dense: bool, style: str
+    chords: Sequence[ChordWindow], dense: bool, style: str, per_bar: float = BEATS_PER_BAR
 ) -> Tuple[Tuple[Tuple[Optional[Tuple[int, ...]], float], ...], Optional[float]]:
     """Пэд по ручке ``pad_style`` (ADR-0132 PR-3) и его ``sus``.
 
@@ -1117,11 +1127,11 @@ def _styled_pad(
         return (), PAD_STAB_SUS
     if style == "sustain":
         return tuple((chord.tones, float(chord.beats)) for chord in chords), None
-    return _build_pad(chords, dense), PAD_STAB_SUS
+    return _build_pad(chords, dense, per_bar), PAD_STAB_SUS
 
 
 def _build_pad(
-    chords: Sequence[ChordWindow], dense: bool
+    chords: Sequence[ChordWindow], dense: bool, per_bar: float = BEATS_PER_BAR
 ) -> Tuple[Tuple[Optional[Tuple[int, ...]], float], ...]:
     """Подклад: аккорд, ПОВТОРЯЕМЫЙ по долям, а не выдержанный весь такт.
 
@@ -1137,7 +1147,7 @@ def _build_pad(
     Короткими эти удары делает ``sus`` на стороне аранжировщика: длинные
     ноты слились бы обратно в тот же выдержанный аккорд.
     """
-    step = 1.0 if dense else 2.0
+    step = 1.0 if dense else _half_bar(per_bar)
     out: List[Tuple[Optional[Tuple[int, ...]], float]] = []
     for chord in chords:
         hits = max(1, int(round(chord.beats / step)))
@@ -1419,6 +1429,7 @@ def harmonize(
     drum_style: str = DEFAULT_DRUM_STYLE,
     options: Optional[HarmonizeOptions] = None,
     anacrusis_pad: float = 0.0,
+    per_bar: float = BEATS_PER_BAR,
 ) -> Harmonization:
     """Разложить тему на партии: аккорды, бас, пэд, контрмелодию, ударные.
 
@@ -1447,6 +1458,8 @@ def harmonize(
             гимн России с ``imperialbrass`` терял контрголос только из-за
               добавленной паузы, не из-за самой темы). ``0.0`` (по
             умолчанию) — прежнее поведение байт-в-байт.
+        per_bar: долей в такте темы. Не четыре — партии кладутся в её
+            такт, а ударных нет: их рисунки — 16 шагов такта 4/4 (#5542).
 
     Returns:
         :class:`Harmonization` — все партии в абсолютных MIDI и битах.
@@ -1468,7 +1481,7 @@ def harmonize(
         raise ValueError("Тема состоит из одних пауз: гармонизировать нечего.")
 
     timed, total = _timed(notes)
-    chords = _pick_chords(timed, total, root, scale, options)
+    chords = _pick_chords(timed, total, root, scale, options, per_bar)
     hist = _onset_histogram(timed)
 
     onsets = sum(1 for _onset, midi, _dur in timed if midi is not None)
@@ -1477,15 +1490,20 @@ def harmonize(
     dense = _resolve_dense(density, options.density)
     tonic_pc = VALID_ROOTS.index(root) if root in VALID_ROOTS else 0
     bass, approaches = _styled_bass(
-        chords, dense, _scale_pitch_classes(root, scale), options, tonic_pc
+        chords, dense, _scale_pitch_classes(root, scale), options, tonic_pc, per_bar
     )
-    pad, pad_sus = _styled_pad(chords, dense, options.pad_style)
+    pad, pad_sus = _styled_pad(chords, dense, options.pad_style, per_bar)
+    drums, hats = options.drums, options.hats
+    if drums is None:
+        drums = _build_drums(hist, dense, style) if per_bar == BEATS_PER_BAR else ""
+    if hats is None:
+        hats = _build_hats(timed, style) if per_bar == BEATS_PER_BAR else ""
 
     return Harmonization(
         bpm=int(bpm),
         root=root,
         scale=scale,
-        bars=max(1, int(round(total / BEATS_PER_BAR))),
+        bars=max(1, int(round(total / per_bar))),
         density=density,
         dense=dense,
         chords=chords,
@@ -1493,11 +1511,11 @@ def harmonize(
         bass=bass,
         pad=pad,
         counter=_build_counter(timed, chords),
-        drums=_build_drums(hist, dense, style) if options.drums is None else options.drums,
-        hats=_build_hats(timed, style) if options.hats is None else options.hats,
+        drums=drums,
+        hats=hats,
         pad_sus=pad_sus,
         decisions={
-            **_harmony_decisions(timed, dense, approaches, style),
+            **_harmony_decisions(timed, 1.0 if dense else _half_bar(per_bar), approaches, style),
             **_option_decisions(options),
         },
     )
@@ -1514,16 +1532,15 @@ def _resolve_dense(density: float, mode: str) -> bool:
 
 def _harmony_decisions(
     timed: Sequence[Tuple[float, Optional[int], float]],
-    dense: bool,
+    step: float,
     approaches: int,
     style: str,
 ) -> Dict[str, object]:
     """Запись авто-решений раскладки (ADR-0132) — только для партитуры.
 
     Значения пересчитываются теми же правилами, что строили партии, и на
-    сами партии не влияют.
+    сами партии не влияют. ``step`` — шаг баса и пэда в долях.
     """
-    step = 1.0 if dense else 2.0
     return {
         "dense_threshold": DENSE_ONSETS_PER_BEAT,
         "bass_step": step,

@@ -22,8 +22,7 @@
 — исполняются здесь, до :func:`~core.harmonize.harmonize`; остальные
 ручки передаются в неё. Выбранное значение каждой ручки пишется в
 ``decisions`` (``key_detection``, ``lead_octave_mode``,
-``lead_outliers_mode``) для партитуры. Все по умолчанию — байт-в-байт
-прежнее поведение (``test_arranger_golden``).
+``lead_outliers_mode``) для партитуры.
 """
 
 from __future__ import annotations
@@ -90,6 +89,7 @@ def melody_to_compose_params(
     root: Optional[str] = None,
     scale: Optional[str] = None,
     options: Optional[HarmonizeOptions] = None,
+    per_bar: float = BEATS_PER_BAR,
 ) -> Dict[str, object]:
     """RTTTL-мелодия → плоские параметры ``compose_music``.
 
@@ -119,7 +119,7 @@ def melody_to_compose_params(
     ``decisions`` (ADR-0132) — что автоматика решила за модель по дороге:
     свёртка темпа, хвостовая пауза, перенос регистра темы, подтянутые
     выбросы, ранжированные кандидаты тональности. Только запись: на ноты
-    и на аккомпанемент она не влияет (golden-тест ``test_arranger_golden``).
+    и на аккомпанемент она не влияет.
 
     ``root`` / ``scale`` (ADR-0132 PR-2, issue #3293) — явная тональность
     от модели. При заданной тонике ТЕМА ТРАНСПОНИРУЕТСЯ целиком (та же
@@ -138,13 +138,16 @@ def melody_to_compose_params(
     ``options`` (ADR-0132 PR-3) — ручки :class:`core.harmonize.HarmonizeOptions`:
     ``key_detection``/``lead_octave``/``lead_outliers`` исполняются здесь,
     остальные — в :func:`~core.harmonize.harmonize`. ``None`` — все ``auto``.
+
+    ``per_bar`` — долей в такте темы: песню на три четверти хор кладёт в
+    её такт (#5542). Рингтон размера не знает, поэтому по умолчанию — 4/4.
     """
     options = options or HarmonizeOptions()
     source_bpm = melody.bpm
     half_time_risk = detect_half_time_risk(melody)
     folded = _normalize_tempo(_drop_wake_pause(melody))
-    leadin = _anacrusis_lead_in(folded)
-    snapped = _snap_to_bar(leadin)
+    leadin = _anacrusis_lead_in(folded, per_bar)
+    snapped = _snap_to_bar(leadin, per_bar)
     registered = _apply_lead_octave(snapped, options.lead_octave)
     contour_breaks = detect_contour_breaks(registered)
     contoured = _apply_contour_fixes(registered, contour_breaks)
@@ -183,7 +186,7 @@ def melody_to_compose_params(
         "lead_dur": ", ".join(dur),
         "harmony": harmonize(
             melody.notes, melody.bpm, root, scale, drum_style=drum_style,
-            options=options, anacrusis_pad=anacrusis_pad,
+            options=options, anacrusis_pad=anacrusis_pad, per_bar=per_bar,
         ),
         "decisions": decisions,
     }
@@ -999,7 +1002,7 @@ def _drop_wake_pause(melody: RtttlMelody) -> RtttlMelody:
     return RtttlMelody(bpm=melody.bpm, notes=rest)
 
 
-def _anacrusis_lead_in(melody: RtttlMelody) -> RtttlMelody:
+def _anacrusis_lead_in(melody: RtttlMelody, per_bar: float = BEATS_PER_BAR) -> RtttlMelody:
     """Затакт (пикап) — добавить паузу в начало, чтобы сильная доля темы
     совпала с долей 0 такта аккомпанемента (issue #2960).
 
@@ -1022,15 +1025,14 @@ def _anacrusis_lead_in(melody: RtttlMelody) -> RtttlMelody:
     ноты), без привязки к конкретной песне (ADR-0132).
 
     Величина паузы — ровно столько долей, чтобы онсет первой сильной ноты
-    (считая паузы между затактом и ней) стал кратен такту
-    (:data:`rob_box_music.model.BEATS_PER_BAR`): затакт оказывается в хвосте
-    нового вступительного такта (доигрывает его последними долями — «или
-    в intro», см. issue), а первая сильная нота начинает СЛЕДУЮЩИЙ такт
-    ровно с доли 0, синхронно с ударными и первой сменой аккорда пэда.
+    (считая паузы между затактом и ней) стал кратен такту ``per_bar``:
+    затакт оказывается в хвосте нового вступительного такта (доигрывает
+    его последними долями — «или в intro», см. issue), а первая сильная
+    нота начинает СЛЕДУЮЩИЙ такт ровно с доли 0, синхронно с ударными и
+    первой сменой аккорда пэда.
 
     Тема без затакта (первая звучащая нота не короче второй, как в
-    большинстве RTTTL-рингтонов) не трогается — байт-в-байт прежнее
-    поведение (``test_arranger_golden``).
+    большинстве RTTTL-рингтонов) не трогается.
     """
     notes = melody.notes
     sounding_idx = [i for i, (m, _d) in enumerate(notes) if m is not None]
@@ -1042,14 +1044,14 @@ def _anacrusis_lead_in(melody: RtttlMelody) -> RtttlMelody:
     if first_dur >= second_dur:
         return melody
     onset = sum(d for _, d in notes[:second_i])
-    remainder = onset % BEATS_PER_BAR
+    remainder = onset % per_bar
     if remainder == 0:
         return melody
-    pad = BEATS_PER_BAR - remainder
+    pad = per_bar - remainder
     return RtttlMelody(bpm=melody.bpm, notes=((None, pad),) + tuple(notes))
 
 
-def _snap_to_bar(melody: RtttlMelody) -> RtttlMelody:
+def _snap_to_bar(melody: RtttlMelody, per_bar: float = BEATS_PER_BAR) -> RtttlMelody:
     """Довести длину мелодии до целого числа тактов хвостовой паузой.
 
     RTTTL-мелодии — рингтоны с «дыхательными» паузами (``32p``), из-за
@@ -1057,10 +1059,10 @@ def _snap_to_bar(melody: RtttlMelody) -> RtttlMelody:
     повтор смещается на дробный остаток и уезжает от ударной сетки.
     """
     total = sum(d for _, d in melody.notes)
-    remainder = total % BEATS_PER_BAR
+    remainder = total % per_bar
     if remainder == 0:
         return melody
-    pad = BEATS_PER_BAR - remainder
+    pad = per_bar - remainder
     return RtttlMelody(
         bpm=melody.bpm,
         notes=tuple(melody.notes) + ((None, pad),),

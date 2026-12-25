@@ -31,6 +31,7 @@ from rob_box_music.arrange.song import SongMaterial, score_song, song_track
 from rob_box_music.diversity import track_history
 from rob_box_music.instruments import LeadChoice
 from rob_box_music.material import ScoreMaterial
+from rob_box_music.model import BEATS_PER_BAR
 from rob_box_music.render.program import Program
 from rob_box_music.render.renardo import render
 from rob_box_music.spoken_title import spoken_title
@@ -122,15 +123,16 @@ def find_record(library: Any, query: str) -> tuple:
     return (record, "") if hit is not None else (None, reason)
 
 
-def song_material(record: Dict[str, Any], title: str) -> SongMaterial:
-    """RTTTL записи → ``melody_to_compose_params`` → ``harmonize`` → материал песни (ноты не трогаются)."""
-    params = melody_to_compose_params(rtttl_to_melody(record["rtttl"]))
+def song_material(record: Dict[str, Any], title: str, per_bar: float = BEATS_PER_BAR) -> SongMaterial:
+    """RTTTL записи → ``melody_to_compose_params`` → ``harmonize`` → материал песни (ноты не трогаются).
+    ``per_bar`` — долей в такте: 3 у песни на три четверти. Такую поёт хор, синт играет только 4/4."""
+    params = melody_to_compose_params(rtttl_to_melody(record["rtttl"]), per_bar=per_bar)
     harmony = params["harmony"]
     return SongMaterial(
         melody_id=str(record.get("name") or ""), title=title, bpm=int(params["bpm"]),
         root=kn.ROOTS.index(str(params["root"])), mode=str(params["scale"]),
         lead=harmony.lead, bass=harmony.bass, pad=harmony.pad, pad_sus=harmony.pad_sus,
-        drums=harmony.drums, hats=harmony.hats,
+        drums=harmony.drums, hats=harmony.hats, per_bar=float(per_bar),
     )
 
 

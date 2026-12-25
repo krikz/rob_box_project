@@ -11,7 +11,7 @@
 * ``from`` — фильм или мультфильм, как его называют; нет его — нет и поля;
 * ``tags`` — к каким заказам песня подходит: ``christmas``, ``kids``, ``war``, ``folk``, ``movie``, ``tv`` (мультфильм);
   ``world`` — не русская («Утиные истории»);
-* ``meter`` — размер нот, для людей и проверки.
+* ``meter`` — размер нот, 4/4 или 3/4: по нему хор кладёт песню в такт (``gen.choir_notes.order_song``).
 
 Песня — такая же запись, как у архива (:func:`records`), но живёт она в памяти, а не в базе: слова русских названий не
 попадают в словарь архива и не меняют разбор чужих заказов. Узнаёт песню указатель имён (:mod:`.ru_song_names`),
@@ -62,7 +62,7 @@ def slug(name: str) -> str:
 def _record(song: Dict[str, Any]) -> Dict[str, Any]:
     title = song["names"][0]
     return {"name": slug(title), "title": title, "artist": song["artist"], "source": SOURCE, "tags": song["tags"],
-            "rtttl_name": title, "rtttl": f"{title}:{song['notes']}"}
+            "rtttl_name": title, "rtttl": f"{title}:{song['notes']}", "meter": song["meter"]}
 
 
 def records() -> Dict[str, Dict[str, Any]]:
