@@ -3,7 +3,8 @@ import type { projectGrid } from "./controls";
 
 type View = ReturnType<typeof projectGrid>;
 
-export const ITEM_COLOR = "#f2c879";
+/** Цвет дерева — тот же, что у колец на плане в шлеме (scene/map_furniture.ts). */
+export const ITEM_COLOR = "#dcb183";
 const WALL_COLOR = "#8d9cc4";
 
 /** Радиус предмета на плане, точек: половина его ширины, но не мельче, чем видно глазом. */

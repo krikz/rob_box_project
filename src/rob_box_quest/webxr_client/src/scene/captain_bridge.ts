@@ -1315,10 +1315,10 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   });
   scene.add(navLayer.overlay.object);
 
-  /** План этажа на экране-стене: то же, что слой навигации кладёт на пол, и подписи точек из его атласа. */
+  /** План этажа на экране-стене: то же, что слой навигации кладёт на пол, мебель и стены; подписи — из его атласа. */
   function showPlanOnWall(plan: NavPlan): void {
     const labels = navLayer.overlay.waypoints.atlas();
-    wallPlan.panel.setLabelAtlas(labels.texture, labels.cells);
+    wallPlan.panel.setLabelAtlas(labels.texture, labels.cells, labels.planCells);
     wallPlan.panel.setPlan(plan);
   }
 

@@ -47,6 +47,7 @@ describe("слой навигации: мебель и стены в плане"
     expect(shown()).toBeNull();
     expect(nav.handleEvent(itemsEvent([COUCH], [[0, 0, 4, 0]]))).toBe(true);
     expect(shown()).toEqual({ items: [COUCH], walls: [[0, 0, 4, 0]] });
+    expect([...nav.overlay.waypoints.atlas().planCells.keys()]).toEqual([COUCH.name]);
     nav.handleEvent(itemsEvent("битое"));
     nav.onDisconnected();
     expect(shown()?.items).toEqual([COUCH]);

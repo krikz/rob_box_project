@@ -20,6 +20,9 @@
 //
 // Цвет — мятный (0x7ee8c8), как рамки пультов: не спорит с пурпурным путём,
 // голубой картой и жёлто-красным костмапом.
+//
+// Тот же атлас подписывает план этажа. Имена, которым таблички на полу нет — мебель карты (issue #5473), — занимают
+// место после имён точек: тесно станет им, а не точкам.
 
 import * as THREE from "three";
 import type { SceneXz } from "../nav/nav_frames";
@@ -34,6 +37,9 @@ const WING_OCCLUDERS = tarsWingFloorSegments();
 /** Высота основания стойки и кружка над полом: над слоями навигации (0.085). */
 export const MARK_FLOOR_Y = 0.09;
 const MARK_COLOR = 0x7ee8c8;
+/** Рамка таблички в атласе: место из реестра и мебель (цвет её кольца, scene/map_furniture.ts). */
+const MARK_FRAME = "#7ee8c8";
+const FURNITURE_FRAME = "#dcb183";
 
 /**
  * Атлас подписей: холст 1024 × 640 (2,6 МБ на GPU), 16 строк по 40 пикселей. Табличка в шлеме Quest 2
@@ -58,15 +64,21 @@ export interface WaypointMarksHandle {
   object: THREE.Group;
   /** Положить метки; пустой массив — убрать все. Лишние сверх `MAX_WAYPOINT_MARKS` не рисуются. */
   set(marks: readonly WaypointMark[]): void;
+  /** Имена, которые подписывает только план этажа, — мебель карты. */
+  setPlanNames(names: readonly string[]): void;
   /** Сколько табличек сейчас видно. */
   visibleCount(): number;
   /** Где стоят таблички (в порядке `set`): для тестов и отладки. */
   placements(): readonly LabelPlacement[];
   /**
    * Атлас подписей — для панели «КАРТА» (issue #5766): та же текстура, что уже на GPU, и место каждого имени
-   * в ней. Текстуры нет (холст недоступен) — `null`.
+   * в ней — точек (`cells`) и имён плана (`planCells`). Текстуры нет (холст недоступен) — `null`.
    */
-  atlas(): { texture: THREE.Texture | null; cells: ReadonlyMap<string, AtlasCell> };
+  atlas(): {
+    texture: THREE.Texture | null;
+    cells: ReadonlyMap<string, AtlasCell>;
+    planCells: ReadonlyMap<string, AtlasCell>;
+  };
   dispose(): void;
 }
 
@@ -109,7 +121,8 @@ export function layoutAtlas(names: readonly string[], measure: (name: string) =>
 function drawAtlas(
   ctx: CanvasRenderingContext2D,
   names: readonly string[],
-  cells: readonly (AtlasCell | null)[]
+  cells: readonly (AtlasCell | null)[],
+  frameOf: (index: number) => string
 ): void {
   const heightPx = ATLAS_ROWS * ATLAS_ROW_PX;
   ctx.clearRect(0, 0, ATLAS_WIDTH_PX, heightPx);
@@ -125,12 +138,22 @@ function drawAtlas(
     // Поле в два пикселя: соседние таблички не подмешиваются при сглаживании.
     ctx.fillStyle = "rgba(6, 22, 24, 0.86)";
     ctx.fillRect(x0 + 2, y0 + 2, x1 - x0 - 4, ATLAS_ROW_PX - 4);
-    ctx.strokeStyle = "#7ee8c8";
+    ctx.strokeStyle = frameOf(index);
     ctx.lineWidth = 3;
     ctx.strokeRect(x0 + 3.5, y0 + 3.5, x1 - x0 - 7, ATLAS_ROW_PX - 7);
     ctx.fillStyle = "#f4fffb";
     ctx.fillText(name, (x0 + x1) / 2, y0 + ATLAS_ROW_PX / 2 + 1, x1 - x0 - 2 * ATLAS_PAD_PX + 8);
   });
+}
+
+/** Имя → его место; имени, которому места не хватило, в списке нет. */
+function cellsOf(names: readonly string[], cells: readonly (AtlasCell | null)[]): Map<string, AtlasCell> {
+  const byName = new Map<string, AtlasCell>();
+  names.forEach((name, index) => {
+    const cell = cells[index];
+    if (cell) byName.set(name, cell);
+  });
+  return byName;
 }
 
 function quad(positions: Float32Array, offset: number, corners: readonly number[]): void {
@@ -210,33 +233,36 @@ export function createWaypointMarks(): WaypointMarksHandle {
     object.add(mesh);
   }
 
+  let markNames: readonly string[] = [];
+  let planNames: readonly string[] = [];
   let atlasKey = "";
+  /** Места имён точек, потом — имён плана. */
   let cells: (AtlasCell | null)[] = [];
-  let cellsByName = new Map<string, AtlasCell>();
+  let markCells = new Map<string, AtlasCell>();
+  let planCells = new Map<string, AtlasCell>();
   let current: LabelPlacement[] = [];
   let shown = 0;
 
-  function ensureAtlas(names: readonly string[]): void {
-    const key = names.join("\n");
+  function ensureAtlas(): void {
+    const names = [...markNames, ...planNames];
+    const key = [markNames.length, ...names].join("\n");
     if (key === atlasKey) return;
     atlasKey = key;
     if (ctx) ctx.font = ATLAS_FONT;
     const measure = (name: string): number =>
       ctx ? ctx.measureText(name).width : name.length * FONT_PX * GLYPH_ASPECT;
     cells = layoutAtlas(names, measure);
-    cellsByName = new Map();
-    names.forEach((name, index) => {
-      const cell = cells[index];
-      if (cell) cellsByName.set(name, cell);
-    });
+    markCells = cellsOf(markNames, cells);
+    planCells = cellsOf(planNames, cells.slice(markNames.length));
     if (!ctx || !texture) return;
-    drawAtlas(ctx, names, cells);
+    drawAtlas(ctx, names, cells, (index) => (index < markNames.length ? MARK_FRAME : FURNITURE_FRAME));
     markTextureDirty(texture);
   }
 
   function set(marks: readonly WaypointMark[]): void {
     const list = marks.slice(0, MAX_WAYPOINT_MARKS);
-    ensureAtlas(list.map((mark) => mark.name));
+    markNames = list.map((mark) => mark.name);
+    ensureAtlas();
     // Метка без места в атласе не рисуется и другим не мешает: её точка — под ногами (расстояние 0).
     current = placeLabels(
       list.map((mark, index) => {
@@ -302,9 +328,13 @@ export function createWaypointMarks(): WaypointMarksHandle {
   return {
     object,
     set,
+    setPlanNames(names) {
+      planNames = [...new Set(names)];
+      ensureAtlas();
+    },
     visibleCount: () => shown,
     placements: () => current,
-    atlas: () => ({ texture, cells: cellsByName }),
+    atlas: () => ({ texture, cells: markCells, planCells }),
     dispose() {
       plateGeometry.dispose();
       stemGeometry.dispose();
