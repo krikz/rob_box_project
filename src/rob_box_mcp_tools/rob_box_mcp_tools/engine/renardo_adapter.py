@@ -320,7 +320,8 @@ class RenardoAdapter:
 
     def cue(self, program: Any, at_beat: float, on_started: Callable[[Dict[str, Any]], None],
             on_failed: Callable[[str, str], None], *, leave_at: Optional[float] = None,
-            on_left: Optional[Callable[[], None]] = None, fade: Tuple[Optional[str], float] = (None, 0.0)) -> None:
+            on_left: Optional[Callable[[], None]] = None, fade: Tuple[Optional[str], float] = (None, 0.0),
+            tempo: Optional[float] = None) -> None:
         """Следующий трек сета: плееры программы встают ровно на долю ``at_beat`` (фаза 0).
 
         Встык (``leave_at`` нет) ``at_beat`` — граница формы играющего трека (ADR-0149 §4.3);
@@ -328,14 +329,19 @@ class RenardoAdapter:
         звучат вместе, своп баса и бочки — в самих формах (``model.blend_bars``). Программа
         исполняется в потоке клока за ``lead_beats`` до ``at_beat`` (``Clock.next_bar()`` =
         ``at_beat``) на другой деке; плееры уходящего снимаются за ``HANDOFF_STOP_BEATS`` до
-        ``leave_at`` (его повтор формы не звучит), дека свободна — ``on_left``. Без ``set_time``
-        и без смены темпа: темп один на сет (§4.4). Ошибка exec → ``on_failed``, уходящий трек
+        ``leave_at`` (его повтор формы не звучит), дека свободна — ``on_left``. Без ``set_time``;
+        темп один на сет (§4.4), и меняет его только ``tempo`` — на доле стыка после записи: у неё
+        темпа на клоке нет (``session.Seams.tempo``, #6949). Ошибка exec → ``on_failed``, уходящий трек
         при этом играет дальше (не тишина). ``fade`` — ``(дека, доли)``: ноты файла уходящей деки гаснут с доли
         ``at_beat`` (вход результата посреди прохода моста-файла, ``BridgeHold``), а не звучат до конца ``sus``.
         """
         ns = self._namespace()
         clock = ns["Clock"]
         generation = self._generation
+
+        def _rbx_tempo() -> None:
+            if generation == self._generation:
+                clock.update_tempo_now(float(tempo))  # type: ignore[arg-type]
 
         def _rbx_cue() -> None:
             if generation != self._generation:
@@ -366,6 +372,8 @@ class RenardoAdapter:
                     on_left()
 
             clock.schedule(_rbx_deck_free, leave - HANDOFF_STOP_BEATS)
+            if tempo is not None and float(tempo) != float(clock.get_bpm()):
+                clock.schedule(_rbx_tempo, float(at_beat) - RETUNE_LEAD_BEATS)  # первая доля — уже в нём
             if fade[0] and fade[1]:
                 self._fade_deck(clock, float(at_beat), program.bpm, fade, generation)
 

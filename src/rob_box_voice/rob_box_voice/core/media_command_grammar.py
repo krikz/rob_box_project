@@ -741,9 +741,11 @@ def _style_set_command(words: Sequence[str]) -> Optional[MediaCommand]:
     return MediaCommand(intent=MediaIntent.DJ, closed=True, style=style, set_theme=" ".join(theme))
 
 
-#: Слово «сет» без «диджей»: «сыграй интерстеллар сэт», «сэтик про космос» (#3455). STT пишет и «сэт».
+#: Слово «сет» без «диджей»: «сыграй интерстеллар сэт», «сэтик про космос» (#3455). STT пишет и «сэт», и слитно
+#: «лайвсет» (#6949: было «пьесой «лайвсет»»).
 _SET_WORDS: FrozenSet[str] = frozenset({
     "сет", "сэт", "сета", "сэта", "сетик", "сэтик", "сетика", "сэтика", "set",
+    "лайвсет", "лайвсэт", "лайвсета", "лайфсет", "лайфсэт", "liveset",
 })
 #: Они же - публично: слово сета названо - слова после него человек назвал темой (``theme_grounding.names_theme``).
 SET_WORDS: FrozenSet[str] = _SET_WORDS
