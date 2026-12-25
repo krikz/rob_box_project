@@ -32,7 +32,7 @@
 
 ```bash
 # Vision Pi - обновление и перезапуск
-sshpass -p 'open' ssh ros2@10.1.1.21 << 'EOF'
+ssh ros2@10.1.1.21 << 'EOF'
 cd ~/rob_box_project
 git pull
 cd docker/vision
@@ -46,7 +46,7 @@ docker logs zenoh-router --tail 20
 EOF
 
 # Main Pi - обновление и перезапуск
-sshpass -p 'open' ssh ros2@10.1.1.20 << 'EOF'
+ssh ros2@10.1.1.20 << 'EOF'
 cd ~/rob_box_project
 git pull
 cd docker/main
@@ -63,7 +63,7 @@ EOF
 **Шаг 1: Vision Pi**
 ```bash
 # SSH подключение
-sshpass -p 'open' ssh ros2@10.1.1.21
+ssh ros2@10.1.1.21
 
 # Обновление кода
 cd ~/rob_box_project
@@ -86,7 +86,7 @@ exit
 **Шаг 2: Main Pi**
 ```bash
 # SSH подключение
-sshpass -p 'open' ssh ros2@10.1.1.20
+ssh ros2@10.1.1.20
 
 # Обновление кода
 cd ~/rob_box_project
@@ -109,11 +109,11 @@ exit
 
 ```bash
 # Vision Pi
-sshpass -p 'open' ssh ros2@10.1.1.21 \
+ssh ros2@10.1.1.21 \
   'docker logs zenoh-router --since 10m 2>&1 | grep -E "(ERROR|Unable to push|Cannot find link)"'
 
 # Main Pi
-sshpass -p 'open' ssh ros2@10.1.1.20 \
+ssh ros2@10.1.1.20 \
   'docker logs zenoh-router --since 10m 2>&1 | grep -E "(ERROR|Unable to push|Cannot find link)"'
 
 # Ожидается: пустой вывод (нет ошибок)
@@ -123,7 +123,7 @@ sshpass -p 'open' ssh ros2@10.1.1.20 \
 
 ```bash
 # Подключиться к Vision Pi
-sshpass -p 'open' ssh ros2@10.1.1.21
+ssh ros2@10.1.1.21
 
 # Проверить что камера публикует сжатые топики
 ros2 topic list | grep compressed
@@ -144,7 +144,7 @@ exit
 
 ```bash
 # На любом Pi, смотреть трафик
-sshpass -p 'open' ssh ros2@10.1.1.21 'iftop -i eth0 -t -s 10'
+ssh ros2@10.1.1.21 'iftop -i eth0 -t -s 10'
 
 # Должно быть: ~5-10 MB/s (вместо ~30-60 MB/s)
 ```
@@ -153,7 +153,7 @@ sshpass -p 'open' ssh ros2@10.1.1.21 'iftop -i eth0 -t -s 10'
 
 ```bash
 # Подключиться к Vision Pi
-sshpass -p 'open' ssh ros2@10.1.1.21
+ssh ros2@10.1.1.21
 
 # Проверить что AprilTag работает
 ros2 topic echo /tf --once | grep april
@@ -183,17 +183,17 @@ exit
 
 ```bash
 # Логи роутеров
-sshpass -p 'open' ssh ros2@10.1.1.21 'docker logs zenoh-router > /tmp/vision_zenoh.log 2>&1'
-sshpass -p 'open' ssh ros2@10.1.1.20 'docker logs zenoh-router > /tmp/main_zenoh.log 2>&1'
+ssh ros2@10.1.1.21 'docker logs zenoh-router > /tmp/vision_zenoh.log 2>&1'
+ssh ros2@10.1.1.20 'docker logs zenoh-router > /tmp/main_zenoh.log 2>&1'
 
 # Скопировать логи на локальную машину
-sshpass -p 'open' scp ros2@10.1.1.21:/tmp/vision_zenoh.log ./
-sshpass -p 'open' scp ros2@10.1.1.20:/tmp/main_zenoh.log ./
+scp ros2@10.1.1.21:/tmp/vision_zenoh.log ./
+scp ros2@10.1.1.20:/tmp/main_zenoh.log ./
 
 # Проверить сеть
-sshpass -p 'open' ssh ros2@10.1.1.21 'ethtool eth0'
-sshpass -p 'open' ssh ros2@10.1.1.21 'ping 10.1.1.10 -c 100 -i 0.01'
-sshpass -p 'open' ssh ros2@10.1.1.21 'ip -s link show eth0'
+ssh ros2@10.1.1.21 'ethtool eth0'
+ssh ros2@10.1.1.21 'ping 10.1.1.10 -c 100 -i 0.01'
+ssh ros2@10.1.1.21 'ip -s link show eth0'
 ```
 
 ### 2. Создать issue в GitHub

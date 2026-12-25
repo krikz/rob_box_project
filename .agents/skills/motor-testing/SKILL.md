@@ -155,7 +155,7 @@ Commands go through twist_mux. Only one source controls at a time:
 ### Robot doesn't move
 1. Check teleop is disarmed: `ros2 topic hz /cmd_vel_joy` — should show no messages
 2. Check twist_mux output: `ros2 topic echo /cmd_vel_out --once`
-3. Check VESC containers: `sshpass -p 'open' ssh ros2@10.1.1.10 'docker ps | grep control'`
+3. Check VESC containers: `ssh ros2@10.1.1.10 'docker ps | grep control'`
 
 ### Robot moves but distance is wrong
 1. If ratio > 1.2 → gear_ratio too low or min_duty too high
