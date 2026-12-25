@@ -831,6 +831,24 @@ def test_the_sing_route_asks_the_music_process_whether_the_piece_is_known_3609(m
     assert host("сыграй калинку", (), False) == "play:named" and asked == [(node, "сыграй калинку")]
 
 
+def test_in_a_live_evening_the_sing_route_leaves_out_the_generation_6949():
+    """«Сегодня всё играем вживую» хост читает из последнего снимка плеера ноды: песню поёт сам робот."""
+    import logging
+
+    node = types.SimpleNamespace(
+        get_parameter=lambda name: types.SimpleNamespace(value="deterministic"),
+        get_logger=lambda: logging.getLogger("dialog_node_test"),
+        _music_player_state=None,
+    )
+    host = dn.build_sing(node, lambda: [])
+    metal = "Робот, спой метал про енота"  # синт метал не играет: обычным вечером перевес у генерации
+    assert host(metal, (), False) == "generate:song:V6"
+    node._music_player_state = types.SimpleNamespace(dj_info={"live_until": time.time() + 60})
+    assert host(metal, (), False) == "live:song"
+    node._music_player_state = types.SimpleNamespace(dj_info={"enabled": False})
+    assert host(metal, (), False) == "generate:song:V6"
+
+
 def test_dialog_node_declares_the_music_chooser_parameter(node):
     assert node.get_parameter("music_chooser").value == ""
 

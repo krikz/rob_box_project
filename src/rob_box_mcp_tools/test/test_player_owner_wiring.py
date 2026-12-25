@@ -13,6 +13,9 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
+from rob_box_dialog_host.music_player_state import parse_music_state
+from rob_box_mcp_tools.engine.evening import live_evening
+
 from .test_mcp_server import _FakeLogger, _FakePublisher, _load_mcp_server_module
 
 pytestmark = pytest.mark.unit
@@ -90,6 +93,8 @@ def test_v2_owner_is_the_only_state_writer(monkeypatch):
     assert node._dj_set_tool.publish_code is not None  # код живого сета — на /voice/music/code (#6949 Ж4)
     node._dj_set_tool.editor.eq.edit(["more_bass"], "rec1")  # ручки записи (#6949): дека ставит их на старте трека
     assert owner._adapter.eq("rec1") == {"low": 4.0, "high": 0.0} and owner._adapter.eq("rec2") == {}
+    node._dj_set_tool.render.evening.turn("live")  # «сегодня всё вживую» (#6949) — в снимке, его читает диалог
+    assert live_evening(parse_music_state(state_pub.published[-1])) and len(state_pub.published) == 2
 
 
 def test_the_speech_of_a_set_start_is_spoken_by_speak_text_and_can_be_cut(monkeypatch):

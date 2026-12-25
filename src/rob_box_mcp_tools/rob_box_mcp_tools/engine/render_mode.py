@@ -1,8 +1,8 @@
 """Чем робот играет — словами человека (rob_box_project#6949, решение Шифу 24.12): живым кодом, готовыми записями или
 вперемешку. Способ в словах читает ядро (``rob_box_music.render_mode``), здесь он исполняется.
 
-* **На вечер** — «сегодня всё играем вживую»: новые сеты и отдельные заказы играет живой код, пока не скажут «верни
-  готовые» (не дольше ``knowledge.RENDER_LASTS_S``). Способ, названный в самом заказе, важнее.
+* **На вечер** (:class:`evening.Evening`) — «сегодня всё играем вживую»: новые сеты и отдельные заказы играет живой
+  код, песни поёт сам робот, пока не скажут «верни готовые». Способ, названный в самом заказе, важнее.
 * **У идущего сета** — «дальше вживую», «верни готовые», «чередуй»: со следующего трека другая сторона
   (:class:`set_sides.SetSides`); тема, номер и остаток сета те же.
 * **В заказе сета** — «поставь сет про космос, чередуй живые и готовые»: способ отдельно, тема отдельно.
@@ -14,7 +14,6 @@
 from __future__ import annotations
 
 import logging
-import time
 from dataclasses import dataclass, replace
 from typing import Any, Callable, Dict, NamedTuple, Optional
 
@@ -23,6 +22,7 @@ from rob_box_music.render_mode import RenderAsk, blank_render, render_ask
 from rob_box_music.source import SourceAsk, source_ask, synth_key
 from rob_box_music.track_edit import music_edits
 
+from .evening import Evening
 from .set_look import set_profile
 from .set_sides import LIVE, LIVE_ENGINE, MIX, READY, LiveSide, ReadySide, SetOrder, SetSides, live_plan
 
@@ -66,30 +66,17 @@ class RenderSwitch:
     """Способ играть у диджея ``dj`` (``engine_tools.DjSetTool``): на вечер и у идущего сета. ``records`` — чем закрыть
     треки сета готовым: ``(заказ, сколько треков) -> SetRoutes`` или ``None``, если нечем (``engine_tools``)."""
 
-    def __init__(self, dj: Any, records: Callable[[SetOrder, int], Any],
-                 clock: Callable[[], float] = time.monotonic) -> None:
-        self._dj, self._records, self._clock = dj, records, clock
-        self._named, self._since = "", 0.0
+    def __init__(self, dj: Any, records: Callable[[SetOrder, int], Any]) -> None:
+        self._dj, self._records = dj, records
+        self.evening = Evening(lambda: dj._owner.publish_state())  # noqa: SLF001 — о вечере знает и диалог
         self._last: Optional[_Going] = None
 
-    # ── На вечер ──────────────────────────────────────────────────────────────────────────────────────────────
-
-    @property
-    def evening(self) -> str:
-        """Способ, названный на весь вечер; «» — как обычно."""
-        if self._named and self._clock() - self._since > kn.RENDER_LASTS_S:
-            self._named = ""
-        return self._named
-
-    def _for_the_evening(self, mode: str) -> bool:
-        """Запомнить способ на вечер; готовые треки — «как обычно». ``True`` — раньше был другой."""
-        before, self._named, self._since = self.evening, "" if mode == READY else mode, self._clock()
-        return before != self._named
+    # ── Отдельный заказ ───────────────────────────────────────────────────────────────────────────────────────
 
     def for_order(self, ask: SourceAsk, heard_text: Optional[str], text: Optional[str]) -> SourceAsk:
         """Отдельный заказ (реплика ``heard_text``; нет её — слова заказа ``text``) в вечер «всё вживую» играет живой
         код — если человек не назвал другого пути: «сгенерируй», «спой», готовый трек."""
-        if self.evening != LIVE or ask.engine or ask.generated or ask.vocal or ask.robot_voice:
+        if self.evening.mode != LIVE or ask.engine or ask.generated or ask.vocal or ask.robot_voice:
             return ask
         said = render_ask(heard_text or text or "")
         return ask if said is not None and said.mode == READY else replace(ask, engine=LIVE_ENGINE)
@@ -104,9 +91,9 @@ class RenderSwitch:
             return Way(LIVE if ask.engine else "", heard_text, theme)
         said = render_ask(heard_text or "")
         if said is None:
-            return Way(self.evening, heard_text, theme)
+            return Way(self.evening.mode, heard_text, theme)
         if said.wide:
-            self._for_the_evening(said.mode)
+            self.evening.turn(said.mode)
         return Way(said.mode, blank_render(heard_text or ""), theme and blank_render(theme).strip(" ,"))
 
     def begin(self, order: SetOrder, session: Any, born: str, side: Any) -> None:
@@ -159,14 +146,14 @@ class RenderSwitch:
                 return None
             place = self._place(ask, self._turn(going, ask.mode) if going is not None else "")
         message = kn.RENDER_PHRASES[place][ask.mode]
-        self._log().info(f"🎚️ [render] {ask.mode}: {place}; вечер={self.evening or '—'}")
+        self._log().info(f"🎚️ [render] {ask.mode}: {place}; вечер={self.evening.mode or '—'}")
         return {"ok": True, "heard": False, "message": message, "render": ask.mode, "place": place}
 
     def _place(self, ask: RenderAsk, turned: str) -> str:
         """Ключ фразы: что сменилось — сет (``turned``; «» — следующего трека в нём нет), вечер или и то и другое. Слово
         «дальше готовые» отменяет вечер вживую: иначе следующий заказ играл бы не то, что просили."""
-        evening = not turned or ask.wide or (ask.lasting and bool(self.evening))
-        changed = evening and self._for_the_evening(ask.mode)
+        evening = not turned or ask.wide or (ask.lasting and bool(self.evening.mode))
+        changed = evening and self.evening.turn(ask.mode)
         if not turned:
             return "all" if changed else "same"
         return "both" if changed and turned != "no_ready" else turned
