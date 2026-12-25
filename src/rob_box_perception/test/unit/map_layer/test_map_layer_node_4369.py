@@ -29,12 +29,14 @@ from std_msgs.msg import String  # noqa: E402
 
 from rob_box_nav_common import localization_guard_status, map_layer_status  # noqa: E402
 from rob_box_perception.camera_frame import CameraFrame, Detection, Place, payload  # noqa: E402
+from rob_box_perception.map_layer import portraits  # noqa: E402
 from rob_box_perception.map_layer_node import grid_view  # noqa: E402
-from rob_box_perception_msgs.srv import RenameMapItem  # noqa: E402
+from rob_box_perception_msgs.srv import MapItemPhoto, RenameMapItem  # noqa: E402
 
 COUCH = Detection("couch", center_px=640.0, width_px=400.0, place=Place(2.0, 0.0, distance_m=2.0, depth_m=2.0))
 LATCHED = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
 FRAME_SEC = 0.2
+JPEG = b"\xff\xd8 couch \xff\xd9"
 #: Часы мира быстрее настоящих: до первого Предмета ноде нужно секунд пятнадцать — покой после привязки и второй ракурс.
 SPEED = 8.0
 PATIENCE_SEC = 60.0
@@ -70,6 +72,7 @@ class World:
             String, "/map_layer/items", lambda message: self.heard.append(json.loads(message.data)), LATCHED
         )
         self.rename = self.node.create_client(RenameMapItem, map_layer_status.RENAME_SERVICE)
+        self.photo = self.node.create_client(MapItemPhoto, map_layer_status.PHOTO_SERVICE)
         alive = localization_guard_status.payload(False, "", 0.0, 0.0)
         self.say(localization_guard_status.TOPIC, String(data=alive), LATCHED)
         self.say("/rtabmap/map", _grid(80, 80, 0.1, (-4.0, -4.0), [0] * 6400), LATCHED)
@@ -81,10 +84,14 @@ class World:
             self.publishers[topic] = self.node.create_publisher(type(message), topic, qos)
         self.publishers[topic].publish(message)
 
+    @property
+    def now(self) -> float:
+        return round(1000.0 + self.frames * FRAME_SEC, 3)
+
     def next_frame(self) -> None:
         """Обновление узла карты и кадр: диван видно то с одного места, то с другого."""
         self.frames += 1
-        now = 1000.0 + self.frames * FRAME_SEC
+        now = self.now
         self.say("/clock", Clock(clock=Time(seconds=now).to_msg()))
         pose = [f"Loop/{one}_{part}" for one in ("MapToBase", "MapToOdom") for part in ("x/m", "y/m", "yaw/deg")]
         info = Info(stats_keys=[*pose, "Odometry/Distance/m"], stats_values=[0.0] * 7)
@@ -139,17 +146,31 @@ def test_couch_goes_from_the_topics_to_the_file(world, map_layer, tmp_path):
             world.next_frame()
         return world.heard[-1]
 
+    def ask(client, request):
+        assert client.wait_for_service(PATIENCE_SEC)
+        answer = client.call_async(request)
+        wait_until(lambda _message: answer.done())
+        return answer.result()
+
     told = wait_until(lambda message: message["items"])
     assert (told["map"], told["collecting"], told["why"]) == ("home", True, "")
     (couch,) = told["items"]
     assert (couch["class_name"], couch["x"], couch["y"]) == ("couch", 2.0, 0.0)
 
-    assert world.rename.wait_for_service(PATIENCE_SEC)
-    answer = world.rename.call_async(RenameMapItem.Request(class_name="couch", nickname="Барсик"))
-    wait_until(lambda _message: answer.done())
-    assert (answer.result().ok, answer.result().item_id) == (True, couch["item_id"]), answer.result().message
+    renamed = ask(world.rename, RenameMapItem.Request(class_name="couch", nickname="Барсик"))
+    assert (renamed.ok, renamed.item_id) == (True, couch["item_id"]), renamed.message
     told = wait_until(lambda message: message["items"][0]["portrait"]["nickname"])
     assert told["items"][0]["portrait"]["nickname"] == "Барсик"
+
+    wanted = MapItemPhoto.Request(item_id=couch["item_id"])
+    refused = ask(world.photo, wanted)
+    assert (refused.ok, bytes(refused.jpeg)) == (False, b"")
+    assert refused.message == "Снимка нет: вблизи я этот предмет ещё не рассмотрел"
+    described = portraits.Answer(couch["item_id"], world.now, portraits.YES, ("рыжая обивка",), photo=JPEG)
+    world.say(portraits.TOPIC, String(data=portraits.payload(described)))
+    wait_until(lambda message: message["items"][0]["portrait"]["features"])
+    shown = ask(world.photo, wanted)
+    assert (shown.ok, shown.message, bytes(shown.jpeg)) == (True, "", JPEG)
 
     world.say("/rtabmap/initialpose", PoseWithCovarianceStamped())
     told = wait_until(lambda message: not message["collecting"])
@@ -157,4 +178,6 @@ def test_couch_goes_from_the_topics_to_the_file(world, map_layer, tmp_path):
 
     map_layer.send_signal(signal.SIGINT)
     assert map_layer.wait(PATIENCE_SEC) == 0
-    assert [path.name for path in (tmp_path / "layer").iterdir()] == ["home.1797957123500.json"]
+    layer = tmp_path / "layer"
+    files = sorted(path.relative_to(layer).as_posix() for path in layer.rglob("*") if path.is_file())
+    assert files == ["home.1797957123500.json", f"home.1797957123500/{couch['item_id']}.jpg"]

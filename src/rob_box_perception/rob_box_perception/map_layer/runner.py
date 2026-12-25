@@ -4,8 +4,8 @@
 мастерской (``test_runner_4369.py``). Формат темы — ``rob_box_nav_common.map_layer_status``.
 
 Приметы и кличка (ADR-0169 §3): тема говорит, о каких Предметах пора спросить, Vision Pi спрашивает облачную модель,
-ответ приходит в ``on_portrait`` и ждёт в воротах, пока подтвердится поза того кадра. Человек называет Предмет сам —
-``rename``.
+ответ приходит в ``on_portrait`` и ждёт в воротах, пока подтвердится поза того кадра. Снимок из ответа ложится рядом
+со слоем (``photos``): по нему Предмет показывают человеку — ``photo``. Называет Предмет человек сам — ``rename``.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from rob_box_nav_common.map_item_words import item_word
 from rob_box_nav_common.rtabmap_stats import MapUpdate, Planar
 from rob_box_perception import camera_frame, people_names_topic
 from rob_box_perception.active_map import MapId, map_name_for
-from rob_box_perception.map_layer import pointing, portraits, store
+from rob_box_perception.map_layer import photos, pointing, portraits, store
 from rob_box_perception.map_layer.gate import LayerFeed, LocalizationGate
 from rob_box_perception.map_layer.layer import MapLayer
 from rob_box_perception.map_layer.model import (
@@ -118,6 +118,8 @@ class MapLayerRunner:
         self._gate = LocalizationGate()
         self._feed = LayerFeed(self._gate)
         self._layer = MapLayer()
+        #: Снимки Предметов этой карты.
+        self._album = photos.Album(None, log)
         self._grid: Optional[GridView] = None
         #: Стены карты и сетка, на которой их искали.
         self._walls: Tuple[Wall, ...] = ()
@@ -197,6 +199,10 @@ class MapLayerRunner:
         self._show([event], now)
         return _named(event.item)
 
+    def photo(self, item_id: str) -> photos.Photo:
+        """Каким робот увидел Предмет вблизи, когда описывал его."""
+        return self._album.show(next((item for item in self._items() if item.item_id == item_id), None))
+
     def tick(self, now: float) -> None:
         """Проверить карту, отдать слою дождавшиеся кадры и ответы модели и показать, что вышло."""
         self._follow_map(now)
@@ -205,6 +211,8 @@ class MapLayerRunner:
         events.extend(self._take_answers(now))
         for event in events:
             self._log("info", _event_line(event))
+            if event.kind == MERGED:
+                self._album.merge(event.item.item_id, event.other_id)
         self._show(events, now)
 
     def stop(self) -> None:
@@ -220,6 +228,8 @@ class MapLayerRunner:
                 self._log("info", f"ответ модели о {answer.item_id[:8]} не пригодился: предмет пропал или уже описан")
             else:
                 events.append(event)
+                if answer.photo and not answer.trouble:
+                    self._album.save(answer.item_id, answer.photo)
         return events
 
     def _in_front(self, class_name: str, now: float) -> Tuple[str, str]:
@@ -252,6 +262,7 @@ class MapLayerRunner:
         path = self._file()
         self._saved = store.load(path, self._log) if path is not None else ()
         self._layer = MapLayer(items=self._saved)
+        self._album = photos.Album(path, self._log)
         self._gate.on_map(str(path or ""), now)
 
     def _follow_grid(self) -> None:

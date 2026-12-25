@@ -1,4 +1,4 @@
-"""Слой карты на шине (#4369, ADR-0169 §2.1): тема, формат, разбор и сервис переименования.
+"""Слой карты на шине (#4369, ADR-0169 §2.1): тема, формат, разбор и сервисы.
 
 Издатель — нода ``map_layer`` на Main (``rob_box_perception.map_layer.runner``). Читают тулы на Sound Pi: ``map_items``
 говорит, что где стоит, ``go_to_map_item`` подъезжает, ``rename_map_item`` узнаёт, о каком предмете речь, — и нода
@@ -18,7 +18,7 @@
 слали.
 
 Кличку от человека записывает сервис ``RENAME_SERVICE`` (``rob_box_perception_msgs/RenameMapItem``) той же ноды: править
-предметы больше некому.
+предметы больше некому. Снимок Предмета отдаёт ``PHOTO_SERVICE`` (``rob_box_perception_msgs/MapItemPhoto``).
 
 Время — часы ноды слоя: в HIL это время сима.
 """
@@ -30,6 +30,7 @@ from typing import Any, Dict, Iterable, Optional
 
 TOPIC = "/map_layer/items"
 RENAME_SERVICE = "/map_layer/rename"
+PHOTO_SERVICE = "/map_layer/photo"
 VERSION = 1
 #: Состояния Предмета, о которых рассказывает тема (ADR-0169 §2.3).
 CONFIRMED = "confirmed"

@@ -12,8 +12,10 @@
   ``/perception/people/names``         std_msgs/String, защёлкнутая: имена людей — Предмету такой клички не даём;
   ``/rtabmap/rtabmap/get_parameters``  режим rtabmap: слой копит только при локализации;
   ``/maps/.active_db`` и сама база     какая карта активна (только чтение).
-Выход: ``/map_layer/items`` (std_msgs/String, защёлкнутая) и файлы слоёв в ``/map_layer``, свой у каждой карты.
-Сервис: ``/map_layer/rename`` (rob_box_perception_msgs/RenameMapItem) — человек назвал предмет.
+Выход: ``/map_layer/items`` (std_msgs/String, защёлкнутая); в ``/map_layer`` — файлы слоёв, свой у каждой карты, и
+снимки предметов.
+Сервисы: ``/map_layer/rename`` (rob_box_perception_msgs/RenameMapItem) — человек назвал предмет;
+``/map_layer/photo`` (rob_box_perception_msgs/MapItemPhoto) — снимок предмета.
 
 Время — часы ноды: на стенде HIL это время сима (``use_sim_time``).
 """
@@ -60,7 +62,7 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover - нужен R
     from rclpy.executors import ExternalShutdownException
     from rclpy.node import Node
     from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-    from rob_box_perception_msgs.srv import RenameMapItem
+    from rob_box_perception_msgs.srv import MapItemPhoto, RenameMapItem
     from rtabmap_msgs.msg import Info
     from std_msgs.msg import String
 
@@ -91,11 +93,16 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover - нужен R
         runner.on_mode(rtabmap.mode(at), at)
         runner.tick(at)
 
-    def rename(request: Any, response: Any) -> Any:
-        outcome = runner.rename(request.item_id, request.class_name, request.nickname, now())
+    def filled(response: Any, outcome: Any) -> Any:
         for field, value in outcome._asdict().items():
             setattr(response, field, value)
         return response
+
+    def rename(request: Any, response: Any) -> Any:
+        return filled(response, runner.rename(request.item_id, request.class_name, request.nickname, now()))
+
+    def photo(request: Any, response: Any) -> Any:
+        return filled(response, runner.photo(request.item_id))
 
     def listen(kind: Any, topic: str, callback: Any, qos: Any = 10) -> None:
         node.create_subscription(kind, topic, callback, qos)
@@ -108,6 +115,7 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover - нужен R
     listen(String, portraits.TOPIC, lambda message: runner.on_portrait(message.data))
     listen(String, people_names_topic.TOPIC, lambda message: runner.on_people(message.data), latched)
     node.create_service(RenameMapItem, map_layer_status.RENAME_SERVICE, rename)
+    node.create_service(MapItemPhoto, map_layer_status.PHOTO_SERVICE, photo)
     node.create_timer(_MODE_POLL_SEC, rtabmap.poll)
     node.create_timer(_TICK_SEC, tick)
     try:
