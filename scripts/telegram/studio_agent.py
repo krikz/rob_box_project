@@ -487,8 +487,9 @@ def _queue_said(home: str) -> list:
     lines += [f"- {lib.number_of(post)}: {lib.slot_text(slot)} — «{lib.headline(post.body)}»" for post, slot in plan]
     return [
         *lines,
-        f"Просит другой порядок выхода — запиши его в {home}/out/queue.json: {{\"order\": [номера подряд]}}; кого не",
-        "назвал, встанут следом, как стояли. Переставит студия и сама покажет ему итог.",
+        f"Просит другой порядок выхода — запиши его в {home}/out/queue.json: {{\"order\": [номера подряд]}}; кого",
+        "не назвал, встанут следом, как стояли. Снять с очереди — {\"remove\": [номера]}: пост станет черновиком.",
+        "Очередь меняет студия и сама показывает ему итог.",
         "",
     ]
 
@@ -680,20 +681,22 @@ def collect(root: Path) -> tuple:
     return answer, post, problems(post, root)
 
 
-def queue_order(root: Path) -> Optional[dict]:
-    """Порядок очереди от агента (out/queue.json) — просьбой для ``studio_queue.job``. None — о порядке он не просил.
+def queue_requests(root: Path) -> list:
+    """Что агент просит сделать с очередью (out/queue.json) — просьбами для ``studio_queue.job``. Пусто — ничего.
 
-    Песочнице верят не на слово: номера сверяются с очередью, любой чужой — и порядок не меняется вовсе."""
+    Песочнице верят не на слово: номера сверяются с очередью, любой чужой — и очередь не меняется вовсе."""
     path = root / "out" / "queue.json"
     if not path.is_file():
-        return None
+        return []
     try:
-        order = json.loads(path.read_text(encoding="utf-8"))["order"]
+        asked = json.loads(path.read_text(encoding="utf-8"))
         names = {lib.number_of(post): post.name for post, _slot in channel_queue.current()}
-        posts = [names[int(number)] for number in order]
-    except (OSError, ValueError, TypeError, KeyError):
-        posts = []
-    return {"do": "head", "posts": posts} if posts else {"do": "unclear"}
+        gone, order = ([names[int(number)] for number in asked.get(key) or []] for key in ("remove", "order"))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return [{"do": "unclear"}]
+    order = [name for name in order if name not in gone]
+    found = [{"do": do, "posts": posts} for do, posts in (("drop", gone), ("head", order)) if posts]
+    return found or [{"do": "unclear"}]
 
 
 def _media(folder: Path, name: str) -> Optional[Path]:
@@ -868,11 +871,11 @@ def _work(
             handle_file.writelines(f"- {item}\n" for item in found)
         result = run(root, runner, quota)
         answer, post, found = collect(root)
-    order = queue_order(root)
+    about_queue = queue_requests(root)
     made = "есть" if post else "нет"
     code, seconds = result.get("code"), result.get("seconds")
     out(f"[studio-agent] задача {job}: код {code}, {seconds} с, пост {made}, замечаний {len(found)}")
-    if post is None and not answer and not found and not order:
+    if post is None and not answer and not found and not about_queue:
         progress.fail(result.get("reason") or "агент закончил без ответа и без поста")
         return False
     if found:
@@ -890,10 +893,10 @@ def _work(
         _drop(state_path, task, draft=post_id)  # черновик у Шифу: перезапуск до ответа не должен прислать второй
     done = "Готово: черновик выше, кнопки на нём" if post_id else "Готово"
     progress.finish(f"{done}. {look.PEOPLE_LINES[True]}" if post_id and people else done)
-    if answer and not (order and post is None):  # про очередь говорит код — то, что на диске, а не слова агента
+    if answer and not (about_queue and post is None):  # про очередь говорит код — то, что на диске, а не слова агента
         cs._say(bot, answer)
         with cs.st.state_transaction(state_path) as current:
             current.setdefault("messages", []).append({"at": None, "role": "studio", "text": answer[:2000]})
-    if order:
-        channel_queue.job(bot, state_path, order, out)
+    for request in about_queue:
+        channel_queue.job(bot, state_path, request, out)
     return True

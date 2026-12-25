@@ -74,16 +74,18 @@ THIS = frozenset("его ее этот эту".split())  # пост без на�
 ASKING = frozenset("когда почему зачем что чего какой какая какие какое кто сколько где".split())
 POLITE = frozenset("можно можешь можем может давай давайте".split())
 THING_RE = re.compile(
-    r"(?:ролик\w{0,3}|видео|видос\w{0,4}|публикаци\w{1,3}|запис(?:ь|и|ью)|выпуск\w{0,2}|тем(?:а|у|ы|ой)|истори\w{1,2}"
+    r"(?:ролик\w{0,3}|видео|видос\w{0,4}|запис(?:ь|и|ью)|выпуск\w{0,2}|тем(?:а|у|ы|ой)|истори\w{1,2}"
     r"|черновик\w{0,2}|материал\w{0,2}|номер\w{0,2}|место|слот\w{0,2}|канал\w{0,2})$"
 )
 POST_RE = re.compile(r"пост(?:а|у|ом|е|ы|ов|ам|ами)?$")
-QUEUE_RE = re.compile(r"очеред\w{1,3}$")
+QUEUE_RE = re.compile(r"(?:очеред\w{1,3}|публикаци\w{1,3})$")
 ORDER_RE = re.compile(r"поряд(?:ок|ке|ка)$")
 MOVE_RE = re.compile(
     r"(?:постав\w*|став(?:ь|им|ить)|перестав\w*|перенес\w*|передвин\w*|подвин\w*|сдвин\w*|двин\w*|перемест\w*"
     r"|пусти\w*|выпуст\w*|выпуска\w*|публику\w*|опублику\w*|вылож\w*|выклад\w*)$"
 )
+DROP_RE = re.compile(r"(?:сними|снять|снимем|убери|убрать|уберем|удали|удалить|выкинь|исключи)$")
+HOLD_RE = re.compile(r"не(?:публику\w*|опублику\w*|выпуска\w*|выпуст\w*|выклад\w*)$")  # «не публикуй» — одно слово
 OUT_RE = re.compile(r"(?:выйд\w{2,3}|выход\w{0,3})$")
 SHOW_RE = re.compile(r"(?:покажи|показать|пришли|скинь|дай|напомни|список|посмотреть|глянуть)$")
 UNDO_RE = re.compile(r"\b(?:верни(?:те)?|вернуть|откати|отмени(?:ть)? перестановку)\b")
@@ -119,6 +121,8 @@ class Said:
     order: bool = False  # назван порядок: дальше посты подряд
     named: bool = False  # назван пост или очередь: просьба точно не о кадрах черновика
     out: bool = False  # речь о выходе: «выйдет», «выходит»
+    drop: bool = False  # «сними», «убери» — о посте, только если названа очередь: иначе просьба о черновике
+    hold: bool = False  # «не публикуй»
     question: bool = False
     undo: bool = False
 
@@ -262,6 +266,10 @@ def _known(word: str, said: Said) -> bool:
         said.order = True
     elif POST_RE.match(word):
         said.named = True
+    elif HOLD_RE.match(word):
+        said.hold = True
+    elif DROP_RE.match(word):
+        said.drop = True
     elif MOVE_RE.match(word):
         said.move = True
     elif OUT_RE.match(word):
@@ -305,13 +313,18 @@ def read(text: str, plan: list, about: str = "", now: Optional[datetime] = None,
 
     Поле ``do``: ``show``, ``undo``, ``place`` (место ``index``), ``offer`` (на день ``day`` слота в очереди нет,
     ближайший — ``index``), ``shift`` (на ``by`` слотов), ``before`` и ``after`` (пост ``other``), ``swap``, ``head``
-    (посты ``posts`` подряд с начала). Пост — в ``post``; не ясно какой — он пуст, а в ``choice`` подходящие.
+    (посты ``posts`` подряд с начала), ``drop`` (снять с очереди). Пост — в ``post``; не ясно какой — он пуст, а в
+    ``choice`` подходящие.
     """
     said = _listen(text, plan, now or datetime.now(timezone.utc))
     if said is None:
         return None
-    if said.undo:
-        return {"do": "undo"} if undo and all(mark.kind == "post" for mark in said.marks) else None
+    places = [mark for mark in said.marks if mark.kind != "post"]
+    if said.undo and not places:  # «верни рэп первым» — уже не «как было», а место
+        return {"do": "undo"} if undo else None
+    if said.drop or said.hold:
+        one = not places and len(said.marks) <= 1 and (said.marks or said.this)
+        return dict(_subject(said.marks, about), do="drop", named=said.named) if one and _off(said) else None
     show = {"do": "show", "named": said.named}
     if said.question:
         return show if said.queue or said.out or (said.named and said.marks) else None
@@ -319,6 +332,11 @@ def read(text: str, plan: list, about: str = "", now: Optional[datetime] = None,
     if request is not None:
         return dict(request, named=said.named)
     return show if said.queue and not said.marks and not said.move else None
+
+
+def _off(said: Said) -> bool:
+    """«Сними рэп с очереди», «не публикуй рэп». «Убери рэп» без очереди — просьба о черновике, а не о посте в ней."""
+    return said.queue or (said.hold and not said.drop)
 
 
 def _several(said: Said) -> Optional[dict]:
@@ -353,7 +371,7 @@ def _anchored(said: Said, about: str) -> Optional[dict]:
         if not clear or not (others or said.this or said.move):
             return None
         other = _best(anchor)[0]
-        return dict(_subject(others, about, said), do=SIDES[mark.kind], other=other)
+        return dict(_subject(others, about), do=SIDES[mark.kind], other=other)
     return None
 
 
@@ -366,12 +384,12 @@ def _single(said: Said, about: str, plan: list) -> Optional[dict]:
     places = [mark for mark in said.marks if mark.kind != "post"]
     if len(posts) > 1 or len(places) != 1:
         return None
-    if not (posts or said.move or said.this or (about and places[0].kind in ("first", "last"))):
+    if not (posts or said.move or said.undo or said.this or (about and places[0].kind in ("first", "last"))):
         return None
     if posts and places[0].kind == "then" and said.marks[0] is places[0]:
         return None  # «хор потом» — позже, а «потом хор» — после чего-то, что не названо
     where = _where(places[0], plan)
-    return dict(_subject(posts, about, said), **where) if where else None
+    return dict(_subject(posts, about), **where) if where else None
 
 
 def _where(place: Mark, plan: list) -> Optional[dict]:
@@ -392,7 +410,7 @@ def _where(place: Mark, plan: list) -> Optional[dict]:
     return {"do": "offer", "index": nearest, "day": place.value.isoformat()}
 
 
-def _subject(posts: list, about: str, said: Said) -> dict:
+def _subject(posts: list, about: str) -> dict:
     """Какой пост двигать. Не назван и не ясен из разговора — пусто и без вариантов: выбирать из всех."""
     if not posts:
         return {"post": about, "choice": []}

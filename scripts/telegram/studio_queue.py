@@ -11,6 +11,8 @@
   * посты из репозитория (номер меньше 900) студия не двигает: изменённый файл из git остановил бы studio-sync;
   * ответ Шифу — порядок, который публикатор увидит на диске, и кнопка «Вернуть как было».
 
+Снятый с очереди пост (``withdraw``) не пропадает: он снова черновик на обсуждении, его можно править и одобрить заново.
+
 Слова разбирает ``studio_queue_words``, решает код (ADR-0148). То же руками на хосте:
 
     python3 scripts/telegram/studio_queue.py                      # что и когда выйдет
@@ -140,23 +142,57 @@ def rearrange(state_path: Path, change: Callable[[list], list], now: Optional[da
     """
     with publisher_lock(), st.state_transaction(state_path) as state:
         before = current(now)
-        after = redated(before, change([post for post, _slot in before]))
-        moved = [(post, slot) for (post, slot), (old, _slot) in zip(after, before) if post is not old]
-        foreign = next((post for post, _slot in moved if lib.number_of(post) < cs.STUDIO_FIRST), None)
-        if foreign is not None:
-            raise Refused(
-                f"Пост «{lib.headline(foreign.body)}» пришёл из репозитория: его срок меняют там, студия такие файлы "
-                "не трогает. Очередь не менял."
-            )
-        records = _records(state)
-        for post, slot in moved:
-            stamp = slot.strftime("%Y-%m-%dT%H:%M:%SZ")
-            lib.set_front_matter(post.path, not_before=stamp)
-            if post.name in records:
-                records[post.name][1]["not_before"] = stamp
-        if moved:
+        if _write(state, before, change([post for post, _slot in before])):
             state[UNDO] = {"order": [post.name for post, _slot in before], "at": time.time()}
         return before, current(now)
+
+
+def _write(state: dict, before: list, order: list) -> list:
+    """Сроки нового порядка — в файлы и в записи черновиков; возвращает сдвинутые посты. Зовётся под обоими замками."""
+    moved = [(post, slot) for (post, slot), (old, _slot) in zip(redated(before, order), before) if post is not old]
+    _own([post for post, _slot in moved])
+    records = _records(state)
+    for post, slot in moved:
+        stamp = slot.strftime("%Y-%m-%dT%H:%M:%SZ")
+        lib.set_front_matter(post.path, not_before=stamp)
+        if post.name in records:
+            records[post.name][1]["not_before"] = stamp
+    return moved
+
+
+def _own(posts: list) -> None:
+    """Все посты — студии. Файл из git менять нельзя: на изменённом клоне studio-sync встаёт."""
+    for post in posts:
+        if lib.number_of(post) < cs.STUDIO_FIRST:
+            raise Refused(
+                f"Пост «{lib.headline(post.body)}» пришёл из репозитория: его срок меняют там, студия такие файлы не "
+                "трогает. Очередь не менял."
+            )
+
+
+def withdraw(state_path: Path, names: list, now: Optional[datetime] = None) -> tuple:
+    """Снять посты с очереди: они снова черновики на обсуждении, остальные подвигаются на их место.
+
+    Файл очереди удаляется, а пост остаётся в записи черновика целиком: «Опубликовать» под ним соберёт файл заново.
+    Возвращает (id снятых, план до, план после).
+    """
+    with publisher_lock(), st.state_transaction(state_path) as state:
+        before = current(now)
+        gone = [_find([post for post, _slot in before], name) for name in names]
+        _own(gone)
+        records = _records(state)
+        lost = next((post for post in gone if not records.get(post.name, ("", {}))[1].get("body_html")), None)
+        if lost is not None:
+            raise Refused(f"У поста «{lib.headline(lost.body)}» нет черновика, снять его некуда. Очередь не менял.")
+        _write(state, before, [post for post, _slot in before if post not in gone])
+        for post in gone:
+            record = records[post.name][1]
+            for key in ("queue_file", "not_before", "queued_at"):
+                record.pop(key, None)
+            record.update(status="proposed", active_at=time.time())
+            post.path.unlink()
+        state.pop(UNDO, None)
+        return [records[post.name][0] for post in gone], before, current(now)
 
 
 def _records(state: dict) -> dict:
@@ -300,11 +336,28 @@ def _done(state_path: Path, request: dict) -> tuple:
         return _undone(state_path), None
     if request["do"] == "offer" or not (request.get("post") or request.get("posts")):
         return _asked(state_path, request)
+    if request["do"] == "drop":
+        return _dropped(state_path, request.get("posts") or [request["post"]])
     before, after = rearrange(state_path, lambda posts: ordered(posts, request))
     if [post.name for post, _slot in before] == [post.name for post, _slot in after]:
         return "Так и стоит:\n" + listing(after), None
     undo = cs.keyboard([[{"text": "Вернуть как было", "callback_data": "studio:queue:all:undo"}]])
     return "Переставил:\n" + listing(after, before), undo
+
+
+def _dropped(state_path: Path, names: list) -> tuple:
+    ids, before, after = withdraw(state_path, names)
+    titles = {post.name: lib.headline(post.body) for post, _slot in before}
+    said = "Снял с очереди: " + ", ".join(f"«{titles[name]}»" for name in names) + ". Текст и ролик целы: это снова"
+    said += " черновик." if len(ids) == 1 else " черновики."
+    rows = [
+        [
+            {"text": "Вернуть в очередь", "callback_data": f"studio:post:{post_id}:{cs.ACTION_PUBLISH}"},
+            {"text": "Отклонить совсем", "callback_data": f"studio:post:{post_id}:{cs.ACTION_REJECT}"},
+        ]
+        for post_id in ids
+    ]
+    return f"{said} Остаются:\n{listing(after, before)}" if after else f"{said} {EMPTY}", cs.keyboard(rows)
 
 
 def _shown() -> str:
@@ -337,7 +390,7 @@ def _asked(state_path: Path, request: dict) -> tuple:
             rows = [[_button(f"Поставить на {near}", request["post"], "pick")]]
             return _wait(state_path, request, text, rows)
     else:
-        text = "Какой пост переставить?"
+        text = "Какой пост снять с очереди?" if request["do"] == "drop" else "Какой пост переставить?"
     names = {post.name: lib.headline(post.body) for post, _slot in plan if post.name in request["choice"]}
     rows = [[_button(title, name, "pick")] for name, title in list(names.items())[:CHOICES]]
     return _wait(state_path, request, text + " Выбери кнопкой.", rows)

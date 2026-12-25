@@ -164,6 +164,39 @@ def test_orders_said_in_words(studio, text, order):
     assert studio.order() == order
 
 
+def test_a_post_taken_off_the_queue_is_a_draft_again(studio):
+    """Остальные подвигаются на его место, а сам пост цел: «Вернуть в очередь» собирает его файл заново."""
+    with st.state_transaction(studio.state_path) as state:
+        state["posts"]["p902"]["body_html"] = "<b>Звонок телефона</b> #роббокс #дневник"
+    ((text, keyboard),) = studio.write("сними звонок с очереди")
+
+    assert text.startswith("Снял с очереди: «Звонок телефона».") and "Остаются:" in text
+    assert studio.order() == [901, 903, 904]
+    assert [slot for _post, slot in queue.current()] == studio.slots[:3], "дыры на его месте нет"
+    record = studio.state()["posts"]["p902"]
+    assert record["status"] == "proposed" and "queue_file" not in record and "not_before" not in record
+    assert buttons(keyboard) == ["studio:post:p902:publish", "studio:post:p902:reject"]
+
+    ((text, keyboard),) = studio.press("studio:post:p902:publish")
+    assert "одобрен" in text and studio.order() == [901, 903, 904, 905]
+    body = lib.parse_post(studio.home / "905-post.md").body
+    assert body == "<b>Звонок телефона</b> #роббокс #дневник"
+
+
+def test_the_last_post_off_leaves_the_queue_empty(studio):
+    for number in (902, 903, 904):
+        (studio.home / f"{number}-post.md").unlink()
+    ((text, _keyboard),) = studio.write("не публикуй рэп")
+    assert text.endswith(queue.EMPTY) and studio.order() == []
+
+
+def test_a_post_without_a_draft_stays_in_the_queue(studio):
+    """Файл положили руками — снять его значило бы потерять текст."""
+    studio.file(905, "Чужой", studio.slots[-1] + timedelta(days=14))
+    ((text, _keyboard),) = studio.write("сними чужой с очереди")
+    assert "нет черновика" in text and 905 in studio.order()
+
+
 def test_a_post_already_there_changes_nothing(studio):
     ((text, keyboard),) = studio.write("рэп первым")
     assert text.startswith("Так и стоит:") and keyboard is None
