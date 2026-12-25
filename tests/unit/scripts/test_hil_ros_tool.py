@@ -27,7 +27,10 @@ BUILDING = HIL_DIR / "building" / "run_building.sh"
 CONVERTED = {
     HIL: 8,
     CHECKS: 4,
-    HIL_DIR / "goal_behind_wall" / "goal_behind_wall.sh": 2,
+    HIL_DIR / "lib" / "isolation.sh": 2,
+    HIL_DIR / "goal_behind_wall" / "goal_behind_wall.sh": 0,
+    HIL_DIR / "blind" / "run_blind_step.sh": 1,
+    HIL_DIR / "ladder" / "run_nav_steps.sh": 1,
     HIL_DIR / "turns" / "run_turn.sh": 4,
     SPEED_SCENE: 6,
     HIL_DIR / "video" / "runvideo.sh": 3,
