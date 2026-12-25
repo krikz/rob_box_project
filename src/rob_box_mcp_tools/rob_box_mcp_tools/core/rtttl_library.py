@@ -37,6 +37,7 @@ from rob_box_music.works import alias_pairs, ru_phrase_by_query
 
 from . import rtttl_ru
 from .rtttl_names import ArchiveNames
+from .ru_song_names import _at, _base
 from .translit_ru import strip_version_tail, transliterate_ru
 
 __all__ = [
@@ -76,6 +77,9 @@ CREATE INDEX IF NOT EXISTS idx_rtttl_melodies_lname ON rtttl_melodies(lower(name
 #: алиас архивного написания) в обратную связку не попадают.
 _ALIAS_SORTED = alias_pairs()
 _ALIAS_CANONICAL_TO_RU_PHRASE: Dict[str, str] = ru_phrase_by_query()
+#: Алиасы из нескольких слов — основами: человек их склоняет («из гарри поттера», «звёздных войн»). Одно слово — только
+#: как записано: «гимна» просят чьего угодно.
+_ALIAS_BASES = tuple((tuple(map(_base, phrase.split())), query) for phrase, query in _ALIAS_SORTED if " " in phrase)
 
 #: issue #3178 — технические хвосты архивного ``title``, которые робот не
 #: должен произносить: номер повтора записи того же трека («… 2») и
@@ -226,6 +230,20 @@ def _normalize(query: str) -> str:
     return strip_version_tail(transliterate_ru(_alias_normalize(query)))
 
 
+def _alias_in_any_case(text: str) -> str:
+    """Алиасы из нескольких слов (:data:`_ALIAS_BASES`) — их запросом: «оду к радости» → «ode to joy». Та же мелодия
+    второй раз — пояснение («имперский марш дарта вейдера»), в запросе она одна."""
+    words = text.split()
+    bases = tuple(map(_base, words))
+    for key, query in _ALIAS_BASES:
+        at = _at(bases, key)
+        if at is not None:
+            words[at:at + len(key)] = [] if query in " ".join(words) else query.split()
+            bases = tuple(map(_base, words))
+    return " ".join(words)
+
+
+@functools.lru_cache(maxsize=1024)
 def _alias_normalize(query: str) -> str:
     """Нижний регистр + замена русских/жаргонных имён на канонический англ.
 
@@ -236,11 +254,9 @@ def _alias_normalize(query: str) -> str:
     «russian»→«russia» превращался в ``get('russian')`` — искал ЧУЖУЮ
     запись вместо честного прямого попадания по имени).
     """
-    q = (query or "").strip().lower()
+    q = _alias_in_any_case((query or "").lower())
     for key, value in _ALIAS_SORTED:
-        pattern = r"\b" + re.escape(key) + r"\b"
-        if re.search(pattern, q):
-            q = re.sub(pattern, value, q)
+        q = re.sub(rf"\b{re.escape(key)}\b", value, q)
     return q
 
 
