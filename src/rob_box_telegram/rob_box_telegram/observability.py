@@ -16,13 +16,16 @@ Lёгкий автономный аналог ``rob_box_voice.observability``: t
   ровно один раз на порт; повторный вызов — no-op (``True``).
 
 Endpoints (per issue #1160): ``9101`` — telegram-bot.
+
+Здесь же журнал бота — :func:`journal_package_lines`: без него INFO модулей
+пакета до журнала контейнера не доходит.
 """
 
 from __future__ import annotations
 
 import logging
 import threading
-from typing import Any, Dict, TYPE_CHECKING
+from typing import Any, Dict, Optional, TextIO, TYPE_CHECKING
 
 from rob_box_core.metrics_server import start_metrics_http_server
 
@@ -36,6 +39,11 @@ except ImportError:  # pragma: no cover — exercised via unit tests
     start_http_server = None  # type: ignore[assignment]
 
 _log = logging.getLogger(__name__)
+
+PACKAGE_LOGGER = "rob_box_telegram"
+#: Как у строк rclpy: уровень и источник в квадратных скобках. Время ставит docker.
+JOURNAL_FORMAT = "[%(levelname)s] [%(name)s]: %(message)s"
+JOURNAL_HANDLER = "rob_box_telegram.journal"
 
 _metric_registry: Dict[str, Any] = {}
 _registry_lock = threading.Lock()
@@ -56,6 +64,24 @@ class _NoopMetric:
 
     def __getattr__(self, name: str) -> Any:
         return self
+
+
+def journal_package_lines(stream: Optional[TextIO] = None) -> None:
+    """Строки ``logging`` модулей бота от INFO и выше - в stderr контейнера; зовёт точка входа узла один раз.
+
+    rclpy настраивает только свои логгеры, поэтому INFO обработчиков, отправщика и рации не выводилось вовсе (#5542:
+    отправленную песню в журнале было не отличить от потерянной). Корневой логгер не трогаем: ``httpx`` пишет на INFO
+    адрес каждого запроса, а в адресе Bot API лежит токен. Так же устроен журнал консоли - ``rob_box_quest.log_setup``.
+    """
+    logger = logging.getLogger(PACKAGE_LOGGER)
+    if any(handler.get_name() == JOURNAL_HANDLER for handler in logger.handlers):
+        return
+    handler = logging.StreamHandler(stream)
+    handler.set_name(JOURNAL_HANDLER)
+    handler.setFormatter(logging.Formatter(JOURNAL_FORMAT))
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
 
 
 def is_metrics_enabled() -> bool:
@@ -133,6 +159,7 @@ def record_avatar_state_decode_error(reason: str) -> None:
 
 __all__ = [
     "is_metrics_enabled",
+    "journal_package_lines",
     "record_telegram_message",
     "record_avatar_state_decode_error",
     "start_metrics_server",

@@ -2,7 +2,8 @@
 
 Конвейер, где решает код, а LLM пишет только слова (ADR-0148)::
 
-    слоты (тема, жанр, настроение) ──► LLM: {title, lyrics} по JSON-схеме (правила — ``data/song.txt``)
+    слоты (тема, жанр, настроение) ──► LLM: {title, lyrics} по JSON-схеме (правила — ``data/song.txt``);
+      жанр человек не назвал — LLM выбирает его под слова из таблицы ``GEN_STYLES`` (#3665)
       ──► валидатор кода (≤ 950 символов, строки, язык = ``SingPreset.language``; один повтор)
       ──► TTS ТЕКУЩЕГО провайдера/голоса + ``SingPreset`` ──► файл вокала (``rob_box_voice.sing_synth``)
       ──► KIE upload ──► ``add-instrumental`` (теги ``GEN_STYLES[жанр]`` + ``tags_hint``, пол и вес — из пресета)
@@ -53,7 +54,7 @@ SPOKEN_MIN_CLAUSES = 6
 SCRIPT_SHARE = 0.85
 #: ``add-instrumental`` отвечает 422 «Please enter negativeTags» без этого поля (прогон 13.10): что Suno не должен петь/добавлять.
 NEGATIVE_TAGS = "spoken word, rap, off-key vocals, laughter, crowd noise"
-#: Жанр, если человек не назвал (``GEN_STYLES``).
+#: Жанр, если его не назвали ни человек, ни автор слов (``GEN_STYLES``): слова человека, спетые дословно.
 DEFAULT_GENRE = "rock"
 #: Ждать ответ LLM с текстом, секунд (HTTP-таймаут того же размера). Замер на роботе 24.12, 64 песни: старшая
 #: модель без рассуждения — 2,8–6,2 с; с рассуждением было 27–39 с, и обещанные полторы минуты не сходились.
@@ -116,6 +117,8 @@ class SongRequest:
 class Song:
     title: str
     lyrics: str
+    # жанр, который автор слов подобрал под них; ключ таблицы ли это, решает ``song_tags``
+    genre: str = ""
 
 
 @dataclass(frozen=True)
@@ -155,8 +158,26 @@ def check_song(title: str, lyrics: str, language: str) -> str:
     return next((why for bad, why in problems if bad), "")
 
 
+def lyrics_schema(request: SongRequest) -> Mapping[str, Any]:
+    """Схема ответа автора. Жанр человек не назвал — автор выбирает его из таблицы под свои слова: детская песенка
+    про воробушка выходила роком с дисторшном (#3665)."""
+    if request.genre in kn.GEN_STYLES:
+        return LYRICS_SCHEMA
+    genre = {"type": "string", "enum": list(kn.GEN_STYLES)}
+    return {**LYRICS_SCHEMA, "properties": {**LYRICS_SCHEMA["properties"], "genre": genre},
+            "required": [*LYRICS_SCHEMA["required"], "genre"]}
+
+
+def _genre_line(genre: str) -> str:
+    """Жанр в просьбе автору: названный человеком или вся таблица, чтобы выбрать."""
+    if genre in kn.GEN_STYLES:
+        return kn.GEN_STYLES[genre].name
+    choice = ", ".join(f"{key} ({style.name})" for key, style in kn.GEN_STYLES.items())
+    return f"выбери сам под тему и настроение, ключ — в поле genre: {choice}"
+
+
 def lyrics_prompt(request: SongRequest, language: str, problem: str = "") -> str:
-    genre = kn.GEN_STYLES[request.genre].name if request.genre in kn.GEN_STYLES else "на твой выбор"
+    genre = _genre_line(request.genre)
     lines = [f"Просьба человека: {request.theme}", f"Жанр: {genre}", f"Настроение: {request.mood or 'на твой выбор'}",
              f"Язык: {LANGUAGE_NAMES.get(language, language)}"]
     if request.words:
@@ -170,15 +191,16 @@ def write_lyrics(ask: LyricsAsk, request: SongRequest, language: str, rules: str
     """Текст песни от LLM + проверка кода. Невалидное — один повтор с названной причиной; второй отказ или ошибка
     LLM — ``SongFailed("lyrics")`` (ADR-0148: без синтетических ретраев сверх одного)."""
     system, problem = rules.replace("{language}", LANGUAGE_NAMES.get(language, language)), ""
+    schema = lyrics_schema(request)
     for _attempt in (1, 2):
         try:
-            answer = ask(system, lyrics_prompt(request, language, problem), LYRICS_SCHEMA)
+            answer = ask(system, lyrics_prompt(request, language, problem), schema)
         except Exception as exc:  # noqa: BLE001 — LLM не роняет заказ
             raise SongFailed("lyrics", f"LLM: {type(exc).__name__}: {exc}") from exc
         title, lyrics = str(answer.get("title") or "").strip(), str(answer.get("lyrics") or "").strip()
         problem = check_song(title, lyrics, language)
         if not problem:
-            return Song(title, lyrics)
+            return Song(title, lyrics, str(answer.get("genre") or ""))
         # Отклонённый текст LLM — в лог (#5092): в следующий раз причина видна, не гадается.
         _LOG.warning(f"🎤 [song] отклонённый текст: {lyrics!r}")
     raise SongFailed("lyrics", problem)
@@ -206,9 +228,10 @@ def harness_lyrics_ask(env: Optional[Mapping[str, str]] = None, log: Callable[[]
     return ask
 
 
-def song_tags(request: SongRequest, tags_hint: str) -> Tuple[str, str]:
-    """``(ключ жанра, EN-теги Suno)``: теги — из таблицы ``GEN_STYLES`` + подсказка пресета, не от LLM."""
-    genre = request.genre if request.genre in kn.GEN_STYLES else DEFAULT_GENRE
+def song_tags(request: SongRequest, tags_hint: str, by_words: str = "") -> Tuple[str, str]:
+    """``(ключ жанра, EN-теги Suno)``: жанр человека, иначе подобранный под слова ``by_words``; сами теги — из
+    таблицы ``GEN_STYLES`` + подсказка пресета, не от LLM."""
+    genre = next((key for key in (request.genre, by_words) if key in kn.GEN_STYLES), DEFAULT_GENRE)
     return genre, ", ".join(t for t in (kn.GEN_STYLES[genre].tags, tags_hint) if t)
 
 
@@ -525,7 +548,7 @@ class SongStudio:
         workdir = tempfile.mkdtemp(prefix="rbx-song-")
         try:
             vocal = self._sing(provider, voice, song.lyrics, f"{workdir}/vocal", language=language)
-            genre, tags = song_tags(request, preset.tags_hint)
+            genre, tags = song_tags(request, preset.tags_hint, song.genre)
             job = GenJob(kind="robot_song", style_key=genre, title=song.title, style_tags=tags,
                          negative_tags=NEGATIVE_TAGS, lyrics=song.lyrics, audio_path=vocal.path,
                          audio_weight=preset.audio_weight, vocal_gender=preset.vocal_gender,
@@ -605,4 +628,5 @@ __all__ = ["BUSY_TEXT", "DEFAULT_GENRE", "STARTED_WAIT_S", "LYRICS_SCHEMA", "Lyr
            "song_language",
            "text_language",
            "current_voice", "done_text", "failed_words", "given_song", "harness_lyrics_ask", "lyrics_prompt",
-           "rules_text", "song_tags", "sung_by", "verbatim_refusal", "voice_sings", "wait_text", "write_lyrics"]
+           "lyrics_schema", "rules_text", "song_tags", "sung_by", "verbatim_refusal", "voice_sings", "wait_text",
+           "write_lyrics"]

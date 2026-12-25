@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -106,6 +107,21 @@ def test_an_empty_file_is_not_a_song(cache):
     _send(bot, _payload())
 
     assert bot.audios == [] and [message["text"] for message in bot.messages] == [song_file.NO_FILE]
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_the_journal_tells_a_sent_song_from_a_refused_one(cache, caplog, monkeypatch, broken):
+    """Вопрос «файл пришёл?» 24.12 по журналу решить было нельзя: в нём оставались только неудачи."""
+
+    async def no_wait(_seconds):
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", no_wait)
+    with caplog.at_level(logging.INFO):
+        _send(Bot(broken=broken), _payload())
+
+    sent = [record.getMessage() for record in caplog.records if "песня отправлена" in record.getMessage()]
+    assert sent == ([] if broken else [f"песня отправлена chat=7 id={TRACK} «Снег во дворе»"])
 
 
 def test_a_refusal_of_telegram_is_said_honestly(cache, monkeypatch):

@@ -64,6 +64,7 @@ from .speech_receipts import SpeechReceipts
 # (не тянет rob_box_voice).
 from .observability import (
     is_metrics_enabled,
+    journal_package_lines,
     record_telegram_message,
     start_metrics_server,
 )
@@ -789,6 +790,7 @@ class TelegramNode(Node):
 
 
 def main(args=None):
+    journal_package_lines()
     rclpy.init(args=args)
     node = TelegramNode()
     try:

@@ -100,6 +100,42 @@ def test_melody_without_anacrusis_is_not_padded_at_head():
     assert params["decisions"]["anacrusis_pad_beats"] == 0.0
 
 
+@pytest.mark.parametrize(
+    "rtttl, head",
+    [
+        # Пауза в 1/32 - телефон просыпался: без неё все ноты на сетке, тема начинается с доли 0.
+        ("x:d=8,o=5,b=100:32p,g,g,g,g,4e", "79"),
+        # Пауза записана нарочно: ноты стоят на сетке вместе с ней.
+        ("x:d=8,o=5,b=100:32p,16g.,g,g,g,4e", "None"),
+        # Восьмая - уже музыка (тема судьбы): её не трогаем.
+        ("fifth:d=4,o=5,b=63:8p,8g5,8g5,8g5,2d#5", "None"),
+    ],
+)
+def test_the_phone_wake_pause_does_not_shift_the_tune(rtttl, head):
+    """#5542: ``32p`` первой нотой рингтона сдвигает всю тему на 1/8 доли от ударных."""
+    params = melody_to_compose_params(rtttl_to_melody(rtttl))
+
+    assert params["lead_midi"].split(", ")[0] == head
+
+
+def test_archive_tune_with_a_wake_pause_lands_on_the_drum_grid():
+    entry = RtttlLibrary().get("backinbl")
+    assert entry is not None
+    melody = rtttl_to_melody(entry["rtttl"])
+    assert melody.notes[0] == (None, 0.125)
+
+    params = melody_to_compose_params(melody)
+
+    onset = 0.0
+    onsets = []
+    for token, beats in zip(params["lead_midi"].split(", "), params["lead_dur"].split(", ")):
+        if token != "None":
+            onsets.append(onset)
+        onset += float(beats)
+    assert sum(at % 0.5 == 0 for at in onsets) > len(onsets) / 2
+    assert onset % BEATS_PER_BAR == 0
+
+
 def test_anacrusis_pad_puts_first_strong_note_on_bar_downbeat():
     """issue #2960: гимн России (``national_2``, RTTTL ``8g,8p,c6,...``)
     начинается с затакта — короткой ноты G перед сильной C6. Аранжировщик

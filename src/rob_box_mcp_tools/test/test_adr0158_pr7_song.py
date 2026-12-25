@@ -20,6 +20,7 @@ from rob_box_mcp_tools.engine.gen import song as sg
 from rob_box_mcp_tools.engine.gen.library import GeneratedMusicLibrary
 from rob_box_mcp_tools.engine.gen.provider import GenStatus, GenTicket, GenTrack, GenUnavailable
 from rob_box_mcp_tools.engine.search import ThemeHits
+from rob_box_music import knowledge as kn
 from rob_box_music.source import CacheTrack, SourceAsk, SourceContext, source_ask, source_candidates
 from rob_box_voice.sing_synth import synth_vocal_to_file
 
@@ -147,6 +148,7 @@ def test_suno_tags_come_from_the_table_not_from_the_llm():
         "90s grunge rock, loud-quiet-loud, distorted guitars, deep male vocal",
     )
     assert sg.song_tags(sg.SongRequest("т", "нет-такого"), "")[0] == sg.DEFAULT_GENRE
+    assert sg.song_tags(sg.SongRequest("т"), "", "жалобный рок")[0] == sg.DEFAULT_GENRE
 
 
 # ── текущий голос ─────────────────────────────────────────────────────────────
@@ -258,6 +260,34 @@ def test_g7_the_song_is_sung_by_the_current_voice_with_its_preset(library, provi
     assert library.count == 2 and (result.title, result.provider, result.voice) == ("Я робот", provider, voice)
     assert result.duration_s == 74.8 and result.credits == 12.0  # из ответа провайдера
     assert library.ledger.spent_since("2000-01-01T00:00:00+00:00") == 12.0
+
+
+def _made_with_genre(library, request, answered):
+    """Песня, автор которой ответил жанром ``answered``: ``(просьба автору, схема ответа, заказ в Suno)``."""
+    asked = []
+
+    def ask(system, user, schema):
+        asked.append((user, schema))
+        return {**GOOD, "genre": answered}
+
+    studio, suno, *_ = _studio(library, lyrics=ask)
+    studio.make(request)
+    return (*asked[0], suno.jobs[0])
+
+
+@pytest.mark.parametrize("answered, genre", [("acoustic", "acoustic"), ("детская", "rock"), (None, "rock")])
+def test_the_writer_picks_the_genre_when_the_person_named_none(library, answered, genre):
+    """Песенка про воробушка выходила роком с дисторшном: неназванный жанр молча был роком (#3665)."""
+    user, schema, job = _made_with_genre(library, sg.SongRequest("про воробушка"), answered)
+    assert all(f"{key} ({style.name})" in user for key, style in kn.GEN_STYLES.items())
+    assert schema["properties"]["genre"]["enum"] == list(kn.GEN_STYLES) and "genre" in schema["required"]
+    assert job.style_key == genre and job.style_tags.startswith(kn.GEN_STYLES[genre].tags)
+
+
+def test_the_genre_the_person_named_is_neither_asked_nor_changed(library):
+    user, schema, job = _made_with_genre(library, sg.SongRequest("про воробушка", "grunge"), "acoustic")
+    assert "Жанр: гранж\n" in user and schema is sg.LYRICS_SCHEMA
+    assert job.style_key == "grunge"
 
 
 def test_vocal_workdir_is_removed_after_the_order(library, tmp_path):

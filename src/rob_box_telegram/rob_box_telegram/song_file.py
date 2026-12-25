@@ -75,3 +75,5 @@ async def deliver(sender: Any, chat_id: int, payload: str) -> None:
     except Exception as exc:  # noqa: BLE001 - отказ Bot API не «отправил»
         sender._log.warning("send_audio chat=%s не ушёл: %r", chat_id, exc)
         await sender._say_plain(chat_id, SEND_FAILED)
+        return
+    sender._log.info("песня отправлена chat=%s id=%s «%s»", chat_id, parsed[0], title)
