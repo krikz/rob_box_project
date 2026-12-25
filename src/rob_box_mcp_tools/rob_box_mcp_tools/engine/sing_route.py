@@ -73,22 +73,24 @@ class SingRouteHost:
     ``states`` — состояния провайдеров (доска ``ProviderStateReporter``), ``chooser`` — тот же выбиратель, что у пути
     музыки (``chooser_from_env``); ``mark`` — метка строки лога: у Личности :data:`MARK`, у чата Telegram — своя
     (:meth:`for_log`, ревью #4153: ход чата не принимается за голосовой путь); ``known`` — порт к библиотекам музыки:
-    ``реплика -> назвала ли она пьесу, которую робот знает``."""
+    ``реплика -> назвала ли она пьесу, которую робот знает``; ``live`` — идёт ли вечер вживую
+    (``evening.live_evening``, #6949): поёт сам робот, генерация — только названная («сгенерируй песню»)."""
 
     def __init__(
         self, chooser: Chooser, states: Callable[[], Sequence[Any]], log: Callable[[str], Any], mark: str = MARK,
-        known: Callable[[str], bool] = knows_nothing,
+        known: Callable[[str], bool] = knows_nothing, live: Callable[[], bool] = lambda: False,
     ) -> None:
         self._chooser = chooser
         self._states = states
         self._log = log
         self._mark = mark
         self._known = known
+        self._live = live
 
     def for_log(self, mark: str) -> "SingRouteHost":
-        """Тот же путь пения (выбиратель, доска провайдеров и порт к музыке — одни), строки лога — с другой меткой:
-        хост чата."""
-        return SingRouteHost(self._chooser, self._states, self._log, mark, self._known)
+        """Тот же путь пения (выбиратель, доска провайдеров, порт к музыке и вечер — одни), строки лога — с другой
+        меткой: хост чата."""
+        return SingRouteHost(self._chooser, self._states, self._log, mark, self._known, self._live)
 
     def __call__(self, text: str, recent: Sequence[str], playing: bool, voiced: bool = False,
                  in_set: bool = False) -> str:
@@ -99,11 +101,12 @@ class SingRouteHost:
             return way
         if not voiced and self._sung_piece(text):
             return NAMED_ROUTE
-        health = gen_health(self._states())
-        ctx = SingContext(tuple(recent), playing, not health or health in PROVIDER_USABLE_HEALTH, health, voiced)
-        route = choose_sing(text, ctx, self._chooser)
+        health, live = gen_health(self._states()), self._live()
+        gen_ok = not live and (not health or health in PROVIDER_USABLE_HEALTH)
+        route = choose_sing(text, SingContext(tuple(recent), playing, gen_ok, health, voiced), self._chooser)
         if route.id:
-            self._log(f"{self._mark} {route.line()}{' голос назван' if voiced else ''}")
+            why = f"{' голос назван' if voiced else ''}{' вечер вживую' if live else ''}"
+            self._log(f"{self._mark} {route.line()}{why}")
             return route.id
         edit = "" if has_word(text, EDIT_OTHER_OWNER_STEMS) else edit_route(text, playing)
         if edit:

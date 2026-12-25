@@ -437,6 +437,7 @@ def _attach_player_owner(node: Any, runtime: Any) -> Optional[PlayerOwner]:
     node.registry.register(GenerateMusicTool(node, request))  # ADR-0158 §3.3: просьба, тот же путь
     node.registry.register(EditMusicTool(node, request))  # #4029: правка играющего на такте, не новый трек
     request.warm()  # #3577: индекс партитур и каталог — в фоне до первого заказа (бюджет старта 2.5 с)
+    owner.extra = dj_set.render.evening.facts  # #6949: «сегодня всё вживую» — и диалогу: песню тогда поёт робот
     owner.publish_state()
     node.get_logger().info(
         f"🎵 движок v2: владелец плеера — единственный писатель {MUSIC_STATE_TOPIC} и "

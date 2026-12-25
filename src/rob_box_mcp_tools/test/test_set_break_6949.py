@@ -259,7 +259,7 @@ def test_the_way_to_play_changes_while_the_set_waits(tmp_path):
     """«Дальше вживую» под песней — о сете: способ на вечер тут ни при чём."""
     rig = _show(tmp_path)
     song, _said = _order(rig)
-    assert _hear(rig, "дальше вживую") == kn.RENDER_PHRASES["set"][LIVE] and rig.dj.render.evening == ""
+    assert _hear(rig, "дальше вживую") == kn.RENDER_PHRASES["set"][LIVE] and rig.dj.render.evening.mode == ""
     back, _pause = _end(rig, song)
     own = rig.dj.editor.recipes.get(back["track_id"]).plan
     assert _side(rig) == LIVE and back["bpm"] == own.bpm > kn.AUDIO_DEFAULT_BPM

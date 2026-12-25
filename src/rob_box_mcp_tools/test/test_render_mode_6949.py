@@ -11,6 +11,7 @@
 import asyncio
 import itertools
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -20,9 +21,11 @@ from rob_box_dialog.address import VOICE, Addressed
 from rob_box_dialog.respond import ActionResult
 from rob_box_dialog.session import MusicStateRef, Session
 from rob_box_dialog.turn import TurnEngine
+from rob_box_dialog_host.music_player_state import parse_music_state
 from rob_box_mcp_tools.engine import live_set
 from rob_box_mcp_tools.engine.dj_lines import TransitionLines
 from rob_box_mcp_tools.engine.engine_tools import DjSetTool, EditMusicTool, RequestMusicTool
+from rob_box_mcp_tools.engine.evening import live_evening
 from rob_box_mcp_tools.engine.gen import gen_session as gs
 from rob_box_mcp_tools.engine.gen.library import GeneratedMusicLibrary
 from rob_box_mcp_tools.engine.search import ThemeHits
@@ -36,7 +39,7 @@ from .test_adr0158_pr8_gen_set import Kie, _fake_audio_track
 from .test_backing_deck import _confirm
 from .test_edit_music_4029 import _clock_wait, _events, _live_rig
 from .test_engine_session import BLEND, _started
-from .test_sing_route_host_4079 import NoModel, Ports
+from .test_sing_route_host_4079 import Model, NoModel, Ports
 
 pytestmark = pytest.mark.unit
 
@@ -74,6 +77,7 @@ def _studio(tmp_path, cached=6, money=True, style="club", theme=""):
                                records=lambda ids: {}, words=lambda word: ThemeHits(), gen_library=lambda: rig.lib)
     rig.dj.adapter = rig.dj.editor.adapter = rig.adapter
     rig.dj.editor._wait = _clock_wait(rig)
+    rig.owner.extra = rig.dj.render.evening.facts
     rig.edit = EditMusicTool(node, rig.req)
     return rig
 
@@ -271,7 +275,7 @@ def test_words_of_the_order_are_stronger_than_the_evening(tmp_path):
 
 def test_the_evening_ends_by_itself(tmp_path):
     rig, now = _studio(tmp_path), [1000.0]
-    rig.dj.render._clock = lambda: now[0]
+    rig.dj.render.evening._clock = lambda: now[0]
     _hear(rig, "сегодня всё вживую")
     now[0] += kn.RENDER_LASTS_S + 1
     _start(rig)
@@ -523,6 +527,65 @@ class SetPorts(Ports):
     def say(self, turn_id, epoch, text, *args, **kwargs):
         self.said.append(text)
         return "sp"
+
+
+# --- песня в вечер вживую: её путь выбирает процесс диалога, до модели -----------------------------------------------
+
+
+def _singer(rig):
+    """Хост пути пения в процессе диалога: о музыке он знает только снимок ``/voice/music/state``. Выбиратель каждый раз
+    зовёт генерацию — если его спросят."""
+    lines, model = [], Model("generate:song:V6")
+    snapshot = lambda: parse_music_state(rig.states[-1]) if rig.states else None  # noqa: E731
+    host = SingRouteHost(DeterministicChooser(model), lambda: [], lines.append, live=lambda: live_evening(snapshot()))
+    return host, lines, model
+
+
+@pytest.mark.parametrize("words,route", [
+    ("Робот, спой про енота", "live:song"), ("Робот, спой рэп про енота", "live:rap"),
+    ("Робот, спой своим голосом про енота", "live:song"), ("Робот, сочини песню про енота", "live:song"),
+    ("Робот, сгенерируй песню про енота", "generate:song:V6"),  # путь назван словами
+    ("Робот, запиши песню про енота", "generate:song:V6"),
+])
+def test_in_a_live_evening_the_robot_sings_itself(tmp_path, words, route):
+    rig = _studio(tmp_path)
+    host, lines, model = _singer(rig)
+    _hear(rig, "сегодня всё играем вживую")
+    assert host(words, ("сохрани для Бориса",), True) == route
+    assert not model.questions and lines[-1].endswith(" вечер вживую")
+    chat = host.for_log("💬 [tg-agent]")  # из чата Telegram — так же
+    assert chat(words, ("сохрани для Бориса",), True) == route
+
+
+def test_after_the_live_evening_the_song_is_chosen_as_before(tmp_path):
+    """Выбирает чойсер — до «сегодня всё вживую», после «верни готовые» и когда вечер кончился сам."""
+    rig = _studio(tmp_path)
+    host, lines, model = _singer(rig)
+    asked = lambda: host("Робот, спой про енота", ("сохрани для Бориса",), True)  # noqa: E731
+    assert asked() == "generate:song:V6"
+    _hear(rig, "сегодня всё играем вживую")
+    assert asked() == "live:song"
+    _hear(rig, "верни готовые")
+    assert asked() == "generate:song:V6" and len(model.questions) == 2 and "вечер" not in lines[-1]
+    _hear(rig, "сегодня чередуй живые и готовые")  # вперемешку — не «всё вживую»
+    assert rig.dj.render.evening.mode == MIX and asked() == "generate:song:V6"
+
+
+def test_the_live_evening_stays_in_the_snapshot_while_the_music_changes(tmp_path):
+    """Снимок один на всех: вечер в нём и пока играет сет, и после стопа; его срок считает читатель."""
+    rig = _studio(tmp_path)
+    _hear(rig, "сегодня всё играем вживую")
+    until = parse_music_state(rig.states[-1]).dj_info["live_until"]
+    assert until == pytest.approx(time.time() + kn.RENDER_LASTS_S, abs=5)
+    _start(rig)
+    _next(rig)
+    rig.dj.execute(action="stop")
+    assert len(rig.states) > 3 and all(live_evening(parse_music_state(state)) for state in rig.states)
+    old = SimpleNamespace(dj_info={"live_until": time.time() - 1})
+    assert not live_evening(old) and not live_evening(None) and not live_evening(SimpleNamespace(dj_info=None))
+
+
+# --- ход целиком -----------------------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("words,mode", [("Робот, дальше вживую", LIVE), ("чередуй живые и готовые", MIX)])
