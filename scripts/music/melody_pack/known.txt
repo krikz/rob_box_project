@@ -1,0 +1,462 @@
+# Известные пьесы: как их зовут каталоги и как — люди.
+#
+#     имена в каталогах через ; | название, которое объявит колонка; как ещё просят | автор | слова о мелодии | запись
+#
+# Запись нужна, если каталог выбирает не ту: начало имени файла партитуры или ring:имя. За ней — где мелодия, если
+# сборщик ошибся и тут: #партия, @доля, с которой петь, =темп четвертей в минуту.
+#
+# Одинаковые пьесы под разными именами каталога сводит вместе эта строка: сверять версии друг с другом тогда проще.
+
+# --- к Новому году и Рождеству
+v lesu rodilas elochka; the forest raised a christmas tree | В лесу родилась ёлочка | Бекман | новогодняя, детская
+jingle bells | Jingle Bells; Джингл белс; Бубенцы | James Pierpont | новогодняя, весёлая
+jingle bell rock | Jingle Bell Rock; Джингл белл рок | Bobby Helms | новогодняя, рок
+carol of the bells; shchedryk; carol bells | Щедрик; Колокольчики; Песня колокольчиков | Николай Леонтович | новогодняя, народная
+silent night; stille nacht | Тихая ночь; Silent Night | Franz Gruber | новогодняя, церковная
+last christmas | Last Christmas; Ласт кристмас; Прошлое Рождество | Wham! | новогодняя, поп
+let it snow; let it snow let it snow let it snow | Let It Snow; Пусть идёт снег; Лет ит сноу | Jule Styne | новогодняя, джаз
+feliz navidad | Feliz Navidad; Фелиз навидад | José Feliciano | новогодняя, весёлая
+all i want for christmas is you | All I Want for Christmas Is You | Mariah Carey | новогодняя, поп
+rudolph the red nosed reindeer | Рудольф — красноносый олень; Олень Рудольф | Johnny Marks | новогодняя, детская
+we wish you a merry christmas | We Wish You a Merry Christmas; Счастливого Рождества | | новогодняя, весёлая
+deck the halls | Deck the Halls; Дек зе холс | | новогодняя, весёлая
+dance of the sugar plum fairy; sugar plum fairy | Танец феи Драже; Фея Драже | Чайковский | классическая, новогодняя | pdmx_Qmcj8gXjgC@8.5
+nutcracker march; march from the nutcracker; march nutcracker | Марш из «Щелкунчика»; Щелкунчик | Чайковский | классическая, новогодняя | pdmx_QmP9aZReNZ4
+waltz of the flowers; valse des fleurs | Вальс цветов | Чайковский | классическая, новогодняя
+russian dance trepak; trepak; russian dance nutcracker; russian dance | Трепак; Русский танец из «Щелкунчика» | Чайковский | классическая, новогодняя | pdmx_QmRJMUqnsz@0
+o holy night; cantique de noel | O Holy Night; Святая ночь | Adolphe Adam | новогодняя, церковная
+joy to the world | Joy to the World; Радуйся, мир | Georg Friedrich Händel | новогодняя, церковная
+the first noel; first noel | The First Noel | | новогодняя, церковная
+god rest ye merry gentlemen; god rest you merry gentlemen | God Rest Ye Merry Gentlemen | | новогодняя, церковная
+o come all ye faithful; adeste fideles | Adeste Fideles; O Come All Ye Faithful | John Francis Wade | новогодняя, церковная
+o christmas tree; o tannenbaum; oh christmas tree | О ёлочка; O Tannenbaum | | новогодняя, народная
+little drummer boy; the little drummer boy | Маленький барабанщик; Little Drummer Boy | Katherine Davis | новогодняя
+white christmas | White Christmas; Белое Рождество | Irving Berlin | новогодняя, джаз
+winter wonderland | Winter Wonderland | Felix Bernard | новогодняя, джаз
+frosty the snowman | Снеговик Фрости; Frosty the Snowman | Steve Nelson | новогодняя, детская
+santa claus is coming to town; santa claus is comin to town | Santa Claus Is Coming to Town; Санта-Клаус едет в город | Fred Coots | новогодняя, весёлая
+have yourself a merry little christmas | Have Yourself a Merry Little Christmas | Hugh Martin | новогодняя, джаз
+sleigh ride | Катание на санях; Sleigh Ride | Leroy Anderson | новогодняя, весёлая | pdmx_QmVVL8uh8@11
+auld lang syne | Старое доброе время; Auld Lang Syne | | новогодняя, народная
+let it go | Отпусти и забудь; Let It Go; Холодное сердце | Kristen Anderson-Lopez | из мультфильма, новогодняя
+
+# --- русские и советские
+katyusha; катюша | Катюша; про Катюшу | Матвей Блантер | советская, военная
+moscow nights; подмосковные вечера; midnight in moscow; podmoskovnye vechera | Подмосковные вечера | Соловьёв-Седой | советская, лирическая
+dark eyes; очи черные; ochi chyornye; les yeux noirs; dark eyes les yeux noirs | Очи чёрные | | романс, народная
+polyushka polye; polyushko pole; полюшко поле; meadowlands | Полюшко-поле | Лев Книппер | советская, военная
+les bateliers de la volga; song of the volga boatmen; volga boatmen; эй ухнем | Эй, ухнем; Дубинушка; Бурлаки | | народная
+murka russian folk; murka; мурка | Мурка | | блатная
+those were the days; дорогой длинною | Дорогой длинною; Those Were the Days | Борис Фомин | романс
+korobeiniki; tetris; tetris theme; коробейники; tetris theme a; korobeiniki tetris | Тетрис; Коробейники | | из игры, народная
+russian national anthem; national anthem of russia; гимн россии; state anthem of the russian federation; glorious state anthem soviet union; soviet national anthem; soviet anthem; national anthem of the ussr; hymn of the soviet union; ussr anthem; state anthem of the soviet union | Гимн России; Гимн СССР; Гимн Советского Союза | Александр Александров | гимн, советская
+farewell of slavianka; прощание славянки; farewell to slavianka; slavianka | Прощание славянки | Василий Агапкин | марш, военная | pdmx_QmXRpgfRfA@7
+the internationale; internationale; l internationale; интернационал | Интернационал | Pierre Degeyter | гимн, советская
+smuglyanka; смуглянка | Смуглянка; Смуглянка-молдаванка | Анатолий Новиков | советская, военная | pdmx_QmQPHqtba@8
+tachanka; тачанка; песня о тачанке | Тачанка; Песня о тачанке | Константин Листов | советская, военная
+warszawianka; varshavianka; варшавянка; warszawaianka 1905 | Варшавянка; Вихри враждебные | Józef Pławiński | гимн, советская | pdmx_QmX2AgtM9Ef@8
+пусть бегут неуклюже | День рождения крокодила Гены; Пусть бегут неуклюже; Я играю на гармошке | Владимир Шаинский | из мультфильма, детская
+прекрасное далеко; prekrasnoe daleko; prekrasnoie daleko | Прекрасное далёко | Евгений Крылатов | советская, детская | pdmx_QmWnPzv8XHh
+кукушка; kukushka | Кукушка | Виктор Цой; Кино | рок
+kalinka; калинка | Калинка | | народная, весёлая
+all the things she said; ya soshla s uma | Я сошла с ума; All the Things She Said | Тату | поп
+not gonna get us; nas ne dogonyat | Нас не догонят; Not Gonna Get Us | Тату | поп
+farewell to the homeland; oginski polonaise; ogonski polonaise; polonaise oginski; pozegnanie ojczyzny; farewell to homeland; полонез огинского | Полонез Огинского; Прощание с родиной | Михал Огинский | классическая, грустная | pdmx_QmUYvL5xyU9
+лесник; lesnik korol i shut; lesnik | Лесник | Король и Шут | рок | pdmx_Qma4M1xnRM1
+kukla kolduna korol i shut; kukla kolduna; кукла колдуна | Кукла колдуна | Король и Шут | рок | pdmx_QmXETZ3pKN
+падал прошлогодний снег | Падал прошлогодний снег | Григорий Гладков | из мультфильма, детская
+vizisi | Ну, погоди!; Волк и заяц | Tamás Deák | из мультфильма, весёлая | pdmx_QmWLZSTPHbr
+одинокая гармонь | Одинокая гармонь; Снова замерло всё до рассвета | Борис Мокроусов | советская, лирическая | pdmx_QmPrpfWSYh@21
+темная ночь | Тёмная ночь | Никита Богословский | советская, лирическая | pdmx_QmbRA9wxmYC
+марш советских танкистов | Марш советских танкистов; Броня крепка и танки наши быстры | братья Покрасс | советская, марш
+the red army is the strongest | Красная армия всех сильней; Белая армия, чёрный барон | Самуил Покрасс | советская, марш | pdmx_QmSLXAM1sJs
+на сопках маньчжурии; on the hills of manchuria | На сопках Маньчжурии | Илья Шатров | вальс, грустная
+московские окна | Московские окна | Тихон Хренников | советская, лирическая
+dolgaja doroga v djunah | Долгая дорога в дюнах | Раймонд Паулс | из кино, советская | pdmx_QmX9VzciNpL
+gramophone waltz doga; gramophone waltz | Граммофон; Вальс «Граммофон» | Евгений Дога | вальс | pdmx_QmT4D7BniX
+waltz for irene | Вальс Ирэн; Шерлок Холмс | Владимир Дашкевич | из кино, вальс | pdmx_QmajGoA8Hy
+gorod | Город | Земфира | рок | pdmx_QmWrw27xuC
+я встретил вас; я встретил вас i met you | Я встретил вас | | романс | pdmx_QmcKQyqjJPf
+выхожу один я на дорогу; alone i set out on the road | Выхожу один я на дорогу | Елизавета Шашина | романс, грустная | pdmx_QmRzKre9RQw
+ямщик не гони лошадей | Ямщик, не гони лошадей | Яков Фельдман | романс, грустная
+ах зачем эта ночь | Ах, зачем эта ночь | | романс, грустная
+а напоследок я скажу | А напоследок я скажу | Андрей Петров | романс, из кино
+romance | Романс Свиридова; Метель; Романс из «Метели»; Романс | Георгий Свиридов | романс, из кино, грустная | pdmx_QmWoV8C1tJ@22
+то не ветку клонит; то не ветер ветку клонит | То не ветер ветку клонит | | народная, грустная | pdmx_QmZwjbNPt7
+все бы я по горенке ходила; всё бы я по горенке ходила | Всё бы я по горенке ходила | | народная, грустная
+stenka razin; iz za ostrova na strezhen | Из-за острова на стрежень; Стенька Разин | | народная
+schone minka; russian folk song little minka; little minka | Ехал казак за Дунай | | народная, весёлая
+cossack lullaby | Казачья колыбельная; Спи, младенец мой прекрасный | | колыбельная, народная
+баюшки баю | Баю-баюшки-баю; Баюшки-баю | | колыбельная, народная
+спи моя радость усни | Спи, моя радость, усни | Bernhard Flies; Wolfgang Amadeus Mozart | колыбельная
+bublitchki | Бублички; Купите бублички | | блатная, весёлая
+семь сорок | Семь сорок; Семь-сорок | | народная, танец
+russian sailor s dance; russian sailors dance | Яблочко; Танец моряков | Рейнгольд Глиэр | классическая, танец
+slav sya; славься | Славься | Михаил Глинка | гимн, классическая
+боже царя храни | Боже, царя храни | Алексей Львов | гимн
+смело товарищи в ногу | Смело, товарищи, в ногу | | гимн, советская
+и вновь продолжается бой | И вновь продолжается бой | Александра Пахмутова | советская, марш
+до свиданья москва | До свиданья, Москва; Олимпийский мишка | Александра Пахмутова | советская, грустная
+итальянская полька; italian polka; polka italienne | Итальянская полька | Сергей Рахманинов | классическая, танец
+
+# --- классика
+fur elise; for elise | К Элизе | Ludwig van Beethoven | классическая
+moonlight sonata; moonlight sonata 1st movement; sonata 14 moonlight; mondscheinsonate; moonlight sonata first movement | Лунная соната | Ludwig van Beethoven | классическая, грустная
+ode to joy; ode an die freude; symphony 9 ode to joy | Ода к радости | Ludwig van Beethoven | классическая, гимн
+symphony 5; beethoven symphony 5; symphony 5 1st movement; beethoven 5th symphony; fifth symphony | Пятая симфония; Симфония номер пять; Судьба стучится в дверь | Ludwig van Beethoven | классическая | pdmx_Qmb3TdvE21@0
+eine kleine nachtmusik; a little night music | Маленькая ночная серенада | Wolfgang Amadeus Mozart | классическая, весёлая | pdmx_QmYuFeVdC9@0
+rondo alla turca; turkish march; alla turca | Турецкий марш; Рондо в турецком стиле | Wolfgang Amadeus Mozart | классическая, марш
+symphony 40; mozart symphony 40 | Сороковая симфония; Симфония номер сорок | Wolfgang Amadeus Mozart | классическая | pdmx_QmNsmhXwgGB
+lacrimosa; lacrimosa requiem; requiem lacrimosa | Лакримоза; Реквием Моцарта | Wolfgang Amadeus Mozart | классическая, грустная
+queen of the night; der holle rache; queen of the night aria; der holle rache kocht in meinem herzen | Ария Царицы ночи | Wolfgang Amadeus Mozart | классическая, женский голос
+the marriage of figaro; marriage of figaro overture; le nozze di figaro; overture to the marriage of figaro | Свадьба Фигаро | Wolfgang Amadeus Mozart | классическая
+toccata and fugue in d minor; toccata and fugue; toccata fugue; toccata et fugue; toccata und fuge | Токката и фуга ре минор; Токката и фуга; Токката Баха | Johann Sebastian Bach | классическая, страшная | pdmx_QmaLUdodH3@0
+air on the g string; air on g string; air | Ария на струне соль; Ария Баха | Johann Sebastian Bach | классическая | pdmx_QmX6WJtxDN@0
+jesu joy of mans desiring; jesu joy of man s desiring | Иисус, радость желаний человеческих | Johann Sebastian Bach | классическая, церковная
+badinerie | Шутка Баха; Шутка; Бадинери | Johann Sebastian Bach | классическая, весёлая
+minuet in g; minuet in g major; minuet g; minuet | Менуэт соль мажор; Менуэт | Christian Petzold | классическая
+canon in d; pachelbel canon; pachelbels canon; canon; pachelbel s canon in d; canon in d major | Канон Пахельбеля; Канон ре мажор | Johann Pachelbel | классическая
+spring vivaldi; spring; the four seasons spring; four seasons spring; la primavera; spring four seasons | Весна; Времена года, Весна | Antonio Vivaldi | классическая, весёлая
+winter vivaldi; winter; the four seasons winter; four seasons winter; l inverno; winter four seasons | Зима; Времена года, Зима | Antonio Vivaldi | классическая
+summer vivaldi; the four seasons summer; four seasons summer; l estate; summer presto; summer four seasons | Лето; Гроза; Времена года, Лето | Antonio Vivaldi | классическая
+in the hall of the mountain king; hall of the mountain king; в пещере горного короля | В пещере горного короля | Edvard Grieg | классическая, страшная
+morning mood; morning; peer gynt morning mood | Утро; Утреннее настроение | Edvard Grieg | классическая
+swan lake; swan lake theme; лебединое озеро | Лебединое озеро | Чайковский | классическая, грустная
+flight of the bumblebee; flight of the bumble bee; the flight of the bumblebee | Полёт шмеля | Римский-Корсаков | классическая, весёлая
+hungarian dance 5; hungarian dance no 5; ungarischer tanz 5; hungarian dance | Венгерский танец номер пять; Венгерский танец | Johannes Brahms | классическая, танец
+lullaby brahms; brahms lullaby; wiegenlied; cradle song | Колыбельная Брамса | Johannes Brahms | колыбельная, классическая
+sabre dance; saber dance; танец с саблями | Танец с саблями | Арам Хачатурян | классическая, весёлая
+masquerade waltz; masquerade; waltz from masquerade; вальс из маскарада | Вальс из «Маскарада»; Маскарад | Арам Хачатурян | классическая, вальс | pdmx_QmUWZYiDzK@60=180
+waltz 2; second waltz; the second waltz; waltz no 2; shostakovich waltz 2; jazz suite 2 waltz 2; waltz 2 shostakovich | Вальс номер два; Второй вальс; Вальс Шостаковича | Дмитрий Шостакович | классическая, вальс
+the blue danube; blue danube; an der schonen blauen donau; blue danube waltz; the blue danube waltz | На прекрасном голубом Дунае; Голубой Дунай | Johann Strauss | классическая, вальс
+radetzky march; radetzky marsch | Марш Радецкого | Johann Strauss | классическая, марш
+william tell overture; william tell; william tell overture finale | Увертюра к «Вильгельму Теллю»; Вильгельм Телль | Gioachino Rossini | классическая, весёлая
+barber of seville; the barber of seville; largo al factotum; barber of seville overture; il barbiere di siviglia | Севильский цирюльник; Фигаро | Gioachino Rossini | классическая, весёлая
+can can; cancan; galop infernal; infernal galop; orpheus in the underworld; the can can | Канкан | Jacques Offenbach | классическая, весёлая
+barcarolle; barcarolle offenbach | Баркарола | Jacques Offenbach | классическая
+ride of the valkyries; the ride of the valkyries; ritt der walkuren; walkurenritt | Полёт валькирий | Richard Wagner | классическая | pdmx_QmNvwJ9vAR#1@53.5
+bridal chorus; here comes the bride; wedding march wagner | Свадебный хор; Свадебный марш Вагнера | Richard Wagner | классическая, свадебная
+wedding march; wedding march mendelssohn; hochzeitsmarsch | Свадебный марш | Felix Mendelssohn | классическая, свадебная
+habanera; carmen habanera; habanera from carmen; l amour est un oiseau rebelle | Хабанера; Кармен | Georges Bizet | классическая
+toreador song; toreador; march of the toreadors; les toreadors; toreador march; chanson du toreador | Марш тореадора; Тореадор | Georges Bizet | классическая, марш
+la donna e mobile | Сердце красавицы; La donna è mobile | Giuseppe Verdi | классическая
+libiamo ne lieti calici; brindisi; libiamo; la traviata; brindisi from la traviata | Застольная из «Травиаты»; Травиата | Giuseppe Verdi | классическая, застольная
+nessun dorma | Nessun Dorma; Турандот; Нессун дорма | Giacomo Puccini | классическая
+ave maria schubert; ave maria; ave maria d 839; ellens gesang iii | Аве Мария | Franz Schubert | классическая, церковная | pdmx_QmUThamomH@16
+serenade; standchen; schubert serenade; serenade schubert; standchen serenade | Серенада Шуберта; Серенада | Franz Schubert | классическая | pdmx_QmRUQi9HSb@12
+nocturne op 9 no 2; nocturne 9 2; nocturne in e flat major; nocturne op 9 2; nocturne 2 | Ноктюрн Шопена; Ноктюрн | Frédéric Chopin | классическая
+funeral march; marche funebre; chopin funeral march; funeral march chopin | Похоронный марш | Frédéric Chopin | классическая, грустная
+minute waltz; waltz op 64 no 1; waltz 64 1 | Вальс-минутка | Frédéric Chopin | классическая, вальс
+liebestraum; liebestraum 3; liebestraum no 3; dream of love | Грёзы любви | Franz Liszt | классическая | pdmx_QmaAG3NLLT@0
+hungarian rhapsody 2; hungarian rhapsody no 2; hungarian rhapsody | Венгерская рапсодия | Franz Liszt | классическая
+gymnopedie 1; gymnopedie no 1; gymnopedie; gymnopedies; trois gymnopedies; gymnopedie i | Гимнопедия | Erik Satie | классическая, грустная
+clair de lune; clair de lune debussy | Лунный свет | Claude Debussy | классическая
+the swan; le cygne; swan saint saens; the swan le cygne | Лебедь | Camille Saint-Saëns | классическая | pdmx_QmcQnyeMdp@0
+danse macabre | Пляска смерти | Camille Saint-Saëns | классическая, страшная
+bolero; bolero ravel; ravel bolero | Болеро | Maurice Ravel | классическая
+promenade; pictures at an exhibition; promenade pictures at an exhibition; pictures at an exhibition promenade | Картинки с выставки; Прогулка | Модест Мусоргский | классическая | pdmx_QmXaMthjVg@58
+dance of the knights; montagues and capulets; romeo and juliet dance of the knights | Танец рыцарей; Монтекки и Капулетти | Сергей Прокофьев | классическая
+peter and the wolf; peter wolf | Петя и волк | Сергей Прокофьев | классическая, детская
+also sprach zarathustra; thus spoke zarathustra; 2001 a space odyssey | Так говорил Заратустра; Космическая одиссея | Richard Strauss | классическая, из кино | pdmx_QmXNmGyKDk@0
+o fortuna; carmina burana; carmina burana o fortuna | О Фортуна; Кармина Бурана | Carl Orff | классическая, страшная
+new world symphony; symphony 9 new world; from the new world; symphony from the new world; largo new world symphony; going home; new world symphony largo | Из Нового Света; Симфония «Из Нового Света» | Antonín Dvořák | классическая
+1812 overture; overture 1812 | Увертюра 1812 год | Чайковский | классическая, военная
+piano concerto 1 tchaikovsky; piano concerto 1; tchaikovsky piano concerto 1; piano concerto no 1 in b flat minor | Первый концерт Чайковского | Чайковский | классическая | pdmx_QmbmWnH2K9@14
+waltz sleeping beauty; sleeping beauty waltz; sleeping beauty; the sleeping beauty waltz; once upon a dream | Вальс из «Спящей красавицы»; Спящая красавица | Чайковский | классическая, вальс | pdmx_QmbQK9GGei@0=180
+old french song; ancient french song; an old french song | Старинная французская песенка | Чайковский | классическая, детская
+adagio in g minor; albinoni adagio; adagio albinoni; adagio | Адажио Альбинони; Адажио | Remo Giazotto | классическая, грустная
+caprice 24; caprice no 24; paganini caprice 24; caprice 24 paganini | Каприс Паганини; Двадцать четвёртый каприс | Niccolò Paganini | классическая
+czardas; csardas; csardas monti; czardas monti | Чардаш | Vittorio Monti | классическая, весёлая
+vocalise | Вокализ | Сергей Рахманинов | классическая, грустная
+prelude in c sharp minor; prelude c sharp minor; prelude in c minor rachmaninoff; prelude 3 2; prelude op 3 no 2 | Прелюдия до-диез минор | Сергей Рахманинов | классическая, страшная
+the entertainer; entertainer | Артист эстрады; The Entertainer; Энтертейнер; Регтайм | Scott Joplin | джаз, весёлая
+maple leaf rag | Рэгтайм «Кленовый лист»; Maple Leaf Rag | Scott Joplin | джаз, весёлая
+summertime | Колыбельная Клары; Summertime; Саммертайм | George Gershwin | джаз, колыбельная
+rhapsody in blue | Рапсодия в стиле блюз | George Gershwin | джаз, классическая
+entry of the gladiators; entrance of the gladiators; entry of gladiators | Выход гладиаторов; Цирковой марш | Julius Fučík | классическая, весёлая
+pomp and circumstance; pomp and circumstance march 1; land of hope and glory; pomp and circumstance 1 | Помпа и обстоятельства; Торжественный марш | Edward Elgar | классическая, марш
+jupiter; jupiter the planets; jupiter the bringer of jollity; the planets jupiter | Юпитер | Gustav Holst | классическая
+dance of the hours; danza delle ore | Танец часов | Amilcare Ponchielli | классическая, весёлая | pdmx_QmUaCMpveEv@9.5
+
+# --- кино и сериалы
+imperial march; star wars imperial march; imperial march 1; star wars imperial march 1; darth vaders theme | Имперский марш; Марш Дарта Вейдера; Дарт Вейдер | John Williams | из кино, марш, страшная
+star wars; star wars main theme; star wars start; star wars start 1 | Звёздные войны; Star Wars; Стар ворс | John Williams | из кино
+star wars cantina; cantina band | Кантина; Музыка из бара «Звёздных войн»; Cantina Band | John Williams | из кино, весёлая
+hedwigs theme; harry potter; harry potter 1 | Гарри Поттер; Тема Хедвиги; Hedwig's Theme | John Williams | из кино
+hes a pirate; he is a pirate; pirates of the caribbean | Пираты Карибского моря; Он пират; Джек Воробей; He's a Pirate | Klaus Badelt | из кино
+mission impossible | Миссия невыполнима; Mission: Impossible | Lalo Schifrin | из кино
+james bond; james bond theme; james bond 007 | Джеймс Бонд; Агент 007; James Bond | Monty Norman | из кино
+pink panther; the pink panther; pink panther 1 | Розовая пантера; The Pink Panther | Henry Mancini | из кино, джаз
+indiana jones; indiana jones 1; raiders march | Индиана Джонс; Indiana Jones | John Williams | из кино, марш
+jurassic park | Парк юрского периода; Jurassic Park | John Williams | из кино
+the godfather; godfather waltz; godfather love theme; speak softly love; godfather 1 | Крёстный отец; The Godfather | Nino Rota | из кино, грустная
+my heart will go on; titanic; my heart will go on titanic | Титаник; My Heart Will Go On; Песня из «Титаника» | Céline Dion; James Horner | из кино, грустная
+game of thrones | Игра престолов; Game of Thrones | Ramin Djawadi | из сериала
+the good the bad and the ugly; good bad ugly | Хороший, плохой, злой; The Good, the Bad and the Ugly | Ennio Morricone | из кино
+eye of the tiger; rocky eye of the tiger | Глаз тигра; Eye of the Tiger | Survivor | рок, из кино
+gonna fly now; rocky | Рокки; Gonna Fly Now; Rocky | Bill Conti | из кино
+ghostbusters | Охотники за привидениями; Ghostbusters | Ray Parker Jr. | из кино, весёлая
+back to the future | Назад в будущее; Back to the Future | Alan Silvestri | из кино
+the simpsons; simpsons; simpsons 1 | Симпсоны; The Simpsons | Danny Elfman | из мультфильма, весёлая
+futurama; futurama 1 | Футурама; Futurama | Christopher Tyng | из мультфильма
+the x files; x files | Секретные материалы; The X-Files | Mark Snow | из сериала, страшная
+friends; ill be there for you | Друзья; I'll Be There for You; Песня из «Друзей» | The Rembrandts | из сериала, поп
+requiem for a dream; lux aeterna | Реквием по мечте; Requiem for a Dream; Lux Aeterna | Clint Mansell | из кино, грустная | pdmx_Qmax9ovvUj@12
+schindlers list | Список Шиндлера; Schindler's List | John Williams | из кино, грустная
+forrest gump; feather theme forrest gump | Форрест Гамп; Forrest Gump | Alan Silvestri | из кино
+lord of the rings; concerning hobbits | Властелин колец; Хоббиты; The Lord of the Rings | Howard Shore | из кино
+over the rainbow; somewhere over the rainbow | Где-то за радугой; Over the Rainbow; Волшебник страны Оз | Harold Arlen | из кино, колыбельная
+sherlock; sherlock opening; sherlock holmes | Шерлок; Шерлок Холмс; Sherlock | David Arnold | из сериала
+doctor who | Доктор Кто; Doctor Who | Ron Grainer | из сериала
+stranger things | Очень странные дела; Stranger Things | Kyle Dixon | из сериала, электронная
+twin peaks | Твин Пикс; Twin Peaks | Angelo Badalamenti | из сериала
+batman | Бэтмен; Batman | Neal Hefti | из кино
+the addams family; addams family | Семейка Аддамс; The Addams Family | Vic Mizzy | из сериала, весёлая
+inspector gadget; inspector gadget 1 | Инспектор Гаджет; Inspector Gadget | Shuki Levy | из мультфильма
+tom and jerry | Том и Джерри; Tom and Jerry | Scott Bradley | из мультфильма, весёлая
+knight rider | Рыцарь дорог; Knight Rider | Stu Phillips | из сериала
+macgyver | Макгайвер; MacGyver | Randy Edelman | из сериала
+benny hill; yakety sax; yakety | Бенни Хилл; Yakety Sax | Boots Randolph | из сериала, весёлая
+chariots of fire | Огненные колесницы; Chariots of Fire | Vangelis | из кино
+tubular bells; exorcist | Изгоняющий дьявола; Tubular Bells | Mike Oldfield | из кино, страшная
+halloween | Хэллоуин; Halloween | John Carpenter | из кино, страшная
+jaws | Челюсти; Jaws | John Williams | из кино, страшная
+terminator | Терминатор; Terminator | Brad Fiedel | из кино
+star trek | Звёздный путь; Star Trek | Alexander Courage | из сериала
+peter gunn | Питер Ганн; Peter Gunn | Henry Mancini | из сериала, джаз
+the phantom of the opera; phantom of the opera | Призрак оперы; The Phantom of the Opera | Andrew Lloyd Webber | из мюзикла, страшная
+memory; memory cats; memory from cats | Memory; Песня из мюзикла «Кошки»; Кошки | Andrew Lloyd Webber | из мюзикла, грустная | pdmx_QmSmNNdn86@6
+dont cry for me argentina | Не плачь по мне, Аргентина; Don't Cry for Me Argentina | Andrew Lloyd Webber | из мюзикла, грустная
+this is halloween | Это Хэллоуин; This Is Halloween; Кошмар перед Рождеством | Danny Elfman | из мультфильма, страшная
+dallas | Даллас; Dallas | Jerrold Immel | из сериала
+
+# --- мультфильмы и аниме
+beauty and the beast | Красавица и чудовище; Beauty and the Beast | Alan Menken | из мультфильма, лирическая
+the lion king; lion king; circle of life | Король Лев; Circle of Life; The Lion King | Elton John | из мультфильма
+hakuna matata | Акуна матата; Hakuna Matata | Elton John | из мультфильма, весёлая
+can you feel the love tonight | Can You Feel the Love Tonight; Песня любви из «Короля Льва» | Elton John | из мультфильма, лирическая
+under the sea; little mermaid under the sea; little mermaid under the sea 1 | Русалочка; Under the Sea; Песня краба Себастьяна | Alan Menken | из мультфильма, весёлая
+friend like me | Песня Джинна из «Аладдина»; Аладдин; Friend Like Me; Песня Джинна | Alan Menken | из мультфильма, весёлая | pdmx_QmNRHnsy4X@30.5
+youve got a friend in me | История игрушек; You've Got a Friend in Me | Randy Newman | из мультфильма, весёлая
+how far ill go; moana | Моана; How Far I'll Go | Lin-Manuel Miranda | из мультфильма
+ducktales | Утиные истории; DuckTales | Mark Mueller | из мультфильма, весёлая
+gravity falls | Гравити Фолз; Gravity Falls | Brad Breeck | из мультфильма, весёлая
+scooby doo; whats new scooby doo; scooby doo where are you | Скуби-Ду; Scooby-Doo | David Mook | из мультфильма, весёлая
+spongebob squarepants | Губка Боб; SpongeBob SquarePants | Derek Drymon | из мультфильма, весёлая
+winnie the pooh | Винни-Пух; Winnie the Pooh | Sherman Brothers | из мультфильма, детская
+the smurfs; smurfs | Смурфики; The Smurfs | Hoyt Curtin | из мультфильма, детская
+the muppet show; muppet show | Маппет-шоу; The Muppet Show | Jim Henson | из сериала, весёлая
+my neighbor totoro; tonari no totoro; totoro | Тоторо; Мой сосед Тоторо; My Neighbor Totoro | Joe Hisaishi | из мультфильма, детская
+merry go round of life; howls moving castle; merry go round of life howls moving castle | Ходячий замок; Карусель жизни; Merry-Go-Round of Life | Joe Hisaishi | из мультфильма, вальс | pdmx_QmQtPcn5Yb@18
+spirited away | Унесённые призраками; Spirited Away | Joe Hisaishi | из мультфильма, лирическая
+sadness and sorrow; naruto sadness and sorrow | Печаль и скорбь; Наруто; Sadness and Sorrow | Toshio Masuda | из мультфильма, грустная
+unravel; tokyo ghoul unravel; tokyo ghoul op1 unravel | Токийский гуль; Unravel | TK from Ling Tosite Sigure | из мультфильма, рок
+guren no yumiya; attack on titan | Атака титанов; Guren no Yumiya | Linked Horizon | из мультфильма, рок
+a cruel angels thesis; cruel angels thesis | Евангелион; Тезис жестокого ангела; A Cruel Angel's Thesis | Yoko Takahashi | из мультфильма
+caramelldansen | Карамельдансен; Caramelldansen | Caramell | поп, весёлая
+nyan cat | Нян Кэт; Nyan Cat | daniwell | электронная, весёлая
+ievan polkka; ievan polka | Полька Евы; Иеван полька; Ievan Polkka | | народная, весёлая
+
+# --- игры
+super mario bros; super mario; super mario brothers; mario; super mario bros 1; mario bros | Марио; Супер Марио; Super Mario Bros. | Koji Kondo | из игры, весёлая | pdmx_QmaYAdDvuy@0
+the legend of zelda; legend of zelda; zelda | Легенда о Зельде; Зельда; The Legend of Zelda | Koji Kondo | из игры
+green hill zone; sonic the hedgehog; green hill zone sonic the hedgehog | Соник; Green Hill Zone; Sonic the Hedgehog | Masato Nakamura | из игры, весёлая
+sweden; minecraft; sweden minecraft; minecraft sweden | Майнкрафт; Sweden; Minecraft | C418 | из игры, грустная
+wet hands; minecraft wet hands; wet hands minecraft | Wet Hands; Мокрые руки; Музыка из Майнкрафта | C418 | из игры, грустная
+megalovania; undertale megalovania | Мегалования; Андертейл; Санс; Megalovania | Toby Fox | из игры, рок
+hopes and dreams | Hopes and Dreams; Надежды и мечты | Toby Fox | из игры, рок
+skyrim; dragonborn; skyrim dragonborn | Скайрим; Довакин; Dragonborn; Skyrim | Jeremy Soule | из игры
+halo | Хейло; Halo | Martin O'Donnell | из игры
+still alive; portal still alive | Портал; Still Alive | Jonathan Coulton | из игры
+angry birds | Энгри бёрдс; Злые птички; Angry Birds | Ari Pulkkinen | из игры, весёлая
+the witcher; witcher | Ведьмак; The Witcher | Paweł Błaszczak | из игры
+mortal kombat | Мортал Комбат; Mortal Kombat | The Immortals | из игры, электронная
+pokemon | Покемоны; Pokémon | Junichi Masuda | из игры
+popcorn | Попкорн; Popcorn | Gershon Kingsley | электронная, весёлая
+axel f; axel foley; axel; axel f 2003; crazy frog | Аксель Эф; Полицейский из Беверли-Хиллз; Crazy Frog; Axel F | Harold Faltermeyer | из кино, электронная, весёлая
+
+# --- рок
+come as you are; come as you are unplugged | Come As You Are; Кам эз ю ар | Nirvana | рок, грустная
+smells like teen spirit | Smells Like Teen Spirit; Смелс лайк тин спирит | Nirvana | рок | ring:smellsli@0
+lithium | Lithium; Литиум | Nirvana | рок
+heart shaped box | Heart-Shaped Box | Nirvana | рок
+the man who sold the world | The Man Who Sold the World | David Bowie; Nirvana | рок
+about a girl | About a Girl | Nirvana | рок
+enter sandman | Enter Sandman; Энтер сэндмен | Metallica | метал, рок | pdmx_QmUogXHph
+nothing else matters; metallica nothing else matters | Nothing Else Matters; Насинг элс мэттерс | Metallica | метал, лирическая
+master of puppets | Master of Puppets; Мастер оф паппетс | Metallica | метал
+the unforgiven; unforgiven | The Unforgiven | Metallica | метал, лирическая | ring:theunfor@12
+fade to black | Fade to Black | Metallica | метал, грустная
+bohemian rhapsody | Bohemian Rhapsody; Богемская рапсодия | Queen | рок
+we will rock you | We Will Rock You; Ви вилл рок ю | Queen | рок
+we are the champions | We Are the Champions; Мы чемпионы | Queen | рок
+another one bites the dust | Another One Bites the Dust | Queen | рок | ring:anothero@0
+yesterday | Yesterday; Вчера; Йестедей | The Beatles | рок, грустная
+let it be | Let It Be; Лет ит би | The Beatles | рок, лирическая
+hey jude | Hey Jude; Хей Джуд | The Beatles | рок
+yellow submarine | Yellow Submarine; Жёлтая подводная лодка; Йеллоу сабмарин | The Beatles | рок, весёлая
+all you need is love | All You Need Is Love; Всё, что тебе нужно, — любовь | The Beatles | рок
+help | Help!; Хелп | The Beatles | рок
+michelle | Michelle; Мишель | The Beatles | рок, лирическая
+eleanor rigby; elanor rigby | Eleanor Rigby | The Beatles | рок, грустная
+ob la di ob la da | Ob-La-Di, Ob-La-Da; Обладиоблада | The Beatles | рок, весёлая
+imagine | Imagine; Имэджин | John Lennon | рок, лирическая | pdmx_QmczMH4nhv@9
+stairway to heaven | Stairway to Heaven; Лестница в небо | Led Zeppelin | рок
+smoke on the water | Smoke on the Water; Дым над водой; Смоук он зе вотер | Deep Purple | рок
+highway to hell | Highway to Hell; Дорога в ад | AC/DC | рок
+thunderstruck | Thunderstruck | AC/DC | рок
+back in black | Back in Black | AC/DC | рок
+another brick in the wall; another brick; another brick in the wall part 2; another brick in the wall ii | Another Brick in the Wall; Ещё один кирпич в стене; Стена | Pink Floyd | рок
+wish you were here | Wish You Were Here | Pink Floyd | рок, грустная
+money | Money; Деньги | Pink Floyd | рок
+hotel california | Hotel California; Отель «Калифорния» | Eagles | рок
+sweet child o mine; sweet child of mine; sweet child mine | Sweet Child O' Mine | Guns N' Roses | рок
+november rain | November Rain; Ноябрьский дождь | Guns N' Roses | рок, грустная
+knockin on heavens door; knocking on heavens door | Knockin' on Heaven's Door; Стучась в небеса | Bob Dylan; Guns N' Roses | рок, грустная
+paint it black | Paint It Black | The Rolling Stones | рок
+satisfaction; i cant get no satisfaction | Satisfaction; Сатисфекшн | The Rolling Stones | рок
+seven nation army | Seven Nation Army; Севен нейшн арми | The White Stripes | рок
+californication | Californication | Red Hot Chili Peppers | рок
+under the bridge | Under the Bridge | Red Hot Chili Peppers | рок
+zombie | Zombie; Зомби | The Cranberries | рок | pdmx_QmS5qxdE6p@82.5
+losing my religion | Losing My Religion | R.E.M. | рок, грустная
+creep | Creep; Крип | Radiohead | рок, грустная
+wonderwall | Wonderwall | Oasis | рок
+numb | Numb; Намб | Linkin Park | рок
+chop suey | Chop Suey!; Чоп суи | System of a Down | метал, рок
+toxicity | Toxicity; Токсисити | System of a Down | метал, рок
+du hast | Du Hast; Ду хаст | Rammstein | метал, рок
+sonne | Sonne; Солнце; Зонне | Rammstein | метал, рок
+engel; engel rammstein | Engel; Ангел; Энгель | Rammstein | метал, рок
+the final countdown; final countdown | The Final Countdown; Последний отсчёт; Файнал каунтдаун | Europe | рок
+wind of change | Wind of Change; Ветер перемен | Scorpions | рок, лирическая
+its my life | It's My Life | Bon Jovi | рок
+livin on a prayer | Livin' on a Prayer | Bon Jovi | рок
+every breath you take | Every Breath You Take | The Police | рок, лирическая
+shape of my heart | Shape of My Heart; Леон | Sting | рок, грустная
+jump | Jump | Van Halen | рок
+summer of 69 | Summer of '69 | Bryan Adams | рок
+house of the rising sun; the house of the rising sun | Дом восходящего солнца; The House of the Rising Sun | The Animals | рок, грустная
+somebody to love | Somebody to Love | Queen | рок
+johnny b goode | Johnny B. Goode | Chuck Berry | рок, весёлая
+rock around the clock | Rock Around the Clock; Рок вокруг часов | Bill Haley | рок, весёлая
+jailhouse rock | Jailhouse Rock; Тюремный рок | Elvis Presley | рок, весёлая
+love me tender | Love Me Tender; Люби меня нежно; Лав ми тендер | Elvis Presley | поп, лирическая
+cant help falling in love | Can't Help Falling in Love | Elvis Presley | поп, лирическая
+
+# --- поп, танцы, эстрада
+billie jean | Billie Jean; Билли Джин | Michael Jackson | поп
+thriller | Thriller; Триллер | Michael Jackson | поп, страшная
+smooth criminal; smooth criminal 1 | Smooth Criminal | Michael Jackson | поп
+sweet dreams | Sweet Dreams; Свит дримс | Eurythmics | поп, электронная
+africa | Africa; Африка | Toto | поп, рок
+never gonna give you up | Never Gonna Give You Up; Рикролл | Rick Astley | поп, весёлая | pdmx_QmWpmjoVnw@78.75
+barbie girl | Barbie Girl; Барби гёрл | Aqua | поп, весёлая
+blue da ba dee; blue | Blue (Da Ba Dee); Блю | Eiffel 65 | поп, электронная
+sandstorm; sandstorm 1 | Sandstorm; Песчаная буря | Darude | электронная
+mambo no 5; mambo 5 | Mambo No. 5; Мамбо номер пять | Lou Bega | поп, весёлая
+macarena | Macarena; Макарена | Los del Río | поп, весёлая
+despacito | Despacito; Деспасито | Luis Fonsi | поп | pdmx_QmWXuMscTo@76
+la bamba | La Bamba; Ла бамба | Ritchie Valens | поп, весёлая
+la cucaracha | La Cucaracha; Кукарача | | народная, весёлая
+bella ciao | Bella Ciao; Белла чао | | народная, гимн
+besame mucho | Bésame Mucho; Бесаме мучо | Consuelo Velázquez | поп, лирическая
+guantanamera | Guantanamera; Гуантанамера | Joseíto Fernández | народная, весёлая
+dancing queen | Dancing Queen; Танцующая королева | ABBA | поп, диско
+mamma mia | Mamma Mia; Мамма миа | ABBA | поп, диско
+money money money; money money | Money, Money, Money; Мани мани мани | ABBA | поп, диско
+rasputin | Rasputin; Распутин | Boney M. | поп, диско, весёлая
+daddy cool | Daddy Cool; Дэдди кул | Boney M. | поп, диско
+rivers of babylon | Rivers of Babylon | Boney M. | поп, диско
+hello; adele hello | Hello | Adele | поп, грустная
+someone like you | Someone Like You | Adele | поп, грустная
+rolling in the deep | Rolling in the Deep | Adele | поп
+skyfall | Skyfall; Скайфолл | Adele | поп, из кино
+viva la vida | Viva la Vida; Вива ла вида | Coldplay | поп, рок | pdmx_QmbToS3Qrs@29.5
+clocks | Clocks | Coldplay | поп, рок
+yellow | Yellow | Coldplay | поп, рок
+fix you | Fix You | Coldplay | поп, грустная
+the scientist; scientist | The Scientist | Coldplay | поп, грустная
+believer | Believer; Беливер | Imagine Dragons | поп, рок
+radioactive | Radioactive | Imagine Dragons | поп, рок
+demons | Demons | Imagine Dragons | поп, рок
+hallelujah | Hallelujah; Аллилуйя | Leonard Cohen | поп, лирическая
+my way | My Way; Мой путь | Frank Sinatra | поп, лирическая
+fly me to the moon | Fly Me to the Moon | Frank Sinatra | джаз, лирическая
+strangers in the night | Strangers in the Night; Путники в ночи | Frank Sinatra | джаз, лирическая
+new york new york | New York, New York; Нью-Йорк, Нью-Йорк | Frank Sinatra | джаз
+what a wonderful world | What a Wonderful World; Какой чудесный мир | Louis Armstrong | джаз, лирическая
+when the saints go marching in; oh when the saints; oh when the saints go marching in | When the Saints Go Marching In; Когда святые маршируют | Louis Armstrong | джаз, весёлая
+autumn leaves | Autumn Leaves; Опавшие листья | Joseph Kosma | джаз, грустная
+take five | Take Five | Dave Brubeck | джаз
+in the mood | In the Mood; В настроении | Glenn Miller | джаз, весёлая
+moonlight serenade | Серенада лунного света; Moonlight Serenade | Glenn Miller | джаз, лирическая
+stand by me | Stand by Me | Ben E. King | поп, лирическая
+unchained melody | Unchained Melody; Привидение | The Righteous Brothers | поп, лирическая
+la vie en rose | La Vie en rose; Жизнь в розовом цвете | Édith Piaf | поп, лирическая
+non je ne regrette rien | Non, je ne regrette rien; Нет, я ни о чём не жалею | Édith Piaf | поп
+volare | Volare; Воларе | Domenico Modugno | поп, весёлая | pdmx_QmSVQHWP9g@43
+o sole mio | O sole mio; О соле мио; Моё солнце | Eduardo di Capua | народная, лирическая
+santa lucia | Santa Lucia; Санта Лючия | | народная, лирическая
+funiculi funicula | Funiculì, Funiculà; Фуникули фуникула | Luigi Denza | народная, весёлая
+tarantella; tarantella napoletana | Тарантелла; Tarantella Napoletana | | народная, танец, весёлая
+lambada | Lambada; Ламбада | Kaoma | поп, танец, весёлая
+bad guy | Bad Guy | Billie Eilish | поп
+bad romance | Bad Romance | Lady Gaga | поп
+shallow | Shallow | Lady Gaga | поп, из кино
+umbrella | Umbrella; Амбрелла | Rihanna | поп
+toxic | Toxic; Токсик | Britney Spears | поп
+baby one more time | ...Baby One More Time | Britney Spears | поп
+wake me up | Wake Me Up; Вейк ми ап | Avicii | поп, электронная | pdmx_QmcCT6ocRC@17
+careless whisper | Careless Whisper; Беззаботный шёпот | George Michael | поп, грустная
+time to say goodbye; con te partiro | Con te partirò; Time to Say Goodbye | Andrea Bocelli | поп, лирическая
+shape of you | Shape of You | Ed Sheeran | поп
+perfect | Perfect | Ed Sheeran | поп, лирическая
+mah na mah na; mahna mahna | Mah Nà Mah Nà; Манамана | Piero Umiliani | из сериала, весёлая
+cotton eye joe; cotton eyed joe | Cotton Eye Joe; Коттон ай Джо | Rednex | поп, весёлая
+chicken dance; the chicken dance | Танец маленьких утят; Chicken Dance; Танец утят | Werner Thomas | детская, весёлая
+crazy little thing called love | Crazy Little Thing Called Love | Queen | рок, весёлая
+
+# --- гимны, народные, детские
+la marseillaise; marseillaise | Марсельеза; Гимн Франции; La Marseillaise | Rouget de Lisle | гимн
+god save the queen; god save the king | Боже, храни королеву; Гимн Великобритании; God Save the King | | гимн
+the star spangled banner; star spangled banner | Гимн США; The Star-Spangled Banner; Звёздное знамя | John Stafford Smith | гимн
+das deutschlandlied; deutschlandlied | Гимн Германии; Песнь немцев | Joseph Haydn | гимн
+scarborough fair | Scarborough Fair; Ярмарка в Скарборо | | народная, грустная
+greensleeves; what child is this | Зелёные рукава; Greensleeves; Гринсливз | | народная, грустная
+amazing grace | Amazing Grace; О благодать | | церковная, народная
+danny boy; londonderry air | Danny Boy; Денни бой | | народная, грустная
+drunken sailor; what shall we do with the drunken sailor | Пьяный моряк; Drunken Sailor; Что делать с пьяным матросом | | народная, весёлая
+yankee doodle | Янки Дудл; Yankee Doodle | | народная, весёлая
+oh susanna | О, Сюзанна; Oh! Susanna | Stephen Foster | народная, весёлая
+mary had a little lamb | У Мэри был барашек; Mary Had a Little Lamb | | детская
+old macdonald had a farm; old macdonald | Старый Макдональд; Old MacDonald Had a Farm; Дедушка Макдональд | | детская, весёлая | pdmx_QmeGRbC8CS@0
+baby shark | Акулёнок; Baby Shark; Бэйби шарк | | детская, весёлая
+happy birthday; happy birthday to you | С днём рождения; Happy Birthday; Хэппи бёздей | | праздничная, весёлая
+sakura; sakura sakura | Сакура; Sakura | | народная, грустная
+kumbaya | Kumbaya; Кумбая | | церковная, народная
+tumbalalaika | Тумбалалайка; Tumbalalaika | | народная, весёлая | pdmx_Qmdy2TRf52#0@12
+twinkle twinkle little star; twinkle twinkle; ah vous dirai je maman | Маленькая звёздочка; Twinkle, Twinkle, Little Star; Мерцай, звёздочка | | детская, колыбельная
+frere jacques; are you sleeping; bruder jakob | Братец Яков; Frère Jacques; Братец Якоб | | детская
+alouette | Жаворонок; Alouette | | детская, весёлая
+au clair de la lune | При свете луны; Au clair de la lune | | детская, колыбельная
+my darling clementine; clementine; oh my darling clementine | Клементина; Oh My Darling, Clementine | | народная
+home on the range | Home on the Range | | народная, кантри
+take me home country roads; country roads | Take Me Home, Country Roads; Кантри роудс | John Denver | кантри
+red river valley | Red River Valley; Долина Красной реки | | народная, кантри
+shenandoah | Shenandoah | | народная
+loch lomond | Loch Lomond | | народная
+the irish washerwoman; irish washerwoman | Ирландская прачка; The Irish Washerwoman; Джига | | народная, танец, весёлая
+swallowtail jig; the swallowtail jig | Swallowtail Jig; Ирландская джига | | народная, танец
+dueling banjos | Дуэль на банджо; Dueling Banjos | Arthur Smith | кантри, весёлая
+the wild rover; wild rover | The Wild Rover | | народная, весёлая
+whiskey in the jar | Whiskey in the Jar; Виски в кувшине | | народная, рок
+skye boat song; the skye boat song | Skye Boat Song; Чужестранка | | народная, колыбельная
+molly malone | Молли Мэлоун; Molly Malone | | народная | pdmx_QmPqQKSQr4@11
+the wheels on the bus; wheels on the bus | Колёса у автобуса; The Wheels on the Bus | | детская, весёлая
+itsy bitsy spider; the itsy bitsy spider | Паучок; Itsy Bitsy Spider | | детская
+bingo; b i n g o | Бинго; B-I-N-G-O | | детская, весёлая
+pop goes the weasel | Pop Goes the Weasel | | детская, весёлая | ring:popgoest@0
+rock a bye baby | Rock-a-bye Baby; Баю-баюшки, малыш | | колыбельная, детская
+music of the night | The Music of the Night; Музыка ночи | Andrew Lloyd Webber; Phantom Of The Opera | из кино, лирическая | ring:musicoft
+the winner takes it all; winner takes it all | The Winner Takes It All; Виннер тейкс ит олл | ABBA | поп | pdmx_QmewXc72bEMCYxj@100=126
