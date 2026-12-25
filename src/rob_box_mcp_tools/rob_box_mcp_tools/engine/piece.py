@@ -11,17 +11,20 @@ RTTTL, найденных поиском), тональность — слот. 
 Названный композитор (#3604) — жёсткий фильтр: кандидаты не его не попадают в выбор (``candidates``), поиск по
 названию целиком (он композитора не знает) при нём не запускается; его кандидатов нет вовсе — ``COMPOSER_MISSING``.
 Как пьеса звучит, знают рингтоны с её названием: по ним судят партитуры (:mod:`.piece_tune`, #3609).
+Просят любую из группы («новогоднюю песню», :class:`AnyOf`) — модель не нужна: играть можно каждую, выбирает кубик,
+и недавно игравшая песня уступает другим.
 """
 
 from __future__ import annotations
 
 import logging
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from itertools import islice
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from rob_box_music.choice import DETERMINISTIC, ChoiceQuestion, DeterministicChooser, Option, play_stats, recency
+from rob_box_music.choice import (DETERMINISTIC, Choice, ChoiceQuestion, DeterministicChooser, Option, play_stats,
+                                  recency)
 from rob_box_music.instruments import LeadChoice
 from rob_box_music.knowledge import TITLE_EXACT, TITLE_PARTIAL
 from rob_box_music.rtttl import CONTOUR_NOTES, contour
@@ -29,6 +32,7 @@ from rob_box_music.spoken_title import spoken_title
 from rob_box_music.works import RTTTL, SCORE, WorkCandidate, WorkRef, WorkWord, hook_words
 
 from ..core.translit_ru import transliterate_ru
+from .chooser_model import ChainModel
 from .classic import ClassicPick, PieceMemory, pick_piece, pick_record, pick_score
 from .full_names import address, spelled
 from .piece_tune import PieceTune, first_question, piece_tune
@@ -115,14 +119,19 @@ def with_short_words(ref: WorkRef, work: str, scores: Any) -> WorkRef:
     return whole if exact else ref
 
 
+@dataclass(frozen=True)
+class AnyOf(WorkRef):
+    """Заказ любой пьесы из находок («новогоднюю песню», :mod:`.full_names`): ни автора, ни названия в нём нет."""
+
+
 def order_ref(hits: ThemeHits, work: str, key: str, scores: Any, records: Mapping[str, Mapping[str, Any]]) -> WorkRef:
     """Заказ словами каталога: кто исполнитель, а что название, сказала сама запись, где стоят все его слова
-    (``ThemeHits.signed``, :mod:`.full_names`); нет такой — :func:`work_ref`."""
+    (``ThemeHits.signed``, :mod:`.full_names`); нет такой — :func:`work_ref`, а не названо ничего — :class:`AnyOf`."""
     if hits.signed is None:
         words = tuple(map(spelled, query_terms(hits, work)))
         return with_short_words(work_ref(words, key, scores, records), work, scores)
     composer, title = (tuple(map(work_word, words)) for words in hits.signed)
-    return WorkRef(composer, title, key)
+    return WorkRef(composer, title, key) if composer or title else AnyOf(key=key)
 
 
 def tunes(records: Mapping[str, Tuple[Dict[str, Any], str]]) -> Dict[str, Any]:
@@ -206,7 +215,9 @@ def played_facts(work: str, pick: ClassicPick, failed: Sequence[Tuple[WorkCandid
 def asked_for(ref: WorkRef, candidate: WorkCandidate) -> bool:
     """Кандидат — то, о чём просили, а не похожее (#5542): названо произведение — партитура со всеми словами названия
     или запись рингтона, в чьём заголовке стоит слово названия; назван один автор («спой хором нирвану») — его
-    сочинение."""
+    сочинение; просят любую из группы («детскую песенку») — каждая её песня."""
+    if isinstance(ref, AnyOf):
+        return True
     if not ref.named:
         return bool(candidate.composer_match)
     if candidate.kind == SCORE:
@@ -227,6 +238,17 @@ def notes_only(work: str, asked: Sequence[WorkCandidate], tune: PieceTune, why: 
     title, composer = spoken_title(chosen.title, chosen.composer)
     return ClassicPick(work, False, why, melody_id=chosen.id, title=title, composer=composer, source=chosen.kind,
                        work=chosen.title)
+
+
+def choice_line(work: str, ref: WorkRef, first: str, choice: Choice, ranked: Sequence[Tuple[float, Option]],
+                mute: Sequence[WorkCandidate]) -> str:
+    """Выбор пьесы одной строкой лога: слова заказа, выбранная ``first`` и лучшие по очкам; ``mute`` — партитуры без
+    мелодии заказа."""
+    return (f"🎼 [classic] выбор «{work}»: композитор={[w.spellings[:2] for w in ref.composer]} "
+            f"название={[w.spellings[:2] for w in ref.title]} тональность={ref.key or '—'} → {first} "
+            f"({choice.provider}, уверенность {choice.confidence:.2f}); кандидаты: "
+            + "; ".join(f"{s:.2f} {o.id} {o.label}{_played_mark(o)}" for s, o in ranked[:_LOG_CANDIDATES])
+            + (f"; без мелодии заказа: {', '.join(f'{c.id} «{c.title}»' for c in mute)}" if mute else ""))
 
 
 def keep_last(find: Callable[[str, str], Any], seconds: float,
@@ -258,6 +280,7 @@ class PieceChain:
         self.memory = PieceMemory(history)  # что одиночный заказ играл недавно (music_history, ADR-0146)
         self._chooser = chooser or DeterministicChooser()
         self._plain = DeterministicChooser()  # запасные уровни перебора — без модели
+        self._dice = DeterministicChooser(ChainModel((), log))  # любая из группы: модели выбирать не из чего
         self._log = log
         self._clock = clock
         self._found = keep_last(self._search, _FOUND_S)
@@ -436,31 +459,28 @@ class PieceChain:
         """Очередь перебора: по уровням, внутри уровня — ``Chooser``; выбор и признаки — в лог. Модель (цепочка/тень,
         #3564) спрашивается один раз — о первом уровне, где есть что играть; остальные упорядочивает код, иначе
         каждый уровень добавлял бы свои дедлайны к бюджету старта. Спорят версии одной пьесы — код решает и первый,
-        ближайшее к заказу название вперёд. Партитуры без мелодии заказа до модели не доходят и стоят на своём
-        уровне последними: сборка их отвергнет, человек услышит, сколько партитур не подошло
-        (:func:`.piece_tune.first_question`, #3609)."""
+        ближайшее к заказу название вперёд; просят любую из группы — кубик (:meth:`_judge`). Партитуры без мелодии
+        заказа до модели не доходят и стоят на своём уровне последними: сборка их отвергнет, человек услышит,
+        сколько партитур не подошло (:func:`.piece_tune.first_question`, #3609)."""
         questions = self.questions(work, ref, candidates, records, confirmed)
         if not questions:
             return []
         by_id = {c.id: c for c in candidates}
         first = first_question(ref, questions, by_id, tune)
-        choice, ids = (self._plain if first.decided else self._chooser).order(first.question)
+        choice, ids = self._judge(ref, first.decided).order(first.question)
         near = first.near if choice.provider == DETERMINISTIC else ()  # решил код или модель не ответила
         spare = [i for level in questions for i in self._plain.order(level)[1]]
         queue = dict.fromkeys([*near, *ids, *first.mute, *spare])
-        self._log_choice(work, ref, first.question, next(iter(queue)), choice, [by_id[i] for i in first.mute])
+        self._log().info(choice_line(work, ref, next(iter(queue)), choice, self._plain.rank(first.question),
+                                     [by_id[i] for i in first.mute]))
         place = {option.id: n for n, level in enumerate(questions) for option in level.options}
         return [by_id[i] for i in sorted(queue, key=place.__getitem__)]
 
-    def _log_choice(self, work: str, ref: WorkRef, question: ChoiceQuestion, first: str, choice: Any,
-                    mute: Sequence[WorkCandidate]) -> None:
-        ranked = self._chooser.rank(question)[:_LOG_CANDIDATES]
-        self._log().info(
-            f"🎼 [classic] выбор «{work}»: композитор={[w.spellings[:2] for w in ref.composer]} "
-            f"название={[w.spellings[:2] for w in ref.title]} тональность={ref.key or '—'} → {first} "
-            f"({choice.provider}, уверенность {choice.confidence:.2f}); кандидаты: "
-            + "; ".join(f"{s:.2f} {o.id} {o.label}{_played_mark(o)}" for s, o in ranked)
-            + (f"; без мелодии заказа: {', '.join(f'{c.id} «{c.title}»' for c in mute)}" if mute else ""))
+    def _judge(self, ref: WorkRef, decided: bool) -> DeterministicChooser:
+        """Кто называет первую пьесу: спорят версии одной (``decided``) — код, просят любую — кубик, иначе — модель."""
+        if decided:
+            return self._plain
+        return self._dice if isinstance(ref, AnyOf) else self._chooser
 
 
 def whole_title(pieces: PieceChain, work: str) -> bool:

@@ -24,7 +24,7 @@ from rob_box_music import knowledge as kn
 from .rtttl_ru import slug, songs
 from .translit_ru import stem
 
-__all__ = ["named", "ru_song"]
+__all__ = ["held", "named", "ru_song"]
 
 #: Окончания, которых нет у ``stem``: «белогривых», «весёлым».
 _MORE_ENDINGS = ("ых", "их", "ым", "им")
@@ -37,7 +37,7 @@ _PREPOSITIONS = {"в": "в ", "во": "в ", "на": "на "}
 
 def _base(word: str) -> str:
     """Слово без окончаний и беглой гласной: «лошадки» и «лошадок» — «лошадк», «ветра» и «ветер» — «ветр»."""
-    cut = stem(word)
+    cut = stem(word.replace("ё", "е"))
     if cut == word and len(word) > 4 and word.endswith(_MORE_ENDINGS):
         cut = word[:-2]
     if cut != word:
@@ -90,7 +90,8 @@ def _names() -> Tuple[Tuple[Tuple[str, ...], str, FrozenSet[str]], ...]:
     out: Dict[Tuple[Tuple[str, ...], str], FrozenSet[str]] = {}
     for song in songs():
         names = [_bases(form) for name in song["names"] for form in _spelled(name)]
-        about = _SERVICE.union(chain(*names, _bases(song["words"]), _bases(song["artist"])))
+        nearby = (song["words"], song["artist"], *song.get("from", ()))
+        about = _SERVICE.union(chain(*names, *map(_bases, nearby)))
         for words in names:
             out[words[_start(words[:-1]):], slug(song["names"][0])] = about
     return tuple((key, song, about) for (key, song), about in out.items())
@@ -133,9 +134,12 @@ def named(text: str) -> str:
     return found[0] if len(found) == 1 else ""
 
 
-def ru_song(library: Any, work: str) -> Optional[Dict[str, Any]]:
-    """Запись русской песни, которую называет заказ ``work``; не песня или у библиотеки её нет (свой архив) —
-    ``None``."""
-    name = named(work)
+def held(library: Any, name: str) -> Optional[Dict[str, Any]]:
+    """Запись песни ``name``; у библиотеки её нет (свой архив) — ``None``."""
     record = library.get(name) if name and library is not None else None
     return record if isinstance(record, dict) and record.get("name") == name else None
+
+
+def ru_song(library: Any, work: str) -> Optional[Dict[str, Any]]:
+    """Запись русской песни, которую называет заказ ``work``; не песня — ``None``."""
+    return held(library, named(work))

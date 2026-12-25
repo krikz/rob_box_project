@@ -9,7 +9,8 @@
 2. **Каталог** (``RequestSlotParser.plain``): архив знает каждое слово названия, и на слух оно не спорно. Понятие
    («космос», :func:`.search.names_theme`) — тема, а не пьеса. Слово архиву не знакомо («ласт кристмас») — решает
    разбор заказа: подтвердил он произведение за :data:`_ASK_S` — заказ известен, а ответ остаётся в его кэше. Русская
-   песня библиотеки (``own``: «голубой вагон») известна сразу; одно её слово («облака») — если глагол о музыке (п. 3).
+   песня библиотеки (``own``: «голубой вагон») и любая из группы (``group``: «новогоднюю песню») известны сразу,
+   если речь о музыке (:func:`_ours`): «включи облака» и «включи детскую» — ещё не о песнях.
 3. **О музыке ли речь**: назван инструмент или слово, которым называют только музыку (:func:`.search.names_music`:
    «тетрис», «Моцарта»). Без них решает глагол: «сыграть» можно только музыку, а «включить» — и свет, и сирену.
    «Сыграть в …» — игра («в города»), если пьесы с таким названием нет («в лесу родилась ёлочка» — есть).
@@ -29,6 +30,7 @@ from rob_box_dialog.knowledge import KNOWN_INTENT
 from rob_box_music.source import SourceAsk, source_ask
 from rob_box_music.works import key_slot
 
+from ..core.ru_song_groups import about_music
 from .search import names_alias, names_music, names_theme
 from .theme_grounding import title_without_engine
 
@@ -68,6 +70,15 @@ def _asks_to_play(slots: Any, text: str, name: str, work: str) -> bool:
     return _plays(text) and (not name.startswith(_GAME_LEAD) or slots.whole(work))
 
 
+def _ours(slots: Any, text: str, work: str) -> Optional[bool]:
+    """Заказ русской песни библиотеки или любой из группы: о музыке говорит глагол («сыграй») или слово («песню»), а у
+    песни — и название длиннее слова. Ни то ни другое не названо — ``None``."""
+    music = _plays(text) or about_music(text)
+    if slots.own(work):
+        return music or len(work.split()) > 1
+    return music if slots.group(work) else None
+
+
 def knows_order(slots: Any, pieces: Any, text: str) -> bool:
     """Реплика ``text`` — заказ точно названной пьесы. ``slots`` — ``RequestSlotParser`` (``None`` — судить слова
     нечем), ``pieces`` — ``PieceChain``."""
@@ -75,8 +86,9 @@ def knows_order(slots: Any, pieces: Any, text: str) -> bool:
     if order is None or slots is None:
         return False
     work, key = key_slot(title_without_engine(order.name))
-    if slots.own(work):
-        return len(work.split()) > 1 or _plays(text)
+    ours = _ours(slots, text, work)
+    if ours is not None:
+        return ours
     words = slots.words(work)
     if not words or any(names_theme(term) for term in words):
         return False

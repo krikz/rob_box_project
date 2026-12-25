@@ -1,0 +1,171 @@
+"""Заказ не одной песни, а любой из группы: «новогоднюю песню», «что-нибудь детское», «из мультфильма», «Шаинского»
+(#3609).
+
+Песен у нас по нескольку на каждый такой заказ, но ни одну он не называет: поиск по словам «новогоднюю песню» не
+находил ничего. Группу задают слова, за которыми стоят песни файла (:mod:`.rtttl_ru`):
+
+* метка песни (``tags``) — :data:`_ASKED`: «новогодняя», «детская», «военных лет», «русская народная»;
+* предмет песни — :data:`_ABOUT`: «песню про зиму», но не «сыграй зиму» — это пьеса Вивальди;
+* автор (``artist``): «Шаинского», «Максима Дунаевского»;
+* фильм или мультфильм (``from``): «из фильма Бриллиантовая рука», а после «из» — и часть названия: «из Электроника».
+
+Метки складываются: «детскую новогоднюю» — и та и другая. Мультфильм и фильм — пожелание: «новогоднюю из фильма»
+останется новогодней, когда в фильмах такой нет. Любое слово не о песнях («русский **рок**», «военный **марш**»,
+«детский **альбом**») — заказ не группы, его разбирает обычный поиск; назвал человек песню
+(:func:`.ru_song_names.named`) — играет она одна.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from functools import lru_cache
+from typing import Any, Dict, FrozenSet, Iterator, List, Mapping, NamedTuple, Optional, Set, Tuple
+
+from .rtttl_ru import slug, songs
+from .ru_song_names import _SERVICE, _base, _words, held, named
+
+__all__ = ["about_music", "group", "ru_group"]
+
+#: Слова заказа подряд, основами.
+Key = Tuple[str, ...]
+
+
+class _Mark(NamedTuple):
+    """Слова заказа, за которыми стоят песни ``songs``; ``kind`` — метка, у автора и фильма — «»."""
+
+    kind: str
+    songs: FrozenSet[str]
+
+
+#: Метка — какими словами такие песни просят. ``ours`` — все, кроме ``world``; ``soviet`` — из них те, у которых есть
+#: автор: народные старше.
+_ASKED = (
+    ("christmas", ("новогодняя", "новый год", "рождество", "рождественская", "зимняя", "ёлочная", "дед мороз",
+                   "christmas", "new year")),
+    ("kids", ("детская", "дети", "детишки", "детство", "детский сад", "малыши", "ребёнок", "внуки")),
+    ("folk", ("народная", "застольная")),
+    ("war", ("военная", "военных лет", "военных годов", "фронтовая", "девятое мая", "9 мая")),
+    ("ours", ("русская", "российская", "отечественная")),
+    ("soviet", ("советская", "советский союз", "ссср")),
+    ("tv", ("мультфильм", "мультик", "мультяшная", "мультипликационная")),
+    ("movie", ("фильм", "кинофильм", "киношная")),
+)
+#: То же — о чём песня: годится, когда заказ говорит о песне или «про …».
+_ABOUT = (("christmas", ("зима", "ёлка", "ёлочка", "снегурочка")), ("war", ("война",)))
+#: То же — откуда песня: годится после «из». «Включи кино» — не о песне.
+_FROM = (("movie", ("кино",)),)
+#: Пожелания, а не условия.
+_WISHES = frozenset({"tv", "movie"})
+#: Известное каждому из архива рингтонов — к новогодним песням.
+_CHRISTMAS = ("jinglebe_6", "lastchri_5", "letitsno_2", "wewishyo")
+
+_MUSIC = frozenset(map(_base, ("песня", "мелодия", "музыка", "композиция", "саундтрек")))
+#: Слова, которые группу не меняют. Среди служебных есть и стили: «русская классика» — это не «Катюша».
+_NEUTRAL = (_SERVICE | _MUSIC | frozenset(map(_base, (
+    "вещь", "хит", "трек", "весёлая", "грустная", "красивая", "хорошая", "знакомая", "классная", "праздничная",
+    "душевная", "самая", "любая", "какая", "нибудь", "что", "или", "для", "гости", "под", "одна", "другая",
+    "композитор", "автор", "время", "времена"))
+)) - frozenset(map(_base, ("классика", "классическая", "classic", "classical", "чиптюн", "chiptune", "геймер", "gamer",
+                           "gamers")))
+
+
+def _key(text: str) -> Key:
+    """Основы слов ``text``. «На новый год» — тоже о новом годе, а «в детской» — уже место."""
+    return tuple(before.replace("на ", "") + _base(word) for before, word in _words(text))
+
+
+def _signed(artist: str) -> Iterator[Key]:
+    """Как зовут автора: фамилией или с именем, в любом порядке; одно имя — ещё не автор."""
+    first, *family = _key(artist) or ("",)
+    if family:
+        yield from ((*family,), (first, *family), (*family, first))
+
+
+def _parts(film: Key) -> Iterator[Key]:
+    """Слова названия подряд: «из Простоквашино», «из Ивана Васильевича». Одни общие слова — не название."""
+    runs = (film[at:end] for at in range(len(film)) for end in range(at + 1, len(film) + 1))
+    return (run for run in runs if not _NEUTRAL.issuperset(run))
+
+
+@lru_cache(maxsize=1)
+def _tagged() -> Dict[str, FrozenSet[str]]:
+    """Песни каждой метки; ``all`` — все."""
+    out: Dict[str, Set[str]] = defaultdict(set)
+    for song in songs():
+        ours = "world" not in song["tags"]
+        for kind in (*song["tags"], "all", *("ours",) * ours, *("soviet",) * (ours and bool(song["artist"]))):
+            out[kind].add(slug(song["names"][0]))
+    for kind in ("christmas", "all"):
+        out[kind].update(_CHRISTMAS)
+    return {kind: frozenset(names) for kind, names in out.items()}
+
+
+@lru_cache(maxsize=4)
+def _index(source: bool, about: bool) -> Dict[Key, _Mark]:
+    """Какие слова что значат: ``source`` — после «из», ``about`` — в заказе о песне или «про …»."""
+    signed: Dict[Key, Set[str]] = defaultdict(set)
+    for song in songs():
+        films = [_key(film) for film in song.get("from", ())]
+        keys = [*(_signed(song["artist"]) if "world" not in song["tags"] else ()), *films]
+        for key in (*keys, *(part for film in films if source for part in _parts(film))):
+            signed[key].add(slug(song["names"][0]))
+    out = {key: _Mark("", frozenset(names)) for key, names in signed.items()}
+    for kind, words in (*_ASKED, *(_ABOUT if about else ()), *(_FROM if source else ())):
+        out.update((_key(word), _Mark(kind, _tagged()[kind])) for word in words)
+    return out
+
+
+def _read(said: Key, index: Mapping[Key, _Mark]) -> Optional[List[_Mark]]:
+    """Метки слов ``said`` по порядку, из нескольких — самая длинная; есть слово не о песнях — ``None``."""
+    found: List[_Mark] = []
+    longest, at = max(map(len, index)), 0
+    while at < len(said):
+        size = next((size for size in range(longest, 0, -1) if said[at:at + size] in index), 0)
+        if size:
+            found.append(index[said[at:at + size]])
+        elif said[at] not in _NEUTRAL:
+            return None
+        at += size or 1
+    return found
+
+
+def about_music(text: str) -> bool:
+    """Заказ говорит о музыке сам: «новогоднюю **песню**», «**музыку** из мультфильма»."""
+    return not _MUSIC.isdisjoint(_key(text))
+
+
+def _marks(text: str) -> List[_Mark]:
+    """Метки заказа; он не о группе песен — пусто."""
+    padded = f" {text.lower()} "
+    about = about_music(text) or any(word in padded for word in (" про ", " о ", " об "))
+    head, _source, tail = padded.partition(" из ")
+    before, after = _read(_key(head), _index(False, about)), _read(_key(tail), _index(True, about))
+    return [] if before is None or after is None else before + after
+
+
+def _unsaid(said: Set[str]) -> Iterator[FrozenSet[str]]:
+    """Что человек имеет в виду молча: новогодние — только когда о них сказано, а «русская», «советская» — это взрослая
+    песня. ``said`` — метки заказа."""
+    tagged = _tagged()
+    if "christmas" not in said:
+        yield tagged["all"] - tagged["christmas"]
+    if said <= {"ours", "soviet"}:
+        yield tagged["all"] - tagged["kids"]
+
+
+@lru_cache(maxsize=256)
+def group(text: str) -> Tuple[str, ...]:
+    """``name`` песен, любую из которых просит ``text``, в порядке файла; просят не группу — ``()``."""
+    marks = [] if named(text) else _marks(text)
+    if not marks:
+        return ()
+    wishes = [mark.songs for mark in marks if mark.kind in _WISHES]
+    found = frozenset.intersection(*([mark.songs for mark in marks if mark.kind not in _WISHES] or wishes))
+    for wish in (*wishes, *_unsaid({mark.kind for mark in marks})):
+        found = found & wish or found
+    return tuple(name for name in (*(slug(song["names"][0]) for song in songs()), *_CHRISTMAS) if name in found)
+
+
+def ru_group(library: Any, work: str) -> Tuple[str, ...]:
+    """Песни группы, которую просит заказ ``work``, — те, что у библиотеки есть (:func:`group`)."""
+    return tuple(name for name in group(work) if held(library, name))
