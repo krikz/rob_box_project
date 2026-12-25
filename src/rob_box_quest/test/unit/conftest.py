@@ -26,8 +26,15 @@ ROS-заглушек, если настоящих ROS-модулей в окру
 import importlib
 import sys
 import types
+from pathlib import Path
 
 import pytest
+
+# Соседний пакет rob_box_nav_common узел берёт при импорте (слой карты, общий «стой»): в образе и в CI он собран
+# рядом, на dev-машине без colcon — из чекаута.
+_NAV_COMMON_SRC = Path(__file__).resolve().parents[3] / "rob_box_nav_common"
+if (_NAV_COMMON_SRC / "rob_box_nav_common" / "__init__.py").is_file() and str(_NAV_COMMON_SRC) not in sys.path:
+    sys.path.insert(0, str(_NAV_COMMON_SRC))
 
 # Ранний sys.path-бутстрап для rob_box_core: тесты QuestBridge импортируют
 # ``rob_box_core.speech_segmentation`` на module-level (issue #2199 — единый
