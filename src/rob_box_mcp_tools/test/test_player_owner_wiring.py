@@ -53,7 +53,7 @@ class _Node:
 def _manager():
     """Звуковой сервер (``RenardoRuntime``, #3614): контекст, палитра, ``send_osc``, слушатель ``/fail``."""
     return SimpleNamespace(context=lambda: {}, known_synth_names=lambda: frozenset(), send_osc=lambda *a: None,
-                           osc_fail_listener=None)
+                           osc_fail_listener=None, turn_master=lambda knobs: SimpleNamespace(applied=True))
 
 
 def test_owner_is_attached_unconditionally(monkeypatch):
@@ -88,6 +88,8 @@ def test_v2_owner_is_the_only_state_writer(monkeypatch):
     assert not hasattr(module.MCPServer, "publish_music_state")  # старого писателя нет (PR-13)
     assert node._dj_set_tool is node.registry.tools[0]
     assert node._dj_set_tool.publish_code is not None  # код живого сета — на /voice/music/code (#6949 Ж4)
+    node._dj_set_tool.editor.eq.edit(["more_bass"], "rec1")  # ручки записи (#6949): дека ставит их на старте трека
+    assert owner._adapter.eq("rec1") == {"low": 4.0, "high": 0.0} and owner._adapter.eq("rec2") == {}
 
 
 def test_the_speech_of_a_set_start_is_spoken_by_speak_text_and_can_be_cut(monkeypatch):

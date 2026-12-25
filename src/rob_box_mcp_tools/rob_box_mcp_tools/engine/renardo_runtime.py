@@ -30,7 +30,7 @@ import struct
 import sys
 import threading
 import time
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Mapping, Optional
 
 from rob_box_music import knowledge as kn
 from rob_box_voice.core.music_stack_validation import load_confirmed_synths
@@ -492,6 +492,18 @@ class RenardoRuntime:
         подтверждён (при отказе - прежний, не заказанный). Тул громкости зовёт :meth:`apply_master_gain`."""
         self.apply_master_gain(gain)
         return self._master_gain
+
+    def turn_master(self, knobs: Mapping[str, float]) -> gain_confirm.GainOutcome:
+        """Ручки эквалайзера мастер-шины (``low``, ``high``, #6949) с подтверждением сервера; исход - первой, что не
+        встала, или последней."""
+        outcome = gain_confirm.GainOutcome(gain_confirm.APPLIED, 0.0)
+        for knob, value in knobs.items():
+            outcome = gain_confirm.confirm_knob(self._osc_exchange, self.MASTER_NODE, knob, float(value))
+            if not outcome.applied:
+                self._log("warning", f"⚠️ [music] master {knob} {value:g} не применён: {outcome.status}"
+                                     f"/{outcome.reason} {outcome.detail}".rstrip())
+                break
+        return outcome
 
 
 __all__ = ["CRITICAL_SYNTHS", "DEFAULT_MASTER_GAIN", "RenardoRuntime", "osc_message"]

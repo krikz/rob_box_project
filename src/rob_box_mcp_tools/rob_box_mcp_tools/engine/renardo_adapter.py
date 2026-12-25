@@ -28,6 +28,8 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from rob_box_music import knowledge as kn
 
+from .record_eq import FLAT
+
 #: Issue #3112: ``Clock.set_time`` ставит клок в середину такта за 2 доли до начала формы —
 #: ``next_bar()`` тогда даёт ровно k·F при любом ``nudge`` в (-2, +2) долей (перенесено из
 #: ``core/arranger.py`` при удалении старого пути, PR-13b ADR-0149).
@@ -163,12 +165,12 @@ def ramp_down_group(send_osc: Callable[..., None], group: int = 1,
 def set_master_controls(send_osc: Callable[..., None], master: Mapping[str, float], lag_s: float) -> None:
     """``/n_set 999`` — ручки мастер-шины трека поверх ``knowledge.MASTER_DEFAULTS`` (ADR-0149 §3.10, PR-7).
 
-    Все ручки выставляются каждый раз, поэтому трек вне сета получает ``trim 0`` и обычный выравниватель (правило
-    сброса ADR-0147 §3.2). ``trimLag`` — время переезда громкости (в блэнде — его длина). Образ без ``trim`` в
+    Все ручки выставляются каждый раз, поэтому трек вне сета получает ``trim 0``, ровный эквалайзер
+    (``record_eq.FLAT``) и обычный выравниватель (правило сброса ADR-0147 §3.2). ``trimLag`` — время переезда громкости (в блэнде — его длина). Образ без ``trim`` в
     ``masterfilter.scd`` неизвестную ручку молча пропускает. Best-effort: SC недоступен — музыку не роняем.
     """
     args: List[Any] = ["trimLag", float(lag_s)]
-    for name, value in {**kn.MASTER_DEFAULTS, **master}.items():
+    for name, value in {**FLAT, **kn.MASTER_DEFAULTS, **master}.items():
         args += [name, float(value)]
     try:
         send_osc("/n_set", MASTER_NODE, *args)
@@ -267,6 +269,8 @@ class RenardoAdapter:
         # (стык, nearly_finished) — после стопа запланированный стык музыку не воскрешает.
         self._generation = 0
         self._arc_track: Optional[str] = None  # чей ``Program.arc`` ведёт мастер-шину
+        #: ``track_id -> ручки``: что человек накрутил на эту запись или её сет (``record_eq.RecordEq.of``, #6949).
+        self.eq: Callable[[str], Mapping[str, float]] = lambda _track_id: {}
         # Прошлый процесс мог упасть посреди сета с ``trim −9`` на мастер-шине: она переживает рестарт mcp_server.
         set_master_controls(send_osc, {}, kn.TRIM_LAG_S)
 
@@ -486,7 +490,8 @@ class RenardoAdapter:
         generation = self._generation
 
         def trimmed(offset_db: float) -> Dict[str, float]:
-            return {**master, "trim": master.get("trim", kn.MASTER_DEFAULTS["trim"]) + offset_db}
+            trim = master.get("trim", kn.MASTER_DEFAULTS["trim"]) + offset_db
+            return {**self.eq(program.track_id), **master, "trim": trim}
 
         def owns_master() -> bool:
             """Дугу ведёт последний вставший трек; стоп и рестарт её обрывают."""
@@ -510,7 +515,7 @@ class RenardoAdapter:
         self._arc_track = program.track_id
 
         def _rbx_track_started() -> None:
-            set_master_controls(self._send_osc, trimmed(arc[0][1]) if arc else master, lag_s)
+            set_master_controls(self._send_osc, trimmed(arc[0][1] if arc else 0.0), lag_s)
             if arc:
                 _rbx_arc_pass(start_beat)
             beat = float(clock.now())

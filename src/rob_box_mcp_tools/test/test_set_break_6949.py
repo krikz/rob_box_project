@@ -2,7 +2,8 @@
 
 «Сыграй Калинку» посреди сета раньше его кончало. Теперь сет уступает деку и после заказа продолжает со следующего
 трека: свои номера, источник и способ играть. Настоящие ``DjSetTool``, ``RequestMusicTool``, ``SetSession``,
-``PlayerOwner``, ``RenardoAdapter`` и ``compose``/``render`` на симуляторе клока; кэш записей настоящий, Suno поддельный.
+``PlayerOwner``, ``RenardoAdapter`` и ``compose``/``render`` на симуляторе клока; кэш записей настоящий, Suno
+поддельный.
 """
 
 import time
@@ -41,6 +42,7 @@ __all__ = ["_build_in_place"]  # фикстура сборки на месте �
 @pytest.fixture(autouse=True)
 def _files_sound(monkeypatch):
     monkeypatch.setattr(library_play, "audio_track", _fake_audio_track)
+
 
 RECORDS, LIVE_SET = "поставь сет на четыре трека", "поставь сет вживую на четыре трека"
 
@@ -164,6 +166,16 @@ def test_a_song_that_is_still_being_written(tmp_path):
     assert _side(rig) == LIVE and _snap(rig, "track_no", "tracks") == (3, 4)
 
 
+def test_the_set_gets_its_conductor_back(tmp_path):
+    """Свой живой трек заказа привёл своего дирижёра вариаций; после него правку снова слышит трек сета."""
+    rig = _show(tmp_path, LIVE_SET)
+    ours = rig.dj.editor.live
+    _order(rig, "сыграй клубный трек на синтезаторе", intent="track")
+    assert rig.dj.editor.live is not ours
+    _next(rig)
+    assert rig.dj.editor.live is ours
+
+
 def test_two_orders_in_a_row(tmp_path):
     rig = _show(tmp_path)
     first, _said = _order(rig)
@@ -187,6 +199,21 @@ def test_stop_means_the_set_too(tmp_path, stop):
     rig.clock.run_until(rig.clock.beat + 600)
     assert len(_started(rig)) == count and not rig.owner.is_playing() and not rig.dj.running
     assert rig.dj.status()["message"] == "Диджей-сет остановлен."
+
+
+def test_a_track_built_for_a_stopped_set_is_thrown_away(tmp_path):
+    """Сборка следующего трека пережила «стоп»: другой сет, который ждёт сейчас, её не получит."""
+    rig, late = _show(tmp_path, LIVE_SET), []
+    rig.dj._session._next._submit = late.append
+    _order(rig)
+    rig.dj.close_set("user_stop")
+    rig.owner.stop("user_stop")
+    _start(rig, LIVE_SET)
+    _order(rig)
+    waiting = rig.dj.breaks._program
+    for build in late:
+        build()
+    assert waiting is not None and rig.dj.breaks._program is waiting
 
 
 def test_a_new_set_replaces_the_waiting_one(tmp_path):
