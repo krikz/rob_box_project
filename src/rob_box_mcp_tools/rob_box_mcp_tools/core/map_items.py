@@ -1,8 +1,8 @@
 """Что стоит на карте и где — словами (#4369, ADR-0169 §4).
 
 Без ROS. Предметы приносит тема слоя карты (``rob_box_nav_common.map_layer_status``), точки и имя карты — реестр, позу
-робота — ``map_pose``. Спрашивают тулы ``map_items`` («что стоит»), ``go_to_map_item`` («к какому ехать») и
-``rename_map_item`` («какой назвать»).
+робота — ``map_pose``. Спрашивают тулы ``map_items`` («что стоит»), ``go_to_map_item`` («к какому ехать»),
+``rename_map_item`` («какой назвать») и ``map_item_photo`` («какой показать»).
 
 Предмет человек называет кличкой, нынешней или прежней, или словом класса: «Барсик» — один, «диван» — все диваны.
 
@@ -120,6 +120,12 @@ def class_of(said: str) -> Optional[str]:
 def name_of(item: Dict[str, Any]) -> str:
     """Предмет вслух: «диван Барсик», а клички нет — «диван»."""
     return f"{ru_class(item['class_name'])} {_portrait(item).get('nickname', '')}".rstrip()
+
+
+def described(item: Dict[str, Any]) -> str:
+    """Он же с приметами и прежними кличками: «диван Барсик (рыжая обивка, деревянные ножки; раньше — Рыжик)»."""
+    about = _about(item)
+    return f"{name_of(item)} ({about})" if about else name_of(item)
 
 
 def sentence(told: str) -> str:
@@ -373,8 +379,7 @@ def _words(spot: _Spot, now: float, in_full: bool) -> str:
     """
     item = spot.item
     stale = item["state"] == map_layer_status.STALE
-    about = _about(item) if in_full else ""
-    name = f"{name_of(item)} ({about})" if about else name_of(item)
+    name = described(item) if in_full else name_of(item)
     words = []
     if spot.by_wall:
         words.append("у стены")

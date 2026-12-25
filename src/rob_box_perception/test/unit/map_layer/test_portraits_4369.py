@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -77,6 +78,13 @@ def test_message_survives_its_own_parse():
     assert TOPIC == "/map_layer/portraits"
 
 
+def test_photo_rides_with_the_answer():
+    """JPEG едет в том же сообщении; снимка нет — нет и поля."""
+    shown = replace(ANSWER, photo=b"\xff\xd8\x00\xfe")
+    assert parse(payload(shown)) == shown
+    assert "photo" not in json.loads(payload(ANSWER))
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -88,8 +96,21 @@ def test_message_survives_its_own_parse():
         json.dumps({**json.loads(payload(ANSWER)), "лишнее": 1}),
         json.dumps({"v": 1, "features": []}),
         json.dumps({**json.loads(payload(ANSWER)), "features": None}),
+        json.dumps({**json.loads(payload(ANSWER)), "photo": None}),
+        json.dumps({**json.loads(payload(ANSWER)), "photo": "не base64"}),
     ],
-    ids=["пусто", "не JSON", "список", "без версии", "чужая версия", "лишнее поле", "нет полей", "приметы не списком"],
+    ids=[
+        "пусто",
+        "не JSON",
+        "список",
+        "без версии",
+        "чужая версия",
+        "лишнее поле",
+        "нет полей",
+        "приметы не списком",
+        "снимок null",
+        "снимок не base64",
+    ],
 )
 def test_foreign_message_is_nobody(text):
     assert parse(text) is None

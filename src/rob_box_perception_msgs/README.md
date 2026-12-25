@@ -55,6 +55,7 @@ ros2 topic echo /perception/context --once
 |-----|--------|------------|----------|
 | `People` | `/perception/people` | Лица знакомых: список, снимки, имя, склейка дублей | нода `vision_face` |
 | `RenameMapItem` | `/map_layer/rename` | Записывает предмету карты кличку, которую дал человек | нода `map_layer` |
+| `MapItemPhoto` | `/map_layer/photo` | Отдаёт снимок предмета карты | нода `map_layer` |
 
 ## Зависимости
 

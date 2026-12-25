@@ -978,6 +978,35 @@ class TestChatStopAndQuote(TestTelegramBridge):
         self.assertEqual((sent["chat_id"], sent["audio"], sent["title"]), (42, b"mp3", "Снег во дворе"))
         bot.send_message.assert_not_awaited()
 
+    async def _photo_of(self, body: dict):
+        """``DialogOutput(kind=photo)`` из топика в очередь чата, её работник - боту; вернуть, у кого взят снимок."""
+        from rob_box_telegram import item_photo, person_photo
+
+        async def inline(call, *args):
+            return call(*args)
+
+        def owner(name, *reply):
+            return lambda _node: lambda photo_id: asked.append((name, photo_id)) or reply
+
+        items, asked = self._queued(), []
+        self._subscription_for("/dialog/output").callback(types.SimpleNamespace(
+            agent="telegram", channel_ref="telegram:42", text=json.dumps(body), speech_id="", role="",
+            kind="photo"))
+        with (
+            patch.object(asyncio, "to_thread", inline),
+            patch.object(person_photo, "ros_fetch", owner("faces", True, "", b"face")),
+            patch.object(item_photo, "ros_fetch", owner("map", b"item", "")),
+        ):
+            bot = await self._spoken(*items)
+        return asked, bot.send_photo.await_args.kwargs["photo"]
+
+    async def test_photo_of_a_map_item_comes_from_the_map_and_of_a_face_from_the_faces(self) -> None:
+        """#4369: снимок предмета хранит слой карты, снимок лица - владелец лиц; различает их ``kind`` в JSON."""
+        item = await self._photo_of({"id": "couch-1", "caption": "диван Барсик", "kind": "map_item"})
+        face = await self._photo_of({"id": "fff371fe", "caption": "знакомый"})
+        self.assertEqual(item, ([("map", "couch-1")], b"item"))
+        self.assertEqual(face, ([("faces", "fff371fe")], b"face"))
+
     # ── #3868: вопрос «Маршрут: … Поехали?» и его кнопки ─────────────────
 
     ROUTE_QUESTION = (42, "Маршрут: столовая, потом аудитория 101. Поехали?", "", "ask", "tg:42:700")
@@ -990,6 +1019,7 @@ class TestChatStopAndQuote(TestTelegramBridge):
         bot = MagicMock(name="Application.bot")
         bot.send_message = AsyncMock(return_value=types.SimpleNamespace(message_id=900))
         bot.send_chat_action, bot.edit_message_reply_markup = AsyncMock(), AsyncMock()
+        bot.send_photo = AsyncMock()
         node._telegram_app = MagicMock(name="Application", bot=bot)
         for item in items:
             queue.put_nowait(item)

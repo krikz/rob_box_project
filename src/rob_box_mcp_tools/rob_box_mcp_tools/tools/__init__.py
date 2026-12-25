@@ -21,6 +21,7 @@ from .follow import FollowPersonTool  # #6036: ехать за человеко�
 from .follow_object import FollowObjectTool  # #6074: ехать за предметом
 from .face_group import FaceGroupTool  # #6270: повернуться к людям рядом (гид)
 from .map_item_name import RenameMapItemTool  # #4369: назвать предмет карты словом человека
+from .map_item_photo import MapItemPhotoTool  # #4369: снимок предмета карты - в чат
 from .map_item_trip import GoToMapItemTool  # #4369: подъехать к предмету карты
 from .map_items import MapItemsTool  # #4369: что стоит на карте и где
 from .chimera import ChimeraPerformTool  # ADR-0175 §2.1: mcp_server импортирует из .tools
@@ -65,6 +66,7 @@ __all__ = [
     "FollowObjectTool",  # #6074
     "FaceGroupTool",  # #6270
     "GoToMapItemTool",  # #4369
+    "MapItemPhotoTool",  # #4369
     "MapItemsTool",  # #4369
     "RenameMapItemTool",  # #4369
     # System tools

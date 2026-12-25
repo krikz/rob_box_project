@@ -6,7 +6,7 @@
 ``find_person(начальник)`` (имени нет). Оба раза вереница встала вторым шагом, поручение «доложи» пропало.
 
 Третий порт - ``map_items`` (#4369): клички предметов карты, без них «поезжай к Барсику» не открыло бы ходу тулы
-предметов - слова «диван» в просьбе нет.
+предметов - слова «диван» в просьбе нет. Этот же порт у чата Telegram: «покажи Барсика».
 """
 
 from __future__ import annotations
@@ -62,6 +62,14 @@ def test_nicknames_are_read_from_the_item_as_the_layer_writes_it():
     assert items.names() == ("Барсик", "Рыжик")
 
 
+def ports_of(tree, marker):
+    """Аргументы того ``V2Ports(...)``, у которого есть ``marker``: портов в узле двое, Личности и чата."""
+    found = [node for node in ast.walk(tree) if isinstance(node, ast.Call) and ast.unparse(node.func) == "V2Ports"
+             and any(kw.arg == marker for kw in node.keywords)]
+    assert len(found) == 1
+    return {kw.arg: ast.unparse(kw.value) for kw in found[0].keywords}
+
+
 def test_the_node_subscribes_and_gives_the_names_to_the_ports_of_the_personality():
     tree = ast.parse(NODE.read_text(encoding="utf-8"))
     calls = [ast.unparse(node) for node in ast.walk(tree) if isinstance(node, ast.Call)]
@@ -69,9 +77,12 @@ def test_the_node_subscribes_and_gives_the_names_to_the_ports_of_the_personality
                             ("MAP_ITEMS_TOPIC", "_map_items")):
         assert (f"self.create_subscription(String, registry_feeds.{topic}, registry_feeds.feeder(self.{registry}), "
                 "registry_feeds.latched_qos())") in calls
-    ports = [node for node in ast.walk(tree) if isinstance(node, ast.Call) and ast.unparse(node.func) == "V2Ports"
-             and any(kw.arg == "performer" for kw in node.keywords)]
-    assert len(ports) == 1, "порты Личности (с исполнителем выступлений) - одни"
-    keywords = {kw.arg: ast.unparse(kw.value) for kw in ports[0].keywords}
-    assert keywords["waypoints"] == "self._waypoints.names" and keywords["people"] == "self._people.names"
-    assert keywords["map_items"] == "self._map_items.names"
+    ports = ports_of(tree, "performer")  # исполнитель выступлений есть только у Личности
+    assert ports["waypoints"] == "self._waypoints.names" and ports["people"] == "self._people.names"
+    assert ports["map_items"] == "self._map_items.names"
+
+
+def test_chat_knows_the_same_nicknames():
+    """«Покажи Барсика» в чате: без клички ядро не дало бы ходу тулы предметов - слова «диван» в просьбе нет."""
+    ports = ports_of(ast.parse(NODE.read_text(encoding="utf-8")), "agent")
+    assert (ports["agent"], ports["map_items"]) == ("kn.TEXT_CHANNEL_AGENT", "node._map_items.names")

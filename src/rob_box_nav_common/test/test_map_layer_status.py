@@ -52,4 +52,8 @@ def test_foreign_or_broken_messages_are_ignored(text):
 
 
 def test_names_are_the_ones_in_the_docs():
-    assert (status.TOPIC, status.RENAME_SERVICE) == ("/map_layer/items", "/map_layer/rename")
+    assert (status.TOPIC, status.RENAME_SERVICE, status.PHOTO_SERVICE) == (
+        "/map_layer/items",
+        "/map_layer/rename",
+        "/map_layer/photo",
+    )

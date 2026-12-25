@@ -271,13 +271,13 @@ def test_say_is_operator_visible_and_hidden_from_personality(catalog) -> None:
 
 
 def test_telegram_visible_tools_are_registered_and_hidden_from_personality(catalog) -> None:
-    """telegram_visible (``say_aloud``, PR-12b; пульт по лицам, #4469; задание личности из чата, 17.12.2026) - «чат»:
-    зарегистрирован на сервере, личности не виден."""
+    """telegram_visible (``say_aloud``, PR-12b; пульт по лицам, #4469; задание личности из чата, 17.12.2026; снимок
+    предмета карты, #4369) - «чат»: зарегистрирован на сервере, личности не виден."""
     chat_only = {entry.name for entry in catalog if entry.telegram_visible}
     assert chat_only == {
         "say_aloud", "people_list", "person_photo", "name_person", "find_similar", "merge_people",
         "read_logs", "ros2_node_status", "container_status", "show_metrics", "ros_list", "topic_echo", "topic_stats",
-        "topic_publish", "vesc_telemetry", "personality_task"}
+        "topic_publish", "vesc_telemetry", "personality_task", "map_item_photo"}
     assert chat_only <= _registered_tool_names()
     assert not [entry.name for entry in catalog if entry.telegram_visible and entry.llm_visible]
 
