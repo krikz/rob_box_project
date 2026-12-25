@@ -64,14 +64,16 @@ def network(monkeypatch):
 def test_a_blink_of_the_network_is_tried_again(network, blink):
     log = network(blink, "// ядро карты".encode("utf-8"))
     assert pinned_source.pinned_text(URL) == "// ядро карты"
-    assert log == [URL, pinned_source.PAUSE_S, URL]
+    assert log == [URL, pinned_source.PAUSES_S[0], URL]
 
 
 def test_a_dead_source_fails_after_the_last_try_and_names_the_reason(network):
-    log = network(_http_error(503), TimeoutError("нет ответа"), _http_error(502), b"never")
-    with pytest.raises(pytest.fail.Exception, match=r"0123abc/file\.cpp \(attempt 3\).*502"):
+    log = network(_http_error(503), TimeoutError("нет ответа"), _http_error(503), _http_error(502), b"never")
+    with pytest.raises(pytest.fail.Exception, match=r"0123abc/file\.cpp \(attempt 4\).*502"):
         pinned_source.pinned_bytes(URL)
-    assert log == [URL, pinned_source.PAUSE_S, URL, 2 * pinned_source.PAUSE_S, URL]
+    first, second, third = pinned_source.PAUSES_S
+    assert log == [URL, first, URL, second, URL, third, URL]
+    assert first < second < third and 30 <= first + second + third <= 60
 
 
 @pytest.mark.parametrize("code", [404, 400, 403])
