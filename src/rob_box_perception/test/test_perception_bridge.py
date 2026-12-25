@@ -775,15 +775,15 @@ class TestFloorRangefinders(_BridgeCase):
         names = ', '.join(tof_zones.SENSORS[:4])
         self.assertIn(f'floor rangefinders are on: {names}', self._logged('info'))
 
-    def test_board_that_cannot_measure_is_named_in_the_log(self) -> None:
+    def test_board_that_cannot_measure_now_is_named_once_and_asked_again(self) -> None:
         self._tick(self.hub.info(), self.hub.status())
-        self.assertEqual(len(self._tof_requests()), 1)
-        self._tick(self.hub.ack(m.Cmd.SET_TOF, 1, m.AckStatus.UNAVAILABLE))
-        self._tick(self.hub.status(uptime_ms=9000), advance=5.0)
-        self.assertEqual(self._tof_requests(), [], 'плата отказалась: просить снова незачем')
+        for uptime_ms in (9000, 14000, 19000):
+            self.assertEqual(len(self._tof_requests()), 1)
+            self._tick(self.hub.ack(m.Cmd.SET_TOF, 1, m.AckStatus.UNAVAILABLE))
+            self._tick(self.hub.status(uptime_ms=uptime_ms), advance=5.0)
         refusals = [text for text in self._logged('warning') if 'rejected command 0x87' in text]
         self.assertEqual(len(refusals), 1)
-        self.assertIn('no floor rangefinders: see TOF_SENSORS', refusals[0])
+        self.assertIn('multiplexer of the floor rangefinders does not answer', refusals[0])
 
     def test_returned_board_is_asked_again(self) -> None:
         self._tick(self.hub.info(), self.hub.status(tof_mask=0x0F))
@@ -859,7 +859,7 @@ class TestFloorRangefinders(_BridgeCase):
         self._tick(
             self.hub.status(uptime_ms=9000, tof_mask=0x0F),
             *self._frames(0, 1, 3),
-            advance=tof_clouds.SILENT_AFTER + 1.0,
+            advance=self.node._rangefinders.silent_after + 1.0,
         )
         for _ in range(2):
             health = self._health()
@@ -877,15 +877,23 @@ class TestFloorRangefinders(_BridgeCase):
         blind = self.hub.tof(1, [m.TOF_NO_DATA] * 64, simulated=False)
         self._tick(self.hub.info(), self.hub.status(tof_mask=0x0F), *self._frames(0, 1, 2, 3))
         self._tick(self.hub.status(uptime_ms=9000, tof_mask=0x0F), *self._frames(0, 2, 3), blind,
-                   advance=tof_clouds.SILENT_AFTER + 1.0)
+                   advance=self.node._rangefinders.silent_after + 1.0)
         health = self._health()
         self.assertEqual((health['status'], health['tof_silent']), (STATUS_DEGRADED, ['front_right']))
 
     def test_sensors_have_time_to_start(self) -> None:
-        self._tick(self.hub.info(), self.hub.status(), advance=tof_clouds.SILENT_AFTER - 1.0)
+        limit = self.node._rangefinders.silent_after
+        self._tick(self.hub.info(), self.hub.status(), advance=limit - 1.0)
         self.assertEqual(self._health()['tof_silent'], [])
         self._tick(self.hub.status(uptime_ms=9000), advance=2.0)
         self.assertEqual(self._health()['tof_silent'], list(tof_zones.SENSORS[:4]))
+
+    def test_the_board_starts_sensors_one_by_one(self) -> None:
+        # Когда приходит первый кадр последнего датчика: замер прошивки 3.3.0 в эмуляторе.
+        for setting, last_started in (('2', 8.1), ('4', 17.1), ('8', 39.6)):
+            names = tof_zones.sensors_of(setting)
+            waiting = tof_clouds.FloorRangefinders(self.node, names, 0.0)
+            self.assertEqual(waiting.silent(last_started), [], f'датчиков {setting}: ещё запускаются')
 
 
 if __name__ == '__main__':

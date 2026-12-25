@@ -18,9 +18,9 @@ from std_msgs.msg import Header
 
 #: Кадров в секунду просим у каждого датчика.
 RATE_HZ = 5
-#: Столько секунд без кадров - датчик молчит. Запас на включение: в каждый модуль плата грузит прошивку, это
-#: до двух секунд на датчик, и датчиков бывает восемь.
-SILENT_AFTER = 20.0
+#: Датчик молчит, если кадров нет дольше стольких секунд на каждый включённый датчик. Плата запускает их по
+#: одному и в каждый грузит программу: в эмуляторе четыре - 17 с, восемь - 40 с.
+SILENT_AFTER_PER_SENSOR = 6.0
 
 
 def zone_distances(frame: hub.Tof) -> np.ndarray:
@@ -41,6 +41,8 @@ class FloorRangefinders:
         self._node = node
         self._names = tuple(names)
         self._last_frame = dict.fromkeys(self._names, now)
+        #: Столько секунд без кадров - датчик молчит.
+        self.silent_after = SILENT_AFTER_PER_SENSOR * len(self._names)
         self._floor = zones.floor_limits(zones.DEFAULT_HEIGHT_M, math.radians(zones.DEFAULT_PITCH_DEG))
         self._points_pub = node.create_publisher(PointCloud2, zones.POINTS_TOPIC, 10)
         self._clear_pub = node.create_publisher(PointCloud2, zones.CLEAR_TOPIC, 10)
@@ -71,5 +73,5 @@ class FloorRangefinders:
         self._clear_pub.publish(zones.cloud_message(header, ray_ends))
 
     def silent(self, now: float) -> List[str]:
-        """Датчики, от которых кадров нет дольше ``SILENT_AFTER``."""
-        return [name for name, last in self._last_frame.items() if now - last > SILENT_AFTER]
+        """Датчики, от которых кадров нет дольше ``silent_after``."""
+        return [name for name, last in self._last_frame.items() if now - last > self.silent_after]
