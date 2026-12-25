@@ -5,7 +5,8 @@
 
 Звук — через владельца плеера (``PlayerOwner``), как синтез: ``AudioTrack`` (wav частоты сервера,
 ``engine.gen.audio``) → ``render_audio`` → ``play(once=True)``; ``ok`` — только по ``started`` этого запуска.
-Идущий сет закрывается до запуска (одна дека — одна музыка). Фразу запуска и отказа строит код (ADR-0148).
+Идущий сет уступает деку до запуска (одна дека — одна музыка) и возвращается, когда трек доиграл
+(``engine.set_break``). Фразу запуска и отказа строит код (ADR-0148).
 
 Мост ожидания песни (``hold``, хвост ADR-0158 PR-8): трек кэша играет не один проход, а петлёй с кроссфейдом
 (``render_audio(xfade_s=GEN_XFADE_S, once=False)``) через ``BridgeHold`` — песня пишется дольше трека, а тишины
@@ -51,7 +52,7 @@ def play_library_track(node: Any, library: Any, track_id: str, clock: Callable[[
                        run: Callable[..., Any] = subprocess.run, hold: Optional[HoldStart] = None,
                        seconds: Optional[float] = None) -> MCPToolResult:
     """Сыграть трек ``track_id`` кэша на деке владельца. ``node`` даёт ``_player_owner``, ``_dj_set_tool``
-    (закрыть идущий сет) и ``_music_confirm`` (ожидание ``started``). ``hold`` — мост ожидания генерации: трек
+    (идущий сет уступает деку) и ``_music_confirm`` (ожидание ``started``). ``hold`` — мост ожидания генерации: трек
     петлёй с кроссфейдом запускает он (``engine_tools.hold_start``), а не ``play(once=True)``. ``seconds`` — сколько
     звучать: файл подряд несколько раз."""
     from rob_box_music import knowledge as kn
@@ -79,7 +80,7 @@ def play_library_track(node: Any, library: Any, track_id: str, clock: Callable[[
     levels = repeated_levels(levels, track.passes, pass_seconds(track))
     dj_set = getattr(node, "_dj_set_tool", None)
     if dj_set is not None:
-        dj_set.close_set("music_library")
+        dj_set.give_way("music_library")
     if hold:
         started = hold(track, program, facts)
     elif levels:
@@ -89,6 +90,8 @@ def play_library_track(node: Any, library: Any, track_id: str, clock: Callable[[
     result = confirmed(started, getattr(node, "_music_confirm", None))
     data = {**result, "library_id": track_id, "title": title, "duration_s": round(play_seconds(track), 1)}
     if not result.get("ok"):
+        if dj_set is not None:
+            dj_set.breaks.come_back()
         return MCPToolResult(success=False, data=data, error=f"трек не заиграл: {result.get('reason')}")
     library.increment_play_count(track_id)
     return MCPToolResult(success=True, data=data, message=library_play_text(title, play_seconds(track)))

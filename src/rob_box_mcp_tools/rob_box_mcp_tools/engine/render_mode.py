@@ -53,6 +53,14 @@ class _Going:
     def mode(self) -> str:
         return self.born if self.sides is None else self.sides.mode
 
+    @property
+    def records(self) -> Any:
+        """Записи сета (``GenSet``): весь он из них или его готовая сторона; нет — ``None``."""
+        if self.born == READY:
+            return self.side
+        ready = self.sides.ready if self.sides is not None else None
+        return ready.gen if ready is not None else None
+
 
 class RenderSwitch:
     """Способ играть у диджея ``dj`` (``engine_tools.DjSetTool``): на вечер и у идущего сета. ``records`` — чем закрыть
@@ -121,8 +129,17 @@ class RenderSwitch:
     # ── Идущий сет ────────────────────────────────────────────────────────────────────────────────────────────
 
     def _going(self) -> Optional[_Going]:
+        """Сет, который идёт или ждёт конца отдельного заказа (``set_break``)."""
         going, dj = self._last, self._dj
-        return going if going is not None and dj.running and dj._session is going.session else None  # noqa: SLF001
+        session = dj._session if dj.running else dj.breaks.session  # noqa: SLF001
+        return going if going is not None and going.session is session else None
+
+    def hurry(self, now: bool = True) -> None:
+        """Сету, который ждал конца заказа, трек нужен сейчас: запись, которую ещё пишут, не ждать
+        (``GenSet.hurry``)."""
+        records = self._last.records if self._last is not None else None
+        if records is not None:
+            records.hurry(now)
 
     @property
     def asked(self) -> str:
@@ -183,6 +200,7 @@ class RenderSwitch:
             going.sides = sides
             going.session.change_source(sides.next_track, sides.started)
             self._dj._facts.forecast = sides.upcoming  # noqa: SLF001 — «дальше будет» в снимке
+        self._dj.breaks.anew()  # до сборки: сет может ждать конца заказа
         sides.turn(mode)
         return "queued" if pending else "set"
 
@@ -214,7 +232,7 @@ def live_side(dj: Any, going: _Going, ahead: int, log: Any) -> LiveSide:
     seed = dj._seed()  # noqa: SLF001 — как у сета
     profile = set_profile(dj, order.theme, style, seed, order.look, dj.quick_find)
     plan = live_plan(dj, profile, order, seed, session.tracks - ahead, session.set_id, log)
-    plan = plan if session.on_record else plan.at_tempo(session.bpm)
+    plan = plan if session.own_tempo else plan.at_tempo(session.bpm)
     side = LiveSide(dj, plan, dj._facts, log, ahead=ahead, energy_wave=False)  # noqa: SLF001
     dj.editor.live = side.conductor
     return side

@@ -109,14 +109,16 @@ class LiveSide:
 
 def seam_in_s(owner: Any) -> float:
     """Через сколько секунд играющий трек отдаст деку следующему (``nearly_finished`` ближайшего прохода); не играет
-    ничего — срок генерации."""
+    ничего — срок генерации. У записи, которую заказали отдельно (``set_break``), темпа может не быть: доля —
+    секунда."""
     now = owner.now_playing()
     where = owner.position(str(now.get("track_id") or ""))
     if where is None:
         return GEN_TIMEOUT_S
     beat, start, form = where
     passes = math.floor((beat - start + NEARLY_LEAD_BEATS) / form) + 1
-    return (start + passes * form - NEARLY_LEAD_BEATS - beat) * 60.0 / float(now["bpm"])
+    bpm = float(now.get("bpm") or kn.AUDIO_DEFAULT_BPM)
+    return (start + passes * form - NEARLY_LEAD_BEATS - beat) * 60.0 / bpm
 
 
 class TillTheSeam(Patience):
@@ -179,10 +181,12 @@ class SetSides:
         return side if (no - fixed) % 2 == 0 else _OTHER[side]
 
     def fixed(self) -> Tuple[int, str]:
-        """``(номер, сторона)`` последнего трека, который уже не сменить: играет или ждёт своей доли."""
-        now = self._owner.now_playing()
-        no = self._session.track_no + bool(now.get("playing") and now.get("pending"))
-        made = self._made.get(str(now.get("pending") or now.get("track_id")))
+        """``(номер, сторона)`` последнего трека, который уже не сменить: играет или ждёт своей доли. Сет уступил деку
+        заказу (``set_break``) — тот, на котором его прервали."""
+        now, current = self._owner.now_playing(), self._session._current or {}  # noqa: SLF001 — трек этого сета
+        pending = now.get("pending") if self._session.active else None
+        no = self._session.track_no + bool(now.get("playing") and pending)
+        made = self._made.get(str(pending or current.get("track_id")))
         return no, made[1] if made else self._born if no > self._ahead else LIVE
 
     def turn(self, mode: str) -> None:

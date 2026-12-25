@@ -678,7 +678,8 @@ class TestPlay:
         events = {}
         node = _fake_node()
         node._player_owner = SimpleNamespace(play=play)
-        node._dj_set_tool = SimpleNamespace(close_set=closed.append)
+        node._dj_set_tool = SimpleNamespace(
+            give_way=closed.append, breaks=SimpleNamespace(come_back=lambda: closed.append("back")))
         node._music_confirm = lambda track_id: events.get("event", SimpleNamespace(event="started", fields={}))
         tool = _tool(lib, node, clock=lambda: 1000.0, run=run)
         return SimpleNamespace(library=lib, track_id=saved["id"], tool=tool, plays=plays, closed=closed,
@@ -687,7 +688,7 @@ class TestPlay:
     def play(self, setup, track_id=None):
         return setup.tool.execute(action="play", track_id=track_id or setup.track_id)
 
-    def test_plays_on_the_deck_once_after_closing_the_set(self, setup):
+    def test_plays_on_the_deck_once_after_the_set_gives_way(self, setup):
         before = setup.library.get_track_info(setup.track_id)["play_count"]
         result = self.play(setup)
         assert result.success, result.error
@@ -722,6 +723,7 @@ class TestPlay:
         setup.events["event"] = SimpleNamespace(event="rejected", fields={"reason": "missing_sample", "detail": "x"})
         result = self.play(setup)
         assert not result.success and "missing_sample" in result.error
+        assert setup.closed == ["music_library", "back"]  # сет, уступивший деку, возвращается (#6949)
         assert setup.library.get_track_info(setup.track_id)["play_count"] == 0
 
     def test_missing_track_fails(self, setup):
