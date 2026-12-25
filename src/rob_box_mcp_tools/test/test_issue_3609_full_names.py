@@ -33,6 +33,11 @@ NOTES = (
     ("pdmx:velocity", "School Of Velocity", "Carl Czerny", (4, 4)),
     ("pdmx:carol", "Carol of the Bells", "Mykola Leontovych", (4, 4)),
     ("pdmx:bluesky", "Mr. Blue Sky", "Electric Light Orchestra", (4, 4)),
+    ("pdmx:macabre", "Danse Macabre", "Camille Saint-Saens", (3, 4)),
+    ("pdmx:aquarium", "Aquarium", "Camille Saint-Saens", (4, 4)),
+    ("pdmx:reel", "Saint Anne's Reel", "", (4, 4)),
+    ("pdmx:james", "Saint James Infirmary", "", (4, 4)),
+    ("pdmx:patrick", "Saint Patrick's Day", "", (4, 4)),
 )
 STILL_DRE = {"stilldre", "stilldre_2", "stilldre_3"}
 
@@ -197,6 +202,17 @@ def test_an_address_is_not_the_author(archive):
 def test_the_author_is_the_whole_name(archive, scores, name, letters):
     """Подпись сверяется с именем целиком: «Attack» стоит и в чужом имени, «Pilots» — у Stone Temple Pilots."""
     assert _letters(Catalog(lambda: archive, scores).composer(name)) == letters
+
+
+def test_a_double_surname_does_not_get_into_the_title(parser_of, pieces):
+    """«Saint» чаще стоит в названиях и искалось в них: «Aquarium» Сен-Санса сходил за «Danse Macabre». Та на 3/4 и не
+    собирается — играет другая пьеса автора, но замена названа."""
+    text = "сыграй пляску смерти"
+    told = {text: {"composer": "Camille Saint-Saens", "work": "Danse Macabre"}}
+    parser = parser_of(Model(told, told))
+    assert _parse(parser, text).query == "Saens Danse Macabre"
+    result = _order(parser, pieces, text)
+    assert _title(result) == "Aquarium" and result.data["played"]["replacement_for"]
 
 
 def test_the_artist_in_the_title_field_leaves_the_title_open(parser_of, pieces):

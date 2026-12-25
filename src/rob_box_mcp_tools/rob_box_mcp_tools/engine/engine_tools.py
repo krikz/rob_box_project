@@ -51,6 +51,7 @@ from rob_box_music.theme import (ThemeProfile, match_style_text, match_window_te
                                  style_for)
 
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
+from ..core.rtttl_library import db_path_of
 from ..core.ru_song_groups import set_group
 from rob_box_music.request_slots import RequestSlots
 from rob_box_music.source import (CACHE, COVER_AND_VOCAL, GEN_KINDS, GENERATE, SYNTH, Route, SourceAsk, ask_engine,
@@ -86,6 +87,7 @@ from .set_break import SetBreak, set_status
 from .set_intro import begin_intro, bridge_source
 from .set_look import SetLook, asked_set, asked_sound, order_styles, refinable, same_look, set_profile
 from .set_sides import LIVE, MIX, READY, LiveSide, SetOrder, live_plan
+from .slot_memory import SlotMemory
 from .sung_order import choir_words, song_words
 from .track_edit import TrackEditor, synth_title
 from .theme_choice import dj_set_slots
@@ -912,7 +914,8 @@ class RequestMusicTool(MCPTool):
         # судить слова нечем, разбора нет (название как от грамматики), если разборщик не передан явно
         self._slots = slots or (None if words is not None else RequestSlotParser(
             lambda text: terms(library(), text), Catalog(library, getattr(dj, "_scores", None)), ask=slots_ask,
-            named=lambda work: whole_title(self._pieces, work), log=self._log))
+            named=lambda work: whole_title(self._pieces, work), log=self._log,
+            memory=SlotMemory(lambda: db_path_of(library()), log=self._log)))
 
     def warm(self) -> threading.Thread:
         """Прогреть путь одиночной пьесы в фоне (#3577: первый заказ после рестарта — 4.6 с при бюджете 2.5 с):

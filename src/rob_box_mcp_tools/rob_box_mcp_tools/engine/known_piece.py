@@ -8,7 +8,8 @@
    генерация, правка играющего — не сюда.
 2. **Каталог** (``RequestSlotParser.plain``): архив знает каждое слово названия, и на слух оно не спорно. Понятие
    («космос», :func:`.search.names_theme`) — тема, а не пьеса. Слово архиву не знакомо («ласт кристмас») — решает
-   разбор заказа: подтвердил он произведение за :data:`_ASK_S` — заказ известен, а ответ остаётся в его кэше. Русская
+   разбор заказа: подтвердил он произведение за :data:`_ASK_S` — заказ известен, а ответ остаётся в его кэше (на
+   частые заказы он готов заранее: «полёт шмеля»). Русская
    песня библиотеки (``own``: «голубой вагон») и любая из группы (``group``: «новогоднюю песню») известны сразу,
    если речь о музыке (:func:`_ours`): «включи облака» и «включи детскую» — ещё не о песнях.
 3. **О музыке ли речь**: назван инструмент или слово, которым называют только музыку (:func:`.search.names_music`:
@@ -107,7 +108,7 @@ def knows_order(slots: Any, pieces: Any, text: str) -> bool:
     music = bool(order.instrument) or any(names_music(term) for term in words)
     if not music and not _asks_to_play(slots, text, order.name, work):
         return False
-    if plain:
+    if plain and not slots.ready(work):
         return _named(slots, pieces, work, plain, key, music)
     return slots.parse(text, work, order, wait_s=_ASK_S, think=False).work_confirmed
 

@@ -9,13 +9,15 @@
    безударной гласной #3602). Все слова известны — LLM не зовётся (``source=code``): «сыграй к Элизе».
 2. **Название каталога словами человека.** Русская песня библиотеки (:meth:`Catalog.own`: «голубой вагон»), любая из
    группы (:meth:`Catalog.group`: «новогоднюю песню», «из мультфильма») и любая исполнителя, если назван он один
-   (:meth:`Catalog.artist`: «Queen», «песню группы Kiss»), дальше не разбираются. Слово архиву RTTTL не
+   (:meth:`Catalog.artist`: «Queen», «песню группы Kiss»), дальше не разбираются — как и частый заказ, ответ на
+   который готов заранее (:meth:`RequestSlotParser.ready`: «полёт шмеля»). Слово архиву RTTTL не
    знакомо, а пьеса с таким названием есть (``named``: ``piece.whole_title``) — «на сопках маньчжурии»; или знакомо
    каждое, но вместе они — одно название («happy new year» — не «Happy»). Она и играет: LLM перевела бы название («в
    лесу родилась ёлочка» — «The Little Fir Tree») на пьесу, которая не собралась (живой заказ 24.12).
 3. **Непонятые слова** (нет написания в архиве: «полет», «ебанем») — в строку поиска не идут (на них
-   ``theme_search`` тратил 1.8 с на сегментацию, #3608); есть кэш разборов этой фразы — он (``source=cache``);
-   иначе LLM, ждём не дольше :data:`knowledge.REQUEST_SLOTS_WAIT_MS` (провайдер — LLM-ступени выбора, ``llm_harness``).
+   ``theme_search`` тратил 1.8 с на сегментацию, #3608); ответ на эту фразу уже есть — в кэше разборов или в памяти
+   прошлых запусков (:mod:`.slot_memory`) — он (``source=cache``); иначе LLM, ждём не дольше
+   :data:`knowledge.REQUEST_SLOTS_WAIT_MS` (провайдер — LLM-ступени выбора, ``llm_harness``).
    Так же спрашивается заказ, из которого поиск выбросил короткое слово названия («кристмас **три**»), заказ с
    обращением («доктор марио» — не «Doctor Jones») и заказ, чьи слова стоят в каталоге только порознь
    (:meth:`Catalog.apart`: «Massive Attack» — не «Massive»).
@@ -74,6 +76,7 @@ from .piece import work_word
 from .search import (RARE_MAX, SEARCH_LIMIT, Heard, Term, heard_title, names_alias, names_itself, ranked, said_title,
                      short_words, stem, terms, title_key, warm_heard)
 from .slot_answers import ASK_MAX_TOKENS, Answered, SlotAnswers, Terms, beyond, unknown, wish
+from .slot_memory import SlotMemory
 from .theme_links import Ask, verify
 
 _LOG = logging.getLogger(__name__)
@@ -115,7 +118,10 @@ class Catalog:
         if all(len(part) < _NAME_MIN for part in parts):
             return artist_named(self._library(), name)
         words = [w for w in name.lower().replace(".", " ").split() if len(w) >= _NAME_MIN]
-        return next((word.capitalize() for word in reversed(words) if self._signs(word, name)), "")
+        found = next((word for word in reversed(words) if self._signs(word, name)), "")
+        if "-" in found:  # «Saint-Saens»: «saint» каталог фамилией не считает и искал бы в названии
+            found = "-".join(part for part in found.split("-") if self._signs(part, name))
+        return found.capitalize()
 
     def _signs(self, word: str, name: str) -> bool:
         """Слово — имя автора ``name``. «Paganini» чаще стоит в названиях («Rhapsody on a Theme of Paganini»), чем в
@@ -264,7 +270,7 @@ class RequestSlotParser:
     """Код-разбор → кэш → LLM с проверкой каталогом; метрики (доля LLM, кэш, p50/p95) — в строку лога."""
 
     def __init__(self, words: Terms, catalog: Catalog, *, ask: Optional[Ask] = None,
-                 named: Callable[[str], bool] = lambda work: False,
+                 named: Callable[[str], bool] = lambda work: False, memory: Optional[SlotMemory] = None,
                  wait_s: float = kn.REQUEST_SLOTS_WAIT_MS / 1000.0, log: Callable[[], Any] = lambda: _LOG,
                  clock: Callable[[], float] = time.perf_counter,
                  spawn: Callable[[Callable[[], None]], None] = lambda fn: threading.Thread(
@@ -276,7 +282,8 @@ class RequestSlotParser:
         self._log = log
         self._clock = clock
         self.metrics = DecisionMetrics()
-        self._answers = SlotAnswers(self.words, catalog, ask, self.metrics, log=log, clock=clock, spawn=spawn)
+        self._answers = SlotAnswers(self.words, catalog, ask, self.metrics, memory=memory or SlotMemory(ready=dict),
+                                    log=log, clock=clock, spawn=spawn)
 
     def parse(self, text: str, work: str, command: Any = None, wait_s: Optional[float] = None, *,
               think: bool = True) -> rs.RequestSlots:
@@ -298,6 +305,9 @@ class RequestSlotParser:
             return self._done(work, replace(_code(work, words, command), query=work), "code", started)
         title, ask = bare_title(work), partial(self._answers.about, text, work)
         code = _code(title, words, command)
+        ready = self._answers.ready(work)
+        if ready is not None:
+            return self._done(work, _prepared(code, ready, words), "cache", started)
         quick = ask(code.unknown)  # LLM думает, пока код слушает (#4124)
         order = _Order(words, code, self._catalog.heard(title, text),
                        film=title != work and not self._catalog.called(words))
@@ -366,6 +376,10 @@ class RequestSlotParser:
         """Заказ назвал исполнителя архива и больше ничего («Queen», «песню группы Kiss»): играть можно любую его пьесу,
         спрашивать модель не о чем (:meth:`Catalog.artist`)."""
         return bool(self._catalog.artist(work))
+
+    def ready(self, work: str) -> bool:
+        """Ответ на этот заказ готов заранее (:meth:`.slot_answers.SlotAnswers.ready`)."""
+        return self._answers.ready(work) is not None
 
     def called(self, words: Sequence[Term]) -> bool:
         """Запись архива зовётся или подписана ровно словами ``words`` (:meth:`Catalog.called`)."""
@@ -445,6 +459,12 @@ def _merge(code: rs.RequestSlots, answer: Mapping[str, Any], words: Sequence[Ter
                    work_confirmed=bool(answer["work_confirmed"]),
                    instrument=code.instrument or answer["instrument"], style=code.style or answer["style"],
                    mood=code.mood or answer["mood"], mode=answer["mode"], rejected=answer["rejected"])
+
+
+def _prepared(code: rs.RequestSlots, answer: Mapping[str, Any], words: Sequence[Term]) -> rs.RequestSlots:
+    """Слоты заказа, ответ на который готов заранее; ничего не названо — такой музыки в архиве нет: переспрос."""
+    slots = _merge(code, answer, words)
+    return slots if _names(answer) else replace(slots, doubt=said_title(code.work))
 
 
 def _left(code: rs.RequestSlots, answer: Mapping[str, Any], words: Sequence[Term]) -> str:
