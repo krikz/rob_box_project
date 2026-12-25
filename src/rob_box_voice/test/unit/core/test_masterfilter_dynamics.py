@@ -101,6 +101,16 @@ def test_fader_is_after_the_limiter() -> None:
     assert _pos(code, ".clip2(ceilAmp)") < _pos(code, "out = out * Lag.kr(gain, lag);") < _pos(code, "ReplaceOut.ar(")
 
 
+def test_equaliser_is_flat_clean_and_before_the_dynamics() -> None:
+    """#6949: полки низа и верха под готовой записью. Ровные, пока их не крутят; NaN в ``/n_set`` — 0 dB; стоят до
+    динамики — потолок держит лимитер (замер NRT: при +12/+12 dB пик −1.1 dBFS)."""
+    code, d = _code(), _defaults()
+    assert (d["low"], d["high"]) == (0, 0) and 100 <= d["lowHz"] <= 400 < d["highHz"] < d["lpf"]
+    assert "[db, DC.kr(0)]).clip(-24, 12)" in code and code.count("shelfDb.(") == 2
+    cut = _pos(code, "sig = LPF.ar(sig, cutoff);")
+    assert cut < _pos(code, "BLowShelf.ar(") < _pos(code, "BHiShelf.ar(") < _pos(code, "safe = (sig * drive).tanh;")
+
+
 def test_defaults_keep_headroom_and_dynamics_on() -> None:
     d = _defaults()
     assert d["dyn"] == 1

@@ -65,6 +65,7 @@ from .engine.chooser_model import DEFAULT_MODE as CHOOSER_DEFAULT_MODE
 from .engine.gen.kie_suno import KieSunoProvider
 from .engine.gen.song import STARTED_WAIT_S, SongStudio, current_voice, harness_lyrics_ask
 from .engine.player_owner import PlayerOwner
+from .engine.record_eq import RecordEq
 from .engine.renardo_adapter import V2_CLOCK_LATENCY_S, RenardoAdapter
 from .engine.renardo_runtime import RenardoRuntime
 from .engine.speech_duck import TICK_S, SpeechDuck, VoiceSource, duck_controls
@@ -424,6 +425,8 @@ def _attach_player_owner(node: Any, runtime: Any) -> Optional[PlayerOwner]:
                                   confirm, lambda: music_busy(owner, dj_set), log=node.get_logger())
     node._backing_deck = request.backing
     request.editor.adapter = adapter  # #4029: правка играющего — в слоты деки на такте клока Renardo
+    request.editor.eq = RecordEq(runtime.turn_master)  # #6949: «добавь баса» под записью — ручки мастер-шины
+    adapter.eq = request.editor.eq.of
     dj_set.adapter = adapter  # #6949: живой сет — вариации трека сета той же правкой на такте
     dj_set.publish_code = _string_publisher(node.music_code_pub)  # #6949 Ж4: код живого сета на /voice/music/code
     # #3609: образ названного диджея — поиск в интернете тем же тулом, что у LLM (он создаётся позже, читаем лениво)
