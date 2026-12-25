@@ -51,8 +51,8 @@ curl -sL https://raw.githubusercontent.com/krikz/rob_box_station/main/install.sh
 
 ## Библиотека настоящих мелодий
 
-Своих песен у колонки двенадцать (`assets/songs.json` в её репозитории). Ещё около 10 800 пьес — куплет, аккорды,
-имена, автор — лежат одним файлом `/data/opt/rbx/library/songs.db` (1,7 МБ), и поёт их та же программа. Ноты чужие,
+Своих песен у колонки двенадцать (`assets/songs.json` в её репозитории). Ещё около 10 900 пьес — куплет, аккорды,
+имена, автор — лежат одним файлом `/data/opt/rbx/library/songs.db` (1,8 МБ), и поёт их та же программа. Ноты чужие,
 поэтому файла нет ни в репозитории, ни в релизах: его собирает `scripts/music/melody_pack` из каталога партитур и
 рингтонов робота, а на колонку кладём руками. Обновление и `install.sh` его не трогают; без него колонка поёт только
 свои двенадцать.
@@ -65,8 +65,9 @@ bash scripts/testing/install_dialog_core.sh   # rob_box_music и rob_box_core �
 export PYTHONPATH=$PWD/scripts/music:$PWD/src/rob_box_mcp_tools:$PWD/src/rob_box_nav_common
 W=../melodies; mkdir -p $W/scores
 scp ros2@10.1.1.22:/opt/rob_box/scores/score_index.db $W/
+D=src/rob_box_mcp_tools/rob_box_mcp_tools/data
 build="python -m melody_pack.build --station ../rob_box_station --index $W/score_index.db --scores $W/scores \
-  --rings src/rob_box_mcp_tools/rob_box_mcp_tools/data/rtttl_melodies.jsonl.gz --out $W/songs.db"
+  --rings $D/rtttl_melodies.jsonl.gz --russian $D/rtttl_ru.jsonl --out $W/songs.db"
 
 # 1. какие партитуры нужны (13 тысяч из 139) — и только их забрать с робота
 $build --need $W/need.txt
@@ -89,13 +90,14 @@ sum=$(sha256sum < $W/songs.db)
 ssh -p 2222 root@<IP> "cd /data/opt/rbx && mkdir -p library && cat > library/songs.new &&
   [ \"\$(sha256sum < library/songs.new)\" = \"$sum\" ] && mv library/songs.new library/songs.db" < $W/songs.db
 ssh -n -p 2222 root@<IP> 'DELAY=0 /etc/init.d/S99zzzrbxhost restart'
-ssh -n -p 2222 root@<IP> 'grep 🎵 /tmp/station.log'   # … песен в песеннике: 12, мелодий в библиотеке: 10806
+ssh -n -p 2222 root@<IP> 'grep 🎵 /tmp/station.log'   # … песен в песеннике: 12, мелодий в библиотеке: 10871
 ```
 
 Известные вещи выписаны нами: `known.txt` — как пьесу зовут по-русски, из какой записи её брать и с какой доли,
-`people.txt` — авторы. Поправили строку — собрать ещё раз с тем же `--parsed`: ноты второй раз не разбираются.
-Поправили разбор нот (`lines.py`, `versions.py`, `cut.py`) — `parsed.pkl` удалить. Что из чего взято — в отчёте
-`report.jsonl`.
+`people.txt` — авторы. Русские песни, которых в каталогах почти нет, набраны нотами в `rtttl_ru.jsonl` — это файл
+робота, библиотека берёт их оттуда вместе с именами. Поправили строку или ноты — собрать ещё раз с тем же
+`--parsed`: остальное второй раз не разбирается. Поправили разбор нот (`lines.py`, `versions.py`, `cut.py`) —
+`parsed.pkl` удалить. Что из чего взято — в отчёте `report.jsonl`.
 
 ## Ключи и настройки
 

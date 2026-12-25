@@ -3,7 +3,7 @@
 Чужих слов и записей в файле нет: ноты куплета, аккорды и имена. Слоги и хор раскладывает колонка.
 
     PYTHONPATH=scripts/music:src/rob_box_mcp_tools python -m melody_pack.build --station ../rob_box_station \\
-        --index score_index.db --scores scores/ --rings rtttl_melodies.jsonl.gz --out songs.db
+        --index score_index.db --scores scores/ --rings rtttl_melodies.jsonl.gz --russian rtttl_ru.jsonl --out songs.db
 
 Весь порядок — ``docs/runbooks/station-igor-install.md``, «Библиотека настоящих мелодий».
 """
@@ -25,7 +25,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from melody_pack import cast
-from melody_pack.catalogue import Entry, author_of, entries_of, known_of, rings_of, scores_of
+from melody_pack.catalogue import Entry, author_of, entries_of, known_of, rings_of, russian_of, scores_of
 from melody_pack.chords import chords_of
 from melody_pack.cut import Verse, best_verse, phrases_of
 from melody_pack.lines import RING, line_of_ring, lines_of_score, with_pickup
@@ -68,7 +68,7 @@ def _lines(entry: Entry, scores: Path, pickups: dict, ours: dict) -> list:
     out = []
     for source in entry.sources:
         if source.key.startswith(RING):
-            line = line_of_ring(source.key[len(RING) :], source.rtttl)
+            line = line_of_ring(source.key[len(RING) :], source.rtttl, source.per_bar)
             out += [line] * (len(line.notes) >= 2)
         else:
             part = ours[source.key].part if source.key in ours else None
@@ -91,7 +91,8 @@ def found_under(entry: Entry, scores: Path, pickups: dict) -> list:
 def claimed(entry: Entry, found: list, people: list) -> list:
     """Те же пьесы, и та, о которой строка ``known.txt``, знает это: в ней наша запись, или автор тот же, или она самая
     известная. Зовутся все так, как в их собственных записях."""
-    out, sources = [replace(one, names=[]) for one in found], {source.key: source for source in entry.sources}
+    sources = {source.key: source for source in entry.sources}
+    out = [replace(one, names=[name for key in one.sources for name in sources[key].names]) for one in found]
     if entry.known and out:
         chosen = entry.known.source
         first = [one for one in out if chosen and one.source.startswith(chosen)]
@@ -120,9 +121,9 @@ def _job(task: tuple) -> tuple:
 
 
 def _mark(entry: Entry) -> tuple:
-    """Примета имени: те же записи и тот же выбор — тот же разбор."""
+    """Примета имени: те же записи и тот же выбор — тот же разбор. Ноты русских песен правим мы сами: их сверяем."""
     chosen = (entry.known.source, entry.known.place) if entry.known else ""
-    return entry.key, tuple(source.key for source in entry.sources), chosen
+    return entry.key, tuple(source.key + source.rtttl * bool(source.per_bar) for source in entry.sources), chosen
 
 
 def parsed(entries: list, tasks, jobs: int, done: dict) -> dict:
@@ -202,7 +203,7 @@ def united(found: list) -> list:
             kept.append(one)
             tunes.add(one)
             twin = one
-        twin.names += [one.spelling, one.key]
+        twin.names += [one.spelling, one.key, *one.names]
     return kept
 
 
@@ -291,6 +292,7 @@ def main(argv: "list | None" = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     for name in ("station", "index", "scores", "rings", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument("--russian", type=Path, help="русские песни робота: rtttl_ru.jsonl")
     parser.add_argument("--pickups", type=Path, help="затакты партитур: их пишет pickups.py")
     parser.add_argument("--need", type=Path, help="записать сюда имена нужных партитур и выйти: весь каталог — 1,6 ГБ")
     parser.add_argument("--only", default="", help="только имена с этими словами, через запятую")
@@ -304,8 +306,8 @@ def main(argv: "list | None" = None) -> int:
     sys.path.insert(0, str(args.station / "scripts"))
     import station_library
 
-    began, people, listed = time.monotonic(), people_of(), scores_of(args.index) + rings_of(args.rings)
-    known = known_of()
+    began, people, known = time.monotonic(), people_of(), known_of()
+    listed = scores_of(args.index) + rings_of(args.rings) + (russian_of(args.russian) if args.russian else [])
     entries = [entry for entry in entries_of(listed, known) if worth_a_look(entry)]
     absent = set(known) - {entry.known for entry in entries}
     print("нет в каталоге:", *sorted(one.title for one in absent), sep="\n  ", flush=True)

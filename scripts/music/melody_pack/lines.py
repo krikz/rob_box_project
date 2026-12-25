@@ -126,12 +126,12 @@ def with_pickup(lines, pickup: "dict | None") -> list:
     return [replace(line, notes=_upbeat(line.notes, pickup)) for line in lines] if pickup else list(lines)
 
 
-def line_of_ring(name: str, rtttl: str) -> Line:
-    """Рингтон. Мелодию в нём набрали нотами, но тактов и аккордов нет."""
+def line_of_ring(name: str, rtttl: str, per_bar: float = 0.0) -> Line:
+    """Рингтон. Мелодию в нём набрали нотами, но аккордов нет, а такты ``per_bar`` записаны только у наших песен."""
     _title, bpm, sounds = parse_rtttl(fix_octaves(rtttl))
     notes, now = [], 0.0
     for midi, beats in sounds:
         if midi is not None:
             notes.append((midi, now, beats))
         now += beats
-    return Line(source=RING + name, kind="ring", notes=one_voice(notes), bpm=float(bpm))
+    return Line(source=RING + name, kind="ring", notes=one_voice(notes), bpm=float(bpm), per_bar=per_bar)

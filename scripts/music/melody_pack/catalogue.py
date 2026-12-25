@@ -36,6 +36,8 @@ class Source:
     views: int
     tags: tuple = ()
     rtttl: str = ""
+    names: tuple = ()  # как ещё просят эту песню
+    per_bar: float = 0.0  # четвертей в такте, если рингтон записан тактами
 
 
 @dataclass(frozen=True)
@@ -85,6 +87,17 @@ def rings_of(archive: Path) -> list:
                 tags = {str(tag).rpartition(":")[2] for tag in record.get("tags") or ()} | {who.work_type}
                 key = RING + str(record["name"])
                 out.append(Source(key, title, artist, RING_VIEWS, tuple(sorted(tags - {""})), record["rtttl"]))
+    return out
+
+
+def russian_of(path: Path) -> list:
+    """Русские песни робота (``rtttl_ru.jsonl``): в архиве рингтонов их почти нет. Мелодию в них набрали тактами."""
+    out = []
+    for song in map(json.loads, path.read_text(encoding="utf-8").splitlines()):
+        title, *names = song["names"]
+        beats, unit = map(int, song["meter"].split("/"))
+        record = (RING + "ru/" + title, title, song["artist"], RING_VIEWS, tuple(song["tags"]))
+        out.append(Source(*record, f"{title}:{song['notes']}", tuple(names), 4 * beats / unit))
     return out
 
 
