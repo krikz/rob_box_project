@@ -511,6 +511,7 @@ def test_music_state_goes_to_session_snapshot(node):
     music = node._session.snapshot.music
     assert (music.state, music.track_id) == ("playing", "t9")
     assert node._session.snapshot.top("DJ") is not None
+    assert music.dj and node._session.snapshot.set_playing  # «играй вживую» под сетом меняет сет (#6949)
 
 
 def test_clear_stop_interrupt_cancels_speech_of_epoch(node):

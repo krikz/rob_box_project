@@ -927,7 +927,9 @@ class DialogNode(Node):
         self._shift.music(snap, self._music.last_ended)  # что звучало за смену и как кончилось (#4076)
         plan_host.on_music(self, snap)
         title = str((snap.dj_info or {}).get("title") or "") or None
-        music = MusicStateRef("playing" if snap.is_playing() else "idle", track_id=snap.track_id, title=title)
+        music = MusicStateRef(
+            "playing" if snap.is_playing() else "idle", track_id=snap.track_id, title=title, dj=bool(snap.dj)
+        )
         self._session.set_music(music)
         self._chats.set_music(music)  # чат — пульт робота: путь пения и срез судят по музыке робота (#4142)
         self._scenes.on_music(bool(snap.dj), snap.dj_info)

@@ -217,7 +217,7 @@ RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
 # pip здесь — уже обновлённый шагом pi5neo (apt pip 22.0.2 не читает PEP 621 ядра, #4940). Отдельный слой в
 # конце стадии: подъём пина не пересобирает spidev и colcon. Раскладка /pyinstall нормализуется так же, как выше.
 RUN pip3 install --no-cache-dir --no-deps --prefix=/pyinstall \
-        "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.259" && \
+        "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.260" && \
     if [ -d /pyinstall/local ]; then \
         cp -a /pyinstall/local/. /pyinstall/ && rm -r /pyinstall/local; \
     fi && \

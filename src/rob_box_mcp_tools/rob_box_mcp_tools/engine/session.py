@@ -18,7 +18,11 @@
   конца дошёл до 53-го трека). Последний трек играет форму один раз (``PlayerOwner``: ``once`` → ``finished`` →
   ``idle``), N+1 после него не компонуется и не ждётся, на ``finished`` сет закрывается: «сет окончен».
 * Темп один на сет (I7, §4.4): его ставит первый трек (``Clock.update_tempo_now``), трек с
-  другим темпом до деки не доходит — ``rejected{tempo_mismatch}`` и продление.
+  другим темпом до деки не доходит — ``rejected{tempo_mismatch}`` и продление. Исключение — трек после записи
+  (#6949): клок под ней считает доли без темпа, стык с ней — без сведения, поэтому живой трек входит в своём темпе
+  (:meth:`Seams.tempo`), и дальше он темп сета.
+* Чем сет играет дальше, может смениться на ходу (:meth:`SetSession.change_source`): номера, длина и играющий трек
+  прежние, следующий приходит из другого источника (``set_sides``).
 
 Источник следующего трека — шов ``TrackSource``: ``(track_no, deck) -> Track``. По умолчанию
 :func:`compose_source` — ``arrange.compose`` по плану сета (``set_plan.seeded_plan``, PR-3b: темп,
@@ -318,6 +322,13 @@ class SetSession:
         if not self._owner.now_playing().get("pending"):
             self._next.anew()
 
+    def change_source(self, source: TrackSource, on_track_started: Callable[[str], str]) -> None:
+        """Следующие треки сета даёт ``source`` («дальше вживую», «верни готовые», #6949); собрать следующий заново —
+        :meth:`replan`. С этой минуты рядом с живыми треками звучат записи, а волны энергии у них нет: живые её тоже
+        не держат — иначе они на 9 дБ тише."""
+        with self._lock:
+            self._source, self._note, self._energy_wave = source, on_track_started, False
+
     def retempo(self, bpm: int) -> None:
         """Человек поменял темп играющего трека («ускорь», #6949): темп сета — этот (I7), N+1 — заново в нём."""
         with self._lock:
@@ -361,21 +372,29 @@ class SetSession:
         """Компоновка → рендер → тот же темп. ``None`` — артефакт отвергнут (событие ``rejected``). Темп сета сменил
         человек, пока трек собирался (:meth:`retempo`), — трек цел, но прежнего темпа: в очередь он не идёт
         (:meth:`_compose_next`)."""
-        bpm = self.bpm
+        bpm, source = self.bpm, self._source
         try:
-            track = self._source(track_no, deck)
+            track = source(track_no, deck)
             program = deck_program(track, deck, track_no >= self.tracks, self._entry_lead(track), self._energy_wave)
         except Exception as exc:  # noqa: BLE001 — отказ громкий; музыка (если есть) играет дальше
-            self._owner.reject(f"{self.set_id}:{track_no:02d}:{deck}", "compose_error", f"{type(exc).__name__}: {exc}")
+            if source is self._source:  # источник сменили посреди сборки — трек не нужен, а не отвергнут
+                self._owner.reject(f"{self.set_id}:{track_no:02d}:{deck}", "compose_error",
+                                   f"{type(exc).__name__}: {exc}")
             return None
-        if program.bpm not in (bpm, self.bpm):
+        if program.bpm not in (bpm, self.bpm) and not self.on_record:
             self._owner.reject(program.track_id, "tempo_mismatch", f"bpm {program.bpm} ≠ темп сета {self.bpm}")
             return None
         with self._lock:
             self._tracks[program.track_id] = track_no
             self._models[program.track_id] = track
             self._seams.put(program)
+            self.bpm = self._seams.set_tempo(self.bpm, program.bpm)
         return program
+
+    @property
+    def on_record(self) -> bool:
+        """Играет запись, за которой встанет следующий трек: в своём темпе (:meth:`Seams.tempo`)."""
+        return self._seams.on_record
 
     def _entry_lead(self, track: Any) -> float:
         """Сдвиг звука входящего файла внутри такта (:meth:`Seams.lead`) от того, что играет сейчас."""
@@ -443,7 +462,8 @@ class SetSession:
         overlap = self._blend_beats(track_id)
         advanced = self._owner.advance(form_end - overlap, dj=self.dj_fields(current["no"] + 1),
                                        leave_at=form_end if overlap else None,
-                                       once=current["no"] + 1 >= self.tracks)
+                                       once=current["no"] + 1 >= self.tracks,
+                                       tempo=self._seams.tempo(track_id, self._next_id))
         if not advanced:
             self._log.warning(f"⚠️ [set] {self.set_id} трек {current['no'] + 1} не готов — "
                               f"продлеваю трек {current['no']} ещё на проход формы")
@@ -471,17 +491,37 @@ class SetSession:
 
 class Seams:
     """Стык файлов сета по ``track_id`` программы: ``tail_beats`` — хвост ноты за границей прохода (файл петлёй), и
-    ``carry_beats`` — остаток такта, который входящий файл отрабатывает сдвигом звука (кроссфейд ровно ``GEN_XFADE_S``)."""
+    ``carry_beats`` — остаток такта, который входящий файл отрабатывает сдвигом звука (кроссфейд ровно
+    ``GEN_XFADE_S``). Хвост есть только у файла: по нему видно, что темп под ним — номинальный (:meth:`tempo`)."""
 
     def __init__(self) -> None:
         self._by_id: Dict[str, Tuple[float, float]] = {}
+        self._bpm: Dict[str, float] = {}  # темп программы трека
+        self._playing = ""
 
     def put(self, program: Any) -> None:
         self._by_id[program.track_id] = (float(getattr(program, "tail_beats", 0.0)),
                                          float(getattr(program, "carry_beats", 0.0)))
+        self._bpm[program.track_id] = float(program.bpm)
 
     def keep(self, track_id: str) -> None:
         self._by_id = {k: v for k, v in self._by_id.items() if k == track_id}
+        self._playing = track_id
+
+    @property
+    def on_record(self) -> bool:
+        """Играет запись, и за ней встанет следующий трек."""
+        return self.tail(self._playing) > 0
+
+    def set_tempo(self, now: int, incoming: int) -> int:
+        """Темп сета, когда собран следующий трек темпа ``incoming``: после записи — его, иначе прежний."""
+        return int(incoming) if self.on_record else now
+
+    def tempo(self, leaving_id: str, incoming_id: Optional[str]) -> Optional[float]:
+        """Темп, с которым входит трек ``incoming_id``; ``None`` — прежний. Звук записи от клока не зависит, и стык
+        с ней — на границе её прохода: следующий трек вправе принести свой. Живые треки сводятся: темп у них один
+        (I7)."""
+        return self._bpm.get(incoming_id or "") if self.tail(leaving_id) > 0 else None
 
     def tail(self, track_id: str) -> float:
         return self._by_id.get(track_id, (0.0, 0.0))[0]
