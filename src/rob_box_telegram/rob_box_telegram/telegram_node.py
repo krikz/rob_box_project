@@ -36,7 +36,7 @@ from rob_box_core.avatar_command import (
 from rob_box_core import speech_client
 from rob_box_core.utterance import Sink, Utterance
 
-from . import polling_guard
+from . import bot_errors, polling_guard
 from .camera_cache import CameraCache
 from .camera_on_demand import OnDemandCameraSubscriptions
 from .command_menu import publish_menu
@@ -215,13 +215,6 @@ async def _dispatch(
         await sender.deliver(chat_id, text, role, ref)
     else:
         await sender.deliver(chat_id, text, role)
-
-
-def _task_error(task) -> Optional[BaseException]:
-    """Exception a finished task died with, or ``None`` if it ended cleanly."""
-    if task.cancelled():
-        return None
-    return task.exception()
 
 
 def _flush_expired(receipts, send) -> None:
@@ -700,7 +693,7 @@ class TelegramNode(Node):
         except polling_guard.PollingLockHeld as held:
             self.get_logger().error(str(held))
             return
-        attempt, delay = 0, 5.0
+        attempt = 0
         while rclpy.ok():
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
@@ -710,20 +703,11 @@ class TelegramNode(Node):
                 return
             except Exception as e:  # noqa: BLE001 — any death of polling must retry, not go quiet
                 attempt += 1
-                d = (
-                    polling_guard.conflict_backoff_s(attempt)
-                    if polling_guard.is_conflict(e)
-                    else min(delay * attempt, 60.0)
-                )
-                self.get_logger().error(
-                    f"{polling_guard.CONFLICT_LOG} (attempt {attempt}, retry in {d:.0f}s)"
-                    if polling_guard.is_conflict(e)
-                    else f"Bot crashed ({attempt}): {e}. Retry in {d:.0f}s"
-                )
+                pause_s = polling_guard.report_restart(self.get_logger(), e, attempt)
                 # Не голый loop.close(): работник эха и задачи приложения доигрываются, иначе трасса в журнале
                 # на каждый сбой связи и неснятый индикатор хода (#6491).
                 polling_guard.close_loop(loop, self.get_logger())
-                self._retry_sleep(d)
+                self._retry_sleep(pause_s)
 
     async def _run_telegram(self, token: str) -> None:
         app = Application.builder().token(token).build()
@@ -747,46 +731,22 @@ class TelegramNode(Node):
             text=text_message_handler,
             unknown_command=unknown_command_handler,
         )
+        app.add_error_handler(bot_errors.handler_error_reporter(self.get_logger()))
+        bot_errors.mute_retry_duplicates()
         await app.initialize()
         await publish_menu(app.bot, self.get_logger())  # меню команд в клиенте - из той же таблицы, что обработчики
         await app.start()
+        await app.updater.start_polling(
+            poll_interval=1.0, timeout=30, error_callback=polling_guard.poll_error_reporter(self.get_logger())
+        )
         try:
-            await app.updater.start_polling(poll_interval=1.0, timeout=30)
-        except Exception as exc:
-            self.get_logger().warning(f"start_polling failed: {exc!r}; outer loop will retry")
-            raise
-        # Issue #5061: python-telegram-bot swallows Conflict inside its own
-        # polling task and keeps polling a dead session. Watch that task; when
-        # it ends (or ends with Conflict), leave this function so the outer
-        # loop restarts polling instead of sleeping forever on a mute channel.
-        updater_task = getattr(app.updater, "_polling_task", None)
-        try:
-            if updater_task is None:
-                while rclpy.ok():
-                    await asyncio.sleep(1.0)
-            else:
-                while rclpy.ok() and not await polling_guard.watch_polling(updater_task):
-                    pass
-                if updater_task.done():
-                    # The task ending IS the failure, even with no exception:
-                    # python-telegram-bot swallows TelegramError inside the
-                    # task, so a clean exit still means getUpdates stopped.
-                    # Raising (not returning) makes the outer loop restart it.
-                    conflict = _task_error(updater_task)
-                    if polling_guard.is_conflict(conflict):
-                        self.get_logger().error(polling_guard.CONFLICT_LOG)
-                        raise conflict
-                    self.get_logger().error(
-                        "Telegram polling task ended on its own; restarting so the channel is not left dead"
-                    )
-                    raise RuntimeError("telegram polling task ended")
+            # Стоим здесь, пока жив опрос; его конец - исключение, и внешний цикл запускает бота заново (#5061).
+            await polling_guard.hold_polling(app.updater, rclpy.ok, self.get_logger())
         finally:
             # Дождаться работника эха, а не только отменить: на отмене он снимает индикатор хода в чате (#6491).
             echo_task, self._echo_task = self._echo_task, None
             await polling_guard.cancel_and_wait(echo_task, self.get_logger())
-            await app.updater.stop()
-            await app.stop()
-            await app.shutdown()
+            await polling_guard.stop_app(app, self.get_logger())
 
 
 def main(args=None):

@@ -4,16 +4,18 @@ Telegram allows exactly one ``getUpdates`` consumer per bot token. A second
 consumer (a check that constructed ``TelegramNode()`` inside the live
 container, or a second process with the same token) makes Telegram answer the
 first with ``409 Conflict: terminated by other getUpdates request``.
-``python-telegram-bot`` catches that inside its own polling loop, logs it and
-keeps calling ``getUpdates`` on a dead session — the exception never reaches
-the node's retry loop, so the bot looks healthy while it accepts nothing.
+``python-telegram-bot`` survives that and a broken connection by itself: it
+asks again after a pause of 1 to 30 s. While the second consumer runs, it takes
+the incoming messages, so the bot looks healthy and hears nothing.
 
-Two decisions live here, not in a prompt (ADR-0148):
+What is decided here, not in a prompt (ADR-0148):
 
 * a file lock held for the whole polling lifetime — the second instance in the
   same container fails before it opens a network connection;
-* a watchdog over the updater task — a swallowed ``Conflict`` is logged in
-  plain words and polling is restarted with backoff until it holds.
+* the log line for every failed request: a ``Conflict`` is an error in plain
+  words, a broken connection is a warning (issue #7185);
+* a watchdog over the updater task — the library gives polling up on a rejected
+  token; whatever ends the task, polling is restarted with backoff.
 """
 
 from __future__ import annotations
@@ -21,24 +23,30 @@ from __future__ import annotations
 import asyncio
 import fcntl
 import os
-from typing import Optional, TextIO
+from typing import Callable, Optional, TextIO
+
+from . import bot_errors
 
 # One lock per container: both the live bot and a ``docker exec`` check share
 # the container filesystem, so the second one sees the lock the first holds.
 POLLING_LOCK_PATH = os.environ.get("TELEGRAM_POLLING_LOCK", "/tmp/rob_box_telegram_polling.lock")
 
-# Backoff after a Conflict that the library swallowed. Capped: a foreign
+# Backoff between bot starts that a Conflict broke. Capped: a foreign
 # consumer may hold the token for a long time, and we must not hammer
 # getUpdates. Unbounded attempts — the channel must come back on its own once
 # the other consumer is gone; a finite cap would leave it dead again.
 CONFLICT_BACKOFF_START_S = 5.0
 CONFLICT_BACKOFF_CAP_S = 60.0
 
+# Backoff between bot starts that anything else broke: 5, 10, 15 … 60 s.
+RESTART_STEP_S = 5.0
+RESTART_CAP_S = 60.0
+
 CONFLICT_LOG = (
-    "Telegram Conflict (409): another getUpdates is running on this bot token, "
-    "so this polling is dead and incoming messages are dropped. "
-    "Retrying with backoff until polling holds. Do not start a second "
-    "TelegramNode in this container — it takes the token and kills the live bot."
+    "Telegram Conflict (409): another getUpdates is running on this bot token "
+    "and takes the incoming messages. Polling keeps asking and comes back once "
+    "the other one stops. Do not start a second TelegramNode in this container "
+    "— it takes messages away from the live bot."
 )
 
 # How long the leftover tasks of a polling attempt get to finish before its
@@ -132,9 +140,7 @@ async def watch_polling(updater_task: "asyncio.Task[object]", poll_s: float = 1.
     """``True`` once the updater task has ended, ``False`` after one quiet tick.
 
     ``asyncio.wait`` (not ``wait_for``): a timeout must not cancel the polling
-    task it is only observing. The caller loops this and leaves as soon as the
-    library's polling task dies, so a swallowed ``Conflict`` cannot leave the
-    channel mute.
+    task it is only observing.
     """
     done, _pending = await asyncio.wait({updater_task}, timeout=poll_s)
     return updater_task in done
@@ -143,6 +149,78 @@ async def watch_polling(updater_task: "asyncio.Task[object]", poll_s: float = 1.
 def _warn(log, message: str) -> None:
     if log is not None:
         log.warning(message)
+
+
+def _error(log, message: str) -> None:
+    if log is not None:
+        log.error(message)
+
+
+def poll_error_reporter(log) -> Callable[[Exception], None]:
+    """``error_callback`` for ``Updater.start_polling``: one line per failed ``getUpdates``.
+
+    Without it the library writes an ERROR with a hundred lines of traceback for every broken connection.
+    """
+
+    def report(exc: Exception) -> None:
+        if is_conflict(exc):
+            _error(log, CONFLICT_LOG)
+        elif bot_errors.is_network_trouble(exc):
+            _warn(log, f"{bot_errors.UNREACHABLE} ({bot_errors.cause_of(exc)}): polling asks again on its own")
+        else:
+            _error(log, f"Polling for updates failed: {bot_errors.trace_of(exc)}")
+
+    return report
+
+
+def polling_task(updater) -> "Optional[asyncio.Task[object]]":
+    """The task that calls ``getUpdates``. The library has no public access to it; a test on the real library
+    keeps the name of the private field honest."""
+    return getattr(updater, "_Updater__polling_task", None)
+
+
+def _why_ended(task: "asyncio.Task[object]") -> BaseException:
+    error = None if task.cancelled() else task.exception()
+    return error or RuntimeError("the polling task ended on its own")
+
+
+async def hold_polling(updater, running: Callable[[], bool], log=None) -> None:
+    """Stay here while polling is alive and ``running()``. The end of the polling task is raised, even a clean
+    one: ``getUpdates`` has stopped, and the caller has to start the bot again (issue #5061)."""
+    task = polling_task(updater)
+    if task is None:
+        _warn(log, "python-telegram-bot hides its polling task: if polling dies, nobody will notice")
+        while running():
+            await asyncio.sleep(1.0)
+        return
+    while running():
+        if await watch_polling(task):
+            raise _why_ended(task)
+
+
+def report_restart(log, exc: BaseException, attempt: int) -> float:
+    """Say why the bot is being started again and return the pause before that, in seconds."""
+    if is_conflict(exc):
+        pause_s = conflict_backoff_s(attempt)
+        _error(log, f"{CONFLICT_LOG} (attempt {attempt}, retry in {pause_s:.0f}s)")
+        return pause_s
+    pause_s = min(RESTART_STEP_S * attempt, RESTART_CAP_S)
+    cause = bot_errors.cause_of(exc)
+    if bot_errors.is_network_trouble(exc):
+        _warn(log, f"{bot_errors.UNREACHABLE} ({cause}): bot start {attempt} failed, retry in {pause_s:.0f}s")
+    else:
+        _error(log, f"Bot crashed ({attempt}): {cause}. Retry in {pause_s:.0f}s")
+    return pause_s
+
+
+async def stop_app(app, log=None) -> None:
+    """Stop the application step by step. ``updater.stop()`` raises whatever polling died with, and the steps
+    after it still have to run: they close the connections of this attempt."""
+    for name, step in (("updater.stop", app.updater.stop), ("stop", app.stop), ("shutdown", app.shutdown)):
+        try:
+            await step()
+        except Exception as exc:  # noqa: BLE001 — the next step must still run
+            _warn(log, f"stopping the bot, {name}: {bot_errors.cause_of(exc)}")
 
 
 def _report(finished, stuck, log, timeout_s: float) -> None:
