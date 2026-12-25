@@ -528,6 +528,27 @@ def _triad_pitch_classes(
     return tuple(out)
 
 
+def _tonic_triad(root_semitone: int, intervals: Sequence[int]) -> Tuple[int, ...]:
+    """Трезвучие тоники: терция — та, что есть в ладу.
+
+    Терциями по ступеням (:func:`_triad_pitch_classes`) его не собрать: у
+    пентатоники пять ступеней, и ступени 1-3-5 дают не трезвучие.
+    """
+    third = 4 if 4 in intervals else 3
+    return (root_semitone, (root_semitone + third) % 12, (root_semitone + 7) % 12)
+
+
+def _borrows_dominant(intervals: Sequence[int]) -> bool:
+    """Минорный ли лад, где мажорный аккорд на пятой ступени — свой.
+
+    Натуральный минор и дорийский берут вводный тон у гармонического
+    минора: ля минор кадансирует через ми мажор, хотя соль-диеза в ладу
+    нет. Фригийский — нет: квинта такого аккорда спорит с его второй
+    ступенью.
+    """
+    return {2, 3, 7} <= set(intervals)
+
+
 def _chord_candidates(
     root_semitone: int, intervals: Sequence[int]
 ) -> List[Tuple[Tuple[int, ...], bool]]:
@@ -559,12 +580,17 @@ def _chord_candidates(
     без штрафа наравне с правильным, выигрывая в каждом такте, где звучит
     до-диез, — хотя его ре-бемоль бьётся с ре, тоникой всей пьесы.
     Теперь диатоническими считаются ровно те трезвучия, что строятся
-    терциями ПО СТУПЕНЯМ лада.
+    терциями ПО СТУПЕНЯМ лада, — и в миноре ещё мажорная доминанта
+    (:func:`_borrows_dominant`): под вводным тоном она штрафовалась как
+    чужая, и такт получал соль-бемоль или ля-бемоль минор вместо неё.
     """
     diatonic_sets = {
         frozenset(_triad_pitch_classes(degree, root_semitone, intervals))
         for degree in range(len(intervals))
     }
+    if _borrows_dominant(intervals):
+        five = root_semitone + 7
+        diatonic_sets.add(frozenset(pc % 12 for pc in (five, five + 4, five + 7)))
     out: List[Tuple[Tuple[int, ...], bool]] = []
     for pc_root in range(12):
         for third in (4, 3):  # мажорное и минорное трезвучие
@@ -664,9 +690,15 @@ def _auto_windows(
     window: float,
     change_penalty: float,
 ) -> List[Tuple[float, Tuple[int, ...]]]:
-    """Аккорд каждого окна длиной ``window``, выведенный из нот темы."""
+    """Аккорд каждого окна длиной ``window``, выведенный из нот темы.
+
+    Окно без единой ноты (затакт, пауза посреди темы, хвост до конца такта)
+    держит прежний аккорд, а до первой ноты — тонику. Счёт там нулевой у
+    всех кандидатов, и побеждал первый по списку: до мажор под темой в
+    любой тональности (#5542, почти половина рингтонов архива).
+    """
     candidates = _chord_candidates(root_semitone, intervals)
-    tonic_pcs = _triad_pitch_classes(0, root_semitone, intervals)
+    tonic_pcs = _tonic_triad(root_semitone, intervals)
     count = max(1, int(round(total_beats / window)))
 
     picked: List[Tuple[float, Tuple[int, ...]]] = []
@@ -674,19 +706,20 @@ def _auto_windows(
     for index in range(count):
         begin = index * window
         weights = _pitch_weights(timed, begin, begin + window)
-        downbeat = _first_note_in(timed, begin, begin + window)
-        is_edge = index == 0 or index == count - 1
-        # Инерция и бонусы соразмерны весу окна: в почти пустом окне
-        # (хвост темы, выдержанная нота) абсолютная добавка перевешивала
-        # сами ноты и намертво тянула прошлый аккорд.
-        scale_factor = min(1.0, sum(weights.values()) / window)
-
-        best = _best_chord(
-            candidates, weights, scale_factor, downbeat, is_edge, tonic_pcs,
-            previous, change_penalty,
-        )
-        picked.append((begin, best))
-        previous = best
+        if weights:
+            downbeat = _first_note_in(timed, begin, begin + window)
+            is_edge = index == 0 or index == count - 1
+            # Инерция и бонусы соразмерны весу окна: в почти пустом окне
+            # (хвост темы, выдержанная нота) абсолютная добавка перевешивала
+            # сами ноты и намертво тянула прошлый аккорд.
+            scale_factor = min(1.0, sum(weights.values()) / window)
+            previous = _best_chord(
+                candidates, weights, scale_factor, downbeat, is_edge, tonic_pcs,
+                previous, change_penalty,
+            )
+        else:
+            previous = previous or tonic_pcs
+        picked.append((begin, previous))
     return picked
 
 
