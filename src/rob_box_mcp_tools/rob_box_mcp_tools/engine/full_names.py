@@ -18,6 +18,9 @@
 одиночная пьеса (:func:`whole_order`, ``DjSetTool.work_hits``): тема сета и мост ожидания ищут по-прежнему.
 Само обращение (:func:`address`) пьесу не называет и автором не бывает: «мистер вэйн» — не «Mister DJ», а «Mr» в поле
 «композитор» партитур — чужой.
+
+Русскую песню узнаёт указатель имён (:mod:`..core.ru_song_names`), и слова названия у заказа тогда её собственные
+(:func:`_own_song`): человек называет песню и строчкой, и половиной названия, а партитуры ищутся по всему.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequ
 from rob_box_music.works import PEOPLE_STOP, TITLE_STOP, key_slot
 
 from ..core.rtttl_library import named_records
+from ..core.ru_song_names import ru_song
 from ..core.translit_ru import transliterate_ru
 from .search import _MAX_ALTS, _STOP, _WORD_RE, PartQuery, Term, ThemeHits, ThemeQuery, _normal, _vocab, stem, title_key
 
@@ -140,10 +144,22 @@ def _beside(words: Sequence[Term], artist: FrozenSet[str]) -> Optional[Signed]:
     return (by, tuple(term for term in words if term not in by)) if by and _spell(by, artist) else None
 
 
+def _own_song(work: str, song: Mapping[str, Any], hits: ThemeHits) -> ThemeHits:
+    """Находки ``hits`` заказа ``work``, который назвал русскую песню ``song``: она первая, слова названия — её,
+    кириллицей, как в записи, и латиницей, как в партитурах («V Lesu Rodilas' Elochka»)."""
+    said = [(word, transliterate_ru(word)) for word in title_key(song["title"]).split() if len(word) > 2]
+    words = tuple(Term(word, (word, latin), (latin, latin, False)) for word, latin in said)
+    names = tuple(dict.fromkeys((song["name"], *hits.names)))
+    return replace(hits, names=names, query=ThemeQuery(work, (PartQuery(work, words),)), signed=((), words))
+
+
 def with_full_names(library: Any, work: str, hits: ThemeHits) -> ThemeHits:
     """Находки ``hits`` заказа ``work`` с записями, где стоят все его слова, — первыми; таких нет — как были. Назван
     один исполнитель — записи, подписанные только им: «сыграй доктора дре» — не «No Diggity», где он в гостях, «дип
     пёрпл» — не «How Deep Is Your Love». Коротких слов нет, и заказ не имя — решает обычный поиск."""
+    own = ru_song(library, work)
+    if own is not None:
+        return _own_song(work, own, hits)
     words, short = every_word(library, work)
     records = named_in_full(library, words)
     signed = divided(words, records)

@@ -8,6 +8,10 @@ Pi его мало) лежат только слова названий, по н
 (:mod:`.rtttl_names`: ``LIKE`` по всей таблице на каждое слово стоил 0,6 с
 на заказ, #3609).
 
+Русские песни (:mod:`.rtttl_ru`) в базу не попадают: их слова меняли бы
+разбор заказов к архиву. Отдаёт их :meth:`RtttlLibrary.get` — по точному
+имени, которое по словам человека находит :mod:`.ru_song_names`.
+
 Формат строки JSONL в архиве:
     {"name": slug, "title": "...", "artist": "...", "source": "...",
      "tags": [...], "rtttl": "Name:d=4,o=5,b=...:ноты"}
@@ -33,6 +37,7 @@ from rob_box_core.tools_db import tools_db_path
 from rob_box_music import knowledge as kn
 from rob_box_music.works import alias_pairs, ru_phrase_by_query
 
+from . import rtttl_ru
 from .rtttl_names import ArchiveNames
 from .translit_ru import strip_version_tail, transliterate_ru
 
@@ -700,6 +705,8 @@ class RtttlLibrary:
         # #3399 — слова архива для разбора русских слов запроса (``engine.search``), см. _ArchiveWords.
         self.vocabulary = _ArchiveWords(self)
         self._names = ArchiveNames()
+        # #3609 — русские песни, ``{name: запись}``; при своём архиве (тесты) только он.
+        self._ru_songs = {} if archive_path else rtttl_ru.records()
 
         os.makedirs(os.path.dirname(self._db_path) or ".", exist_ok=True)
         self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
@@ -876,6 +883,8 @@ class RtttlLibrary:
     def get(self, name: str) -> Optional[Dict[str, Any]]:
         """Найти одну мелодию (точное имя → лучший по токенам запроса).
 
+        Русская песня (#3609) отдаётся только по точному имени.
+
         Точное совпадение имени обычно возвращается сразу (прямая
         адресация: ``get('russiann')`` честно находит ``russiann``). Но
         если точное имя само в денилисте (``_GARBAGE_NAMES``), оно не
@@ -905,6 +914,8 @@ class RtttlLibrary:
         модель сверять их с тем, что просил юзер, вместо того чтобы
         молча доверять первому результату.
         """
+        if name in self._ru_songs:
+            return dict(self._ru_songs[name])
         q = _normalize(name)
         tokens = _tokens(q)
         if not tokens:
