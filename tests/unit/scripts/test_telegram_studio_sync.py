@@ -22,6 +22,7 @@ import fcntl
 import json
 import os
 import subprocess
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -643,6 +644,23 @@ def test_publisher_with_nothing_to_publish_exits_zero(studio: SimpleNamespace):
     assert "17.11 в 11:00 по GMT+1" in done.stdout  # прошлая публикация — из файла очереди
     assert "ВНИМАНИЕ" not in done.stdout
     assert [path.read_text(encoding="utf-8") for path in files] == before
+
+
+def test_publisher_waits_for_the_queue_to_be_rearranged(studio: SimpleNamespace):
+    """Перестановка очереди (studio_queue) держит замок публикатора. Крон приходит раз за слот: не дождись он — слот
+    пропал бы целиком. #6310."""
+    env = _install_publisher(studio)
+    _studio_queue(studio)
+    with open(env["STUDIO_PUBLISH_LOCK"], "a+", encoding="utf-8") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        free = threading.Timer(1.0, fcntl.flock, args=(lock.fileno(), fcntl.LOCK_UN))
+        free.start()
+        done = _run(env, PUBLISH_SCRIPT)
+        free.join()
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "нет одобренных постов" in done.stdout, "публикатор дождался замка и отработал"
+    assert "пропускаю" not in done.stdout
 
 
 def test_publisher_leaves_the_clone_fast_forwardable(studio: SimpleNamespace):
