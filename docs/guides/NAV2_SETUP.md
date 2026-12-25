@@ -248,6 +248,7 @@ docker/main/config/nav2/
 ├── speed_025.yaml                  # Оверлей скорости 0.25: только с NAV2_SPEED_OVERLAY в .env
 ├── speed_follow_040.yaml           # То же и «за мной» (контроллер FollowPerson) до 0.4: только с NAV2_SPEED_OVERLAY
 ├── speed_zones.yaml                # Оверлей зон скорости: только с NAV2_SPEED_MASK_YAML
+├── tof.yaml                        # Оверлей дальномеров у пола: только с TOF_SENSORS=2|4|8 в .env
 └── behavior_trees/
     ├── navigate_to_pose_w_replanning.xml
     ├── navigate_through_poses.xml

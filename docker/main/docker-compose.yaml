@@ -130,6 +130,8 @@ services:
       - *zenoh_listen_ip  # адрес локального роутера для session config
       - LD_LIBRARY_PATH=/opt/ros/lyrical/opt/zenoh_cpp_vendor/lib:/opt/ros/lyrical/lib/aarch64-linux-gnu:/opt/ros/lyrical/lib
       - *stop-process-group  # SIGINT всей группе: обёртке `ros2 run` и узлу
+      # Дальномеры у пола (#6972): сколько их стоит на роботе - их звенья tof_* в URDF. Число - в .env.
+      - TOF_SENSORS=${TOF_SENSORS:-0}
     volumes:
       - ./config:/config:ro
       - ../common/scripts:/ros_scripts:ro
@@ -562,6 +564,8 @@ services:
       # speed_follow_040.yaml там же (0.25 и «за мной» до 0.4, #6080).
       # Пусто — 0.15 м/с из nav2_params.yaml. Включение — строкой в .env и `docker compose up -d --no-deps nav2`.
       - NAV2_SPEED_OVERLAY=${NAV2_SPEED_OVERLAY:-}
+      # Дальномеры у пола (#6972): 2 | 4 | 8 - карты читают их облака (/config/nav2/tof.yaml), 0 - карты без них.
+      - TOF_SENSORS=${TOF_SENSORS:-0}
     volumes:
       - ./config:/config:ro
       - ../common/scripts:/ros_scripts:ro
@@ -712,6 +716,8 @@ services:
       - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5
       - *zenoh_listen_ip  # адрес локального роутера для session config
       - LD_LIBRARY_PATH=/opt/ros/lyrical/opt/zenoh_cpp_vendor/lib:/opt/ros/lyrical/lib/aarch64-linux-gnu:/opt/ros/lyrical/lib
+      # Дальномеры у пола (#6972): 2 | 4 | 8 - сторож видит и то, что ниже лидара; 0 - только лидар.
+      - TOF_SENSORS=${TOF_SENSORS:-0}
     volumes:
       - ./config:/config:ro
       - ../common/scripts:/ros_scripts:ro

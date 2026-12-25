@@ -639,6 +639,9 @@ services:
       - PYTHONUNBUFFERED=1
       - SENSOR_UART_PORT=/dev/sensor_hub
       - SENSOR_UART_BAUD=115200
+      # Дальномеры у пола (#6972): 2 | 4 | 8 - мост включает их на плате и отдаёт их облака, 0 - плату не трогает.
+      # Число - в .env, то же, что в docker/main/.env: там по нему стоят звенья датчиков и читают облака карты.
+      - TOF_SENSORS=${TOF_SENSORS:-0}
       - *stop-process-group  # SIGINT всей группе: обёртке `ros2 run` и узлу
     volumes:
       - /dev:/dev:ro

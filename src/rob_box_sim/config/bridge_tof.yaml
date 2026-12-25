@@ -1,5 +1,5 @@
 # ros_gz_bridge дальномеров у пола (#6972): sim.launch.py поднимает его при SIM_TOF=2|4|8 (та же переменная ставит
-# датчики sim_tof_sensor в rob_box.xacro). Все датчики идут одной темой, чей кадр - в header.frame_id
+# датчики tof_sensor в rob_box.xacro). Все датчики идут одной темой, чей кадр - в header.frame_id
 # (tof_<имя>): их читает rob_box_sim.tof_cloud и отдаёт Nav2 облака /tof/points и /tof/clear. Здесь перечислены все
 # восемь мест; у раскладок 2 и 4 темы остальных мест в Gazebo пусты.
 ---

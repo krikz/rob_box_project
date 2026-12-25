@@ -1,25 +1,28 @@
-"""Облака дальномеров для Nav2 (#6972), rob_box_sim.tof_cloud без ROS: лучи Gazebo → зоны → препятствия и чистка."""
+"""Облака дальномеров в симе (#6972), rob_box_sim.tof_cloud без ROS: лучи Gazebo → зоны → препятствия.
+
+Сам расчёт по зонам (порядок, чистка, сообщение) — src/rob_box_nav_common/test/test_tof_zones.py.
+"""
 
 from __future__ import annotations
 
 import math
-import struct
-import sys
-from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
-
-REPO = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(REPO / "src" / "rob_box_sim"))
-
-from rob_box_sim.tof_cloud import RAYS, ZONES, floor_limits, split, zone_directions, zone_distances  # noqa: E402
-
-from rob_box_sim import tof_cloud  # noqa: E402
+from rob_box_nav_common.tof_zones import (
+    DEFAULT_HEIGHT_M,
+    DEFAULT_PITCH_DEG,
+    DEFAULT_RANGE_M,
+    TILT_LEVER_M,
+    ZONE_RAD,
+    ZONES,
+    floor_limits,
+    split,
+)
+from rob_box_sim.tof_cloud import RAYS, ray_distances, zone_distances
 
 INF, NAN = math.inf, math.nan
-HEIGHT, PITCH, REACH = tof_cloud.DEFAULT_HEIGHT_M, math.radians(tof_cloud.DEFAULT_PITCH_DEG), tof_cloud.DEFAULT_RANGE_M
+HEIGHT, PITCH, REACH = DEFAULT_HEIGHT_M, math.radians(DEFAULT_PITCH_DEG), DEFAULT_RANGE_M
 FLOOR = floor_limits(HEIGHT, PITCH)
 NO_FLOOR = np.full(ZONES * ZONES, INF)
 
@@ -34,8 +37,8 @@ def _rays(tilt_deg: float = 0.0, box: tuple[float, float] | None = None) -> np.n
 
     ``tilt_deg`` - клевок корпуса: ось датчика уходит вниз, а сам он опускается."""
     tilt = math.radians(tilt_deg)
-    height, pitch = HEIGHT - tof_cloud.TILT_LEVER_M * math.tan(tilt), PITCH + tilt
-    angles = (np.arange(RAYS) - (RAYS - 1) / 2) * tof_cloud.ZONE_RAD / 2
+    height, pitch = HEIGHT - TILT_LEVER_M * math.tan(tilt), PITCH + tilt
+    angles = (np.arange(RAYS) - (RAYS - 1) / 2) * ZONE_RAD / 2
     elevation, azimuth = (grid.ravel() for grid in np.meshgrid(angles, angles, indexing="ij"))
     x, z = np.cos(elevation) * np.cos(azimuth), np.sin(elevation)
     down, ahead = math.sin(pitch) * x - math.cos(pitch) * z, math.cos(pitch) * x + math.sin(pitch) * z
@@ -50,17 +53,6 @@ def _rays(tilt_deg: float = 0.0, box: tuple[float, float] | None = None) -> np.n
     return np.where(distances <= REACH, distances, INF)
 
 
-def test_zones_go_from_the_bottom_row_up_and_from_the_right_to_the_left():
-    directions = zone_directions()
-    assert directions.shape == (64, 3)
-    assert np.linalg.norm(directions, axis=1) == pytest.approx(np.ones(64))
-    elevation = np.arcsin(directions[:, 2]).reshape(8, 8)
-    azimuth = np.arctan2(directions[:, 1], directions[:, 0]).reshape(8, 8)
-    # поле 45 град из восьми зон: центры через 5.625 град, крайние - на 19.69 град от оси
-    assert np.degrees(elevation[:, 0]) == pytest.approx(np.arange(-3.5, 4) * 5.625)
-    assert np.degrees(azimuth[0]) == pytest.approx(np.arange(-3.5, 4) * 5.625)
-
-
 def test_zone_takes_the_nearest_of_its_own_rays():
     rays = np.full((17, 17), INF)
     rays[3, 1] = 0.9  # центр зоны: второй ряд снизу, крайняя справа
@@ -71,22 +63,6 @@ def test_zone_takes_the_nearest_of_its_own_rays():
     assert (zones[1, 0], zones[1, 1], zones[3, 3]) == (0.7, 0.7, 0.8)
     assert np.argwhere(np.isnan(zones)).tolist() == [[7, 0]]
     assert np.isinf(zones).sum() == 60
-
-
-def test_target_goes_to_both_clouds_and_a_free_ray_only_to_the_clearing_one():
-    distances = np.full(64, NAN)
-    distances[[0, 1, 2]] = 0.5, INF, 1.31
-    obstacles, ray_ends = split(distances, 1.3, NO_FLOOR)
-    axes = zone_directions()
-    assert obstacles == pytest.approx(axes[:1] * 0.5)
-    # цели нет или она дальше предела - луч чистит до предела, а не до бесконечности
-    assert ray_ends == pytest.approx(axes[:3] * np.array([[0.5], [1.3], [1.3]]))
-
-
-def test_a_zone_without_data_neither_marks_nor_clears():
-    """Цель ближе минимума датчика: стереть по такой зоне - потерять препятствие у самого корпуса."""
-    obstacles, ray_ends = split(np.full(64, NAN), 1.3, NO_FLOOR)
-    assert obstacles.shape == (0, 3) and ray_ends.shape == (0, 3)
 
 
 @pytest.mark.parametrize("tilt_deg,lift", [(0.0, 0.057), (1.0, 0.072), (2.0, 0.084)])
@@ -113,12 +89,6 @@ def test_low_box_is_an_obstacle_above_the_threshold_of_the_maps(top, gap):
     assert np.linalg.norm(obstacles, axis=1).min() == pytest.approx(gap, abs=0.06)
 
 
-def test_zone_above_the_horizon_has_no_floor():
-    """Верхние зоны пола не видят: любая цель в них - препятствие."""
-    assert np.isinf(FLOOR.reshape(8, 8)[-1]).all()
-    assert np.isfinite(FLOOR.reshape(8, 8)[0]).all()
-
-
 def test_gazebo_infinities_are_told_apart_by_the_forward_axis():
     points = np.array(
         [
@@ -129,17 +99,7 @@ def test_gazebo_infinities_are_told_apart_by_the_forward_axis():
             [NAN, NAN, NAN],
         ]
     )
-    distances = tof_cloud.ray_distances(points)
+    distances = ray_distances(points)
     assert distances[0] == pytest.approx(0.5)
     assert distances[1:3].tolist() == [INF, INF]
     assert np.isnan(distances[3:]).all()
-
-
-def test_points_are_read_by_the_layout_of_the_message():
-    """Точка gpu_lidar - 18 байт без выравнивания: x, y, z, intensity, ring (снято с /tof/raw в Gazebo 22.12.2026)."""
-    rows = [(1.0, 2.0, 3.0), (-4.0, 5.5, 6.25)]
-    data = b"".join(struct.pack("<ffffH", *row, 0.5, 7) for row in rows)
-    offsets = {"x": 0, "y": 4, "z": 8, "intensity": 12, "ring": 16}
-    fields = [SimpleNamespace(name=name, offset=offset) for name, offset in offsets.items()]
-    cloud = SimpleNamespace(fields=fields, point_step=18, width=2, height=1, data=data)
-    assert tof_cloud.read_points(cloud).tolist() == [list(row) for row in rows]

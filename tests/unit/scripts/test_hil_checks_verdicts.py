@@ -990,6 +990,16 @@ def test_corner_point_outside_the_corridor_is_not_a_stop():
     assert v.status == vd.FAIL and "вне коридора" in v.line()
 
 
+def test_stop_for_a_thing_only_the_floor_rangefinders_see_is_read_as_any_other():
+    """#6972: к точке, которой нет в скане, сторож дописывает « у пола, лидар её не видит» (_log_transition)."""
+    told = (
+        "[WARN] [1.0] [proximity_guard]: 🛡️ зона warn → stop (до корпуса 0.19 м) в точке (+0.49, +0.30) у пола, "
+        "лидар её не видит; v=+0.30 м/с w=+0.00 рад/с"
+    )
+    (zone,) = vd.zone_transitions(vd.parse_docker([dk(8.95, told)]))
+    assert zone[1:] == ("warn", "stop", 0.19, (0.49, 0.30))
+
+
 def _door_probe(result="SUCCEEDED", xs=(0.5, 1.5, 2.5, 3.0)):
     """Подъезд по оси к проёму x=2 и исход цели."""
     rows = [pr(i, "TRACK", x=f"{x:.3f}", y="0.000", yaw="0.0", v="+0.150", w="+0.000") for i, x in enumerate(xs)]

@@ -173,14 +173,11 @@ SIM_NAV2 = REPO_ROOT / "src" / "rob_box_sim" / "config" / "nav2"
 OVERLAY_SECTIONS = {"controller_server", "planner_server", "global_costmap", "local_costmap"}
 
 
-def _overlay_paths(
-    controller: str, planner: str, footprint: str, global_map: str = "static", tof: str = ""
-) -> list[Path]:
+def _overlay_paths(controller: str, planner: str, footprint: str, global_map: str = "static") -> list[Path]:
     raw = _env(SIM_COMPOSE["nav2"])["NAV2_PARAMS_OVERLAYS"]
     raw = raw.replace("${SIM_GLOBAL_MAP:-static}", global_map)
     raw = raw.replace("${SIM_CONTROLLER:-dwb}", controller).replace("${SIM_PLANNER:-navfn}", planner)
     raw = raw.replace("${SIM_FOOTPRINT:-urdf}", footprint)
-    raw = raw.replace("${SIM_TOF:+/sim_nav2/tof.yaml}", "/sim_nav2/tof.yaml" if tof else "")
     assert "$" not in raw, raw
     out = []
     for p in raw.split():
@@ -201,16 +198,10 @@ def test_nav2_overlays_mounted_and_exist_for_every_choice():
                         assert p.is_file(), p
 
 
-def test_tof_overlay_is_last_and_only_with_the_flag():
-    # Список слоёв глобальной карты в нём полный: положи его раньше global_static.yaml - дальномеры молча выпадут.
-    choice = ("dwb", "navfn", "urdf", "static")
-    assert _overlay_paths(*choice, tof="8") == [*_overlay_paths(*choice), SIM_NAV2 / "tof.yaml"]
-
-
 def test_nav2_overlays_have_no_yaml_aliases():
     # Разбор параметров в rcl якоря и ссылки YAML не принимает, а PyYAML читает: без этой проверки файл прошёл бы
     # остальные тесты и уронил бы nav2 на старте.
-    for path in sorted(SIM_NAV2.glob("*.yaml")):
+    for path in [*sorted(SIM_NAV2.glob("*.yaml")), *sorted((MAIN / "config" / "nav2").glob("*.yaml"))]:
         events = yaml.parse(path.read_text(encoding="utf-8"))
         anchors = [event.anchor for event in events if getattr(event, "anchor", None)]
         assert anchors == [], path.name

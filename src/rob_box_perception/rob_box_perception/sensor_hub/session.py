@@ -17,6 +17,8 @@ HEARTBEAT_PERIOD = 1.0
 INFO_RETRY_PERIOD = 2.0
 #: Как часто повторять просьбу включить или выключить имитацию, пока плата не подтвердила.
 SIMULATION_RETRY_PERIOD = 2.0
+#: Как часто повторять просьбу включить дальномеры, пока маска в Status не та, что просили.
+TOF_RETRY_PERIOD = 2.0
 #: Разрыв номеров кадров больше этого - не потеря, а перезапуск платы (счётчик начался с нуля).
 RESTART_GAP = 100
 #: Столько последних строк журнала платы держим до того, как их заберёт мост.
@@ -34,6 +36,7 @@ class HubSession:
         self._last_heartbeat: Optional[float] = None
         self._last_info_request: Optional[float] = None
         self._last_simulation_request: Optional[float] = None
+        self._last_tof_request: Optional[float] = None
         self._queue: List[Tuple[int, bytes]] = []
 
         self.info: Optional[m.Info] = None
@@ -57,6 +60,10 @@ class HubSession:
         #: ``None`` - не трогать.
         self.desired_simulation: Optional[bool] = None
         self.simulation_speed = 0
+        #: Какие дальномеры нужны хосту: ``(маска, зон на сторону, кадров в секунду)``, ``None`` - не трогать.
+        self.desired_tof: Optional[Tuple[int, int, int]] = None
+        #: Плата отказалась их включить: до её перезапуска не просим.
+        self.tof_refused = False
 
     @property
     def crc_errors(self) -> int:
@@ -106,6 +113,9 @@ class HubSession:
         ):
             self._last_simulation_request = now
             commands.append(m.cmd_set_sim(bool(self.desired_simulation), self.simulation_speed))
+        if self._tof_mismatch() and self._due(self._last_tof_request, TOF_RETRY_PERIOD, now):
+            self._last_tof_request = now
+            commands.append(m.cmd_set_tof(*self.desired_tof))
         commands.extend(self._queue)
         self._queue = []
         return b''.join(self._frame(command) for command in commands)
@@ -139,6 +149,12 @@ class HubSession:
             return False
         return self.status.simulation != self.desired_simulation
 
+    def _tof_mismatch(self) -> bool:
+        if self.desired_tof is None or self.status is None or self.tof_refused:
+            return False
+        # Плата сообщает только маску, а сетку и частоту - нет: один раз их просим в любом случае.
+        return self._last_tof_request is None or self.status.tof_mask != self.desired_tof[0]
+
     def _count(self, frame: Frame, now: float) -> None:
         self.frames += 1
         self.last_frame_time = now
@@ -154,6 +170,8 @@ class HubSession:
                 # Время работы пошло заново: плата перезапустилась, пусть представится снова.
                 self.restarts += 1
                 self.info = None
+                self._last_tof_request = None
+                self.tof_refused = False
             self.status = message
         elif isinstance(message, m.Info):
             self.info = message
@@ -172,3 +190,4 @@ class HubSession:
             self._remember(self.pending_logs, message)
         elif isinstance(message, m.Ack) and not message.ok:
             self._remember(self.rejected, message)
+            self.tof_refused |= message.command == m.Cmd.SET_TOF

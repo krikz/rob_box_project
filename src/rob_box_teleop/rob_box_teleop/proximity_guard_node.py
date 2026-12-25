@@ -9,6 +9,8 @@
   а не ``/odom``: тот публикует rtabmap icp_odometry (10 Гц, живёт вместе с rtabmap), см. controller_manager.yaml.
   Читается отводом (``_OdometryTap``): 50 Гц не будят исполнитель, такт забирает последнее сообщение перед
   решением; свежесть «вслепую» — по штампу приёма этого сообщения (нагрузка Main в покое, 22.12.2026);
+* ``/tof/points`` (``PointCloud2``) -> точки у пола, ниже луча лидара (``floor_points``); подписка есть, только
+  когда в ``TOF_SENSORS`` сказано, сколько дальномеров стоит (#6972);
 * входы twist_mux (список и таймауты — из ``twist_mux.yaml``, кроме ``cmd_vel_emergency``) -> какая команда
   сейчас прошла бы в mux: пока держится стоп и команда толкает корпус в препятствие, стоп не отпускается;
 * стоп: нулевой ``Twist`` в ``cmd_vel_emergency`` — вход twist_mux с priority 255 и timeout 0.1 с,
@@ -64,6 +66,7 @@ else:
     _CORE_MISSING = None
 from rob_box_nav_common.tf_lookup import stop_listening
 
+from rob_box_teleop import floor_points
 from rob_box_teleop import proximity as px
 from rob_box_teleop.ros_exit import shutdown_rclpy
 
@@ -204,6 +207,7 @@ class ProximityGuardNode(Node):
         self._vel = (0.0, 0.0)
         self._odom_at = -math.inf
         self._blind_logged = False
+        self.floor = floor_points.connect(self, os.environ.get("TOF_SENSORS", ""), self.base_frame, self.body)
 
         # Статический TF издан заново после того, как поза лидара взята (#6715): перечитать её на следующем скане.
         self._mount_reissued = False
@@ -357,7 +361,9 @@ class ProximityGuardNode(Node):
                              reliability=ReliabilityPolicy.RELIABLE)
         self.create_subscription(TFMessage, "/tf_static", self._on_tf_static, latched)
 
-    def _on_tf_static(self, _msg) -> None:
+    def _on_tf_static(self, msg) -> None:
+        if self.floor is not None:
+            self.floor.learn(msg.transforms)
         # До первой позы слушатель и так жив. Несколько издателей подряд сводятся в одно перечитывание.
         if self._mount is not None:
             self._mount_reissued = True
@@ -411,6 +417,8 @@ class ProximityGuardNode(Node):
     def _log_transition(self, tr: px.Transition, threat: px.Threat) -> None:
         point = threat.stop_point if tr.zone == px.ZONE_STOP else threat.point
         where = "" if point is None else f" в точке ({point[0]:+.2f}, {point[1]:+.2f})"
+        if where and self.floor is not None and self.floor.saw(point):
+            where += " у пола, лидар её не видит"
         line = (f"🛡️ {px.describe(tr)}{where}; v={self._vel[0]:+.2f} м/с w={self._vel[1]:+.2f} рад/с"
                 f"{self._stop_path(tr, threat)}")
         # Два вызова, а не выбор метода: rclpy запрещает менять уровень у одного места вызова
@@ -429,7 +437,8 @@ class ProximityGuardNode(Node):
         return f"; путь остановки {path:.2f} м и {math.degrees(turn):.0f}° с v={v:+.2f} м/с w={w:+.2f} рад/с"
 
     def _threat(self, now: float) -> px.Threat:
-        blind = now - self._scan_at > STALE_S or now - self._odom_at > STALE_S
+        no_odometry = now - self._odom_at > STALE_S
+        blind = no_odometry or now - self._scan_at > STALE_S
         if blind != self._blind_logged:
             self._blind_logged = blind
             if blind:
@@ -437,9 +446,13 @@ class ProximityGuardNode(Node):
                                         "команда вперёд или разворот — стоп, назад можно (#6456)")
             else:
                 self.get_logger().info("🛡️ скан и одометрия идут — зона под контролем")
+        points = self._points
+        if self.floor is not None:
+            vel = (0.0, 0.0) if no_odometry else self._vel  # по старой скорости точки уехали бы от корпуса
+            points = np.vstack((points, self.floor.near(now, vel, self.tracker.stopping, points)))
         if blind:
             return px.blind_threat(self.mux.current(now), self.th)
-        return px.assess(self.body, self._points, self._vel, self.mux.current(now), self.tracker.stopping, self.th)
+        return px.assess(self.body, points, self._vel, self.mux.current(now), self.tracker.stopping, self.th)
 
     def _apply(self, effect: px.Effect) -> None:
         if effect.kind == px.EFFECT_LIGHTS:
