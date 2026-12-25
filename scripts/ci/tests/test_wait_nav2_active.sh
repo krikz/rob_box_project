@@ -22,7 +22,7 @@
 #   * код 255 — это ssh, а не nav2: гейт ждёт плату и спрашивает снова, а не
 #     дождался — отдаёт board_silent=true, а не «контейнера нет» (карточка #7176).
 #
-# docker/sshpass мокаются через PATH. stdout скрипта — одна JSON-строка
+# docker/ssh мокаются через PATH. stdout скрипта — одна JSON-строка
 # {ok, reason, unresolved, board_silent}; exit 0 всегда, шаг воркфлоу валит
 # джобу по .ok.
 #
@@ -44,14 +44,14 @@ command -v python3 >/dev/null 2>&1 || { echo "FATAL: python3 не найден �
 MOCK_BIN="$(mktemp -d)"
 trap 'rm -rf "$MOCK_BIN"' EXIT
 
-# Mock sshpass. По удалённой команде выбирает фикстуру:
+# Mock ssh. По удалённой команде выбирает фикстуру:
 #   * `docker restart nav2` — пишет метку в $FIXTURE_DIR/.restarts, ничего не печатает;
 #   * `zenoh-router`        — отдаёт router_N.txt (состояние healthcheck роутера);
 #   * всё остальное (nav2)  — отдаёт sample_N.txt (сырой docker inspect).
 # Счётчики раздельные: перезапуск не съедает замер, а проба роутера — нет.
 # Код возврата вызова N — N-я строка router_codes.txt / ssh_codes.txt, после конца
 # списка — последняя; файла нет — 0. Вызов с 255 тоже считается.
-cat >"$MOCK_BIN/sshpass" <<'SSHPASS_EOF'
+cat >"$MOCK_BIN/ssh" <<'SSH_EOF'
 #!/usr/bin/env bash
 finish() {  # $1=файл кодов $2=номер вызова
     if [ -s "$1" ]; then
@@ -83,8 +83,8 @@ if [ -f "$sample_file" ]; then
     cat "$sample_file"
 fi
 finish "$FIXTURE_DIR/ssh_codes.txt" "$n"
-SSHPASS_EOF
-chmod +x "$MOCK_BIN/sshpass"
+SSH_EOF
+chmod +x "$MOCK_BIN/ssh"
 
 TOTAL=0
 FAILED=0
@@ -201,7 +201,6 @@ run_case() {
         "PATH=$MOCK_BIN:$PATH"
         "PI_HOST=10.1.1.10"
         "PI_USER=ros2"
-        "PI_PASSWORD=open"
         "PI_COMPOSE_DIR=/tmp"
         "PI_SSH_OPTS=-o StrictHostKeyChecking=no"
         "FIXTURE_DIR=$fixture_dir"

@@ -48,7 +48,7 @@ check_container_status.sh.
     блок BEFORE DEPLOY, без счётчиков (17.12.2026, выкатка №47: «proximity_guard (1369s ago):
     нет свежих скана…» — с конца стенда HIL, за 19 минут до выкатки).
 
-Окружение: PI_HOST, PI_USER, PI_PASSWORD, PI_COMPOSE_DIR, PI_SSH_OPTS, SCOPE
+Окружение: PI_HOST, PI_USER, PI_COMPOSE_DIR, PI_SSH_OPTS (в них же ключ входа), SCOPE
 (main|vision|sound), LOGS_FILE (по умолчанию <SCOPE>_logs.txt), GITHUB_OUTPUT
 (опционально), DEPLOY_STARTED_AT (опционально, UTC вида 2026-12-17T13:56:41Z —
 начало выкатки), BOARD_SILENT_WAIT_S и BOARD_SILENT_POLL_S (опционально — сколько
@@ -113,7 +113,6 @@ class BoardSilent(Exception):
 def make_ssh_runner(
     host: str,
     user: str,
-    password: str,
     ssh_opts: str,
     *,
     silent_wait_s: float = BOARD_SILENT_WAIT_SEC,
@@ -143,7 +142,7 @@ def make_ssh_runner(
             spent += max(time.monotonic() - started, 1.0)
 
     def run_once(command: str) -> tuple[int, str]:
-        argv = ["sshpass", "-p", password, "ssh", *shlex.split(ssh_opts), f"{user}@{host}", command]
+        argv = ["ssh", *shlex.split(ssh_opts), f"{user}@{host}", command]
         try:
             proc = subprocess.run(
                 argv,
@@ -439,7 +438,6 @@ def main() -> int:
     run = make_ssh_runner(
         env["PI_HOST"],
         env["PI_USER"],
-        env["PI_PASSWORD"],
         env["PI_SSH_OPTS"],
         silent_wait_s=float(env.get("BOARD_SILENT_WAIT_S") or BOARD_SILENT_WAIT_SEC),
         silent_poll_s=float(env.get("BOARD_SILENT_POLL_S") or BOARD_SILENT_POLL_SEC),

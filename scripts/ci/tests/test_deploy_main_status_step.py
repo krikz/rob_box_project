@@ -9,7 +9,7 @@ Main Pi: раньше после гейта nav2 шаг безусловно п�
 роботом пропала на 80 с посреди проверок, и карточка #7176 назвала пропавшими 13 живых контейнеров Main Pi.
 
 Исполняется настоящее тело шага с настоящими check_container_status.sh, wait_nav2_active.sh и board_ssh.sh.
-Подменены sshpass (за плату отвечают файлы) и sleep (не ждёт).
+Подменены ssh (за плату отвечают файлы) и sleep (не ждёт).
 """
 
 import json
@@ -31,7 +31,7 @@ pytestmark = pytest.mark.skipif(not (shutil.which("bash") and shutil.which("jq")
 SILENT = None  # вместо снимка: плата не ответила по ssh
 
 # N-й вызов получает N-й снимок, дальше повторяется последний.
-SSHPASS = r"""#!/usr/bin/env bash
+SSH = r"""#!/usr/bin/env bash
 answer() {
     local n=1
     [ -f "board/$1.calls" ] && n=$(($(cat "board/$1.calls") + 1))
@@ -108,7 +108,7 @@ def _run_step(tmp_path, *, board, nav2=(), pi="main", restart_on_fail=False):
 
     stubs = tmp_path / "bin"
     stubs.mkdir()
-    for name, body in (("sshpass", SSHPASS), ("sleep", "#!/usr/bin/env bash\n")):
+    for name, body in (("ssh", SSH), ("sleep", "#!/usr/bin/env bash\n")):
         (stubs / name).write_text(body, encoding="utf-8")
         (stubs / name).chmod(0o755)
 

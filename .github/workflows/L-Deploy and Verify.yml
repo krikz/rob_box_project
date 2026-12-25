@@ -154,8 +154,13 @@ jobs:
         run: |
           bash scripts/deploy/quiet_start_marker.sh check
 
+      # #5400: на платы выкатка входит ключом. Закрытая часть — секрет ROBBOX_DEPLOY_SSH_KEY, открытая — строка
+      # deploy-runner в host/common/ssh/authorized_keys. Шаг идёт и в dry_run: сухой прогон говорит, что ключ не
+      # подходит, до настоящей выкатки. Замена ключа — docs/runbooks/ssh-keys.md.
       - name: Setup SSH and Environment
         id: setup
+        env:
+          ROBBOX_DEPLOY_SSH_KEY: ${{ secrets.ROBBOX_DEPLOY_SSH_KEY }}
         run: |
           echo "Setting up deployment environment..."
 
@@ -239,6 +244,11 @@ jobs:
           echo "branch=${{ github.ref_name }}" >> $GITHUB_OUTPUT
           echo "timestamp=$(date -u '+%Y-%m-%d %H:%M:%S UTC')" >> $GITHUB_OUTPUT
 
+          # Файл ключа живёт в RUNNER_TEMP: у каждого раннера она своя, а /tmp у раннеров katana общая. Последний
+          # шаг workflow его стирает.
+          deploy_key="${RUNNER_TEMP:?}/robbox_deploy_key"
+          bash scripts/deploy/deploy_key.sh "$deploy_key" host/common/ssh/authorized_keys
+
           # SSH options: timeout protection against WiFi flakiness / Pi unresponsiveness
           # ConnectTimeout=10      — fail fast if Pi unreachable
           # ServerAliveInterval=5  — send keepalive every 5s to detect broken connections
@@ -247,12 +257,10 @@ jobs:
           #                          метку 0x10 или 0x08, а точка доступа Wi-Fi, у которой завис один приоритет,
           #                          такие пакеты плате не доставляет: шаг висит до ConnectTimeout или дольше.
           #                          Ответы sshd плат от метки избавляет host/common/ssh/10-ipqos-none.conf.
+          # IdentitiesOnly, BatchMode — вход только ключом выкатки (#5400). Плата его не приняла — ssh сразу
+          #                          отказывает, пароль не спрашивает.
           # ssh_target_opts пуст или `-F <файл настроек ssh> ` для плат за пробросом портов (см. выше).
-          echo "SSH_OPTS=${ssh_target_opts}-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 -o IPQoS=none" >> $GITHUB_ENV
-
-          # Установка sshpass для автоматической аутентификации
-          sudo apt-get update -qq
-          sudo apt-get install -y sshpass
+          echo "SSH_OPTS=${ssh_target_opts}-i ${deploy_key} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 -o IPQoS=none" >> $GITHUB_ENV
 
       # Issue #5110 / #4653: fail-closed предпроверка пинов. Это замена слепого
       # бана local+production (снят в шаге Setup решением Шифу 22.11.2026):
@@ -311,22 +319,13 @@ jobs:
             ssh -V 2>&1 | head -1
           fi
           
-          if ! command -v sshpass &> /dev/null; then
-            echo "❌ ERROR: 'sshpass' command not found in runner"
-            echo "   sshpass was not installed correctly"
-            TOOLS_OK=false
-          else
-            echo "✅ sshpass: $(which sshpass)"
-          fi
-          
           if [ "$TOOLS_OK" = false ]; then
             echo ""
             echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
             echo "❌ DEPLOYMENT FAILED: Missing required SSH tools"
             echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
             echo ""
-            echo "Required packages are not available in the runner."
-            echo "Please check the 'Setup SSH and Environment' step for installation errors."
+            echo "The ssh client comes with the runner image: check the runner image."
             exit 1
           fi
           
@@ -407,7 +406,7 @@ jobs:
           for pair in "main:${{ env.main_pi_ip }}" "vision:${{ env.vision_pi_ip }}" "sound:${{ env.sound_pi_ip }}"; do
             role="${pair%%:*}"; target="${pair#*:}"
             bash scripts/deploy/check_board_role.sh "$role" \
-              sshpass -p 'open' ssh -o LogLevel=ERROR $SSH_OPTS ros2@"$target" || failed=1
+              ssh -o LogLevel=ERROR $SSH_OPTS ros2@"$target" || failed=1
           done
           if [ "$failed" -ne 0 ]; then
             echo "❌ Деплой остановлен до каких-либо действий на платах."
@@ -426,7 +425,8 @@ jobs:
         if: '!inputs.dry_run && !inputs.force_hil_unlock'
         run: |
           rc=0
-          bash scripts/deploy/check_hil_lock.sh             sshpass -p 'open' ssh -o LogLevel=ERROR $SSH_OPTS ros2@${{ env.main_pi_ip }} || rc=$?
+          bash scripts/deploy/check_hil_lock.sh \
+            ssh -o LogLevel=ERROR $SSH_OPTS ros2@${{ env.main_pi_ip }} || rc=$?
           if [ "$rc" -eq 1 ]; then
             echo "hil_locked=true" >> "$GITHUB_OUTPUT"
           fi
@@ -447,7 +447,7 @@ jobs:
         run: |
           rc=0
           bash scripts/deploy/check_deploy_freeze.sh "$DEPLOY_REF" \
-            sshpass -p 'open' ssh -o LogLevel=ERROR $SSH_OPTS ros2@${{ env.main_pi_ip }} || rc=$?
+            ssh -o LogLevel=ERROR $SSH_OPTS ros2@${{ env.main_pi_ip }} || rc=$?
           if [ "$rc" -eq 1 ]; then
             echo "freeze_locked=true" >> "$GITHUB_OUTPUT"
           fi
@@ -465,7 +465,7 @@ jobs:
         env:
           RESTART_SCOPE: ${{ inputs.restart_scope }}
         run: |
-          DISTRO_SWITCH_SSH="sshpass -p open ssh -o LogLevel=ERROR $SSH_OPTS" \
+          DISTRO_SWITCH_SSH="ssh -o LogLevel=ERROR $SSH_OPTS" \
             bash scripts/deploy/distro_switch.sh check "$RESTART_SCOPE" \
               "main=ros2@${{ env.main_pi_ip }}" "sound=ros2@${{ env.sound_pi_ip }}" "vision=ros2@${{ env.vision_pi_ip }}"
 
@@ -500,7 +500,7 @@ jobs:
           for pair in "Vision:${{ env.vision_pi_ip }}" "Sound:${{ env.sound_pi_ip }}" "Main:${{ env.main_pi_ip }}"; do
             name="${pair%%:*}"; ip="${pair#*:}"
             bash scripts/deploy/pin_checkout.sh fetch "${{ github.sha }}" \
-              sshpass -p 'open' ssh $SSH_OPTS ros2@"$ip" > "$logs/$name.log" 2>&1 &
+              ssh $SSH_OPTS ros2@"$ip" > "$logs/$name.log" 2>&1 &
             jobs_started="$jobs_started $name:$!"
           done
           failed=""
@@ -533,7 +533,7 @@ jobs:
           # #5459: чекаут платы = коммит запуска. Не сошлось — шаг падает до остановки контейнеров платы.
           # checkout -f и reset --hard: это робот, а не рабочая станция; ветку могли переписать (раунды e2e).
           bash scripts/deploy/pin_checkout.sh checkout "${{ github.ref_name }}" "${{ github.sha }}" \
-            sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }}
+            ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }}
 
       # t_ea209b2d (issue #3018): привести systemd unit + health-monitor
       # timer на Vision Pi к состоянию из репозитория. Проверяем не только
@@ -562,7 +562,7 @@ jobs:
           # #5324 (10.12.2026): юнит с Requires=docker.service отменяется, когда docker не
           # поднялся с первого раза (Dependency failed), и повторов нет. Новый юнит ставит
           # Wants=; старый с Requires= остальные условия проходит, поэтому отрицание явное.
-          if sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
+          if ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
               "cd ~/rob_box_project && \
                diff -q scripts/setup/setup_vision_pi.sh <(git show origin/develop:scripts/setup/setup_vision_pi.sh) >/dev/null 2>&1 && \
                diff -q scripts/monitoring/robbox_vision_health_check.sh <(git show origin/develop:scripts/monitoring/robbox_vision_health_check.sh) >/dev/null 2>&1 && \
@@ -579,7 +579,7 @@ jobs:
             echo "✅ Vision Pi systemd unit + health timer уже соответствуют develop — skip reinstall"
           else
             echo "⚠️  Vision Pi systemd/health state устарел или source изменился — переустанавливаем"
-            sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
+            ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
               'set -e; export USER=ros2 HOME=/home/ros2 SUDO_PASSWORD=open; \
                bash ~/rob_box_project/scripts/setup/reinstall_vision_pi_systemd.sh && \
                echo "open" | sudo -S systemctl daemon-reload && \
@@ -599,9 +599,9 @@ jobs:
       - name: "[Vision Pi] Host files follow the checkout (#4375)"
         if: ${{ !inputs.dry_run && (github.ref_name == 'develop' || github.ref_name == 'main' || startsWith(github.ref_name, 'trial/lyrical-')) }}
         run: |
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
+          ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
             "cd ~/rob_box_project && SUDO_PASSWORD=open bash scripts/deploy/sync_host_files.sh --role vision --apply" \
-            || echo "::warning title=Host files sync (#4375)::Vision Pi: юнит автозапуска или агент chuangong не приведены к чекауту — плата работает на прежних файлах"
+            || echo "::warning title=Host files sync (#4375)::Vision Pi: юнит автозапуска, агент chuangong или список ключей ssh не приведены к чекауту — плата работает на прежних файлах"
 
       - name: "[Vision Pi] Ensure Hailo PCIe driver (#3090)"
         if: '!inputs.dry_run'
@@ -609,7 +609,7 @@ jobs:
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           echo "🔧 Checking Hailo PCIe driver for running kernel"
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
+          ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
             "cd ~/rob_box_project && echo 'open' | sudo -S bash scripts/setup/ensure_hailo_driver.sh"
 
       - name: "[Vision Pi] Ensure HEF models (#2398, #2599) — Ресурсный пак"
@@ -654,12 +654,12 @@ jobs:
           # и пак умирает вместе с прогоном. Без терминала команда пережила отмену отката 11:37:50Z и поставила бы
           # старый пак поверх нового — её сняли руками через минуту. Недоставленный пак без маркера `.complete`
           # ставится следующей выкаткой заново.
-          sshpass -p 'open' ssh -tt $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
+          ssh -tt $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
             "echo 'open' | sudo -S bash $RESOURCE_PACK --only yolov8n-hef,retinaface-hef,arcface-hef" || rp_rc=$?
 
           HEF_MISSING=""
           for hef in "yolov8n.hef" "retinaface_mobilenet_v1.hef" "arcface_mobilefacenet.hef"; do
-            if sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} "test -f /opt/rob_box/models/$hef"; then
+            if ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} "test -f /opt/rob_box/models/$hef"; then
               echo "✅ $hef на месте"
             else
               HEF_MISSING="$HEF_MISSING $hef"
@@ -708,7 +708,7 @@ jobs:
           echo "   Registry: ${{ env.registry_display }}"
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
+          ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
             "cd ~/rob_box_project/docker/vision && \
              export IMAGE_TAG=${{ env.IMAGE_TAG }} && \
              export SERVICE_IMAGE_PREFIX=${{ env.SERVICE_IMAGE_PREFIX }} && \
@@ -736,15 +736,15 @@ jobs:
           # #5459: чекаут платы = коммит запуска. Не сошлось — шаг падает до остановки контейнеров платы.
           # checkout -f и reset --hard: это робот, а не рабочая станция; ветку могли переписать (раунды e2e).
           bash scripts/deploy/pin_checkout.sh checkout "${{ github.ref_name }}" "${{ github.sha }}" \
-            sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }}
+            ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }}
 
       # #4375: хостовые файлы платы следуют чекауту — см. шаг Vision Pi выше.
       - name: "[Sound Pi] Host files follow the checkout (#4375)"
         if: ${{ !inputs.dry_run && (github.ref_name == 'develop' || github.ref_name == 'main' || startsWith(github.ref_name, 'trial/lyrical-')) }}
         run: |
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
+          ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
             "cd ~/rob_box_project && SUDO_PASSWORD=open bash scripts/deploy/sync_host_files.sh --role sound --apply" \
-            || echo "::warning title=Host files sync (#4375)::Sound Pi: юнит автозапуска или агент chuangong не приведены к чекауту — плата работает на прежних файлах"
+            || echo "::warning title=Host files sync (#4375)::Sound Pi: юнит автозапуска, агент chuangong или список ключей ssh не приведены к чекауту — плата работает на прежних файлах"
 
       # docker/sound/.env.secrets (MIMO/DEEPSEEK/YANDEX/KIE/MINIMAX-ключи для
       # voice-assistant и avatar-supervisor, TELEGRAM_*-ключи для telegram-bot,
@@ -761,14 +761,14 @@ jobs:
           echo "🔑 Checking docker/sound/.env.secrets on Sound Pi..."
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           SECRETS='~/rob_box_project/docker/sound/.env.secrets'
-          if ! sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} "test -s $SECRETS"; then
+          if ! ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} "test -s $SECRETS"; then
             echo "::error title=Sound Pi .env.secrets missing::docker/sound/.env.secrets нет на Sound Pi или он пуст — голосовой стек стартует без API-ключей. Создать: cp docker/sound/.env.secrets.template docker/sound/.env.secrets и заполнить ключи (деплой секретов не копирует)."
             exit 1
           fi
           echo "✅ $SECRETS на месте"
           # Шаблон скопирован, но не заполнен — не провал (часть ключей
           # опциональна), но не молчим.
-          if sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} "grep -Eq '=(sk-)?your_' $SECRETS"; then
+          if ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} "grep -Eq '=(sk-)?your_' $SECRETS"; then
             echo "::warning title=Sound Pi .env.secrets has placeholders::в docker/sound/.env.secrets остались значения-заглушки your_* из шаблона — соответствующие провайдеры не заработают"
           fi
 
@@ -802,7 +802,7 @@ jobs:
           # и пак умирает вместе с прогоном. Без терминала команда пережила отмену отката 11:37:50Z и поставила бы
           # старый пак поверх нового — её сняли руками через минуту. Недоставленный пак без маркера `.complete`
           # ставится следующей выкаткой заново.
-          sshpass -p 'open' ssh -tt $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
+          ssh -tt $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
             "echo 'open' | sudo -S bash $RESOURCE_PACK --only vosk-ru-small,silero-tts-v5-ru,voice-id-campplus-zh-en" || rp_rc=$?
 
           # Проверяем ФАКТ наличия, а не только код возврата (§11.5 плана):
@@ -811,7 +811,7 @@ jobs:
           for probe in \
             "/opt/rob_box/models/vosk-model-small-ru-0.22/README" \
             "/opt/rob_box/models/silero/v5_ru.pt"; do
-            if sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} "test -f $probe"; then
+            if ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} "test -f $probe"; then
               echo "✅ $probe на месте"
             else
               MODELS_MISSING="$MODELS_MISSING $probe"
@@ -821,7 +821,7 @@ jobs:
 
           # Модель голоса (#3999) — soft: без неё говорящих узнаёт прежняя модель, выкатку это не роняет.
           VOICE_ID_MODEL="/opt/rob_box/models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
-          if sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} "test -f $VOICE_ID_MODEL"; then
+          if ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} "test -f $VOICE_ID_MODEL"; then
             echo "✅ $VOICE_ID_MODEL на месте"
           else
             echo "::warning title=Voice ID model missing::$VOICE_ID_MODEL не встал на Sound Pi — голоса узнаёт resemblyzer"
@@ -870,13 +870,13 @@ jobs:
           # и пак умирает вместе с прогоном. Без терминала команда пережила отмену отката 11:37:50Z и поставила бы
           # старый пак поверх нового — её сняли руками через минуту. Недоставленный пак без маркера `.complete`
           # ставится следующей выкаткой заново.
-          sshpass -p 'open' ssh -tt $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
+          ssh -tt $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
             "echo 'open' | sudo -S bash $RESOURCE_PACK --only renardo-samples,dj-dave-samples,sonicpi-samples,muldjord-kit,score-library" || rp_rc=$?
 
           # Факт наличия проверяем отдельно от кода возврата (§11.5 плана):
           # маркер тот же, на котором стоит идемпотентность фетчера.
           SAMPLES_MARKER="/opt/rob_box/samples/0_foxdot_default/downloaded_at.txt"
-          if sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} "test -f $SAMPLES_MARKER"; then
+          if ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} "test -f $SAMPLES_MARKER"; then
             echo "✅ Renardo сэмплы на месте ($SAMPLES_MARKER)"
           else
             echo "::warning title=Renardo samples missing::сэмплы не разложены — музыка уйдёт в synth-only (MusicSkill не найдёт WAV, scsynth не прочитает буферы). Диалог/STT/TTS не затронуты."
@@ -888,7 +888,7 @@ jobs:
           # маркер .complete несёт эту сумму (первая строка), поэтому новая
           # версия lock-файла доезжает этим же деплоем, без --force.
           SCORES_MARKER="/opt/rob_box/scores/.complete"
-          if sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} "test -f $SCORES_MARKER && head -n 3 $SCORES_MARKER"; then
+          if ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} "test -f $SCORES_MARKER && head -n 3 $SCORES_MARKER"; then
             echo "✅ Библиотека партитур на месте ($SCORES_MARKER)"
           else
             echo "::warning title=Score library missing::библиотеки партитур нет — сет по теме играет хуки RTTTL (как до ADR-0154 PR-5). Диалог/STT/TTS не затронуты."
@@ -914,7 +914,7 @@ jobs:
           echo "   Registry: ${{ env.registry_display }}"
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
+          ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
             "cd ~/rob_box_project/docker/sound && \
              export IMAGE_TAG=${{ env.IMAGE_TAG }} && \
              export SERVICE_IMAGE_PREFIX=${{ env.SERVICE_IMAGE_PREFIX }} && \
@@ -933,15 +933,15 @@ jobs:
           # #5459: чекаут платы = коммит запуска. Не сошлось — шаг падает до остановки контейнеров платы.
           # checkout -f и reset --hard: это робот, а не рабочая станция; ветку могли переписать (раунды e2e).
           bash scripts/deploy/pin_checkout.sh checkout "${{ github.ref_name }}" "${{ github.sha }}" \
-            sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }}
+            ssh $SSH_OPTS ros2@${{ env.main_pi_ip }}
 
       # #4375: хостовые файлы платы следуют чекауту — см. шаг Vision Pi выше.
       - name: "[Main Pi] Host files follow the checkout (#4375)"
         if: ${{ !inputs.dry_run && (github.ref_name == 'develop' || github.ref_name == 'main' || startsWith(github.ref_name, 'trial/lyrical-')) }}
         run: |
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
+          ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
             "cd ~/rob_box_project && SUDO_PASSWORD=open bash scripts/deploy/sync_host_files.sh --role main --apply" \
-            || echo "::warning title=Host files sync (#4375)::Main Pi: юнит автозапуска или агент chuangong не приведены к чекауту — плата работает на прежних файлах"
+            || echo "::warning title=Host files sync (#4375)::Main Pi: юнит автозапуска, агент chuangong или список ключей ssh не приведены к чекауту — плата работает на прежних файлах"
 
       # #4579: сабмодули после reset --hard должны стоять на записанных коммитах.
       # Расхождение — предупреждение в итог деплоя, не падение.
@@ -950,7 +950,7 @@ jobs:
         run: |
           for pair in "Main:${{ env.main_pi_ip }}" "Vision:${{ env.vision_pi_ip }}" "Sound:${{ env.sound_pi_ip }}"; do
             name="${pair%%:*}"; ip="${pair#*:}"
-            out=$(sshpass -p 'open' ssh $SSH_OPTS ros2@"$ip" "cd ~/rob_box_project && git submodule status" 2>&1) || true
+            out=$(ssh $SSH_OPTS ros2@"$ip" "cd ~/rob_box_project && git submodule status" 2>&1) || true
             echo "[$name Pi] git submodule status:"; echo "$out"
             if echo "$out" | grep -qE '^[+U-]'; then
               echo "::warning::[$name Pi] сабмодули не на записанных коммитах (#4579): $(echo "$out" | grep -E '^[+U-]' | tr '\n' ';')"
@@ -981,7 +981,7 @@ jobs:
           echo "   Registry: ${{ env.registry_display }}"
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
+          ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
             "cd ~/rob_box_project/docker/main && \
              export IMAGE_TAG=${{ env.IMAGE_TAG }} && \
              export SERVICE_IMAGE_PREFIX=${{ env.SERVICE_IMAGE_PREFIX }} && \
@@ -1007,7 +1007,7 @@ jobs:
           SWITCH_FROM: ${{ steps.distro_switch.outputs.from }}
           SWITCH_TO: ${{ steps.distro_switch.outputs.to }}
         run: |
-          DISTRO_SWITCH_SSH="sshpass -p open ssh $SSH_OPTS" DISTRO_SWITCH_SUDO_PASSWORD=open \
+          DISTRO_SWITCH_SSH="ssh $SSH_OPTS" DISTRO_SWITCH_SUDO_PASSWORD=open \
             bash scripts/deploy/distro_switch.sh stop \
               --snapshot "switch-${SWITCH_FROM}-to-${SWITCH_TO}-${GITHUB_RUN_ID}" \
               "main=ros2@${{ env.main_pi_ip }}" "sound=ros2@${{ env.sound_pi_ip }}" "vision=ros2@${{ env.vision_pi_ip }}"
@@ -1028,7 +1028,7 @@ jobs:
           echo "     sync_time.sh script switches to ru.pool.ntp.org."
           echo ""
 
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
+          ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
             "if [ -f ~/rob_box_project/scripts/maintenance/sync_time.sh ]; then \
                echo 'open' | sudo -S bash ~/rob_box_project/scripts/maintenance/sync_time.sh || true; \
              else \
@@ -1055,7 +1055,7 @@ jobs:
           echo "🛑 Stopping Vision Pi containers..."
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
+          ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
             'cd ~/rob_box_project/docker/vision && bash ../../scripts/deploy/stop_report.sh --label "Vision Pi" run docker compose down --remove-orphans --timeout 20' \
             || echo "⚠️  Warning: Failed to stop containers (may not be running)"
 
@@ -1098,7 +1098,7 @@ jobs:
           # 4) `docker ps -a --filter` идёт ПОСЛЕ prune, чтобы не удалить
           #    контейнеры, которые уже удалены (prune их не трогает, но
           #    `docker rm -f` на missing — это OK благодаря || true).
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
+          ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
             "cd ~/rob_box_project/docker/vision && \
              export IMAGE_TAG=${{ env.IMAGE_TAG }} && \
              export SERVICE_IMAGE_PREFIX=${{ env.SERVICE_IMAGE_PREFIX }} && \
@@ -1127,7 +1127,7 @@ jobs:
           # Зачем — см. «[Vision Pi] Sync System Time». sync_time.sh при активном
           # chrony только проверяет его (setup_chrony.sh --check, роль sound —
           # клиент Main Pi, как vision), без chrony настраивает timesyncd.
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
+          ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
             "if [ -f ~/rob_box_project/scripts/maintenance/sync_time.sh ]; then \
                echo 'open' | sudo -S bash ~/rob_box_project/scripts/maintenance/sync_time.sh || true; \
              else \
@@ -1149,7 +1149,7 @@ jobs:
           QUIET_RUN_ID: ${{ github.run_id }}
         run: |
           answer="$(printf '%s\n%s\n%s\n%s\n' "$QUIET_MINUTES" "$QUIET_SET_BY" "$QUIET_REASON" "$QUIET_RUN_ID" \
-            | sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
+            | ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
               'SUDO_PASSWORD=open bash ~/rob_box_project/scripts/deploy/quiet_start_marker.sh set --stdin' || true)"
           printf '%s\n' "$answer"
           result="$(printf '%s\n' "$answer" | sed -n 's/^QUIET_START_RESULT=//p' | tail -n 1)"
@@ -1177,7 +1177,7 @@ jobs:
           echo "🛑 Stopping Sound Pi containers..."
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
+          ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
             'cd ~/rob_box_project/docker/sound && bash ../../scripts/deploy/stop_report.sh --label "Sound Pi" run docker compose down --remove-orphans --timeout 20' \
             || echo "⚠️  Warning: Failed to stop containers (may not be running)"
 
@@ -1237,7 +1237,7 @@ jobs:
           while [ "$attempt" -lt "$SSH_ATTEMPTS" ]; do
             attempt=$((attempt + 1))
             start_rc=0
-            sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} "$START_CMD" || start_rc=$?
+            ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} "$START_CMD" || start_rc=$?
             if [ "$start_rc" -ne 255 ]; then
               break
             fi
@@ -1270,7 +1270,7 @@ jobs:
           echo "     sync_time.sh script switches to ru.pool.ntp.org."
           echo ""
 
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
+          ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
             "if [ -f ~/rob_box_project/scripts/maintenance/sync_time.sh ]; then \
                echo 'open' | sudo -S bash ~/rob_box_project/scripts/maintenance/sync_time.sh || true; \
              else \
@@ -1289,7 +1289,7 @@ jobs:
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           echo "🧹 Removing dead /maps/mapping_state.json on Main Pi (#5045)"
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
+          ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
             "bash ~/rob_box_project/scripts/deploy/remove_dead_mapping_state.sh ~/rob_box_project/docker/main/maps"
 
       # Issue #2930: Stop стоит ПОСЛЕ Pull Docker Images — `down` выполняется,
@@ -1311,7 +1311,7 @@ jobs:
           echo "🛑 Stopping Main Pi containers..."
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
+          ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
             'cd ~/rob_box_project/docker/main && bash ../../scripts/deploy/stop_report.sh --label "Main Pi" run docker compose down --remove-orphans --timeout 20' \
             || echo "⚠️  Warning: Failed to stop containers (may not be running)"
 
@@ -1336,7 +1336,7 @@ jobs:
           # словил тот же race (container_name: zenoh-router, twist-mux и т.д.).
           # `label=com.docker.compose.project=main` фильтрует только контейнеры
           # этого compose-проекта, не трогает чужие.
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
+          ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
             "cd ~/rob_box_project/docker/main && \
              export IMAGE_TAG=${{ env.IMAGE_TAG }} && \
              export SERVICE_IMAGE_PREFIX=${{ env.SERVICE_IMAGE_PREFIX }} && \
@@ -1368,7 +1368,7 @@ jobs:
             '' | *[!0-9]*) sessions=unknown ;;
           esac
           echo "сеансов в консоли площадки: $sessions"
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
+          ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
             "bash ~/rob_box_project/scripts/deploy/site_gateway_follow.sh follow --headset-sessions $sessions" \
             || echo "::warning title=Шлюз площадки (#6207)::шаг на Main Pi не выполнен (ssh или скрипт) — проверьте шлюз руками"
 
@@ -1420,16 +1420,11 @@ jobs:
       - name: "[katana] Site console checks (§4.4, #6302)"
         if: '!inputs.dry_run'
         timeout-minutes: 3
-        env:
-          # Ключа раннера на платах нет: шаги плат ходят по паролю (sshpass). Пароль — переменной, не строкой команды.
-          # Набор №9 (22.12.2026): без этого шаг упал на «Permission denied (publickey,password)».
-          SITE_CHECKS_SSH_PASSWORD: open
         run: |
           # Свой срок короче timeout-minutes шага: зависший ssh на Main иначе оборвал бы шаг красным; так —
           # предупреждение «не дошли до итога», код 0.
           report="$(timeout 150 python3 scripts/quest/site_trial_checks.py --site-local \
-            --gateway-ssh "ros2@${{ env.main_pi_ip }}" --ssh-options "$SSH_OPTS" \
-            --ssh-password-env SITE_CHECKS_SSH_PASSWORD 2>&1)" || true
+            --gateway-ssh "ros2@${{ env.main_pi_ip }}" --ssh-options "$SSH_OPTS" 2>&1)" || true
           printf '%s\n' "$report"
           {
             echo "### Консоль площадки — §4.4"
@@ -1457,7 +1452,7 @@ jobs:
         id: quiet_report
         if: ${{ !inputs.dry_run && steps.quiet_start.outcome == 'success' }}
         run: |
-          answer="$(sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
+          answer="$(ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
             'bash ~/rob_box_project/scripts/deploy/quiet_start_marker.sh show; echo "QUIET_START_NODE_LINES=$(docker logs voice-assistant 2>&1 | grep -c quiet_start=on)"' || true)"
           printf '%s\n' "$answer"
           state="$(printf '%s\n' "$answer" | sed -n 's/^QUIET_START_STATE=//p' | tail -n 1)"
@@ -1501,7 +1496,7 @@ jobs:
           # Скрипт едет на борт шагом Update Code (scripts/ — не COPY, а
           # checkout репозитория). Нет скрипта (старый checkout) — warning,
           # как и любой другой сбой уборки.
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
+          ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
             "docker system df && \
              bash ~/rob_box_project/scripts/deploy/docker_prune_safe.sh && \
              docker builder prune -af && \
@@ -1510,7 +1505,7 @@ jobs:
             || echo "⚠️  Warning: Docker cleanup failed on Vision Pi" >> "${RUNNER_TEMP}/cleanup_vision.log" &
           VISION_CLEANUP_PID=$!
 
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
+          ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
             "docker system df && \
              bash ~/rob_box_project/scripts/deploy/docker_prune_safe.sh && \
              docker builder prune -af && \
@@ -1519,7 +1514,7 @@ jobs:
             || echo "⚠️  Warning: Docker cleanup failed on Main Pi" >> "${RUNNER_TEMP}/cleanup_main.log" &
           MAIN_CLEANUP_PID=$!
 
-          sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
+          ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
             "docker system df && \
              bash ~/rob_box_project/scripts/deploy/docker_prune_safe.sh && \
              docker builder prune -af && \
@@ -1569,7 +1564,6 @@ jobs:
           # с interval: 15s healthcheck консоли quest (с #5848 она только на площадке, docker/site).
           PI_HOST="${{ env.vision_pi_ip }}" \
           PI_USER=ros2 \
-          PI_PASSWORD=open \
           PI_COMPOSE_DIR='~/rob_box_project/docker/vision' \
           PI_SSH_OPTS="$SSH_OPTS" \
           CONFIRM_INTERVAL=15 \
@@ -1609,7 +1603,6 @@ jobs:
 
           PI_HOST="${{ env.sound_pi_ip }}" \
           PI_USER=ros2 \
-          PI_PASSWORD=open \
           PI_COMPOSE_DIR='~/rob_box_project/docker/sound' \
           PI_SSH_OPTS="$SSH_OPTS" \
           CONFIRM_INTERVAL=15 \
@@ -1655,7 +1648,6 @@ jobs:
 
           PI_HOST="${{ env.main_pi_ip }}" \
           PI_USER=ros2 \
-          PI_PASSWORD=open \
           PI_COMPOSE_DIR='~/rob_box_project/docker/main' \
           PI_SSH_OPTS="$SSH_OPTS" \
           CONFIRM_INTERVAL=15 \
@@ -1697,7 +1689,6 @@ jobs:
           # после второй подтверждающей пробы при healthy zenoh-router.
           PI_HOST="${{ env.main_pi_ip }}" \
           PI_USER=ros2 \
-          PI_PASSWORD=open \
           PI_COMPOSE_DIR='~/rob_box_project/docker/main' \
           PI_SSH_OPTS="$SSH_OPTS" \
           STATUS_JSON="$(cat /tmp/main_status.json)" \
@@ -1744,7 +1735,6 @@ jobs:
 
           PI_HOST="${{ env.vision_pi_ip }}" \
           PI_USER=ros2 \
-          PI_PASSWORD=open \
           PI_COMPOSE_DIR='~/rob_box_project/docker/vision' \
           PI_SSH_OPTS="$SSH_OPTS" \
           SCOPE=vision \
@@ -1764,7 +1754,6 @@ jobs:
 
           PI_HOST="${{ env.sound_pi_ip }}" \
           PI_USER=ros2 \
-          PI_PASSWORD=open \
           PI_COMPOSE_DIR='~/rob_box_project/docker/sound' \
           PI_SSH_OPTS="$SSH_OPTS" \
           SCOPE=sound \
@@ -1784,7 +1773,6 @@ jobs:
 
           PI_HOST="${{ env.main_pi_ip }}" \
           PI_USER=ros2 \
-          PI_PASSWORD=open \
           PI_COMPOSE_DIR='~/rob_box_project/docker/main' \
           PI_SSH_OPTS="$SSH_OPTS" \
           SCOPE=main \
@@ -1805,7 +1793,7 @@ jobs:
           # --no-daemon (#5516): без ключа команда запускает в контейнере демон ros2 и оставляет его до пересоздания
           # контейнера. Демон, переживший сбой, отдаёт пустой список тем, и проба красится при живых узлах.
           echo "Checking oak-d container topics..."
-          TOPICS=$(sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
+          TOPICS=$(ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
             "docker exec oak-d /ros_scripts/ros_tool.sh ros2 topic list --no-daemon 2>/dev/null" || echo "")
 
           if [ -z "$TOPICS" ]; then
@@ -1851,7 +1839,7 @@ jobs:
           # Статус topics_healthy НЕ влияет на deploy_status (как на Vision/Main):
           # это строка в сводке, не провал деплоя.
           echo "Checking voice-assistant container topics..."
-          TOPICS=$(sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
+          TOPICS=$(ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
             "docker exec voice-assistant /ros_scripts/ros_tool.sh ros2 topic list --no-daemon 2>/dev/null" || echo "")
 
           if [ -z "$TOPICS" ]; then
@@ -1888,7 +1876,7 @@ jobs:
 
           # Проверяем топики в rtabmap контейнере
           echo "Checking rtabmap container topics..."
-          TOPICS=$(sshpass -p 'open' ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
+          TOPICS=$(ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
             "docker exec rtabmap /ros_scripts/ros_tool.sh ros2 topic list --no-daemon 2>/dev/null" || echo "")
 
           if [ -z "$TOPICS" ]; then
@@ -2143,3 +2131,9 @@ jobs:
           echo "  Main Pi: ${{ env.main_pi_ip }}"
           echo ""
           echo "To perform actual deployment, run without dry_run flag."
+
+      # Файл ключа не остаётся на сборочной машине между прогонами (#5400). Шаг последний: ssh идёт до конца работы.
+      - name: "Remove the deploy key (#5400)"
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP:?}/robbox_deploy_key"

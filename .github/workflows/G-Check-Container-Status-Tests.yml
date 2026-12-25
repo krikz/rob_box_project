@@ -47,7 +47,7 @@ permissions:
 
 jobs:
   test-check-container-status:
-    name: Bash test (mocked sshpass + docker inspect)
+    name: Bash test (mocked ssh + docker inspect)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
 

@@ -39,7 +39,7 @@
 # не оправдывает: при непустом списке плата не здорова, хотя .ok=true.
 # board_silent=true — плата не ответила по ssh за BOARD_SILENT_WAIT_S (обрывы
 # ждёт board_ssh.sh): .ok=false, но это не диагноз nav2 (карточка #7176).
-# docker/sshpass берутся из PATH — тесты подменяют их mock-скриптом.
+# docker/ssh берутся из PATH — тесты подменяют их mock-скриптом.
 # ============================================================================
 set -euo pipefail
 
@@ -87,8 +87,8 @@ router_health() {
 # Один перезапуск nav2 на Pi. Роутер не трогаем.
 restart_nav2() {
     log "docker restart nav2 (${PI_USER}@${PI_HOST})"
-    # shellcheck disable=SC2086  # PI_SSH_OPTS — список опций ssh, сплит нужен
-    sshpass -p "$PI_PASSWORD" ssh $PI_SSH_OPTS "${PI_USER}@${PI_HOST}" \
+    # shellcheck disable=SC2029,SC2086  # каталог подставляем здесь; PI_SSH_OPTS — список опций ssh, сплит нужен
+    ssh $PI_SSH_OPTS "${PI_USER}@${PI_HOST}" \
         "cd ${PI_COMPOSE_DIR} && docker restart nav2" >/dev/null 2>&1
 }
 
@@ -179,7 +179,6 @@ emit() {  # $1=ok(true|false) $2=reason
 main() {
     : "${PI_HOST:?PI_HOST must be set}"
     : "${PI_USER:?PI_USER must be set}"
-    : "${PI_PASSWORD:?PI_PASSWORD must be set}"
     : "${PI_COMPOSE_DIR:?PI_COMPOSE_DIR must be set}"
     : "${PI_SSH_OPTS:?PI_SSH_OPTS must be set}"
 

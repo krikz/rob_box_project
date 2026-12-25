@@ -52,8 +52,8 @@
 #
 # Этот скрипт:
 #   * читает JSON-данные `docker inspect` через ssh на Pi;
-#   * принимает SSH-параметры через env (PI_HOST, PI_USER, PI_PASSWORD,
-#     PI_COMPOSE_DIR, PI_SSH_OPTS);
+#   * принимает SSH-параметры через env (PI_HOST, PI_USER, PI_COMPOSE_DIR,
+#     PI_SSH_OPTS — в них же ключ входа, #5400);
 #   * печатает JSON-результат `{healthy: bool, failed_count: int,
 #     failed: [имя], pending_start: bool,
 #     pending: [{name, started_at, start_period_ns}],
@@ -94,7 +94,6 @@ PENDING_POLL_S="${PENDING_POLL_S:-5}"
 # Required env
 : "${PI_HOST:?PI_HOST must be set (e.g. 10.1.1.11)}"
 : "${PI_USER:?PI_USER must be set (e.g. ros2)}"
-: "${PI_PASSWORD:?PI_PASSWORD must be set (sshpass -p)}"
 : "${PI_COMPOSE_DIR:?PI_COMPOSE_DIR must be set (e.g. ~/rob_box_project/docker/vision)}"
 : "${PI_SSH_OPTS:?PI_SSH_OPTS must be set (ssh options string)}"
 

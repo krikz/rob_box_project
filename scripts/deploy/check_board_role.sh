@@ -17,6 +17,7 @@
 #            нет: плата до первой установки агента) — тогда предупреждение, роль не проверена;
 #        1 — плата называет другую роль: деплой остановить;
 #        2 — плата не ответила или вызов неверный: состояние неизвестно, деплой остановить.
+# Это первый вход деплоя на платы: если плата не приняла ключ выкатки (#5400), о том говорит эта проверка.
 set -uo pipefail
 
 ROLE_FILE="${BOARD_ROLE_FILE:-/etc/chuangong/chuangong.env}"
@@ -89,6 +90,11 @@ case "$verdict" in
         exit 1
         ;;
     *)
+        if grep -q 'Permission denied' <<<"$err"; then
+            echo "::error title=Deploy key (#5400)::$label: плата не приняла ключ выкатки. Что делать — docs/runbooks/ssh-keys.md, раздел 5."
+            echo "$err"
+            exit 2
+        fi
         echo "::error title=Board role (#4375)::Не удалось спросить роль у платы $label (rc=$rc): ${out:-<пусто>} ${err:+| stderr: $err}"
         exit 2
         ;;

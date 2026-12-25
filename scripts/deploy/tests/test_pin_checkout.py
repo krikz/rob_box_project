@@ -376,7 +376,7 @@ def test_board_step_pins_the_checkout_to_the_run_commit(name: str, address: str)
     command = " ".join(step["run"].replace("\\\n", " ").split())
     assert (
         'bash scripts/deploy/pin_checkout.sh checkout "${{ github.ref_name }}" "${{ github.sha }}" '
-        f"sshpass -p 'open' ssh $SSH_OPTS ros2@${{{{ {address} }}}}"
+        f"ssh $SSH_OPTS ros2@${{{{ {address} }}}}"
     ) in command
 
 
@@ -422,7 +422,7 @@ def test_fetch_step_asks_all_three_boards_and_fails_if_one_has_no_commit(tmp_pat
     done, calls = _run_fetch_step(tmp_path, failing_ip="10.0.0.2")
     assert done.returncode != 0
     assert sorted(line.split()[-1] for line in calls) == ["ros2@10.0.0.1", "ros2@10.0.0.2", "ros2@10.0.0.3"]
-    assert all(line.startswith(f"fetch {'a' * 40} sshpass -p open ssh") for line in calls)
+    assert all(line.startswith(f"fetch {'a' * 40} ssh ") for line in calls)
     assert "[Sound Pi] ОТКАЗ" in done.stdout
     assert "[Vision Pi] ok" in done.stdout and "[Main Pi] ok" in done.stdout
     assert "коммита запуска нет на платах: Sound" in done.stdout
