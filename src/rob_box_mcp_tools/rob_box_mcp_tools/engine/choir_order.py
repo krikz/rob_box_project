@@ -118,9 +118,10 @@ def declined(message: str) -> Any:
 
 
 def deck_mark(tool: Any) -> str:
-    """Что на деке: идущий сет (треки в нём меняются сами) или трек; тихо — пусто."""
+    """Что на деке: сет (треки в нём меняются сами; уступил деку заказу — вернётся) или трек; тихо — пусто."""
     show, now = tool._dj.status(), tool._owner.now_playing()  # noqa: SLF001 — дека заказа
-    return str(show["set_id"] if show["active"] else now.get("track_id") or now.get("pending") or "")
+    ours = show["active"] or show.get("waiting")
+    return str(show["set_id"] if ours else now.get("track_id") or now.get("pending") or "")
 
 
 class OpenDeck:
@@ -303,7 +304,6 @@ class ChoirOrder:
             return {"ok": True, "title": pick.title, "melody_id": pick.melody_id}, OpenDeck(tool, self._play)
         staged = classic_outcome(tool._owner, pick.query, (pick, played, [], 1), None)  # noqa: SLF001
         program, once, row, model = unstage(staged)
-        tool._dj.close_set("request_music")  # noqa: SLF001 — деку снимаем только под собранный заказ
         result, hold = play_bridged(tool, program, staged, (model, once), True)
         if result.get("ok"):
             tool._started(row, model)  # noqa: SLF001

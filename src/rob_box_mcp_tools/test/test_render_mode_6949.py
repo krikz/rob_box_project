@@ -256,7 +256,8 @@ def test_the_whole_evening_live_until_told_otherwise(tmp_path):
     order = rig.req.execute(intent="track", text="включи клубняк", heard_text="включи клубняк")
     assert order.success and order.data["source"] == "synth", order
 
-    assert _hear(rig, "верни готовые") == kn.RENDER_PHRASES["all"][READY]
+    # сет ждёт конца заказа (``set_break``): слова — и о нём
+    assert _hear(rig, "верни готовые") == kn.RENDER_PHRASES["both"][READY]
     _start(rig)
     assert _side(rig) == READY
 

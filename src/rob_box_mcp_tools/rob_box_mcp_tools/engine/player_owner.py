@@ -21,8 +21,9 @@ PR-5: очередь из одного подготовленного трека
 PR-11: конечный трек (``play(..., once=True)``, classic-песня) — один проход формы, на её конце дека
 снимается, событие ``finished`` и снимок ``idle`` с ``finished_track_id`` (как v1 ``repeat=False``). Последний трек
 сета — тот же конечный трек, только из очереди (``advance(..., once=True)``); о ``finished`` узнаёт ``SetSession``
-(``on_finished``) и закрывает сет. Человек назвал срок («сыграй чардаш на пять минут», #3609) — конец не через
-проход, а через столько долей, сколько дал ``play_time.play_beats`` (``play(..., beats=...)``).
+(``on_finished``) и закрывает сет, а о том, что дека освободилась сама, — ``set_break.SetBreak`` (``on_free``):
+отдельный заказ доиграл, сет продолжается. Человек назвал срок («сыграй чардаш на пять минут», #3609) — конец не
+через проход, а через столько долей, сколько дал ``play_time.play_beats`` (``play(..., beats=...)``).
 """
 
 from __future__ import annotations
@@ -76,6 +77,12 @@ def _choir_fields(once: bool, levels: str, beat: Mapping[str, Any]) -> Dict[str,
     if once and levels and "beat_at" in beat:
         return {"choir_levels": levels, "choir_at": beat["beat_at"]}
     return {}
+
+
+def _tell(listener: Optional[Callable[[Any], None]], what: Any) -> None:
+    """Сказать слушателю события деки, если он есть."""
+    if listener is not None:
+        listener(what)
 
 
 def _length_beats(snap: Mapping[str, Any], beats: Optional[float]) -> float:
@@ -156,6 +163,8 @@ class PlayerOwner:
         self.on_started: Optional[Callable[[Dict[str, Any]], None]] = None
         #: Слушатель ``finished`` конечного трека (``SetSession``: последний трек сета): ``track_id``.
         self.on_finished: Optional[Callable[[str], None]] = None
+        #: Дека освободилась сама — доиграл ``track_id`` (не стоп): сет, который ей уступил, возвращается.
+        self.on_free: Optional[Callable[[str], None]] = None
 
     def play(self, program: Any, dj: Optional[Mapping[str, Any]] = None, *, once: bool = False,
              choir_levels: str = "", beats: Optional[float] = None) -> Dict[str, Any]:
@@ -208,9 +217,7 @@ class PlayerOwner:
                      + " ".join(f"{k}={v}" for k, v in fields.items()))
         self._publish_event(build_music_event_payload("started", track_id, ts=now, **fields))
         self.publish_state()
-        listener = self.on_started
-        if listener is not None:
-            listener(dict(snap))
+        _tell(self.on_started, dict(snap))
         if track_id == self._once:
             self._adapter.at(float(snap["start_beat"]) + length, lambda: self.finish(track_id))
 
@@ -227,9 +234,8 @@ class PlayerOwner:
         self._log.info(f"🎵 [music] finished track_id={track_id}")
         self._publish_event(build_music_event_payload("finished", track_id, ts=self._clock()))
         self.publish_state(finished_track_id=track_id)
-        listener = self.on_finished
-        if listener is not None:
-            listener(track_id)
+        _tell(self.on_finished, track_id)
+        _tell(self.on_free, track_id)
 
     def enqueue(self, program: Any, expected_previous: str) -> None:
         """Трек N+1 отрендерен и проверен — в очередь (одно место), событие ``queued``."""

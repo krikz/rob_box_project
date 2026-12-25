@@ -575,7 +575,7 @@ class GenSet:
         self._taken, self._inflight, self.ordered, self.spent = 0, 0, 0, 0.0
         self._inflight_genre = ""
         self._until: Optional[int] = None  # до какого места плана нужны записи; None — до конца (:meth:`expect`)
-        self._patience = Patience()
+        self._patience, self._hurry = Patience(), False
         self._items: Dict[str, Tuple[SetItem, str]] = {}  # track_id деки → (трек, как выбран)
         self.task_ids: List[str] = []
         self._cond = threading.Condition()
@@ -608,6 +608,13 @@ class GenSet:
         сыгранное не повторять — лучше живой трек."""
         with self._cond:
             self._patience, self._pool.repeats = patience, False
+            self._cond.notify_all()
+
+    def hurry(self, now: bool = True) -> None:
+        """Трек нужен сейчас: запись, которую ещё пишут, не ждать (заказ посреди сета кончился, на деке тишина —
+        ``set_break``); ``now=False`` — ждать, как обычно."""
+        with self._cond:
+            self._hurry = now
             self._cond.notify_all()
 
     def give_back(self, track_no: int, deck: str) -> None:
@@ -659,7 +666,7 @@ class GenSet:
             while True:
                 genre = self._slot_genre()  # план меняется, когда произведение выходит из сета (В17)
                 item, how = self._pool.own(genre)
-                left = self._patience.left(end - self._clock())
+                left = 0.0 if self._hurry else self._patience.left(end - self._clock())
                 if how == "ok" or not (self._inflight and self._inflight_genre == genre) or left <= 0:
                     break
                 self._cond.wait(left)

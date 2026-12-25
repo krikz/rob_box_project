@@ -23,6 +23,8 @@
   (:meth:`Seams.tempo`), и дальше он темп сета.
 * Чем сет играет дальше, может смениться на ходу (:meth:`SetSession.change_source`): номера, длина и играющий трек
   прежние, следующий приходит из другого источника (``set_sides``).
+* Отдельный заказ посреди сета («сыграй Катюшу») его не кончает: сет уступает деку (:meth:`SetSession.step_aside`)
+  и после заказа продолжает со следующего трека (``set_break``).
 
 Источник следующего трека — шов ``TrackSource``: ``(track_no, deck) -> Track``. По умолчанию
 :func:`compose_source` — ``arrange.compose`` по плану сета (``set_plan.seeded_plan``, PR-3b: темп,
@@ -188,12 +190,27 @@ def deck_program(track: Any, deck: str, last: bool, lead_beats: float = 0.0, ene
     return program
 
 
+def composition_note(model: Any, directory: Optional[str], set_id: str, log: Any) -> str:
+    """``composition={…}`` одной строкой JSON (+ файл модели, если задан каталог ``directory``); сбой записи — в
+    лог."""
+    if not isinstance(model, Track):  # файл генерации: модели трека нет (ADR-0158 PR-8)
+        return ""
+    if directory:
+        try:
+            write_track_file(directory, model)
+        except OSError as exc:
+            log.warning(f"⚠️ [set] {set_id} модель трека не записана: {type(exc).__name__}: {exc}")
+    return "composition=" + json.dumps(track_composition(model), ensure_ascii=False, separators=(",", ":"))
+
+
 def _other_deck(deck: str) -> str:
     return "B" if deck == "A" else "A"
 
 
 #: Где выполнить работу не на потоке клока.
 Submit = Callable[[Callable[[], None]], None]
+#: Кому отдать следующий трек сета, который ждёт конца заказа: программа или ``None`` — не собрался.
+ReadyTrack = Callable[[Optional[Any]], None]
 
 
 def _start_thread(fn: Callable[[], None]) -> None:
@@ -218,10 +235,10 @@ class BackgroundBuild:
             self._busy = True
         self._submit(self._run)
 
-    def anew(self) -> None:
-        """Собрать заново: то, что собирается сейчас, уже не годится."""
+    def anew(self, build: Optional[Callable[[], None]] = None) -> None:
+        """Собрать заново: то, что собирается сейчас, уже не годится. ``build`` — с этой минуты собирать им."""
         with self._lock:
-            self._stale = True
+            self._stale, self._build = True, build or self._build
         self.ensure()
 
     def _run(self) -> None:
@@ -292,16 +309,18 @@ class SetSession:
         return {**self._dj, "enabled": True, "set_id": self.set_id, "track_no": track_no, "tracks": self.tracks,
                 "bpm": self.bpm, "title": title}
 
-    def start(self) -> Dict[str, Any]:
-        """Трек 1 на деке A; звук — по ``started``. Отказ — ``{ok: False, reason}`` (громко, I25)."""
-        program = self._prepare(1, "A")
+    def start(self, program: Any = None) -> Dict[str, Any]:
+        """Трек 1 на деке A, а у сета, который уступал деку заказу (:meth:`step_aside`), — следующий за прерванным;
+        ``program`` — он уже собран. Звук — по ``started``. Отказ — ``{ok: False, reason}`` (громко, I25)."""
+        no, deck = self._following()
+        program = program or self._prepare(no, deck)
         if program is None:
             return {"ok": False, "reason": "track_rejected", "set_id": self.set_id}
         with self._lock:
             self._active = True
         self._owner.on_started = self._on_started
         self._owner.on_finished = self._on_finished
-        result = self._owner.play(program, dj=self.dj_fields(1), once=self.tracks == 1)
+        result = self._owner.play(program, dj=self.dj_fields(no), once=no >= self.tracks)
         if not result.get("ok"):
             self._deactivate()
         return {**result, "set_id": self.set_id, "bpm": self.bpm}
@@ -311,6 +330,21 @@ class SetSession:
         self._deactivate()
         self._log.info(f"🎧 [set] {self.set_id} stop reason={reason}")
         return {**self._owner.stop(reason), "set_id": self.set_id}
+
+    def step_aside(self, reason: str, ready: "ReadyTrack") -> None:
+        """Деку берёт отдельный заказ («сыграй Катюшу» посреди сета, ``set_break``): сет ждёт. Следующий трек тем
+        временем собирается — и заново, если способ играть сменят (:meth:`replan`), — и уходит в ``ready``
+        (``None`` — не собрался); прозвучит он по :meth:`start`."""
+        self.stop(reason)
+        with self._lock:
+            self._models = {}
+            self._seams.clear()
+        self._next.anew(lambda: ready(self._prepare(*self._following())))
+
+    def _following(self) -> Tuple[int, str]:
+        """Номер и дека трека за играющим (или прерванным); сет ещё не начат — первый, на деке A."""
+        current = self._current or {"no": 0, "deck": "B"}
+        return int(current["no"]) + 1, _other_deck(current["deck"])
 
     def detach(self) -> None:
         """Деку занял другой заказ: сет больше не слушает владельца, деку не трогает."""
@@ -381,7 +415,7 @@ class SetSession:
                 self._owner.reject(f"{self.set_id}:{track_no:02d}:{deck}", "compose_error",
                                    f"{type(exc).__name__}: {exc}")
             return None
-        if program.bpm not in (bpm, self.bpm) and not self.on_record:
+        if program.bpm not in (bpm, self.bpm) and not self.own_tempo:
             self._owner.reject(program.track_id, "tempo_mismatch", f"bpm {program.bpm} ≠ темп сета {self.bpm}")
             return None
         with self._lock:
@@ -392,9 +426,9 @@ class SetSession:
         return program
 
     @property
-    def on_record(self) -> bool:
-        """Играет запись, за которой встанет следующий трек: в своём темпе (:meth:`Seams.tempo`)."""
-        return self._seams.on_record
+    def own_tempo(self) -> bool:
+        """Следующий трек войдёт в своём темпе (:class:`Seams`)."""
+        return self._seams.own_tempo
 
     def _entry_lead(self, track: Any) -> float:
         """Сдвиг звука входящего файла внутри такта (:meth:`Seams.lead`) от того, что играет сейчас."""
@@ -417,23 +451,13 @@ class SetSession:
             self._seams.keep(track_id)
         form_end = float(snap["start_beat"]) + float(snap["form_beats"])
         self._log.info(f"🎧 [set] {self.set_id} трек {no}/{self.tracks} started track_id={track_id} "
-                       f"form_end_beat={form_end} {self._note(track_id)} {self._composition_note(model)}".rstrip())
+                       f"form_end_beat={form_end} {self._note(track_id)} "
+                       f"{composition_note(model, self._tracks_dir, self.set_id, self._log)}".rstrip())
         if no >= self.tracks:  # последний: плеер доиграет форму один раз (once), следующего нет
             self._log.info(f"🎧 [set] {self.set_id} трек {no} последний — играет форму до конца, следующего нет")
             return
         self._owner.watch(track_id, form_end, self._lead, self._on_nearly_finished)
-        self._next.anew()
-
-    def _composition_note(self, model: Optional[Track]) -> str:
-        """``composition={…}`` одной строкой JSON (+ файл модели, если задан каталог); сбой записи — в лог."""
-        if not isinstance(model, Track):  # файл генерации: модели трека нет (ADR-0158 PR-8)
-            return ""
-        if self._tracks_dir:
-            try:
-                write_track_file(self._tracks_dir, model)
-            except OSError as exc:
-                self._log.warning(f"⚠️ [set] {self.set_id} модель трека не записана: {type(exc).__name__}: {exc}")
-        return "composition=" + json.dumps(track_composition(model), ensure_ascii=False, separators=(",", ":"))
+        self._next.anew(self._compose_next)  # сет мог вернуться после заказа (:meth:`step_aside`)
 
     def _compose_next(self) -> None:
         """Фон (:class:`BackgroundBuild`): N+1 на другой деке → ``queued`` с токеном N. Пока он собирался, сменился
@@ -492,12 +516,14 @@ class SetSession:
 class Seams:
     """Стык файлов сета по ``track_id`` программы: ``tail_beats`` — хвост ноты за границей прохода (файл петлёй), и
     ``carry_beats`` — остаток такта, который входящий файл отрабатывает сдвигом звука (кроссфейд ровно
-    ``GEN_XFADE_S``). Хвост есть только у файла: по нему видно, что темп под ним — номинальный (:meth:`tempo`)."""
+    ``GEN_XFADE_S``). Хвост есть только у файла: по нему видно, что темп под ним — номинальный (:meth:`tempo`).
+    :attr:`own_tempo` — следующий трек входит в своём темпе: играет запись, за которой он встанет, или дека отдана
+    заказу (:meth:`clear`) и сводиться не с чем."""
 
     def __init__(self) -> None:
         self._by_id: Dict[str, Tuple[float, float]] = {}
         self._bpm: Dict[str, float] = {}  # темп программы трека
-        self._playing = ""
+        self._playing, self._left = "", False  # left — дека отдана заказу
 
     def put(self, program: Any) -> None:
         self._by_id[program.track_id] = (float(getattr(program, "tail_beats", 0.0)),
@@ -506,16 +532,19 @@ class Seams:
 
     def keep(self, track_id: str) -> None:
         self._by_id = {k: v for k, v in self._by_id.items() if k == track_id}
-        self._playing = track_id
+        self._playing, self._left = track_id, False
+
+    def clear(self) -> None:
+        """Деку взял отдельный заказ: сета на ней нет."""
+        self._by_id, self._playing, self._left = {}, "", True
 
     @property
-    def on_record(self) -> bool:
-        """Играет запись, и за ней встанет следующий трек."""
-        return self.tail(self._playing) > 0
+    def own_tempo(self) -> bool:
+        return self._left or self.tail(self._playing) > 0
 
     def set_tempo(self, now: int, incoming: int) -> int:
-        """Темп сета, когда собран следующий трек темпа ``incoming``: после записи — его, иначе прежний."""
-        return int(incoming) if self.on_record else now
+        """Темп сета, когда собран следующий трек темпа ``incoming``: входит в своём — его, иначе прежний."""
+        return int(incoming) if self.own_tempo else now
 
     def tempo(self, leaving_id: str, incoming_id: Optional[str]) -> Optional[float]:
         """Темп, с которым входит трек ``incoming_id``; ``None`` — прежний. Звук записи от клока не зависит, и стык
@@ -548,5 +577,5 @@ def blend_beats(leaving: Any, incoming: Any, tail: float, bpm: int) -> Optional[
     return None
 
 
-__all__ = ["NEARLY_LEAD_BEATS", "PHRASE_BARS", "PlanNow", "SetMemory", "SetSession", "TrackSource", "blend_beats",
-           "compose_source", "deck_program", "plan_source"]
+__all__ = ["NEARLY_LEAD_BEATS", "PHRASE_BARS", "PlanNow", "ReadyTrack", "SetMemory", "SetSession", "TrackSource",
+           "blend_beats", "composition_note", "compose_source", "deck_program", "plan_source"]

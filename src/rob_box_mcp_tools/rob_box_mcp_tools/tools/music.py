@@ -266,6 +266,8 @@ class GetMusicStateTool(MCPTool):
             message = status["message"]
         elif deck.get("playing") or deck.get("pending"):
             message = now_playing_track_text(deck)
+            if isinstance(status, dict) and status.get("waiting"):  # заказ посреди сета: сет вернётся (#6949)
+                message += f" {status['message']}"
         else:
             message = NOTHING_PLAYING_TEXT
         note, engine = _engine_note(self._runtime, owner)

@@ -43,7 +43,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Opt
 
 from rob_box_music import knowledge as kn
 from rob_box_music.instruments import LeadChoice, lead_choice
-from rob_box_music.dj_line import now_playing_text, persona_title, set_not_found_text, tracks_word
+from rob_box_music.dj_line import persona_title, set_not_found_text, tracks_word
 from rob_box_music.track_brief import BRIEF_FACTS
 from rob_box_music.render.renardo import render
 from rob_box_music.set_plan import DEFAULT_TRACKS, MAX_TRACKS, seeded_plan, set_tracks
@@ -82,6 +82,7 @@ from .order_level import LevelSetter, with_level
 from .source_route import SourceRouter
 from .recipe import LiveRecipe
 from .render_mode import RenderSwitch, edit_or_switch
+from .set_break import SetBreak, set_status
 from .set_intro import begin_intro, bridge_source
 from .set_look import SetLook, asked_set, asked_sound, order_styles, refinable, same_look, set_profile
 from .set_sides import LIVE, MIX, READY, LiveSide, SetOrder, live_plan
@@ -565,6 +566,8 @@ class DjSetTool(MCPTool):
         #: Правка играющего (#4029, #6949): рецепты своих синт-треков — сета, заказа и подложки — у одного редактора.
         self.editor = TrackEditor(owner, log=lambda: self.node.get_logger() if self.node is not None else _LOG,
                                   restyle=partial(restyle_set, self), follow=partial(follow_edit, self))
+        #: Отдельный заказ посреди сета: сет ждёт его конца и возвращается (#6949).
+        self.breaks = SetBreak(self)
 
     @property
     def name(self) -> str:
@@ -618,9 +621,9 @@ class DjSetTool(MCPTool):
         человеком, важнее ``tracks`` от LLM (:func:`brief_args`); и тему: тема LLM не из реплики (взята из истории
         диалога, 06.10 18:04) — тема реплики (``theme_grounding``). ``styles``/``minutes`` LLM — подсказка: стили и
         время из слов человека решает код (``GenSetMaker.plan``)."""
-        refusal = set_refusal(heard_text, self.running) if action == "start" else None
-        if refusal is not None:
-            return tool_result(refusal, "сет не начался")
+        early = early_set_answer(self, action, heard_text)
+        if early is not None:
+            return early
         brief = split_brief(heard_text)
         heard_text, heard_length, style, styles, spec_note = brief_args(heard_text, style, styles)
         tracks = heard_length or tracks
@@ -763,7 +766,8 @@ class DjSetTool(MCPTool):
                      fallback.note)
 
     def _drop_session(self) -> None:
-        """Новый сет снимает идущий (под замком ``execute``)."""
+        """Новый сет снимает идущий, а ждущий уже не вернётся (под замком ``execute``)."""
+        self.breaks.drop()
         self._session_turn = None
         if self._session is not None:
             self._session.stop("new_set")
@@ -776,21 +780,8 @@ class DjSetTool(MCPTool):
         self._last_look = look
 
     def status(self) -> Dict[str, Any]:
-        """Сет для ``get_music_state``: идёт (трек N из M), окончен сам или его нет; фразу строит код (ADR-0148)."""
-        session = self._last
-        if session is None:
-            return {"active": False, "message": "Диджей-сета не было."}
-        info = {"set_id": session.set_id, "tracks": session.tracks, "track_no": session.track_no}
-        now = self._facts.now() if self._facts is not None else {}
-        if session.active and now:  # описание трека - из фактов деки (название, стиль, темп) и сета (мелодия, план)
-            text = now_playing_text({**brief_facts(self._owner), **now})
-            return {**info, **now, "active": True, "message": f"Идёт диджей-сет. {text}"}
-        if session.active:
-            return {**info, "active": True, "message": f"Идёт диджей-сет: трек {session.track_no} из {session.tracks}."}
-        if session.ended:
-            return {**info, "active": False, "ended": True,
-                    "message": f"Диджей-сет закончился сам: сыграны все {session.tracks} из {session.tracks}."}
-        return {**info, "active": False, "ended": False, "message": "Диджей-сет остановлен."}
+        """Сет для ``get_music_state`` (:func:`set_break.set_status`)."""
+        return set_status(self)
 
     def _transition_lines(self, persona: Optional[str], logger: Any, missing: Tuple[str, ...] = ()) -> TransitionLines:
         """Факты и реплики сета — одни правила для сета синтезом и сета из генерации (#4006): факты (мелодия трека,
@@ -802,19 +793,39 @@ class DjSetTool(MCPTool):
                                publish=getattr(self._owner, "update_dj", None), fold=latin_fold, logger=logger)
 
     def close_set(self, reason: str) -> None:
-        """Закрыть идущий сет: деку занимает другой запрос (``request_music``)."""
+        """Закрыть сет — и идущий, и тот, что ждёт конца заказа: музыку выключают (``MCPServer._stop_deck``)."""
+        self.breaks.drop()
         with self._lock:
             session, self._session, self._session_turn = self._session, None, None
         if session is not None:
             session.stop(reason)
 
+    def give_way(self, reason: str) -> None:
+        """Деку занимает отдельный заказ (``request_music``, хор, трек кэша): идущий сет ждёт его конца и вернётся
+        (:mod:`set_break`)."""
+        with self._lock:
+            session, self._session, self._session_turn = self._session, None, None
+            if session is not None and session.active:
+                self.breaks.begin(session, reason)
+
     def _stop(self) -> MCPToolResult:
-        """Стоп сета, а без сета — деки v2 (одиночный трек ``request_music``)."""
+        """Стоп сета, а без сета — деки v2 (одиночный трек ``request_music``); ждущий сет не вернётся."""
+        self.breaks.drop()
         session, self._session = self._session, None
         if session is None or not session.active:  # сета нет или он доиграл сам — стоп деки v2
             result = self._owner.stop("user_stop")
             return MCPToolResult(success=True, data={**result, "was_playing": result.get("track_id") is not None})
         return MCPToolResult(success=True, data={**session.stop("user_stop"), "was_playing": True})
+
+
+def early_set_answer(dj: DjSetTool, action: str, heard_text: Optional[str]) -> Optional[MCPToolResult]:
+    """Просьба о сете, для которой новый не нужен: «вернись к сету», пока он ждёт конца заказа
+    (``SetBreak.called_back``, #6949), — и отказ, когда в реплике сета нет (:func:`set_refusal`)."""
+    back = dj.breaks.called_back(action, heard_text)
+    if back is not None:
+        return tool_result(confirmed(back, dj._confirm), "сет не вернулся")  # noqa: SLF001
+    refusal = set_refusal(heard_text, dj.running) if action == "start" else None
+    return None if refusal is None else tool_result(refusal, "сет не начался")
 
 
 def restyle_set(dj: DjSetTool, style: str) -> Dict[str, Any]:
@@ -887,9 +898,11 @@ class RequestMusicTool(MCPTool):
         self.choir: Any = None
         #: Громкость музыки по словам заказа («только негромко»): шаг мастер-фейдера ставит ``mcp_server`` (``order_level``).
         self.level: Optional[LevelSetter] = None
-        #: Правка играющего (#4029) — тул ``edit_music``: редактор один с сетом (#6949), как и способ играть.
+        #: Правка играющего (#4029) — тул ``edit_music``: редактор один с сетом (#6949), как и способ играть, и
+        #: возвращение в сет после отдельного заказа.
         self.editor: TrackEditor = dj.editor
         self.render: RenderSwitch = dj.render
+        self.breaks: SetBreak = dj.breaks
         #: Живой свой синт-трек заказа (#6949): вариации по фразам, правка человека держится и в них.
         self.live = LiveOrder(owner, dj, render, logger=self._log())
         # кавер пьесы (ADR-0158 PR-4): ``cover`` — gen.cover.CoverMaker; нет — кавер-кандидатов нет
@@ -970,7 +983,8 @@ class RequestMusicTool(MCPTool):
         if asked is not None:
             return asked
         heard_text = song_words(heard_text)  # «…и поздравь всех» говорит ход, в названии его нет (#5542)
-        result = self.order(intent, text, mood, genre, turn_id, heard_text, engine=engine, chat=chat)
+        result = self.breaks.told(
+            self.order(intent, text, mood, genre, turn_id, heard_text, engine=engine, chat=chat))
         return with_level(result, heard_text or text, self.level, self._log())  # «негромко» в заказе - код, #4136
 
     def order(self, intent: str = "track", text: str = "", mood: Optional[str] = None, genre: Optional[str] = None,
@@ -1006,7 +1020,6 @@ class RequestMusicTool(MCPTool):
             return tool_result(staged, what)
         staged.update(engine_facts(ask))  # движок трека — в снимок плеера: «ускорь» под ним наследует его (#4013)
         program, once, row, model = unstage(staged)
-        self._dj.close_set("request_music")  # деку снимаем только под собранный заказ
         held = bridge or gen_failed == "pending"
         live = live_candidate(program, staged, piece, held)  # #6949: свой синт-трек живёт
         # мост ожидания генерации (кавер — PR-4, песня — PR-7) держит звук до результата (BridgeHold, PR-8)
@@ -1328,8 +1341,8 @@ class GenerateMusicTool(MCPTool):
         ask = replace(heard, generated=True, vocal=heard.vocal or kind != "instrumental",
                       robot_voice=heard.robot_voice or kind == "robot_song", genre=heard.genre or style or "",
                       engine=ask_engine(heard_text or theme or "", by_meaning=False))
-        return self._request.order("track", theme or heard_text or "", turn_id=turn_id, heard_text=heard_text,
-                                   ask=ask)
+        return self._request.breaks.told(self._request.order(
+            "track", theme or heard_text or "", turn_id=turn_id, heard_text=heard_text, ask=ask))
 
 
 class EditMusicTool(MCPTool):
@@ -1484,13 +1497,15 @@ def bridge_find(dj: Any, gen_failed: str) -> Optional[ThemeFinder]:
 
 def play_bridged(req: RequestMusicTool, program: Any, staged: Dict[str, Any], played: Tuple[Any, bool],
                  held: bool, seconds: Optional[float] = None) -> Tuple[Dict[str, Any], Any]:
-    """Запуск собранного заказа: ``(результат, мост ожидания | None)``. Мост ожидания генерации (``held``) — сет из
-    двух треков ``BridgeHold``: мост держит звук до результата/провала, результат входит кроссфейдом (ADR-0158 PR-8).
+    """Запуск собранного заказа: ``(результат, мост ожидания | None)``; идущий сет уступает ему деку. Мост ожидания
+    генерации (``held``) — сет из двух треков ``BridgeHold``: мост держит звук до результата/провала, результат
+    входит кроссфейдом (ADR-0158 PR-8).
     Человек назвал срок (``seconds``, #3609) — трек звучит столько и кончается, и пьеса, и трек стиля; мосту конец —
     то, чего он ждёт."""
+    req._dj.give_way("request_music")  # noqa: SLF001 — деку снимаем только под собранный заказ
     facts, bridge_model = track_facts(staged), staged.pop("bridge_model", None) or played[0]
     if not held or bridge_model is None:
-        length = play_length(program, played[1], seconds, req._log())  # noqa: SLF001
+        length = play_length(program, played[1], req.breaks.length(played[1], seconds), req._log())  # noqa: SLF001
         return confirmed({**req._owner.play(program, dj=facts, **length), **staged}, req._confirm), None  # noqa: SLF001
     result = confirmed({**hold_start(req)(bridge_model, program, facts), **staged}, req._confirm)  # noqa: SLF001
     if not result.get("ok"):
@@ -1515,7 +1530,7 @@ def hold_start(req: RequestMusicTool) -> Callable[[Any, Any, Mapping[str, Any]],
 def play_cache(play: Callable[..., MCPToolResult], route: Route, what: str,
                hold: Optional[Callable[..., Dict[str, Any]]] = None,
                seconds: Optional[float] = None) -> MCPToolResult:
-    """Трек кэша — ``play_library_track`` на деке владельца (ADR-0158 PR-2): сет закрывает и деку заменяет он
+    """Трек кэша — ``play_library_track`` на деке владельца (ADR-0158 PR-2): сет уступает деку и трек ставит он
     сам, ``ok`` — только по ``started`` запуска; ``track_id`` результата — id запуска на деке. ``hold``
     (:func:`hold_start`) — трек кэша мостом ожидания песни: петля с кроссфейдом, пока песня пишется, а не один
     проход и тишина. ``seconds`` — срок человека: у моста его нет, срок отзвучит то, что он ждёт."""
