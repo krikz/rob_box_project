@@ -26,6 +26,7 @@ from rob_box_music.arrange.song_words import AskAll, write_song
 from rob_box_music.source import CACHE
 
 from .choir_find import Found, Tune, asked_piece, known_tune, piece_of, spoken_name
+from .choir_judge import Judge
 from .choir_request import EITHER, NEW, TITLE_WORDS_MAX, TOPIC, ChoirRequest, choir_request
 from .engine_tools import SOURCE_DECLINED, classic_outcome, play_bridged, tool_result, unstage
 from .gen.choir import KIND, ChoirPiece, ChoirTrack
@@ -144,12 +145,14 @@ class OpenDeck:
 
 class ChoirOrder:
     """``maker`` — ``gen.choir.ChoirMaker``; ``play`` — трек библиотеки на деке; ``speak`` — реплика робота; ``ask`` —
-    модель, которая пишет слова (``None`` — новых песен нет); ``post`` — сообщение в чат: (чат, текст, вид)."""
+    модель, которая пишет слова (``None`` — новых песен нет); ``post`` — сообщение в чат: (чат, текст, вид); ``judge`` —
+    то ли нашлось (``None`` — верим поиску)."""
 
     def __init__(self, maker: Any, play: Callable[..., Any], speak: Callable[[str], Any],
                  log: Callable[[], Any] = lambda: _LOG, ask: Optional[AskAll] = None,
-                 post: Optional[Callable[..., Any]] = None) -> None:
+                 post: Optional[Callable[..., Any]] = None, judge: Optional[Judge] = None) -> None:
         self._maker, self._play, self._speak, self._log, self._ask, self._post = maker, play, speak, log, ask, post
+        self._judge = judge
         self._promise, self._pending = "", KIND  # ответ идущего заказа: модель зовёт тул дважды за ход
         self._still = ""  # что сказать другой просьбе, пока песня готовится
         self._missed = ("", -math.inf)  # чего не нашли и когда
@@ -214,7 +217,7 @@ class ChoirOrder:
     def _order(self, tool: Any, asked: ChoirRequest, names: Sequence[str], turn: Optional[str], to: Listener) -> Any:
         """Найти ноты названного и раскладывать в фоне; ту же мелодию пока играет синт, если она ему по силам."""
         try:
-            found = next(filter(None, (asked_piece(tool, name) for name in names)), None)
+            found = next(filter(None, (asked_piece(tool, name, self._judge) for name in names)), None)
         except Exception as exc:  # noqa: BLE001 — сбой поиска говорит отказ, музыка на деке играет дальше
             self._log().error(f"❌ [choir] поиск {list(names)}: {type(exc).__name__}: {exc}")
             return declined(refusal_text("internal"))
@@ -262,7 +265,7 @@ class ChoirOrder:
     def _tune(self, tool: Any, name: str) -> Tune:
         """Известная мелодия новой песни; не просили или не вышло — своя."""
         try:
-            return known_tune(tool, name) if name else Tune()
+            return known_tune(tool, name, self._judge) if name else Tune()
         except Exception as exc:  # noqa: BLE001 — сбой поиска песню не отменяет: мелодия будет своя
             self._log().error(f"❌ [choir] мелодия «{name}»: {type(exc).__name__}: {exc}")
             return Tune(why=f" Мелодию «{name}» взять не вышло — будет своя.")

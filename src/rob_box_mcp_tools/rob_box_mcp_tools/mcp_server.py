@@ -327,13 +327,15 @@ def _choir_order(node: Any) -> Any:
     """«Спой хором …» (#5542): ноты каталога и библиотеки партитур голосами Химеры или новая песня, слова которой
     пишет модель. Счёт голосов денег не стоит: он на самом роботе; готовое лежит в том же кэше (поднимается позже
     движка — читаем лениво)."""
+    from .engine.choir_judge import harness_judge
     from .engine.choir_order import ChoirOrder
     from .engine.gen.choir import ChoirMaker
     from .engine.gen.choir_words import harness_ask_all
 
     maker = ChoirMaker(lambda: getattr(node, "_generated_music_library", None), log=node.get_logger)
     return ChoirOrder(maker, _play_cached(node), _speaker(node), log=node.get_logger,
-                      ask=harness_ask_all(log=node.get_logger), post=_chat_post(node))
+                      ask=harness_ask_all(log=node.get_logger), post=_chat_post(node),
+                      judge=harness_judge(log=node.get_logger))
 
 
 def _gen_set_maker(node: Any, cover: Any) -> Any:
