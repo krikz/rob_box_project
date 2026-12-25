@@ -12,6 +12,7 @@ from __future__ import annotations
 import math
 import os
 import subprocess
+import threading
 import wave
 from dataclasses import replace
 from pathlib import Path
@@ -25,6 +26,8 @@ from rob_box_music.render.audio import audio_bpm
 SERVER_WAV = f"track.{kn.SC_SERVER_RATE_HZ // 1000}k.wav"
 #: Потолок декода: 4 мин на Pi — меньше секунды (спайк PR-2); дольше — что-то сломано.
 DECODE_TIMEOUT_S = 60.0
+#: Декод по одному: мост ставит готовую песню, а её тут же просят снова — оба писали бы один временный файл.
+_DECODING = threading.Lock()
 
 
 class AudioUnavailable(RuntimeError):
@@ -42,8 +45,13 @@ def server_wav(mp3_path: str, run: Callable[..., Any] = subprocess.run) -> str:
     wav = mp3.with_name(SERVER_WAV)
     if not mp3.exists():
         raise AudioUnavailable("no_file", f"нет файла {mp3}")
-    if wav.exists() and wav.stat().st_mtime >= mp3.stat().st_mtime:
-        return str(wav)
+    with _DECODING:
+        if not (wav.exists() and wav.stat().st_mtime >= mp3.stat().st_mtime):
+            _decode(mp3, wav, run)
+    return str(wav)
+
+
+def _decode(mp3: Path, wav: Path, run: Callable[..., Any]) -> None:
     tmp = wav.with_name(wav.name + ".part")
     cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(mp3), "-ar", str(kn.SC_SERVER_RATE_HZ),
            "-ac", str(kn.AUDIO_CHANNELS), "-c:a", "pcm_s16le", "-f", "wav", str(tmp)]
@@ -54,7 +62,6 @@ def server_wav(mp3_path: str, run: Callable[..., Any] = subprocess.run) -> str:
         stderr = getattr(exc, "stderr", b"") or b""
         detail = stderr.decode("utf-8", "replace").strip()[-200:] if isinstance(stderr, bytes) else str(stderr)
         raise AudioUnavailable("decode_failed", f"{type(exc).__name__}: {detail or exc}") from exc
-    return str(wav)
 
 
 def wav_seconds(path: str) -> float:

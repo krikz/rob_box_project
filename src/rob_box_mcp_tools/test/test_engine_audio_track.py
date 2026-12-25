@@ -6,6 +6,8 @@
 
 import json
 import os
+import threading
+import time
 import wave
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -131,6 +133,25 @@ def test_mp3_is_decoded_once_next_to_itself(tmp_path):
     assert track.path == str(tmp_path / "track.16k.wav") and track.duration_s == 2.0 and track.bpm_nominal is None
     assert server_wav(str(mp3), run=_fake_ffmpeg(9.0, calls)) == track.path and len(calls) == 1
     assert not list(tmp_path.glob("*.part"))
+
+
+def test_two_requests_for_one_track_decode_it_once(tmp_path):
+    """Мост ставит готовую песню, а её тут же просят снова: оба писали один временный файл, и второму отказ."""
+    mp3 = tmp_path / "track.mp3"
+    mp3.write_bytes(b"ID3")
+    calls, paths, decoding = [], [], threading.Event()
+
+    def slow(cmd, **_):
+        decoding.set()
+        time.sleep(0.05)
+        _fake_ffmpeg(2.0, calls)(cmd)
+
+    first = threading.Thread(target=lambda: paths.append(server_wav(str(mp3), run=slow)))
+    first.start()
+    assert decoding.wait(5)
+    paths.append(server_wav(str(mp3), run=slow))
+    first.join(5)
+    assert paths == [str(tmp_path / "track.16k.wav")] * 2 and len(calls) == 1
 
 
 def test_decode_failure_is_a_reason_not_silence(tmp_path):

@@ -51,12 +51,15 @@ def harness_ask_all(env: Optional[Mapping[str, str]] = None, log: Callable[[], A
     return lambda asks: run_sync(every(asks))
 
 
-def song_piece(song: SongText, topic: str = "") -> ChoirPiece:
-    """Заказ хора на новую песню; зерно мелодии — от слов."""
+def song_piece(song: SongText, topic: str = "", seconds: Optional[float] = None,
+               under: Optional[ChoirPiece] = None, asked: Sequence[str] = ()) -> ChoirPiece:
+    """Заказ хора на новую песню; зерно мелодии — от слов. ``seconds`` — сколько ей звучать, ``under`` — на чью мелодию
+    слова, ``asked`` — вся просьба названием («приглашение на праздник под калинку»): по ней песню найдут снова."""
     seed = zlib.crc32("\n".join(song.lines).encode("utf-8"))
     title = song.title or topic.capitalize() or UNTITLED
-    names = tuple(dict.fromkeys(name for name in (topic, " ".join(name_tokens(title))) if name))
-    return ChoirPiece(title, f"song:{seed:08x}", names, song=song, seed=seed)
+    names = tuple(dict.fromkeys(name for name in (topic, " ".join(name_tokens(title)), *asked) if name))
+    source_id = f"song:{seed:08x}" + (f":{under.source_id}" if under else "") + (f":{seconds:.0f}s" if seconds else "")
+    return ChoirPiece(title, source_id, names, song=song, seed=seed, seconds=seconds, under=under)
 
 
 __all__ = ["ASK_DEADLINE_S", "harness_ask_all", "song_piece"]

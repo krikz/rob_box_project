@@ -3,11 +3,13 @@
     python3 -m rob_box_mcp_tools.engine.gen.choir_render заказ.json
 
 Заказ — JSON: ``title``; ноты — ``record`` (запись каталога рингтонов) или ``score`` (файл партитуры библиотеки), а у
-новой песни ``words`` (слова: ``arrange.new_song.SongText``) и ``seed`` — зерно мелодии; ``out`` — куда писать mp3;
-необязательные ``genres``, ``style``, ``seconds``, ``threads``. Ответ — одна строка JSON в stdout: длина, темп, стиль,
-сколько записей спето и сколько секунд заняла каждая ступень.
+новой песни ``words`` (слова: ``arrange.new_song.SongText``), ``seed`` — зерно мелодии и, если просили, ``under`` — ноты
+известной мелодии, на которую лягут слова; ``out`` — куда писать mp3; необязательные ``genres``, ``style``, ``seconds``
+(сколько петь), ``threads``. Ответ — одна строка JSON в stdout: длина, темп, стиль, сколько записей спето и сколько
+секунд заняла каждая ступень.
 
-Ноты раскладывает на голоса ядро (``rob_box_music.arrange``), поёт движок Химеры, сводит :mod:`.choir_mix`.
+Ноты заказа читает :mod:`.choir_notes`, раскладывает на голоса ядро (``rob_box_music.arrange``), поёт движок Химеры,
+сводит :mod:`.choir_mix`.
 """
 
 from __future__ import annotations
@@ -24,15 +26,14 @@ from typing import Any, Callable, Dict, List, Mapping, Sequence
 
 import numpy as np
 
-from rob_box_music.arrange.choir import ChoirPlan, ChoirSong, song_of_score, song_of_theme
+from rob_box_music.arrange.choir import ChoirPlan
 from rob_box_music.arrange.choir_form import sing_form
 from rob_box_music.arrange.choir_parts import arrange_choir, choir_style
-from rob_box_music.arrange.new_song import SongText, new_form
-from rob_box_music.material import from_json
 from rob_box_music.render.chimera import VoiceJob, plan_jobs
 
 from ...chimera_host.invoke import FAST, ChimeraHost
 from .choir_mix import RATE, mix_choir
+from .choir_notes import order_song, order_text, song_form
 
 SECONDS = 45.0  # длина песни хора: слушают целиком, счёт — около 20 с
 THREADS = 3  # одно ядро Pi остаётся звуку и речи
@@ -51,17 +52,6 @@ class ChoirFailed(RuntimeError):
     """Хор не собрался: причина — в тексте."""
 
 
-def order_song(order: Mapping[str, Any]) -> ChoirSong:
-    """Ноты заказа: рингтон каталога или партитура библиотеки."""
-    if order.get("record"):
-        from ..classic import song_material
-
-        return song_of_theme(song_material(dict(order["record"]), str(order.get("title") or "")))
-    if order.get("score"):
-        return song_of_score(from_json(Path(str(order["score"])).read_text(encoding="utf-8")))
-    raise ChoirFailed("в заказе нет ни рингтона, ни партитуры")
-
-
 def line_syllables(engine: str, line: str) -> List[Dict[str, Any]]:
     """Слоги строки со звуками и ударениями — ответ движка."""
     done = subprocess.run([engine, "syllables", line], stdin=subprocess.DEVNULL, capture_output=True,
@@ -72,11 +62,9 @@ def line_syllables(engine: str, line: str) -> List[Dict[str, Any]]:
 
 
 def song_plan(order: Mapping[str, Any], engine: str) -> ChoirPlan:
-    """Новая песня: слова из заказа, мелодия и гармония — из зерна."""
-    text = SongText(**{name: tuple(value) if isinstance(value, list) else value
-                       for name, value in order["words"].items()})
-    form = new_form(text, {line: line_syllables(engine, line) for line in text.lines}, int(order.get("seed") or 0))
-    return sing_form(form, style=str(order.get("style") or SONG_STYLE))
+    """Новая песня: слоги её строк знает движок, остальное — :func:`.choir_notes.song_form`."""
+    syllables = {line: line_syllables(engine, line) for line in order_text(order).lines}
+    return sing_form(song_form(order, syllables), style=str(order.get("style") or SONG_STYLE))
 
 
 def order_plan(order: Mapping[str, Any], engine: str = "") -> ChoirPlan:
@@ -171,5 +159,5 @@ if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
 
 
-__all__ = ["ChoirFailed", "SECONDS", "THREADS", "encode_mp3", "line_syllables", "order_plan", "order_song",
-           "read_take", "render_order", "sing", "song_plan"]
+__all__ = ["ChoirFailed", "SECONDS", "THREADS", "encode_mp3", "line_syllables", "order_plan", "read_take",
+           "render_order", "sing", "song_plan"]

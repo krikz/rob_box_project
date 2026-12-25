@@ -18,10 +18,9 @@ import pytest
 
 from rob_box_mcp_tools.engine.gen import choir as gc
 from rob_box_music.arrange.choir import NA, Beat, ChoirPlan, ChoirSong, Clip, Voice
-from rob_box_music.arrange.verse import STRESS_MARK
-from rob_box_music.material import ScoreMaterial, to_json
-from rob_box_music.model import Key, PitchEvent
 from rob_box_music.render.chimera import BEAT_LEAD_S, VOICE_LEAD_S
+
+from .test_issue_5542_choir_notes import SCALE, VOWELS, WORDS, score_file, spoken
 
 HAS_SCIPY = importlib.util.find_spec("scipy") is not None
 if HAS_SCIPY:
@@ -34,19 +33,6 @@ pytestmark = [pytest.mark.unit, pytest.mark.skipif(not HAS_SCIPY, reason="нет
 
 BEAT_S = 0.5  # 120 ударов в минуту
 SONG = ChoirSong(120.0, 4.0, 0, "major", ((60, 0.0, 8.0),))
-#: Гамма рингтоном: записи каталога хватает нот и темпа.
-SCALE = {"id": "scale", "name": "Scale", "title": "Scale", "artist": "",
-         "rtttl": "Scale:d=4,o=5,b=120:c,d,e,f,g,a,b,c6,b,a,g,f,e,d,c,c"}
-VOWELS = "аеёиоуыэюя"
-#: Слова новой песни; ударение — знаком после гласной, как их отдаёт ``arrange.song_words``.
-WORDS = {"title": "Ёлка до небес", **{part: [line.replace("'", STRESS_MARK) for line in lines] for part, lines in {
-    "verse": ("На'ша ёлка до небе'с", "К не'й пришёл дрему'чий ле'с",
-              "Ку'рит тру'бку Де'д Моро'з", "Нам пода'рки он принёс"),
-    "chorus": ("Э'й ребя'та вы'ше но'с", "К на'м прие'хал Де'д Моро'з",
-               "Кто' не спря'тался тот на'ш", "Подпева'й весёлый ма'рш"),
-    "second": ("Снегови'к метёт поро'г", "За'яц е'ст большо'й пиро'г",
-               "Во'лк танцу'ет с фонарём", "Мы' сейча'с ещё споём"),
-}.items()}}
 
 
 def _tone(pitch, seconds, at=0.0, gain=0.5):
@@ -81,25 +67,6 @@ def _power(sound, first_s, last_s):
 def _louder_db(sound, one, other):
     """На сколько дБ отрезок ``one`` громче отрезка ``other``."""
     return 10 * np.log10(_power(sound, *one) / _power(sound, *other))
-
-
-def _spoken(line):
-    """Ответ движка на ``syllables``: слог на гласную, предлог из одной согласной — со следующим словом."""
-    items, onset = [], []
-    for word in line.lower().split():
-        for letter in word:
-            if letter == STRESS_MARK:
-                items[-1]["nucleus"]["stress"] = 1
-            elif letter in VOWELS:
-                items.append({"text": letter, "onset": onset, "nucleus": {"ipa": letter, "stress": 0}, "coda": [],
-                              "wordEnd": False, "phraseEnd": False})
-                onset = []
-            else:
-                onset.append({"ipa": letter})
-        if len(word) > 1:
-            items[-1]["coda"], items[-1]["wordEnd"], onset = onset, True, []
-    items[-1]["phraseEnd"] = True
-    return items
 
 
 # ── сведение ──
@@ -209,7 +176,7 @@ class Studio:
     def run(self, command, cwd=None, input=None, **_options):  # noqa: A002 — имя параметра subprocess.run
         heard = b""
         if command[1] == "syllables":
-            heard = json.dumps(_spoken(command[2])).encode()
+            heard = json.dumps(spoken(command[2])).encode()
         elif command[0] == "ffmpeg":
             self.encoded = np.frombuffer(input, "<f4").reshape(-1, 2)
             Path(command[-1]).write_bytes(b"ID3")
@@ -240,16 +207,6 @@ def studio(monkeypatch):
     return made
 
 
-def _score(tmp_path):
-    """Файл библиотеки: вальс, мелодия и бас без аккордов."""
-    melody = tuple(PitchEvent(64 + (i * 2) % 7, float(i), 1.0, 2) for i in range(36))
-    bass = tuple(PitchEvent(43 + i % 5, i * 3.0, 3.0, 2) for i in range(12))
-    path = tmp_path / "waltz.json"
-    path.write_text(to_json(ScoreMaterial("pdmx:w", "Waltz", "", "s", "PD", (3, 4), 120, Key(0, "major"), melody, (),
-                                          bass=bass)), encoding="utf-8")
-    return str(path)
-
-
 def test_a_ringtone_order_is_sung_mixed_and_encoded(studio, tmp_path):
     engine, out = studio(), tmp_path / "choir.mp3"
     answer = cr.render_order({"title": "Scale", "record": SCALE, "out": str(out)}, engine="chimera")
@@ -261,10 +218,15 @@ def test_a_ringtone_order_is_sung_mixed_and_encoded(studio, tmp_path):
 
 def test_a_score_order_is_sung_in_its_own_meter(studio, tmp_path):
     studio()
-    answer = cr.render_order({"title": "Waltz", "score": _score(tmp_path), "out": str(tmp_path / "choir.mp3")},
+    answer = cr.render_order({"title": "Waltz", "score": score_file(tmp_path), "out": str(tmp_path / "choir.mp3")},
                              engine="chimera")
     bar_s = 3 * 60.0 / answer["bpm"]
     assert answer["seconds"] == pytest.approx(cm.START_S + (answer["bars"] + 1) * bar_s + cm.TAIL_S, abs=0.06)
+
+
+def _vowels(part):
+    """Куплет или припев, каким он уходит движку: слог — гласная."""
+    return "".join(letter for line in WORDS[part] for letter in line.lower() if letter in VOWELS)
 
 
 def test_a_new_song_is_sung_with_the_words_of_the_order(studio, tmp_path):
@@ -273,8 +235,7 @@ def test_a_new_song_is_sung_with_the_words_of_the_order(studio, tmp_path):
     answer = cr.render_order({"title": WORDS["title"], "words": WORDS, "seed": 4, "out": str(out)}, engine="chimera")
     assert answer["ok"] and out.read_bytes() == b"ID3" and len(engine.sung) == answer["jobs"]
     for part in ("verse", "chorus", "second"):
-        vowels = "".join(letter for line in WORDS[part] for letter in line.lower() if letter in VOWELS)
-        assert vowels in engine.words, part
+        assert _vowels(part) in engine.words, part
 
 
 def test_the_seed_of_the_order_makes_the_melody(studio):
@@ -283,6 +244,18 @@ def test_the_seed_of_the_order_makes_the_melody(studio):
     first, again, other = (cr.order_plan({"words": WORDS, "seed": seed}, "chimera") for seed in (4, 4, 5))
     assert first == again != other
     assert first.under_lead, "под словами остальные тише"
+
+
+def test_the_same_words_are_sung_on_a_known_melody_for_the_asked_time(studio, tmp_path):
+    """«… под вальс на сто секунд»: слова песни целы, размер и ноты — чужие, длина — из заказа."""
+    engine = studio()
+    order = {"title": WORDS["title"], "words": WORDS, "seed": 4, "seconds": 100.0,
+             "under": {"title": "Waltz", "score": score_file(tmp_path)}, "out": str(tmp_path / "choir.mp3")}
+    answer = cr.render_order(order, engine="chimera")
+    assert answer["ok"] and answer["seconds"] == pytest.approx(100.0, abs=3.0)
+    assert cr.order_plan(order, "chimera").song.per_bar == 3.0
+    for part in ("verse", "chorus", "second"):
+        assert _vowels(part) in engine.words, part
 
 
 @pytest.mark.parametrize("options, order, error", [

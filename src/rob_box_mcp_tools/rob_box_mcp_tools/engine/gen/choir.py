@@ -37,9 +37,10 @@ _VERSION_MARK = f":v{VERSION}"
 
 @dataclass(frozen=True)
 class ChoirPiece:
-    """Что петь: ноты — ``record`` (запись каталога рингтонов) или ``score`` (файл партитуры), у новой песни — слова
-    ``song`` и зерно мелодии ``seed``; ``names`` — названия, по которым готовый хор найдут снова; ``work`` —
-    произведение каталога: у него бывает несколько записей."""
+    """Что петь: ноты — ``record`` (запись каталога рингтонов) или ``score`` (файл партитуры). У новой песни — слова
+    ``song``, зерно мелодии ``seed``, ``seconds`` — сколько ей звучать, и ``under`` — пьеса, на мелодию которой лягут
+    слова. ``names`` — названия, по которым готовый хор найдут снова; ``work`` — произведение каталога: у него бывает
+    несколько записей."""
 
     title: str
     source_id: str
@@ -50,6 +51,8 @@ class ChoirPiece:
     work: str = ""
     song: Optional[SongText] = None
     seed: int = 0
+    seconds: Optional[float] = None
+    under: Optional["ChoirPiece"] = None
 
     @property
     def request_key(self) -> str:
@@ -61,13 +64,19 @@ class ChoirPiece:
         parts = (self.song.verse, self.song.chorus, self.song.second) if self.song is not None else ()
         return "\n\n".join("\n".join(part) for part in parts)
 
+    @property
+    def notes(self) -> Dict[str, Any]:
+        """Ноты пьесы: ключ заказа и значение."""
+        return {"record": dict(self.record)} if self.record is not None else {"score": self.score}
+
     def order(self, out: Path) -> Dict[str, Any]:
         """Заказ для :mod:`.choir_render`."""
-        if self.song is not None:
-            notes: Dict[str, Any] = {"words": asdict(self.song), "seed": self.seed}
-        else:
-            notes = {"record": dict(self.record)} if self.record is not None else {"score": self.score}
-        return {"title": self.title, "genres": self.genres, "out": str(out), **notes}
+        what: Dict[str, Any] = self.notes if self.song is None else {"words": asdict(self.song), "seed": self.seed}
+        if self.seconds:
+            what["seconds"] = self.seconds
+        if self.under is not None:
+            what["under"] = {"title": self.under.title, **self.under.notes}
+        return {"title": self.title, "genres": self.genres, "out": str(out), **what}
 
 
 @dataclass(frozen=True)

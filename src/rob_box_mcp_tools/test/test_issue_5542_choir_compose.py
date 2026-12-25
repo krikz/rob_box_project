@@ -12,13 +12,15 @@ from types import SimpleNamespace
 
 import pytest
 
+from rob_box_mcp_tools.engine import choir_find
 from rob_box_mcp_tools.engine import choir_order as co
 from rob_box_mcp_tools.engine.gen import choir as gc
 from rob_box_mcp_tools.tool_outcome import tool_outcome_line
 from rob_box_music.arrange.new_song import SongText
 
+from .test_adr0158_pr4_cover import RIDE
 from .test_adr0158_song_bridge_hold import _events, _wait
-from .test_issue_5542_choir_order import RIDE_HEARD, SOURCE_DECLINED, _choir
+from .test_issue_5542_choir_order import LACRIMOSA, RIDE_HEARD, SOURCE_DECLINED, _choir
 from .test_issue_5542_choir_order import stand  # noqa: F401 — фикстура
 
 pytestmark = pytest.mark.unit
@@ -26,8 +28,9 @@ pytestmark = pytest.mark.unit
 SONG = SongText(("раз строка", "два строка"), ("припев",), ("три строка",), title="Снег во дворе")
 COMPOSE, ABOUT = "робот сочини и спой хором про снег во дворе", "про снег во дворе"
 TOLD = "Спой хором что мы пришли отмечать новый год а никто ещё не пришёл и мы сидим и ждём остальных"
+UNDER, UNDER_TITLE = "спой хором приглашение на новый год под валькирии", "Ride Of The Valkyries"
 CHAT = "telegram:1"
-WAIT = "Сочиняю новую песню, через минуту-другую спою хором."
+WAIT = "Сочиняю новую песню — через минуту-другую спою хором."
 
 
 @pytest.fixture
@@ -100,7 +103,7 @@ def test_the_long_story_is_not_read_back_as_a_title(studio):
 
 
 def test_a_new_song_is_new_even_if_one_like_it_is_on_the_shelf(studio):
-    ready = _choir(studio.lib, "Снег во дворе", ["снег во дворе"])
+    ready = _choir(studio.lib, "Снег во дворе", ["снег во дворе", ABOUT])
     assert _ask(studio, COMPOSE).data["pending"] == co.NEW_SONG
     studio.jobs.pop()()
     assert _ask(studio, "спой хором снег во дворе").data["library_id"] == ready  # а названную — с полки
@@ -132,7 +135,7 @@ def test_a_story_is_a_topic_and_nothing_is_searched_for(studio):
 
 def test_what_may_be_a_title_is_searched_for_first(studio):
     result = _ask(studio, "спой хором про кота")
-    assert result.data["source_message"] == "Готовой песни такой нет — сочиняю свою, через минуту-другую спою хором."
+    assert result.data["source_message"] == "Готовой песни такой нет: сочиняю свою — через минуту-другую спою хором."
     studio.jobs.pop()()
     assert studio.wrote == [("спой хором про кота", "про кота")]
 
@@ -150,10 +153,46 @@ def test_an_old_refusal_is_forgotten(studio, monkeypatch):
     assert _ask(studio, "сочини и спой хором", turn="2").data["title"] == ""
 
 
-def test_new_words_on_a_known_tune_are_honestly_not_promised(studio):
+# ── новые слова на известную мелодию ──
+
+def test_the_new_words_are_sung_on_the_known_tune(studio):
+    """Живая просьба 24.12 14:16Z: «спой хором приглашение на … под доктор дре стил»."""
+    result = _ask(studio, UNDER)
+    assert result.data["pending"] == co.NEW_SONG and result.data["title"] == "приглашение на новый год"
+    assert result.data["source_message"] == (
+        f"Сочиняю новую песню на мелодию «{UNDER_TITLE}» — через минуту-другую спою хором, а пока послушай мелодию.")
+    studio.rig.clock.run_until(studio.rig.clock.beat + 2)
+    assert _events(studio.rig, "started")[0]["track_id"] == studio.req.hold.bridge_id  # её пока играет синт
+    studio.jobs.pop()()
+    order = studio.render.orders[0]
+    assert order["words"]["verse"] == list(SONG.verse) and "record" not in order
+    assert order["under"]["record"]["rtttl"] == RIDE["rtttl"]
+    assert studio.wrote == [(UNDER, "приглашение на новый год")]
+    assert _ask(studio, UNDER).data["library_id"] == studio.maker.shelf()[0]["id"]  # второй раз — с полки
+
+
+def test_a_tune_that_is_not_found_is_said_at_once(studio):
     result = _ask(studio, "спой хором приглашение на новый год под калинку")
     assert result.data["pending"] == co.NEW_SONG and result.data["title"] == "приглашение на новый год"
-    assert result.data["source_message"] == WAIT + " На мелодию «калинку» новые слова пока не кладу — будет своя."
+    assert result.data["source_message"] == WAIT + " Нот «калинку» не нашёл — мелодия будет своя."
+
+
+def test_a_tune_that_carries_no_words_is_not_played_and_not_ordered(studio, monkeypatch):
+    monkeypatch.setattr(choir_find, "carries_words", lambda piece: False)
+    result = _ask(studio, UNDER)
+    assert result.data["source_message"] == WAIT + f" На мелодию «{UNDER_TITLE}» слова не ложатся — будет своя."
+    studio.rig.clock.run_until(studio.rig.clock.beat + 2)
+    assert not studio.rig.owner.is_playing()
+    studio.jobs.pop()()
+    assert "under" not in studio.render.orders[0]
+
+
+def test_a_broken_tune_does_not_cancel_the_song(studio, caplog):
+    studio.scores.materials[LACRIMOSA.material_id] = LACRIMOSA  # а файла партитуры нет
+    result = _ask(studio, "спой хором приглашение на новый год под лакримозу")
+    assert result.data["pending"] == co.NEW_SONG
+    assert result.data["source_message"] == WAIT + " Мелодию «лакримозу» взять не вышло — будет своя."
+    assert "мелодия «лакримозу»: FileNotFoundError" in caplog.text
 
 
 # ── запись в чат ──
@@ -217,7 +256,8 @@ def test_the_new_song_plays_the_asked_time(studio):
     studio.jobs.pop()()
     studio.rig.clock.run_until(studio.rig.clock.beat + 8)
     assert studio.wrote == [("сочини и спой хором про снег во дворе", ABOUT)]
-    assert 270 < studio.rig.owner.now_playing()["length_s"] < 330
+    assert studio.render.orders[0]["seconds"] == 300.0  # срок закладывается в саму песню
+    assert 270 < studio.rig.owner.now_playing()["length_s"] < 330  # и дека повторяет её, если она короче
 
 
 def test_the_choir_that_replaces_the_synth_plays_the_asked_time(studio):

@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from rob_box_mcp_tools.engine import choir_order as co
+from rob_box_mcp_tools.engine.choir_find import NAME_WAIT_S
 from rob_box_mcp_tools.engine.engine_tools import SOURCE_DECLINED, DjSetTool, RequestMusicTool
 from rob_box_mcp_tools.engine.gen import choir as gc
 from rob_box_mcp_tools.engine.gen import gen_session as gs
@@ -285,7 +286,7 @@ def test_unknown_name_waits_for_its_parse(stand, slots, found):
     stand.req._slots = SimpleNamespace(  # noqa: SLF001
         parse=lambda text, work, command=None, wait_s=None: asked.append((text, work, wait_s)) or slots)
     result = _ask(stand, "спой хором рагнарёк")
-    assert asked == [("сыграй рагнарек", "рагнарек", co.NAME_WAIT_S)]
+    assert asked == [("сыграй рагнарек", "рагнарек", NAME_WAIT_S)]
     assert result.success is found
     assert found or result.data["message"] == "Не нашёл ноты «рагнарек»."
 
