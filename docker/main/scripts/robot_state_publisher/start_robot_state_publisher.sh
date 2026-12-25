@@ -19,6 +19,11 @@ case "$URDF_SIM" in
         exit 1
         ;;
 esac
+# TOF_SENSORS (#6972) — сколько дальномеров у пола стоит на роботе (docker/main/.env): их звенья tof_* в URDF, без них
+# облака датчиков в картах не к чему привязать. Незнакомое значение отвергает сам rob_box.xacro, и запуск на этом встаёт.
+if [ "${TOF_SENSORS:-0}" != 0 ]; then
+    XACRO_ARGS+=("tof_sensors:=$TOF_SENSORS")
+fi
 
 # Генерируем URDF из xacro
 echo "Generating URDF from xacro..."

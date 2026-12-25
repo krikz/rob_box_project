@@ -697,30 +697,52 @@
 		</sensor>
 	</gazebo>
 	</xacro:if>
-	<!-- Сим: дальномеры VL53L5CX у пола (#6972) - видят то, что ниже плоскости лидара (0.56 м): поддоны, коробки.   -->
-	<!-- Только при sim_tof:=2|4|8 (по умолчанию - переменная окружения SIM_TOF; пусто и none - датчиков нет).       -->
-	<!-- 2 - два вперёд, 4 - ещё два назад, 8 - ещё по два на борт. У робота датчиков пока нет: раскладка и цена -   -->
-	<!-- в #6972. Датчик - 8x8 зон, поле 45x45 град, 5 Гц, как у хаба датчиков (rob_box_perception.sensor_hub). Зона -->
-	<!-- - конус 5.6 град, поэтому лучей 17x17: через центры зон и по их границам, крайние - по краю поля. Зоны из   -->
-	<!-- лучей и шум расстояния делает rob_box_sim.tof_cloud. Ось звена tof_<имя> X - ось датчика, Z - вверх.        -->
-	<!-- SIM_TOF_HEIGHT - высота над полом, м; SIM_TOF_PITCH_DEG - наклон вниз, град;                                -->
-	<!-- SIM_TOF_RANGE - предел дальности, м (1.3 - серая цель 17 % в темноте по паспорту ST, на 5 клк - 0.8).      -->
-	<!-- Высота 0.15 и наклон 8 - расчёт в docs/research/2026-12-22-low-obstacles-tof.md.                            -->
+	<!-- Сим: истинная поза робота (для проверки, что робот реально едет:           -->
+	<!-- /odom у diff_drive_controller open_loop и считается из команд, а не из физики). -->
+	<gazebo>
+		<plugin filename="gz-sim-odometry-publisher-system" name="gz::sim::systems::OdometryPublisher">
+			<odom_frame>sim_world</odom_frame>
+			<robot_base_frame>base_footprint</robot_base_frame>
+			<odom_topic>/model/rob_box/ground_truth/odom</odom_topic>
+			<odom_publish_frequency>20</odom_publish_frequency>
+			<dimensions>3</dimensions>
+		</plugin>
+	</gazebo>
+	</xacro:if>
+
+	<xacro:arg name="tof_sensors" default="0"/>
 	<xacro:arg name="sim_tof" default="$(optenv SIM_TOF none)"/>
-	<xacro:unless value="${'$(arg sim_tof)' in ('', 'none', '2', '4', '8')}">
-	<xacro:property name="tof_unknown" lazy_eval="false" value="${xacro.fatal('SIM_TOF=$(arg sim_tof): есть раскладки 2, 4, 8 и none')}"/>
+	<xacro:property name="tof_layout" lazy_eval="false" value="'$(arg tof_sensors)'"/>
+	<xacro:if value="${is_sim}">
+	<xacro:property name="tof_layout" lazy_eval="false" value="'$(arg sim_tof)'"/>
+	</xacro:if>
+	<xacro:unless value="${tof_layout in ('', 'none', '0', '2', '4', '8')}">
+	<xacro:property name="tof_unknown" lazy_eval="false" value="${xacro.fatal(('SIM_TOF=' if is_sim else 'TOF_SENSORS=') + tof_layout + ': есть раскладки 2, 4, 8, а 0 - датчиков нет')}"/>
 	</xacro:unless>
+	<xacro:if value="${tof_layout in ('2', '4', '8')}">
+	<!-- Дальномеры VL53L5CX у пола (#6972): видят то, что ниже плоскости лидара (0.56 м), - поддоны, коробки.       -->
+	<!-- Раскладку роботу даёт TOF_SENSORS (docker/main/.env, аргумент tof_sensors), симу - SIM_TOF: 2 - два вперёд, -->
+	<!-- 4 - ещё два назад, 8 - ещё по два на борт; пусто и 0 - датчиков нет. Имена и порядок -                      -->
+	<!-- rob_box_nav_common.tof_zones.SENSORS. Ось звена tof_<имя> X - ось датчика, Z - вверх.                      -->
+	<!-- Место: 5 мм снаружи корпуса (в плане x -0.3036...0.3064, y +-0.3025) - иначе датчик видит свой корпус.      -->
+	<!-- Высота 0.15 м и наклон 8 град - расчёт в docs/research/2026-12-22-low-obstacles-tof.md. В симе их меняют    -->
+	<!-- SIM_TOF_HEIGHT (м) и SIM_TOF_PITCH_DEG (град).                                                              -->
 	<xacro:property name="tof_height" value="$(optenv SIM_TOF_HEIGHT 0.15)"/>
 	<xacro:property name="tof_pitch" value="${radians($(optenv SIM_TOF_PITCH_DEG 8))}"/>
 	<xacro:property name="tof_rays" value="17"/>
 	<xacro:property name="tof_ray_edge" value="${radians(22.5)}"/>
-	<xacro:macro name="sim_tof_sensor" params="name x y yaw">
+	<xacro:macro name="tof_sensor" params="name x y yaw">
 	<link name="tof_${name}"/>
 	<joint name="tof_${name}_joint" type="fixed">
 		<parent link="base_link"/>
 		<child link="tof_${name}"/>
 		<origin xyz="${x} ${y} ${tof_height - base_link_z}" rpy="0 ${tof_pitch} ${yaw}"/>
 	</joint>
+	<xacro:if value="${is_sim}">
+	<!-- Датчик - 8x8 зон, поле 45x45 град, 5 Гц, как просит у платы мост робота. Зона - конус 5.6 град, поэтому    -->
+	<!-- лучей 17x17: через центры зон и по их границам, крайние - по краю поля. Зоны из лучей и шум расстояния     -->
+	<!-- делает rob_box_sim.tof_cloud. SIM_TOF_RANGE - предел дальности, м (1.3 - серая цель 17 % в темноте по      -->
+	<!-- паспорту ST, на 5 клк - 0.8).                                                                              -->
 	<gazebo reference="tof_${name}">
 		<sensor name="tof_${name}_sensor" type="gpu_lidar">
 			<topic>tof/${name}</topic>
@@ -751,33 +773,20 @@
 			<visualize>false</visualize>
 		</sensor>
 	</gazebo>
+	</xacro:if>
 	</xacro:macro>
-	<!-- Место: 5 мм снаружи корпуса (в плане x -0.3036...0.3064, y +-0.3025) - иначе датчик видит свой корпус.      -->
-	<xacro:if value="${'$(arg sim_tof)' in ('2', '4', '8')}">
-	<xacro:sim_tof_sensor name="front_left" x="0.3114" y="0.25" yaw="0"/>
-	<xacro:sim_tof_sensor name="front_right" x="0.3114" y="-0.25" yaw="0"/>
+	<xacro:tof_sensor name="front_left" x="0.3114" y="0.25" yaw="0"/>
+	<xacro:tof_sensor name="front_right" x="0.3114" y="-0.25" yaw="0"/>
+	<xacro:if value="${tof_layout != '2'}">
+	<xacro:tof_sensor name="rear_left" x="-0.3086" y="0.25" yaw="${pi}"/>
+	<xacro:tof_sensor name="rear_right" x="-0.3086" y="-0.25" yaw="${pi}"/>
 	</xacro:if>
-	<xacro:if value="${'$(arg sim_tof)' in ('4', '8')}">
-	<xacro:sim_tof_sensor name="rear_left" x="-0.3086" y="0.25" yaw="${pi}"/>
-	<xacro:sim_tof_sensor name="rear_right" x="-0.3086" y="-0.25" yaw="${pi}"/>
+	<xacro:if value="${tof_layout == '8'}">
+	<xacro:tof_sensor name="left_front" x="0.2" y="0.3075" yaw="${pi / 2}"/>
+	<xacro:tof_sensor name="left_rear" x="-0.2" y="0.3075" yaw="${pi / 2}"/>
+	<xacro:tof_sensor name="right_front" x="0.2" y="-0.3075" yaw="${-pi / 2}"/>
+	<xacro:tof_sensor name="right_rear" x="-0.2" y="-0.3075" yaw="${-pi / 2}"/>
 	</xacro:if>
-	<xacro:if value="${'$(arg sim_tof)' == '8'}">
-	<xacro:sim_tof_sensor name="left_front" x="0.2" y="0.3075" yaw="${pi / 2}"/>
-	<xacro:sim_tof_sensor name="left_rear" x="-0.2" y="0.3075" yaw="${pi / 2}"/>
-	<xacro:sim_tof_sensor name="right_front" x="0.2" y="-0.3075" yaw="${-pi / 2}"/>
-	<xacro:sim_tof_sensor name="right_rear" x="-0.2" y="-0.3075" yaw="${-pi / 2}"/>
-	</xacro:if>
-	<!-- Сим: истинная поза робота (для проверки, что робот реально едет:           -->
-	<!-- /odom у diff_drive_controller open_loop и считается из команд, а не из физики). -->
-	<gazebo>
-		<plugin filename="gz-sim-odometry-publisher-system" name="gz::sim::systems::OdometryPublisher">
-			<odom_frame>sim_world</odom_frame>
-			<robot_base_frame>base_footprint</robot_base_frame>
-			<odom_topic>/model/rob_box/ground_truth/odom</odom_topic>
-			<odom_publish_frequency>20</odom_publish_frequency>
-			<dimensions>3</dimensions>
-		</plugin>
-	</gazebo>
 	</xacro:if>
 
 	<!-- ros2_control Hardware Interface - VESC Nexus -->

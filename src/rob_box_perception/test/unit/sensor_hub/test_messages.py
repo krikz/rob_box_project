@@ -96,6 +96,15 @@ def test_tof_grid():
     assert tof.distances_mm == distances
 
 
+def test_tof_grid_of_a_real_sensor_keeps_the_codes():
+    # Коды «данных нет» и «цели нет» до разбора облаков доходят как есть: смысл у них разный.
+    distances = (m.TOF_NO_DATA, m.TOF_NO_TARGET) + tuple(range(100, 162))
+    payload = struct.pack('<BBBB64H', 2, 8, 8, 0, *distances)
+    tof = m.parse(frame(m.Msg.TOF, payload))
+    assert (tof.sensor, tof.cols, tof.rows, tof.simulated) == (2, 8, 8, False)
+    assert tof.distances_mm == distances
+
+
 @pytest.mark.parametrize(
     'payload', [b'', b'\x00\x04\x04', struct.pack('<BBBB3H', 0, 4, 4, 0, 1, 2, 3), bytes(4)]
 )

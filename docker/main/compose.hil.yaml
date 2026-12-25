@@ -11,7 +11,9 @@
 #   * rtabmap и nav2 видят в /maps каталог HIL_MAPS_DIR, а не боевой ./maps:
 #     карта мастерской (./maps/rtabmap.db) в HIL не открывается и не перезаписывается;
 #   * rtabmap стартует в HIL_RTABMAP_MODE (mapping по умолчанию: пустая HIL-база,
-#     start_rtabmap.sh разрешает mapping только при USE_SIM_TIME=true).
+#     start_rtabmap.sh разрешает mapping только при USE_SIM_TIME=true);
+#   * TOF_SENSORS=0 — дальномеры у пола выключены (#6972): стоят они на настоящем роботе и видят пол мастерской, а
+#     робот едет по Gazebo, где своих облаков у стенда нет (sim.launch.py, hil:=true).
 # Восьмой, perception, пересоздаётся только в сеансе с перелокализацией по меткам потолка (HIL_CEILING_RELOC=true,
 # #5896): узел ceiling_relocalization включён, /maps и /map_layer — каталог HIL_MAPS_DIR. В остальных сеансах
 # контейнер боевой.
@@ -35,6 +37,7 @@ services:
       # Курс лидара (#6715): на роботе URDF ставит звено lslidar_n10 на -7,7° (ноль данных N10). Лидар Gazebo идеальный,
       # xacro сима (sim:=true) даёт 0 - здесь тот же 0, иначе облако сима в base_link повернулось бы на 7,7°.
       - LIDAR_MOUNT_YAW_DEG=0
+      - TOF_SENSORS=0
 
   twist-mux:
     environment:
@@ -46,6 +49,7 @@ services:
     environment:
       - USE_SIM_TIME=true
       - HIL_GUARD_SOUND=${HIL_GUARD_SOUND:-off}
+      - TOF_SENSORS=0
 
   # Сторож «сирот» FollowPath (#4458): время sim, чтобы orphan_timeout_s шёл по /clock Gazebo. Срок меняют только на
   # проход обхода у стен (#4607): он шлёт FollowPath без родительской цели, и через 1.5 с сторож гасил бы каждый путь.
@@ -69,6 +73,7 @@ services:
   nav2:
     environment:
       - USE_SIM_TIME=true
+      - TOF_SENSORS=0
     volumes:
       - ${HIL_MAPS_DIR:?HIL_MAPS_DIR не задан — каталог HIL-карты (scripts/hil/hil.sh)}:/maps:ro
       # hil.sh копирует этот файл в /tmp/hil/main.hil.yaml. Относительный путь

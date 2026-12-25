@@ -3,7 +3,7 @@
 <package format="3">
   <name>rob_box_nav_common</name>
   <version>0.1.0</version>
-  <description>Navigation helpers shared by teleop guards, navigation tools and perception: FollowPath halt names and the zero twist (follow_path_halt), cancelling every motion action for "stop" (motion_halt), one-message-per-request subscription gate (message_gate), tf2 lookup adapter (tf_lookup), /rtabmap/info statistics (rtabmap_stats). Moved out of rob_box_core (#4932): the dialog core does not use them.</description>
+  <description>Navigation helpers shared by teleop guards, navigation tools and perception: FollowPath halt names and the zero twist (follow_path_halt), cancelling every motion action for "stop" (motion_halt), one-message-per-request subscription gate (message_gate), tf2 lookup adapter (tf_lookup), /rtabmap/info statistics (rtabmap_stats), floor rangefinder zones as costmap clouds (tof_zones). Moved out of rob_box_core (#4932): the dialog core does not use them.</description>
   <maintainer email="kukoreken@rob-box.local">krikz</maintainer>
   <license>MIT</license>
 
@@ -12,6 +12,9 @@
   <!-- tf_lookup imports tf2_ros and rclpy lazily (inside Tf2Lookup), message_gate takes the rclpy base class from the node. -->
   <exec_depend>rclpy</exec_depend>
   <exec_depend>tf2_ros</exec_depend>
+  <!-- tof_zones: numpy at import, sensor_msgs inside cloud_message. -->
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
 
   <test_depend>python3-pytest</test_depend>
 

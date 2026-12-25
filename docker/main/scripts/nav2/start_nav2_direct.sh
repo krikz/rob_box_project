@@ -66,9 +66,26 @@ case "${NAV2_SPEED_MASK_YAML:-}" in
         echo "Зоны скорости: маска '$NAV2_SPEED_MASK_YAML' + оверлей /config/nav2/speed_zones.yaml"
         ;;
 esac
+# TOF_SENSORS (#6972) — сколько дальномеров у пола стоит на роботе: 0 (или пусто) | 2 | 4 | 8. На роботе её ставит
+#   compose из docker/main/.env, в симе — SIM_TOF. Не ноль — карты читают их облака (/config/nav2/tof.yaml, что и почему
+#   — в шапке файла), а tof_forget.py (ниже) даёт их меткам срок жизни. Кладётся после оверлеев сима: список слоёв
+#   глобальной карты в нём полный. Незнакомое значение — не стартуем: поехать без датчиков, которые заказали, молча нельзя.
+TOF_ON=false
+case "${TOF_SENSORS:-0}" in
+    0) ;;
+    2|4|8)
+        TOF_ON=true
+        PARAMS_ARGS+=(--params-file /config/nav2/tof.yaml)
+        echo "Дальномеры у пола: $TOF_SENSORS, оверлей /config/nav2/tof.yaml"
+        ;;
+    *)
+        echo "❌ ОШИБКА: TOF_SENSORS='$TOF_SENSORS' — только 0, 2, 4 или 8" >&2
+        exit 1
+        ;;
+esac
 # NAV2_SPEED_OVERLAY (вопрос владельца 20.12.2026 о скорости, #6302) — путь к оверлею скорости в контейнере, например
 #   /config/nav2/speed_025.yaml: все DWB и сглаживатель быстрее, или speed_follow_040.yaml: то же и «за мной» до 0.4
-#   (что и почему — в шапках файлов). Кладётся последним --params-file, после оверлеев сима и зон скорости: его ключи
+#   (что и почему — в шапках файлов). Кладётся последним --params-file, после всех остальных оверлеев: его ключи
 #   главнее. Пусто (по умолчанию) — скорость из nav2_params.yaml, команды узлов как до 20.12. Задан, а файла нет — не
 #   стартуем: ехать не с той скоростью, что заказали, молча нельзя. Включение на полу — строкой в .env и перезапуском
 #   одного nav2, без пересборки.
@@ -294,6 +311,15 @@ ros2 run nav2_smoother smoother_server \
     -r __node:=smoother_server \
     -r /tf:=tf \
     -r /tf_static:=tf_static &
+
+# Срок жизни меток дальномеров в глобальной карте (TOF_SENSORS выше). Узел живёт столько же, сколько узлы Nav2, и
+# останавливается тем же stop_nodes.
+if [ "$TOF_ON" = true ]; then
+    python3 /scripts/tof_forget.py \
+        --ros-args \
+        "${SIM_TIME_ROS_ARGS[@]}" \
+        -r __node:=tof_forget &
+fi
 
 # Публикаторы маски зон скорости: map_server (маска как «карта», mode scale в yaml)
 # и costmap_filter_info_server (type=SPEED_FILTER_ABSOLUTE, base 0.0, multiplier 0.01).

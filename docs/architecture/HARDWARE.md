@@ -199,6 +199,7 @@ graph TB
 | HX711 | GPIO (Data + Clock) | 1 | Вес (load cell amplifier) |
 | PWM Fan | GPIO PWM | 2 | Охлаждение + обратная связь (Tacho) |
 | IMU MPU6050 | I2C (0x68) | 1 (Future) | Акселерометр + гироскоп |
+| VL53L5CX / L7CX / L8CX | I2C через мультиплексор платы | 4 (ещё не куплены) | Дальномеры у пола: предметы ниже лидара, [куда ставить и как включить](../research/2026-12-22-low-obstacles-tof.md) |
 
 ---
 

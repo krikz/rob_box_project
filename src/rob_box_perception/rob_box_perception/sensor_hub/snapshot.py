@@ -58,7 +58,7 @@ def _power(power: Optional[m.Power]) -> Dict[str, Any]:
 def _nearest(frame: Optional[m.Tof]) -> Optional[int]:
     if frame is None:
         return None
-    valid = [distance for distance in frame.distances_mm if distance > 0]
+    valid = [distance for distance in frame.distances_mm if distance not in (m.TOF_NO_DATA, m.TOF_NO_TARGET)]
     return min(valid) if valid else None
 
 
