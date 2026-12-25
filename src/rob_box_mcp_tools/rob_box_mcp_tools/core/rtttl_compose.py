@@ -101,7 +101,8 @@ def melody_to_compose_params(
       * ``harmony`` — :class:`core.harmonize.Harmonization`: та же тема,
         разложенная на бас, пэд, контрмелодию и рисунки ударных.
 
-    Мелодия выравнивается по такту с обоих концов: затакт в начале сдвигает
+    Мелодия выравнивается по такту с обоих концов: пауза в 1/32 первой нотой
+    рингтона срезается (:func:`_drop_wake_pause`), затакт в начале сдвигает
     сетку паузой-лид-ином, чтобы первая сильная нота темы попала на долю 0
     такта (:func:`_anacrusis_lead_in`, issue #2960), а хвостовая пауза
     доводит луп до целого числа тактов (:func:`_snap_to_bar`) — иначе луп
@@ -141,7 +142,7 @@ def melody_to_compose_params(
     options = options or HarmonizeOptions()
     source_bpm = melody.bpm
     half_time_risk = detect_half_time_risk(melody)
-    folded = _normalize_tempo(melody)
+    folded = _normalize_tempo(_drop_wake_pause(melody))
     leadin = _anacrusis_lead_in(folded)
     snapped = _snap_to_bar(leadin)
     registered = _apply_lead_octave(snapped, options.lead_octave)
@@ -960,6 +961,42 @@ def _fix_isolated_lead_outliers(melody: RtttlMelody) -> RtttlMelody:
     if not changed:
         return melody
     return RtttlMelody(bpm=melody.bpm, notes=tuple(out))
+
+
+#: Пауза короче шестнадцатой первой нотой рингтона (``32p``) - не музыка, а время телефону включить звук.
+_WAKE_PAUSE_BEATS = 0.25
+#: Сетка, на которой стоят ноты рингтонов: восьмые.
+_NOTE_GRID_BEATS = 0.5
+
+
+def _notes_on_grid(notes: Sequence[Tuple[Optional[int], float]]) -> int:
+    """Сколько звучащих нот начинается ровно на сетке восьмых."""
+    onset = 0.0
+    hits = 0
+    for midi, beats in notes:
+        if midi is not None and onset % _NOTE_GRID_BEATS == 0:
+            hits += 1
+        onset += beats
+    return hits
+
+
+def _drop_wake_pause(melody: RtttlMelody) -> RtttlMelody:
+    """Срезать паузу в 1/32 перед первой нотой рингтона (#5542).
+
+    С неё начинаются 384 мелодии архива из 10 461: вся тема отстаёт от
+    ударных на 1/8 доли, и лид или хор звучит с опозданием. Срезаем, только
+    если без паузы на сетку восьмых встаёт больше нот (таких 315): у
+    остальных короткая пауза записана нарочно.
+    """
+    if len(melody.notes) < 2:
+        return melody
+    midi, beats = melody.notes[0]
+    if midi is not None or not 0 < beats < _WAKE_PAUSE_BEATS:
+        return melody
+    rest = tuple(melody.notes[1:])
+    if _notes_on_grid(rest) <= _notes_on_grid(melody.notes):
+        return melody
+    return RtttlMelody(bpm=melody.bpm, notes=rest)
 
 
 def _anacrusis_lead_in(melody: RtttlMelody) -> RtttlMelody:
