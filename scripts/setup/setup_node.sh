@@ -1344,6 +1344,32 @@ setup_needrestart() {
 }
 
 # ═══════════════════════════════════════════════════════════════════════════
+# КЛЮЧИ SSH: ОДИН СПИСОК НА ВСЕ ПЛАТЫ (#5400)
+# ═══════════════════════════════════════════════════════════════════════════
+# Кто входит на платы, записано в host/common/ssh/authorized_keys. Без этого шага новая плата знает только
+# ключ, с которым на неё вошли в первый раз, а ключа выкатки не знает.
+# Список ставится целиком, прежний остаётся рядом — ~/.ssh/authorized_keys.prev. Вход по паролю шаг не трогает.
+# На работающей плате тот же файл держит равным чекауту шаг деплоя scripts/deploy/sync_host_files.sh.
+
+setup_authorized_keys() {
+    case "$NODE_TYPE" in
+        main|vision|sound) ;;
+        *) return 0 ;;
+    esac
+    log_step "Ключи ssh: список из репозитория (#5400)"
+    local installer="$HOME/rob_box_project/host/common/ssh/install_authorized_keys.sh"
+    if [ ! -f "$installer" ]; then
+        log_warning "$installer не найден — список ключей ssh остался прежним"
+        return 0
+    fi
+    if bash "$installer" --dst "$HOME/.ssh/authorized_keys"; then
+        log_success "Ключи ssh — из репозитория; ключ не из списка сюда больше не войдёт (docs/runbooks/ssh-keys.md)"
+    else
+        log_warning "Список ключей ssh не установлен — остался прежним"
+    fi
+}
+
+# ═══════════════════════════════════════════════════════════════════════════
 # УЧЁТ ПАМЯТИ КОНТЕЙНЕРОВ: КОНТРОЛЛЕР MEMORY В CGROUP (#5352)
 # ═══════════════════════════════════════════════════════════════════════════
 # Загрузчик Raspberry Pi на части ядер передаёт ядру cgroup_disable=memory. Тогда контроллера memory нет:
@@ -1500,6 +1526,7 @@ main() {
     setup_node_specific
     setup_chuangong
     setup_needrestart
+    setup_authorized_keys
     setup_memory_cgroup
     
     # Итоги

@@ -1,0 +1,27 @@
+# ============================================================================
+# Кто входит на платы робота по ssh: один список на Main Pi, Vision Pi и Sound Pi (#5400).
+#
+# На плату его ставит выкатка (scripts/deploy/sync_host_files.sh, шаг 14), на новую плату —
+# scripts/setup/setup_node.sh. Файл /home/ros2/.ssh/authorized_keys заменяется целиком: ключ, дописанный
+# на плате руками, живёт до следующей выкатки.
+#
+# Добавить, снять или заменить ключ — docs/runbooks/ssh-keys.md.
+#
+# Репозиторий открытый. Здесь только открытые ключи: войти по ним нельзя. Подпись в конце строки — имя ключа
+# в этом списке. Почту, имена людей и имена машин в неё не писать.
+# ============================================================================
+
+# deploy-runner — выкатка и проверки из GitHub Actions. Закрытая часть — секрет репозитория
+# ROBBOX_DEPLOY_SSH_KEY. Без этого ключа установщик список не принимает: следующая выкатка не вошла бы на плату.
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPGlgSQ80NAyjBttnxHtmWntDlZQseMnE4eCDjGYVlfF deploy-runner
+
+# owner-pc, owner-pc-rsa — домашний компьютер владельца. С него же на платы ходят агенты.
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPtjViC0RMQksFrzjJN/Ju0kISZ3iLuKdvLE51xg3L1x owner-pc
+ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQCjsBjIqq6mk1yVil4+UX/DdhkrydBWd6ftqbuaS5OR65FAhpGPZGfL/zgw61uYnYwpriAUH3ywJtgGmZRkoD6v0Fb0P8m1LWA0A5zv3knSQoxbQa2UNHa0k9DgzjodzWSon0I2255K5A5Pt8rI/Cg6LA+yOgpIxWY9870vq+aRAHjQXNVwGI+/Podrph/N2LwD/vY1/mTv10peccoQttXfIiRdbIjf7EfP+Vn22W2p6teAik+m+MpuCuaJgIZEdQ8mV5ma/m8yoPUSi+L33zxlV51oUCnWWQqgEue3MDDRRHtozqqZWNpDzmt6e5IJUpoWv3hzgzAVHo1CGgcwZif8f9+dNTM+FC0jut7HOPDJSsLZo/zPLr74Zt2TOfDhW9sE16Tk30uTsn9K182DfnETpbYoIvF0Z3nT/oCT5KYHnuTJqUgS5H78d2dIQBLgCSYwRyMre7/Eds3YskU7tZpRjO+6EkGaeM85kQwhXKVynuEwR/4G0aIbpgyR5DYYcpTmuWRZbWBIMYu2kNbU7JHeYmQ4mS9tIKzzdXQ+CbcoF1vijS0uR9t+ZgKz+2+6Hn/qbhbq3AxNrb4vaZOqwymgS/duBEn6BhCuI1gixrttWcVtypkOdehcAcUji/ENCJCwTvVU1xYNwgvw6HB9B8CJ9eRAn0TnadZcHeKrzpuVAQ== owner-pc-rsa
+
+# hil-sandbox — песочница симуляций HIL.
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJvh/RwkoMGE7TGt52s2fyM6bi8leDXumZAHZRdpzN/7 hil-sandbox
+
+# studio-ro — студия канала, только чтение: вместо любой команды sshd запускает studio_ro_gate.sh (ADR-0177).
+# Условия входа в начале строки пишет scripts/studio/install_ro_key.sh; менять их — в обоих местах сразу.
+command="/home/ros2/.local/bin/studio_ro_gate.sh",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding,restrict ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJyIrJjGbzFKe0SPoB7ocv3BebW5SoX9MTlfVXbZPIKM studio-ro

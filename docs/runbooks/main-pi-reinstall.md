@@ -20,10 +20,10 @@ Main Pi на месте до Ubuntu 26.04 (#5369). Этот порядок ну�
 | Что | Откуда | Кто ставит | Раздел |
 |---|---|---|---|
 | Ubuntu Server 24.04 LTS; имя платы `RPNAV`; пользователь `ros2`; вход ssh по паролю; Wi-Fi `ROS2`, страна `RU`; пояс `Europe/Moscow` | Raspberry Pi Imager | человек | §3 |
-| ключи ssh платы `/etc/ssh/ssh_host_*`; `~/.ssh/authorized_keys` | копия со старой карты | человек | §4 |
+| ключи ssh платы `/etc/ssh/ssh_host_*` | копия со старой карты | человек | §4 |
 | netplan: `eth0` metric 100, `wlan0` metric 600 | копия со старой карты. Без копии файл пишет `setup_node.sh main` и спрашивает пароль Wi-Fi | человек | §4, §5 |
 | файл подкачки 4 ГБ | создаётся заново | человек | §4 |
-| docker; чекаут; юнит `robbox-main.service`; chrony в роли сервера времени; агент chuangong; needrestart; `cgroup_enable=memory`; `insecure-registries`; `can-utils` | репозиторий | `scripts/setup/setup_node.sh main` | §5 |
+| docker; чекаут; юнит `robbox-main.service`; chrony в роли сервера времени; агент chuangong; needrestart; список ключей ssh `~/.ssh/authorized_keys` ([ssh-keys.md](ssh-keys.md)); `cgroup_enable=memory`; `insecure-registries`; `can-utils` | репозиторий | `scripts/setup/setup_node.sh main` | §5 |
 | зеркало Docker Hub и прокси apt на katana | репозиторий | `docker/build/scripts/configure_raspberry_pi.sh` | §6 |
 | оверлеи CAN в `config.txt`; сервис `can-setup` | репозиторий | `host/main/install_host_scripts.sh`, затем перезагрузка | §7 |
 | карты rtabmap `docker/main/maps`; `docker/main/.env.secrets` | копия со старой карты | человек | §8 |
@@ -118,8 +118,7 @@ Ubuntu 24.04 работает на двух платах Rev 1.0. На плат�
        etc/ssh/ssh_host_ecdsa_key etc/ssh/ssh_host_ecdsa_key.pub \
        etc/ssh/ssh_host_ed25519_key etc/ssh/ssh_host_ed25519_key.pub \
        etc/ssh/ssh_host_rsa_key etc/ssh/ssh_host_rsa_key.pub \
-       etc/netplan/01-netcfg.yaml \
-       home/ros2/.ssh/authorized_keys
+       etc/netplan/01-netcfg.yaml
    sudo chown ros2: /tmp/main-maps-and-secrets.tar.gz /tmp/main-host-files.tar.gz
    chmod 600 /tmp/main-maps-and-secrets.tar.gz /tmp/main-host-files.tar.gz
    sha256sum /tmp/main-maps-and-secrets.tar.gz /tmp/main-host-files.tar.gz
@@ -193,8 +192,6 @@ Ubuntu 24.04 работает на двух платах Rev 1.0. На плат�
 
    ```bash
    sudo tar -xzpf /tmp/main-host-files.tar.gz -C /
-   sudo chown -R ros2:ros2 /home/ros2/.ssh
-   chmod 700 /home/ros2/.ssh
    sudo chmod 600 /etc/netplan/01-netcfg.yaml
    sudo netplan apply
    sudo systemctl restart ssh
@@ -252,6 +249,7 @@ Ubuntu 24.04 работает на двух платах Rev 1.0. На плат�
    - `insecure-registries: 192.168.2.122:5000`;
    - `chrony настроен (role=main)`;
    - `chuangong установлен (таймер: включён, режим observe)`;
+   - `Ключи ssh — из репозитория; ключ не из списка сюда больше не войдёт`;
    - `контроллер memory включён — docker считает память контейнеров`.
      Строка `cgroup_enable=memory записан` тоже верна: параметр подействует после перезагрузки в §7;
    - `SETUP COMPLETED!`.
