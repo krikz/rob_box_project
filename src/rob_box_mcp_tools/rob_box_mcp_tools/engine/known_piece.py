@@ -24,13 +24,14 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence
 
 from rob_box_dialog.knowledge import KNOWN_INTENT
 from rob_box_music.source import SourceAsk, source_ask
 from rob_box_music.works import key_slot
 
 from ..core.ru_song_groups import about_music
+from ..core.title_kind import bare_title
 from .search import names_alias, names_music, names_theme
 from .theme_grounding import title_without_engine
 
@@ -79,6 +80,12 @@ def _ours(slots: Any, text: str, work: str) -> Optional[bool]:
     return music if slots.group(work) else None
 
 
+def _named(slots: Any, pieces: Any, work: str, words: Sequence[Any], key: str, music: bool) -> bool:
+    """В каталоге есть пьеса, что зовётся ровно так; «из сериала альф» — запись с именем сериала, она из него."""
+    title = bare_title(work)
+    return title != work and slots.called(words) or pieces.knows(title, key, music)
+
+
 def knows_order(slots: Any, pieces: Any, text: str) -> bool:
     """Реплика ``text`` — заказ точно названной пьесы. ``slots`` — ``RequestSlotParser`` (``None`` — судить слова
     нечем), ``pieces`` — ``PieceChain``."""
@@ -99,7 +106,7 @@ def knows_order(slots: Any, pieces: Any, text: str) -> bool:
     if not music and not _asks_to_play(slots, text, order.name, work):
         return False
     if plain:
-        return pieces.knows(work, key, music)
+        return _named(slots, pieces, work, plain, key, music)
     return slots.parse(text, work, order, wait_s=_ASK_S, think=False).work_confirmed
 
 

@@ -21,6 +21,7 @@ from rob_box_music import request_slots as rs
 from rob_box_music.theme_queries import QueriesInvalid
 from rob_box_music.works import theme_phrase
 
+from ..core.title_kind import ADJECTIVE_ENDS, title_forms
 from .search import Term, phonetic_key, terms, title_key
 from .theme_links import Ask, later, tool_payload
 
@@ -31,10 +32,7 @@ Answered = Callable[[float], Tuple[Optional[Dict[str, Any]], str]]
 #: Фраз в кэше разборов (в памяти процесса; после рестарта пуст).
 CACHE_SIZE = 256
 ASK_MAX_TOKENS = 200
-#: Окончания прилагательных: непонятое «красивый» в «красивый вальс» — пожелание, а не название.
-_ADJECTIVE_ENDS = ("ый", "ий", "ой", "ая", "яя", "ое", "ее", "ые", "ие", "ую", "юю", "ого", "его", "ым", "им", "ых",
-                   "их")
-#: Другие слова-пожелания и связки: «просто баха», «моцарта погромче», «какую-нибудь штуку вроде мурки».
+#: Слова-пожелания и связки: «просто баха», «моцарта погромче», «какую-нибудь штуку вроде мурки».
 _WISHES = frozenset({"просто", "только", "опять", "снова", "громче", "погромче", "тише", "потише", "нибудь", "вроде",
                      "типа", "штуку", "штука", "вещь", "вещи"})
 
@@ -46,7 +44,7 @@ def unknown(words: Sequence[Term]) -> List[Term]:
 
 def wish(word: str) -> bool:
     """Непонятое слово — пожелание, а не название: «красивый вальс», «просто баха»."""
-    return word.endswith(_ADJECTIVE_ENDS) or word in _WISHES
+    return word.endswith(ADJECTIVE_ENDS) or word in _WISHES
 
 
 def beyond(words: Sequence[Term], name: str) -> List[Term]:
@@ -174,16 +172,18 @@ class SlotAnswers:
                 "rejected": (f"work={fields['work']}",) if rest else ()}
 
     def _piece(self, fields: Mapping[str, Any], key: str, think: bool) -> Dict[str, Any]:
-        """Автор и произведение ответа, подтверждённые каталогом. Название из одного слова на заказ из нескольких
-        (:func:`_thin`) годится только с автором, которого знает каталог, или когда модель, подумав, автора не
-        назвала. Название не подтвердилось — искать автора по имени, как оно записано в архиве."""
+        """Автор и произведение ответа, подтверждённые каталогом (название — как оно там записано:
+        :func:`..core.title_kind.title_forms`). Название из одного слова на заказ из нескольких (:func:`_thin`) годится
+        только с автором, которого знает каталог, или когда модель, подумав, автора не назвала. Название не
+        подтвердилось — искать автора по имени, как оно записано в архиве."""
         author = self._catalog.composer(fields["composer"]) if fields["composer"] else ""
         thin = not author and (not think or bool(fields["composer"])) and _thin(fields["work"], self._words(key))
-        confirmed = bool(fields["work"]) and not thin and self._catalog.work(fields["work"], author)
-        if author and not confirmed:
+        forms = () if thin else title_forms(fields["work"])
+        work = next((form for form in forms if self._catalog.work(form, author)), "")
+        if author and not work:
             author = self._catalog.artist(fields["composer"]) or author
-        known = {"composer": author, "work": fields["work"] if confirmed else ""}
-        return {**fields, **known, "work_confirmed": confirmed, "said": fields["work"],
+        known = {"composer": author, "work": work}
+        return {**fields, **known, "work_confirmed": bool(work), "said": fields["work"],
                 "rejected": tuple(f"{slot}={fields[slot]}" for slot in known if fields[slot] and not known[slot])}
 
 

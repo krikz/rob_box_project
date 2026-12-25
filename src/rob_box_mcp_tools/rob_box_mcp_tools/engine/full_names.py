@@ -124,6 +124,12 @@ def _spell(words: Sequence[Term], names: FrozenSet[str]) -> bool:
     return names <= said and all(names.intersection(term.alts) for term in words)
 
 
+def called(words: Sequence[Term], record: Mapping[str, Any]) -> bool:
+    """Запись зовётся или подписана ровно словами ``words``: музыку из фильма архив и называет фильмом («Titanic»), и
+    подписывает им («Theme — The Matrix»)."""
+    return _spell(words, _title(record)) or _spell(words, _artist(record))
+
+
 def divided(words: Sequence[Term], records: Sequence[Mapping[str, Any]]) -> Optional[Signed]:
     """Исполнитель и название среди слов заказа — по записям ``records``, где стоят они все. Заказ — ровно название
     (таких записей больше, чем подписанных этими же словами) — исполнителя в нём нет; ровно имя, а названия такого
@@ -201,5 +207,5 @@ def whole_order(library: Callable[[], Any], find: Callable[[str], ThemeHits]) ->
     return look
 
 
-__all__ = ["FULL_MAX", "Signed", "address", "artist_only", "divided", "every_word", "named_in_full", "same_artist",
-           "spelled", "whole_order", "with_full_names"]
+__all__ = ["FULL_MAX", "Signed", "address", "artist_only", "called", "divided", "every_word", "named_in_full",
+           "same_artist", "spelled", "whole_order", "with_full_names"]

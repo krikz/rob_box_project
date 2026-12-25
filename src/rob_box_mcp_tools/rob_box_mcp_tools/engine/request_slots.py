@@ -54,6 +54,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass, replace
+from functools import partial
 from types import SimpleNamespace
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence, Tuple
 
@@ -65,8 +66,9 @@ from rob_box_music.works import WorkRef, WorkWord
 from ..core.rtttl_library import artist_named
 from ..core.ru_song_groups import group_words, ru_group
 from ..core.ru_song_names import ru_song
+from ..core.title_kind import bare_title
 from ..core.translit_ru import strip_version_tail
-from .full_names import address, artist_only, same_artist
+from .full_names import address, artist_only, called, same_artist
 from .piece import work_word
 from .search import (RARE_MAX, SEARCH_LIMIT, Heard, Term, heard_title, names_alias, names_itself, ranked, said_title,
                      short_words, stem, terms, title_key, warm_heard)
@@ -128,6 +130,11 @@ class Catalog:
         """Исполнитель архива, если ``name`` — его имя и больше ничего («Dr. Dre», «Mister President»), иначе «»:
         названия у него может и не быть, искать его записи надо по всему имени («Iron Maiden», а не «Maiden»)."""
         return artist_only(self._library(), name)
+
+    def called(self, words: Sequence[Term]) -> bool:
+        """Есть запись, которая зовётся или подписана ровно словами ``words`` (:func:`.full_names.called`)."""
+        full = (record for share, record, _query in ranked(self._library(), list(words)) if share >= 1.0)
+        return bool(words) and any(called(words, record) for record in full)
 
     def _found(self, text: str) -> Sequence[Mapping[str, Any]]:
         return self._library().search(text, limit=SEARCH_LIMIT, include_rtttl=True)
@@ -197,13 +204,15 @@ class Catalog:
 class _Order:
     """Название заказа, разобранное кодом: слова ``words``, слоты ``code`` и название на слух ``heard``; ``told`` —
     пьесу называют и одни понятые слова (:meth:`Catalog.tells`), ``apart`` — вместе они не стоят нигде
-    (:meth:`Catalog.apart`)."""
+    (:meth:`Catalog.apart`), ``film`` — назван фильм, сериал или игра, а записи с таким именем нет
+    (:meth:`Catalog.called`)."""
 
     words: Tuple[Term, ...]
     code: rs.RequestSlots
     heard: Heard
     told: bool = False
     apart: bool = False
+    film: bool = False
 
     @property
     def known(self) -> Tuple[Term, ...]:
@@ -222,12 +231,23 @@ class _Order:
         return tuple(w for w in short_words(self.code.work) if w in self.heard.words)
 
     @property
-    def asked(self) -> Tuple[str, ...]:
-        """О каких словах спросить LLM: непонятые. Понятно каждое, а название — нет (на слух оно другое, «ап» и «си»
-        отброшены как короткие, брошено слово названия, есть обращение: «доктор марио», слова стоят только порознь)
-        — обо всех услышанных."""
+    def unclear(self) -> bool:
+        """Названия код не понял: есть непонятое слово или понятно каждое, а название — нет (на слух оно другое, «ап» и
+        «си» отброшены как короткие, брошено слово названия, есть обращение: «доктор марио», слова стоят только
+        порознь)."""
         vague = self.apart or self.heard.record is not None or self.heard.truncated or self.dropped
-        if self.code.unknown or not (vague or any(address(t.word) for t in self.words)):
+        return bool(self.code.unknown or vague or any(address(t.word) for t in self.words))
+
+    @property
+    def wished(self) -> bool:
+        """Непонятые слова — пожелание («красивый вальс»), а не название; «Зачарованные» — имя сериала."""
+        return not self.film and all(map(wish, self.code.unknown))
+
+    @property
+    def asked(self) -> Tuple[str, ...]:
+        """О каких словах спросить LLM: непонятые; понятно каждое, а название — нет (:attr:`unclear`), или назван фильм
+        («из фильма супермен» — не «Starlight» группы Supermen Lovers) — обо всех услышанных."""
+        if self.code.unknown or not (self.unclear or self.film):
             return self.code.unknown
         return self.heard.words
 
@@ -255,7 +275,7 @@ class RequestSlotParser:
         self._log = log
         self._clock = clock
         self.metrics = DecisionMetrics()
-        self._answers = SlotAnswers(words, catalog, ask, self.metrics, log=log, clock=clock, spawn=spawn)
+        self._answers = SlotAnswers(self.words, catalog, ask, self.metrics, log=log, clock=clock, spawn=spawn)
 
     def parse(self, text: str, work: str, command: Any = None, wait_s: Optional[float] = None, *,
               think: bool = True) -> rs.RequestSlots:
@@ -271,18 +291,20 @@ class RequestSlotParser:
         можно ли переспросить LLM с рассуждением (:data:`THINK_PLAY_S`, :data:`THINK_DOUBT_S`)."""
         started, wait_s = self._clock(), self._wait_s if wait_s is None else wait_s
         words = self.words(work)
-        code = _code(work, words, command)
         if self.own(work):
-            return self._done(work, _by_words(code), "code", started)
+            return self._done(work, _by_words(_code(work, words, command)), "code", started)
         if self.group(work):  # пьеса не названа: ``work_confirmed`` нет, выберет кубик
-            return self._done(work, replace(code, query=work), "code", started)
-        quick = self._answers.about(text, work, code.unknown)  # LLM думает, пока код слушает (#4124)
-        order = _Order(words, code, self._catalog.heard(work, text))
-        slots, source, again = self._read(text, order, quick, started + wait_s,
+            return self._done(work, replace(_code(work, words, command), query=work), "code", started)
+        title, ask = bare_title(work), partial(self._answers.about, text, work)
+        code = _code(title, words, command)
+        quick = ask(code.unknown)  # LLM думает, пока код слушает (#4124)
+        order = _Order(words, code, self._catalog.heard(title, text),
+                       film=title != work and not self._catalog.called(words))
+        slots, source, again = self._read(ask, order, quick, started + wait_s,
                                           started + max(wait_s, THINK_DOUBT_S if think else 0.0))
         if think and again is not None:
             until = started + max(wait_s, THINK_DOUBT_S if slots.doubt else THINK_PLAY_S)
-            answer, found = self._answers.about(text, work, again.asked, think=True)(until)
+            answer, found = ask(again.asked, think=True)(until)
             if answer is not None:
                 slots, source = again.settled(answer, found)
         return self._done(work, slots, source, started)
@@ -293,21 +315,23 @@ class RequestSlotParser:
         self._note(work, slots, source)
         return slots
 
-    def _read(self, text: str, order: _Order, quick: Answered, until: float,
+    def _read(self, ask: Callable[[Sequence[str]], Answered], order: _Order, quick: Answered, until: float,
               doubt_until: float) -> Tuple[rs.RequestSlots, str, Optional[_Order]]:
-        """Первое прочтение: ``(слоты, источник, о каком заказе спросить LLM ещё раз)``. ``quick`` — вопрос о непонятых
-        словах, уже заданный; ответа ждём до ``until``, а когда без него сыграла бы чужая пьеса — до ``doubt_until``.
+        """Первое прочтение: ``(слоты, источник, о каком заказе спросить LLM ещё раз)``. ``ask`` — спросить о словах,
+        ``quick`` — вопрос о непонятых, уже заданный; ответа ждём до ``until``, а когда без него сыграла бы чужая
+        пьеса — до ``doubt_until``.
         Название каталога из нескольких слов решает код, не дожидаясь ответа, — и когда архив знает каждое слово
         («happy new year» — не «Happy»); из одного — только если LLM ничего не назвала («щедрик», :func:`_first`)."""
         work, several = order.code.work, len(order.words) + len(order.dropped) > 1
         whole = (several or bool(order.asked)) and self.whole(work)
         if whole and several:
             return _by_words(order.code), "code", None
-        if several and not order.asked:
+        order = replace(order, film=order.film and not whole)
+        if several and not order.unclear:
             order = replace(order, apart=self._catalog.apart(order))
         asked = order.asked
         if asked and not order.code.unknown:
-            quick = self._answers.about(text, work, asked)
+            quick = ask(asked)
         if asked and not whole:
             order = replace(order, told=self._catalog.tells(order))
         clear = whole or order.told or order.heard.record is not None
@@ -319,14 +343,14 @@ class RequestSlotParser:
         yield slots
         if not slots.work_confirmed:
             return
-        words = self.words(work)
-        code = _code(work, words, command)
-        if slots.query != work and self.whole(work):
+        words, title = self.words(work), bare_title(work)
+        code = _code(title, words, command)
+        if slots.query not in (work, title) and self.whole(title):
             yield _by_words(code)
         asked = code.unknown or tuple(t.word for t in words)
         answer, source = self._answers.about(text, work, asked, think=True)(self._clock() + ANOTHER_WAIT_S)
         other = replace(_merge(code, answer, words), source=source) if answer is not None else None
-        if other is not None and other.work_confirmed and other.query not in (slots.query, work):
+        if other is not None and other.work_confirmed and other.query not in (slots.query, title):
             yield other
 
     def own(self, work: str) -> bool:
@@ -337,18 +361,22 @@ class RequestSlotParser:
         """Заказ просит любую песню группы — разбирать в нём тоже нечего (:meth:`Catalog.group`)."""
         return self._catalog.group(work)
 
+    def called(self, words: Sequence[Term]) -> bool:
+        """Запись архива зовётся или подписана ровно словами ``words`` (:meth:`Catalog.called`)."""
+        return self._catalog.called(words)
+
     def words(self, work: str) -> Tuple[Term, ...]:
-        """Слова названия с написаниями в архиве."""
-        return tuple(self._words(work))
+        """Слова названия с написаниями в архиве — без слов «из фильма» (:func:`..core.title_kind.bare_title`)."""
+        return tuple(self._words(bare_title(work)))
 
     def plain(self, text: str, work: str) -> Tuple[Term, ...]:
         """Слова названия ``work`` (``text`` — реплика), если архив знает каждое, ни одно не брошено за краткость и на
         слух оно не спорно: такой заказ модели не ждёт (:mod:`.known_piece`). Иначе — пусто."""
-        words = self.words(work)
+        words, title = self.words(work), bare_title(work)
         if not words or unknown(words):
             return ()
-        heard = self._catalog.heard(work, text)
-        order = _Order(words, _code(work, words, None), heard)
+        heard = self._catalog.heard(title, text)
+        order = _Order(words, _code(title, words, None), heard)
         return () if heard.unknown or heard.record is not None or order.dropped else words
 
     def warm(self) -> float:
@@ -450,9 +478,9 @@ def _lost(order: _Order, answer: Optional[Mapping[str, Any]]) -> bool:
     или названо не то (:func:`_another`)."""
     code, heard = order.code, order.heard
     if answer is None:
-        return bool(order.asked) and not (order.told or order.known and all(map(_author, order.known)))
+        return order.unclear and not (order.told or order.known and all(map(_author, order.known)))
     if not _names(answer):
-        left = (heard.unknown > 0 or not order.known) and not all(map(wish, code.unknown))
+        left = (heard.unknown > 0 or not order.known) and not order.wished
         return (left or bool(order.dropped)) and not (heard.named or order.told)
     if heard.named or heard.rare or order.told:
         return heard.unknown > 0 and _another(order, answer["said"])
