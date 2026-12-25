@@ -24,7 +24,7 @@ from typing import Any, Dict, FrozenSet, Iterator, List, Mapping, NamedTuple, Op
 from .rtttl_ru import slug, songs
 from .ru_song_names import _SERVICE, _base, _words, held, named
 
-__all__ = ["about_music", "group", "ru_group"]
+__all__ = ["about_music", "called", "group", "ru_group", "title_of"]
 
 #: Слова заказа подряд, основами.
 Key = Tuple[str, ...]
@@ -56,8 +56,9 @@ _ABOUT = (("christmas", ("зима", "ёлка", "ёлочка", "снегуро
 _FROM = (("movie", ("кино",)),)
 #: Пожелания, а не условия.
 _WISHES = frozenset({"tv", "movie"})
-#: Известное каждому из архива рингтонов — к новогодним песням.
-_CHRISTMAS = ("jinglebe_6", "lastchri_5", "letitsno_2", "wewishyo")
+#: Известное каждому из архива рингтонов — к новогодним песням: ``name`` записи и как песню зовут.
+_CHRISTMAS = {"jinglebe_6": "Jingle Bells", "lastchri_5": "Last Christmas", "letitsno_2": "Let It Snow",
+              "wewishyo": "We Wish You A Merry Christmas"}
 
 _MUSIC = frozenset(map(_base, ("песня", "мелодия", "музыка", "композиция", "саундтрек")))
 #: Слова, которые группу не меняют. Среди служебных есть и стили: «русская классика» — это не «Катюша».
@@ -85,6 +86,17 @@ def _parts(film: Key) -> Iterator[Key]:
     """Слова названия подряд: «из Простоквашино», «из Ивана Васильевича». Одни общие слова — не название."""
     runs = (film[at:end] for at in range(len(film)) for end in range(at + 1, len(film) + 1))
     return (run for run in runs if not _NEUTRAL.issuperset(run))
+
+
+@lru_cache(maxsize=1)
+def _titles() -> Dict[str, str]:
+    """``name`` песен всех групп и как их зовут, в порядке файла."""
+    return {**{slug(song["names"][0]): str(song["names"][0]) for song in songs()}, **_CHRISTMAS}
+
+
+def title_of(name: str) -> str:
+    """Как зовут песню группы: «В лесу родилась ёлочка», «Jingle Bells»."""
+    return _titles()[name]
 
 
 @lru_cache(maxsize=1)
@@ -156,14 +168,22 @@ def _unsaid(said: Set[str]) -> Iterator[FrozenSet[str]]:
 @lru_cache(maxsize=256)
 def group(text: str) -> Tuple[str, ...]:
     """``name`` песен, любую из которых просит ``text``, в порядке файла; просят не группу — ``()``."""
-    marks = [] if named(text) else _marks(text)
-    if not marks:
+    marks = _marks(text)
+    if not marks or named(text):
         return ()
     wishes = [mark.songs for mark in marks if mark.kind in _WISHES]
     found = frozenset.intersection(*([mark.songs for mark in marks if mark.kind not in _WISHES] or wishes))
     for wish in (*wishes, *_unsaid({mark.kind for mark in marks})):
         found = found & wish or found
-    return tuple(name for name in (*(slug(song["names"][0]) for song in songs()), *_CHRISTMAS) if name in found)
+    return tuple(name for name in _titles() if name in found)
+
+
+@lru_cache(maxsize=4096)
+def called(text: str) -> Tuple[str, ...]:
+    """``name`` песен, о которых говорит ``text``: одна по имени или вся группа; ни о каких — ``()``."""
+    said = _key(text)
+    name = named(text) or next((name for name, title in _CHRISTMAS.items() if _key(title) == said), "")
+    return (name,) if name else group(text)
 
 
 def ru_group(library: Any, work: str) -> Tuple[str, ...]:

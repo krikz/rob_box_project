@@ -14,7 +14,7 @@ import pytest
 
 from rob_box_mcp_tools.core.rtttl_library import RtttlLibrary, _default_archive
 from rob_box_mcp_tools.core.rtttl_ru import slug, songs
-from rob_box_mcp_tools.core.ru_song_groups import group, ru_group
+from rob_box_mcp_tools.core.ru_song_groups import called, group, ru_group
 from rob_box_mcp_tools.engine.choir_find import asked_piece, piece_of
 from rob_box_mcp_tools.engine.chooser_model import ChainModel
 from rob_box_mcp_tools.engine.known_piece import knows_order
@@ -121,9 +121,22 @@ def test_the_words_add_up():
     "кино", "из группы кино", "электронику", "александра", "томаса",  # исполнитель, жанр, имя
     "из винни пуха", "мэри поппинс",  # таких песен нет
     "в детской",  # комната
+    "что-нибудь из весёлых",  # и название фильма — не из одних общих слов: «Весёлые ребята»
 ])
 def test_other_words_call_no_group(said):
     assert group(said) == ()
+
+
+@pytest.mark.parametrize(("name", "names"), [
+    ("чунга чангу", (slug("Чунга-чанга"),)),
+    ("jingle bells", ("jinglebe_6",)),  # рингтон архива
+    ("новогодняя песня", group("новогоднюю песню")),  # любая из них
+    ("щедрик", ()),
+    ("choir", ()),
+])
+def test_a_name_calls_its_song_or_the_whole_group(name, names):
+    """По имени готового хора: какая это песня."""
+    assert called(name) == names
 
 
 def test_a_library_of_its_own_archive_has_only_its_songs(tmp_path):
