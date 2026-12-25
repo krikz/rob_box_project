@@ -196,6 +196,23 @@ def test_catalogues_give_only_what_people_opened_and_can_read(tmp_path):
     assert [ring.key for ring in catalogue.rings_of(rings)] == ["ring:Ode"]
 
 
+def _russian(tmp_path, *songs):
+    """``rtttl_ru.jsonl`` робота: песни — ``(имена, размер)``, у всех мелодия «Оды к радости»."""
+    path, notes = tmp_path / "russian.jsonl", RTTTL.partition(":")[2]
+    rows = [{"names": called, "artist": "", "tags": [], "meter": meter, "notes": notes} for called, meter in songs]
+    path.write_text("\n".join(json.dumps(row, ensure_ascii=False) for row in rows), encoding="utf-8")
+    return path
+
+
+def test_russian_songs_of_the_robot_are_written_in_bars(tmp_path):
+    songs = catalogue.russian_of(_russian(tmp_path, (["Ода", "Радость"], "4/4"), (["Вальс"], "6/8")))
+    assert (songs[0].key, songs[0].title, songs[0].names) == ("ring:ru/Ода", "Ода", ("Радость",))
+    for song, per_bar in zip(songs, (4.0, 3.0), strict=True):
+        (piece,) = versions.pieces_of([lines.line_of_ring(song.title, song.rtttl, song.per_bar)])
+        verse = cut.best_verse(piece)[1]
+        assert (verse.per_bar, verse.sure) == (per_bar, True), "такты — из файла, а не на слух"
+
+
 def test_names_of_one_known_piece_are_one_entry(tmp_path):
     listed = [
         Source("a.json", "Ode to Joy", "Beethoven", 500),
@@ -352,6 +369,14 @@ def test_song_is_sung_as_it_is_called():
     assert [cast.style_of(verse, words)[0] for words in (("поп",), ("колыбельная",), ("народная", "весёлая"))] == [
         "b", "c", "b",
     ]  # fmt: skip
+    slow = replace(verse, bpm=78.0)
+    assert [cast.style_of(slow, words)[0] for words in (("поп",), ("танец",))] == ["c", "b"]
+
+
+@pytest.mark.parametrize("words, style", [(("военная",), "c"), (("военная", "вальс"), "w"), (("лирическая",), "w")])
+def test_nobody_waltzes_to_a_solemn_song(words, style):
+    in_three = SimpleNamespace(second=0.7, per_bar=3.0, sure=True)
+    assert cast.style_of(in_three, words) == (style, 3.0)
 
 
 # ------------------------------------------------------------------ сборка
@@ -469,3 +494,17 @@ def test_library_is_built_from_catalogues_and_the_second_time_nothing_is_parsed_
     assert "из них новых 1" in capsys.readouterr().out, "нечитаемую запись пробуем каждый раз"
     report = [json.loads(line) for line in (tmp_path / "report.jsonl").read_text(encoding="utf-8").splitlines()]
     assert [row["title"] for row in report] == ["Ода к радости", "Brother Jacob"]
+
+
+def test_russian_song_brings_its_names_and_is_read_again_when_we_correct_it(tmp_path, monkeypatch, capsys):
+    _index(tmp_path)
+    _rings(tmp_path)
+    (tmp_path / "pickups.jsonl").touch()
+    russian = _russian(tmp_path, (["Песня о радости", "Радость"], "4/4"))
+    (song,) = _build(tmp_path, monkeypatch, "first.db", russian=russian)
+    assert song["title"] == "Песня о радости" and "Радость" in song["names"]
+    assert _build(tmp_path, monkeypatch, "second.db", russian=russian) == [song]
+    assert "из них новых 0" in capsys.readouterr().out
+    russian.write_text(russian.read_text(encoding="utf-8").replace("8c,2c", "8c,2e"), encoding="utf-8")
+    (corrected,) = _build(tmp_path, monkeypatch, "third.db", russian=russian)
+    assert corrected["phrases"] != song["phrases"], "ноты исправили — старый разбор не годится"

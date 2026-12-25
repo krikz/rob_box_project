@@ -58,6 +58,8 @@ _TITLES = tuple((word, re.compile(pattern)) for word, pattern in _TITLES)
 #: Музыка, под которую не топают: ей нужно гудение, а не битбокс. Но под весёлую — топают, хоть она и народная.
 _CALM = {"классическая", "церковная", "гимн", "колыбельная", "народная", "романс", "грустная", "лирическая"}
 _LIVELY = {"весёлая", "танец"}
+#: А под эту не вальсируют, хоть она и на три: «Священная война».
+_SOLEMN = {"гимн", "военная", "церковная"}
 _MANLY = {"рок", "метал", "хип-хоп", "гимн", "блюз"}
 #: Чей голос, можно сказать и прямо — среди слов о мелодии.
 _SAID = {"мужской голос": "male", "женский голос": "female", "детский голос": "child"}
@@ -116,11 +118,12 @@ def style_of(verse: Verse, words: tuple) -> tuple:
     """``(вид сопровождения, долей на аккорд)``: «b» — битбокс и бас, «w» — вальс, «c» — гудение."""
     second, bar = verse.second, verse.per_bar
     if bar % 3 == 0:
-        if verse.sure and second >= 0.27:
+        if verse.sure and second >= 0.27 and ("вальс" in words or not set(words) & _SOLEMN):
             return "w", 3.0
         return "c", 3.0 if 3 * second >= 0.9 or bar == 3 else 6.0
     if bar != 4:
         return "c", bar
-    if verse.sure and verse.bpm >= 80 and (set(words) & _LIVELY or not set(words) & _CALM):
+    lively = bool(set(words) & _LIVELY)  # быстрая «Летка-енка» в 157 ударов записана здесь как 78
+    if verse.sure and verse.bpm >= (70 if lively else 80) and (lively or not set(words) & _CALM):
         return "b", 2.0
     return "c", 2.0 if 2 * second >= 1.0 else 4.0
