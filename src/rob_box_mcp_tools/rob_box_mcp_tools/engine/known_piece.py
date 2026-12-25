@@ -63,6 +63,11 @@ def _plays(text: str) -> bool:
     return order_verb(text).startswith(_PLAY_VERBS)
 
 
+def _asks_to_play(slots: Any, text: str, name: str, work: str) -> bool:
+    """Глагол реплики говорит о музыке сам: «сыграй», но не «включи» и не игра («сыграй в города»)."""
+    return _plays(text) and (not name.startswith(_GAME_LEAD) or slots.whole(work))
+
+
 def knows_order(slots: Any, pieces: Any, text: str) -> bool:
     """Реплика ``text`` — заказ точно названной пьесы. ``slots`` — ``RequestSlotParser`` (``None`` — судить слова
     нечем), ``pieces`` — ``PieceChain``."""
@@ -79,7 +84,7 @@ def knows_order(slots: Any, pieces: Any, text: str) -> bool:
     if plain and names_alias(plain):
         return True
     music = bool(order.instrument) or any(names_music(term) for term in words)
-    if not music and (not _plays(text) or (order.name.startswith(_GAME_LEAD) and not slots.whole(work))):
+    if not music and not _asks_to_play(slots, text, order.name, work):
         return False
     if plain:
         return pieces.knows(work, key, music)

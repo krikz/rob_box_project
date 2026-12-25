@@ -677,6 +677,11 @@ def artist_named(library: "RtttlLibrary", name: str) -> str:
         return library._names.artist(library._conn, name)
 
 
+def _is_garbage(row: sqlite3.Row) -> bool:
+    """Запись в денилисте (:data:`_GARBAGE_NAMES`)."""
+    return (row["name"] or "").strip().lower() in _GARBAGE_NAMES
+
+
 class RtttlLibrary:
     """Мигратор архива RTTTL-мелодий + поиск через SQLite (без in-memory).
 
@@ -834,10 +839,6 @@ class RtttlLibrary:
                 score += 1
         return score
 
-    @staticmethod
-    def _is_garbage(row: sqlite3.Row) -> bool:
-        return (row["name"] or "").strip().lower() in _GARBAGE_NAMES
-
     @classmethod
     def _best_in_bucket(
         cls, rows: List[sqlite3.Row], tokens: List[str]
@@ -865,7 +866,7 @@ class RtttlLibrary:
             return None
         max_score = max(s for s, _row in scored)
         bucket = [row for s, row in scored if s == max_score]
-        non_garbage = [row for row in bucket if not cls._is_garbage(row)]
+        non_garbage = [row for row in bucket if not _is_garbage(row)]
         pool = non_garbage or bucket
         return max(pool, key=lambda row: _melody_quality(_row_rtttl(row)))
 
@@ -924,7 +925,7 @@ class RtttlLibrary:
             exact = self._conn.execute(
                 "SELECT * FROM rtttl_melodies WHERE lower(name) = ? LIMIT 1", (q,)
             ).fetchone()
-            if exact is not None and not self._is_garbage(exact):
+            if exact is not None and not _is_garbage(exact):
                 return self._to_dict(exact, include_rtttl=True)
             rows = self._candidates(tokens, cap=2000)
         pool = list(rows)
@@ -1008,7 +1009,7 @@ class RtttlLibrary:
             if match <= 0:
                 continue
             quality = _melody_quality(_row_rtttl(row))
-            scored.append((match, self._is_garbage(row), row, quality))
+            scored.append((match, _is_garbage(row), row, quality))
 
         def _sort_key(item: tuple) -> tuple:
             match, garbage, row, quality = item
