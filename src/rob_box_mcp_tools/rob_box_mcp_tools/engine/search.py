@@ -266,6 +266,20 @@ def _term(vocab: _Vocab, word: str) -> Optional[Term]:
     return Term(word, alts if cyrillic else alts or (word,), latin)
 
 
+def name_spellings(library: Any, word: str) -> Tuple[str, ...]:
+    """Как архив пишет имя ``word`` — только по звуку («космос» — тема, а не группа Space) и целиком, с точностью до
+    падежа: «стинга» — Sting, «мадонну» — Madonna, а «никель» — не Nickelback. Не нашлось — слова, которые звучат ровно
+    так же («квин» — Queen)."""
+    if not _CYR_RE.search(word):
+        return (word,)
+    vocab, base = _vocab(library), stem(word)
+    latin = transliterate_ru(base)
+    key, sound = sound_key(latin), _heard_sound(word)
+    exact = vocab.exact(transliterate_ru(word)) or (vocab.exact(latin) if len(base) >= _WORD_MIN else ())
+    cased = exact or tuple(near for near in vocab.prefix(latin) if _VOWELS.issuperset(sound_key(near)[len(key):]))
+    return (cased or tuple(near for near in vocab.sounding(word, _MAX_ALTS) if _heard_sound(near) == sound))[:_MAX_ALTS]
+
+
 def short_words(text: str) -> Tuple[str, ...]:
     """Русские слова запроса, которые :func:`terms` бросает за краткость («аве» из «аве мария»): не служебные и без
     семени реестра. Одно такое слово ничего не называет, а рядом с остальными словами названия — может (#3609)."""

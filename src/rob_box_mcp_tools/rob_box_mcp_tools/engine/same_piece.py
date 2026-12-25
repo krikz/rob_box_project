@@ -13,11 +13,12 @@
 from __future__ import annotations
 
 import unicodedata
+from itertools import takewhile
 from typing import FrozenSet, Iterable, List, Sequence, Tuple
 
 from rob_box_music.choice import Option
 from rob_box_music.knowledge import CHOOSER_CLEAR_GAP, COMPOSER_RU, TITLE_EXACT
-from rob_box_music.works import PEOPLE_STOP, SCORE, TITLE_STOP, WorkCandidate, WorkRef, title_head
+from rob_box_music.works import PEOPLE_STOP, SCORE, TITLE_STOP, WorkCandidate, WorkRef, WorkWord, title_head
 
 from ..core.translit_ru import strip_version_tail, transliterate_ru
 from .search import _PREFIX_SLACK, short_words, sound_key, title_key
@@ -32,15 +33,23 @@ _FOREIGN_STOP = frozenset({"de", "la", "le", "les", "du", "des", "der", "das", "
 _RUSSIAN_STOP = frozenset({"v", "vo", "k", "ko", "na", "za", "iz", "ot", "po", "pod", "nad", "pri", "dlya", "ob"})
 #: Слово заказа не короче — слово названия узнаётся и по началу: у русского слова снято окончание («elochk»).
 _BY_START = 5
+#: Дальше в поле «композитор» — кто переложил, а не кто сочинил: «The Police Arr. Alfons Gutiérrez».
+_ARRANGER = frozenset({"arr", "arranged", "arrangement", "arreglo", "adapted", "orch", "trans", "transcribed"})
+#: Слова этого поля, которые никого не называют: «Written by ABBA».
+_CREDIT = frozenset({"by", "composed", "music", "musica", "original", "originally", "performed", "the", "written"})
 #: Столько источников с точным названием из одного слова: «Kalinka» — четыре, а «робот», «сирена» и «море» (more)
 #: совпали с одной записью каталога случайно (#3609).
 _ONE_WORD_VERSIONS = 2
 
 
-def _words(text: str) -> FrozenSet[str]:
-    """Слова латиницей: «Калинка» — «kalinka», «Für» — «fur», а не «f» и «r»."""
+def _in_order(text: str) -> List[str]:
+    """Слова латиницей по порядку: «Калинка» — «kalinka», «Für» — «fur», а не «f» и «r»."""
     latin = unicodedata.normalize("NFKD", transliterate_ru((text or "").lower().replace("ё", "е")))
-    return frozenset(title_key("".join(ch for ch in latin if not unicodedata.combining(ch))).split())
+    return title_key("".join(ch for ch in latin if not unicodedata.combining(ch))).split()
+
+
+def _words(text: str) -> FrozenSet[str]:
+    return frozenset(_in_order(text))
 
 
 def rivals(ranked: Sequence[Tuple[float, Option]]) -> List[str]:
@@ -59,6 +68,15 @@ def _same(word: str, said: Iterable[str]) -> bool:
     return any(key == (heard_key := sound_key(heard))
                or (len(heard) >= _BY_START and key.startswith(heard_key) and len(key) - len(heard_key) <= _PREFIX_SLACK)
                for heard in said)
+
+
+def signed_alone(name: WorkWord, composer: str) -> bool:
+    """Поле «композитор» партитуры называет исполнителя ``name`` и больше никого: «ABBA arr. DAP», «Written by ABBA», а
+    «Pink Floyd» — не Pink и «Danny Elfman» — не Danny. Известного композитора пишут и с именем: «J. S. Bach»."""
+    if any(alt in COMPOSER_RU for alt in name.alts):
+        return True
+    author = [word for word in takewhile(lambda word: word not in _ARRANGER, _in_order(composer)) if word not in _CREDIT]
+    return len(author) == 1 and author[0] in name.alts
 
 
 def one_author(ref: WorkRef, candidates: Sequence[WorkCandidate]) -> bool:
@@ -143,4 +161,5 @@ def names_whole(ref: WorkRef, candidates: Sequence[WorkCandidate], work: str) ->
     return any(not extra_words(ref, c) for c in exact) or same_piece(ref, exact)
 
 
-__all__ = ["exactly_named", "extra_words", "names_whole", "one_author", "rivals", "same_piece", "title_gap"]
+__all__ = ["exactly_named", "extra_words", "names_whole", "one_author", "rivals", "same_piece", "signed_alone",
+           "title_gap"]

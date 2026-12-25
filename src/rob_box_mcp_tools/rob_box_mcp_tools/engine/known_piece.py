@@ -72,12 +72,14 @@ def _asks_to_play(slots: Any, text: str, name: str, work: str) -> bool:
 
 
 def _ours(slots: Any, text: str, work: str) -> Optional[bool]:
-    """Заказ русской песни библиотеки или любой из группы: о музыке говорит глагол («сыграй») или слово («песню»), а у
-    песни — и название длиннее слова. Ни то ни другое не названо — ``None``."""
+    """Заказ русской песни библиотеки, любой из группы или любой исполнителя: о музыке говорит глагол («сыграй») или
+    слово («песню»), а у песни — и название длиннее слова. Никто из них не назван или «включи Prince» — ``None``."""
     music = _plays(text) or about_music(text)
     if slots.own(work):
         return music or len(work.split()) > 1
-    return music if slots.group(work) else None
+    if slots.group(work):
+        return music
+    return True if music and slots.artist(work) else None
 
 
 def _named(slots: Any, pieces: Any, work: str, words: Sequence[Any], key: str, music: bool) -> bool:
