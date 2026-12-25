@@ -392,6 +392,7 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
       const frame = parseMapItemsEvent(ev);
       if (frame) {
         mapItems = frame;
+        overlay.waypoints.setPlanNames(frame.items.map((item) => item.name));
         pushPlan();
       }
     } else if (type === "nav_activity") {

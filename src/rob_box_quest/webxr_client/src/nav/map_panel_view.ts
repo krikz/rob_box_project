@@ -296,14 +296,13 @@ export interface PanelLabelPlacement {
  * под ней; занято и там — подписи нет, остаётся метка (имя покажет строка подсказки под лучом, а при
  * приближении место найдётся). Раньше в списке — важнее: её подпись ставится первой.
  *
- * `points` — точки на панели с шириной их подписей; `height` — высота подписи; `offset` — от точки до середины
+ * `points` — точки на панели, ширина подписи у каждой и `offset` — от точки до середины подписи; `height` — высота
  * подписи; `gap` — зазор между подписями.
  */
 export function placePanelLabels(
-  points: ReadonlyArray<PanelPoint & { width: number }>,
+  points: ReadonlyArray<PanelPoint & { width: number; offset: number }>,
   size: PanelSize,
   height: number,
-  offset: number,
   gap: number
 ): PanelLabelPlacement[] {
   const placed: Array<{ u: number; v: number; halfWidth: number }> = [];
@@ -314,7 +313,7 @@ export function placePanelLabels(
     // По горизонтали подпись не выходит за край панели: сдвигается внутрь.
     const limit = Math.max(0, size.width / 2 - halfWidth);
     const u = Math.min(limit, Math.max(-limit, point.u));
-    for (const v of [point.v + offset, point.v - offset]) {
+    for (const v of [point.v + point.offset, point.v - point.offset]) {
       if (Math.abs(v) + halfHeight > size.height / 2) continue;
       const blocked = placed.some(
         (other) => Math.abs(other.u - u) < other.halfWidth + halfWidth + gap && Math.abs(other.v - v) < height + gap
