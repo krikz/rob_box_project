@@ -35,6 +35,9 @@ MAX_SHOWN = 12
 #: Предмет не дальше этого от стены стоит у неё, м. Место предмета — лицевая сторона, что видна роботу, а за ней сам
 #: предмет: диван в глубину бывает 0,9 м.
 BY_WALL_M = 1.0
+#: Стену между предметом и ориентиром не ищем ближе этого к ним самим, м: лицо шкафа или холодильника, вплотную стоящего
+#: к стене, на карте само - отрезок стены.
+OWN_FACE_M = 0.3
 
 _CLASS_BY_WORD = {word: class_name for class_name, words in CLASS_WORDS.items() for word in words}
 #: Этими словами на предмет показывают: «этот диван» — тот, что перед роботом, а не любой.
@@ -342,13 +345,34 @@ def _spots(question: _Question, pose: MapPose, near: bool) -> List[_Spot]:
 
 def _spot(item: Dict[str, Any], question: _Question, pose: MapPose) -> _Spot:
     others = [mark for mark in question.marks if mark.get("item_id") != item["item_id"]]
-    mark, mark_m = nearest_waypoint((item["x"], item["y"]), others)
+    beside = [mark for mark in others if _beside(item, mark, question.walls)]
+    mark, mark_m = nearest_waypoint((item["x"], item["y"]), beside)
     by_wall = any(_off_wall(item, wall) <= BY_WALL_M for wall in question.walls)
     if not pose.ok:
         return _Spot(item, by_wall, mark, mark_m, None, "")
     dx, dy = item["x"] - pose.x, item["y"] - pose.y
     eighth = round((math.atan2(dy, dx) - pose.theta) / (math.pi / 4.0))
     return _Spot(item, by_wall, mark, mark_m, math.hypot(dx, dy), _SIDES[eighth % len(_SIDES)])
+
+
+def _beside(item: Dict[str, Any], mark: Dict[str, Any], walls: Iterable[Dict[str, float]]) -> bool:
+    """Рядом ли предмет с ориентиром: не дальше :data:`NEAR_WAYPOINT_M` и не за стеной - та уже в другой комнате."""
+    distance = math.dist((item["x"], item["y"]), (mark["x"], mark["y"]))
+    if distance > NEAR_WAYPOINT_M:
+        return False
+    return distance <= 2.0 * OWN_FACE_M or not any(_cuts(wall, item, mark, OWN_FACE_M / distance) for wall in walls)
+
+
+def _cuts(wall: Dict[str, float], item: Dict[str, Any], mark: Dict[str, Any], margin: float) -> bool:
+    """Проходит ли стена между предметом и ориентиром; ``margin`` - доля прямой у каждого из них, где её не ищем."""
+    dx, dy = mark["x"] - item["x"], mark["y"] - item["y"]
+    along_x, along_y = wall["x2"] - wall["x1"], wall["y2"] - wall["y1"]
+    turn = dx * along_y - dy * along_x
+    if turn == 0.0:  # стена идёт вдоль прямой
+        return False
+    to_x, to_y = wall["x1"] - item["x"], wall["y1"] - item["y"]
+    on_line, on_wall = (to_x * along_y - to_y * along_x) / turn, (to_x * dy - to_y * dx) / turn
+    return margin <= on_line <= 1.0 - margin and 0.0 <= on_wall <= 1.0
 
 
 def _off_wall(item: Dict[str, Any], wall: Dict[str, float]) -> float:
