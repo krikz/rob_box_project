@@ -86,12 +86,12 @@ from rob_box_dialog.e2e_events import open_events
 from rob_box_dialog.execute import transport_timeouts
 from rob_box_dialog.interrupt import TurnsInFlight, on_interrupt
 from rob_box_dialog.memory import profiled_person
-from rob_box_dialog.music_state import MusicStateMemory
+from rob_box_dialog.music_state import MusicStateMemory, music_ref
 from rob_box_dialog.pickup_parties import rights_speaker
 from rob_box_dialog.prompts import personality_prompt, telegram_prompt
 from rob_box_dialog.respond import ActionResult
 from rob_box_dialog.scenes import HOLD, RESET, RESUME, SceneDirector, apply_control
-from rob_box_dialog.session import MusicStateRef, SceneFrame, Session
+from rob_box_dialog.session import SceneFrame, Session
 from rob_box_dialog.shift_log import ShiftLog
 from rob_box_dialog.speaker_adapter import confident_name, named_self, speaker_ref
 from rob_box_dialog.turn import TurnEngine, host_sections, note_late, say_late
@@ -935,10 +935,7 @@ class DialogNode(Node):
         self._music.observe_state(snap)
         self._shift.music(snap, self._music.last_ended)  # что звучало за смену и как кончилось (#4076)
         plan_host.on_music(self, snap)
-        title = str((snap.dj_info or {}).get("title") or "") or None
-        music = MusicStateRef(
-            "playing" if snap.is_playing() else "idle", track_id=snap.track_id, title=title, dj=bool(snap.dj)
-        )
+        music = music_ref(snap)
         self._session.set_music(music)
         self._chats.set_music(music)  # чат — пульт робота: путь пения и срез судят по музыке робота (#4142)
         self._scenes.on_music(bool(snap.dj), snap.dj_info)

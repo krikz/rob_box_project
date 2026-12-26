@@ -40,6 +40,8 @@ from rob_box_music.model import BEATS_PER_BAR
 from rob_box_music.track_brief import track_brief
 from rob_box_dialog_host.music_player_state import build_music_event_payload, build_music_state_payload
 
+from .coming_order import ComingOrders
+
 _LOG = logging.getLogger(__name__)
 
 #: Источники названной пьесы в фактах заказа (``engine_tools.SOURCE_PIECE``, ``SOURCE_MELODY``).
@@ -167,6 +169,8 @@ class PlayerOwner:
         self.on_free: Optional[Callable[[str], None]] = None
         #: Что ещё сказать в снимке, полями ``dj``: чем играть вечер, знает не дека (``evening.Evening.facts``).
         self.extra: Callable[[], Mapping[str, Any]] = dict
+        #: Заказы, которые готовятся и встанут на деку сами: их видно в снимке, и стоп их отменяет.
+        self.coming = ComingOrders(self.publish_state)
 
     def play(self, program: Any, dj: Optional[Mapping[str, Any]] = None, *, once: bool = False,
              choir_levels: str = "", beats: Optional[float] = None) -> Dict[str, Any]:
@@ -395,7 +399,7 @@ class PlayerOwner:
             passes = int(max(0.0, now - current["started_at"]) // pass_s) + 1
             form_ends_at = current["started_at"] + passes * pass_s
             dj.update(choir)
-        dj.update(self.extra())
+        dj.update({**self.extra(), **self.coming.facts()})
         self._publish_state(build_music_state_payload(
             playing=current is not None, track_id=(current or {}).get("track_id"),
             form_ends_at=form_ends_at, dj=dj, finished_track_id=finished_track_id, ts=now))

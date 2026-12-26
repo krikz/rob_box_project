@@ -8,6 +8,8 @@
 Петля — подложка рэпа (``request_music(intent=backing, mood=beatbox)``, :meth:`BeatboxOrder.stage`) и бит для человека:
 «сделай битбокс, я зачитаю». Поёт её робот один раз, в фоне после запуска (:meth:`BeatboxOrder.stock`): к просьбе она
 должна лежать готовой, бит под чтение ждут шесть секунд. Нет её ещё — рэп идёт под обычный бит.
+
+Номер, который ещё поётся, «стоп» отменяет, как хор (:mod:`.coming_order`).
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from rob_box_music.render.audio import render_audio
 
 from .choir_order import Listener, OpenDeck, declined, file_text, refusal_text
 from .choir_request import without_file
+from .coming_order import ComingOrder
 from .engine_tools import tool_result
 from .gen.audio import AudioUnavailable, audio_track
 from .gen.beatbox import KIND, LOOP_STYLE, TITLES, BeatPiece
@@ -146,19 +149,21 @@ class BeatboxOrder:
             return declined(refusal_text(why))
         piece = self._loop(0) if asked.reader else self._number(asked.style or self._any_style(), asked.seconds)
         deck = OpenDeck(tool, self._play)
+        order = tool._owner.coming.begin(piece.title, deck, to.sent)  # noqa: SLF001 — дека заказа
         length = {"seconds": asked.seconds or READER_S} if asked.reader else {}
-        if not maker.launch(piece.title, lambda: piece, turn, lambda made: self._done(made, deck, to, length)):
+        if not maker.launch(piece.title, lambda: piece, turn, lambda made: self._done(made, order, to, length)):
+            order.fail()
             return declined(STILL_TEXT)
         return tool_result({"ok": True, "pending": KIND, "source_message": SOON_TEXT + file_text(to)}, WHAT)
 
-    def _done(self, made: ChoirTrack, deck: OpenDeck, to: Listener, length: Mapping[str, float]) -> None:
+    def _done(self, made: ChoirTrack, order: ComingOrder, to: Listener, length: Mapping[str, float]) -> None:
         if made.reason:
-            if deck.fail() or to.chat:
+            if order.fail() or (to.chat and not order.needless):
                 self._tell(to, refusal_text(made.reason))
             return
         self._send_file(to, made.track_id, made.title)
-        if not deck.deliver(made.track_id, made.title, **length):
-            self._log().info(f"🎤 [beatbox] {made.track_id} «{made.title}» готов, на деке уже другое: лежит на полке")
+        if not order.deliver(made.track_id, made.title, **length):
+            self._log().info(f"🎤 [beatbox] {made.track_id} «{made.title}» готов, его уже не ждут: лежит на полке")
         self.stock()
 
     # ── подложка рэпа ──
@@ -227,7 +232,7 @@ class BeatboxOrder:
         self._send(lambda: self._post(to.chat, text) if chat else self._speak(text), "реплика не сказана")
 
     def _send_file(self, to: Listener, track_id: str, title: str) -> None:
-        if to.file and to.chat and self._post:
+        if to.sent and self._post:
             song = song_message(track_id, title, KIND)
             self._send(lambda: self._post(to.chat, song, SONG_FILE), "запись не отправлена")
 

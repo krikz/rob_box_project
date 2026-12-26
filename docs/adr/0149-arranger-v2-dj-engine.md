@@ -123,6 +123,9 @@ Latched `/voice/music/state` (контракт ADR-0141, `music_player_state.py:
         "title": "космос · трек 3", "hook": "spott_ci", "next_ready": true}}
 ```
 
+Заказ, который ещё готовится и зазвучит сам (хор, битбокс; #5542), — поле `dj.preparing` с его названием, и при `idle`
+тоже: музыки нет, но «стоп» есть что отменять (`engine/coming_order.py`).
+
 `/voice/music/event` (RELIABLE, KEEP_LAST 10, не latched; ADR-0142 §3.1) — события только от владельца:
 
 | Событие | Когда (источник — клок Renardo, не часы) | Поля |
