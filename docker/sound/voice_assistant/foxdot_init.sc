@@ -57,7 +57,7 @@ var startupSynths = [
     "loop"
 ];
 var customSynthDir = "/ws/custom_synthdefs";
-var customSynths = ["warmpad", "retrobass", "supersawlead", "imperialbrass", "marchstrings", "strangerpulsepad", "strangerarp", "strangerbrass", "masterlimiter", "masterfilter"];
+var customSynths = ["warmpad", "retrobass", "supersawlead", "imperialbrass", "marchstrings", "strangerpulsepad", "strangerarp", "strangerbrass", "masterlimiter", "masterfilter", "musiclevels"];
 
 // Мастер-лимитер: фиксированный node ID НИЖЕ 1000. renardo раздаёт ID
 // начиная с 1001 и только вверх (ServerManager.nextnodeID: self.node = 1000),
