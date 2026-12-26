@@ -190,7 +190,9 @@ class StopMusicTool(MCPTool):
             stop_deck("user_stop")
         if owner is not None and not was_playing:
             owner.stop("user_stop")  # явный стоп в «тишине»: снять деку и погасить группу всё равно
-        self.log_info(f"[stop_music] was_playing={was_playing} order_cancelled={cancelled}")
+        self.log_info(f"[stop_music] was_playing={was_playing}")
+        if cancelled:
+            self.log_info("[stop_music] заказ, который ещё готовился, отменён")
         data = {"was_playing": was_playing, **({ORDER_CANCELLED_FIELD: True} if cancelled else {})}
         return MCPToolResult(success=True, data=data, message=stop_text(was_playing, cancelled))
 
