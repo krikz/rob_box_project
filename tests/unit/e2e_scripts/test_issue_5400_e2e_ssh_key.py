@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -153,5 +154,9 @@ def test_the_harness_gets_the_keys_by_stdin(tmp_path, key_is_good, yandex, minim
         f"robot 192.168.2.121:2222 run 77 args --text Робот, привет\ntts {yandex}|{minimax}\n")
     for moment in ("in_harness", "in_cleanup"):
         assert (tmp_path / moment).read_text(encoding="utf-8").strip() == public
-    agent = int((tmp_path / "agent_pid").read_text(encoding="utf-8"))
-    assert not Path(f"/proc/{agent}").exists(), "агент с ключом остался после прогона"
+    agent = Path("/proc") / (tmp_path / "agent_pid").read_text(encoding="utf-8").strip()
+    # ``ssh-agent -k`` шлёт SIGTERM и конца не ждёт: на занятом раннере агент умирает чуть позже самой команды.
+    deadline = time.monotonic() + 5.0
+    while agent.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert not agent.exists(), "агент с ключом остался после прогона"
