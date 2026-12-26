@@ -6,7 +6,7 @@
 **Date:** 2026-07-20
 **Author:** backend worker (Hermes Agent) — Kanban task `t_3e4fa209`
 **Inputs synthesised:**
-- ADR-0001 — `docs/adr/0001-harness-architecture.md` (architect, 2026-07-18)
+- ADR-0001 — `docs/adr/removed.md#0001-harness-architecture` (architect, 2026-07-18)
 - Refactoring plan — `docs/refactoring-plan.md`
 - Dialogue deep-dive — `analysis/dialog_node.md` (previous worker, 2026-07-17)
 - Voice persistent interfaces — `docs/reports/PERSISTENT_NODES_INTERFACES.md` (previous worker)
@@ -830,7 +830,7 @@ mcp.registry                              b37408612724   129 LOC
 
 ### 9.2 Companion documents (already in repo)
 
-- `docs/adr/0001-harness-architecture.md` — Target architecture (523 LOC).
+- `docs/adr/removed.md#0001-harness-architecture` — Target architecture (523 LOC).
 - `docs/refactoring-plan.md` — Step-by-step plan P0/P1/P2 (514 LOC).
 - `analysis/dialog_node.md` — Earlier dialogue-only deep-dive (601 LOC).
 - `docs/reports/PERSISTENT_NODES_INTERFACES.md` — Persistent node interface catalogue (545 LOC).

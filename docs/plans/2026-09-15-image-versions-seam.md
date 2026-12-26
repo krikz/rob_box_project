@@ -3,7 +3,7 @@
 **Дата:** 2026-09-15
 **Статус кандидата:** Speculative
 **Автор:** architect-review (эта сессия)
-**Связанные документы:** ADR-0094 (`docs/adr/0094-image-versions-push-as-part-of-build.md`, принят 2026-09-14), ADR-0111 (`docs/adr/0111-voice-resources-image-sourcing.md`), ADR-0018 (честность), `docs/plans/2026-09-15-service-manifest.md` (параллельная задача — манифест сервисов; здесь не дублируется, см. §8)
+**Связанные документы:** ADR-0094 (`docs/adr/0094-image-versions-push-as-part-of-build.md`, принят 2026-09-14), ADR-0111 (`docs/adr/removed.md#0111-voice-resources-image-sourcing`), ADR-0018 (честность), `docs/plans/2026-09-15-service-manifest.md` (параллельная задача — манифест сервисов; здесь не дублируется, см. §8)
 
 ---
 

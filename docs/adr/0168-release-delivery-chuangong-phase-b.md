@@ -1,8 +1,12 @@
 # ADR-0168: Доставка обновлений — релиз как артефакт и агент chuangong, фаза B (наблюдать и скачивать заранее)
 
+> **Статус:** частично. **Тема:** Сборка и выкатка.
+> **Суть:** Выпуск — проверяемый набор: плата сама узнаёт о нём и скачивает заранее, а ставит его человек.
+> **Устарело:** §5 — таймер работает на всех трёх платах; установка и откат из GitHub не подключены.
+
 | Поле | Значение |
 |---|---|
-| Статус | Proposed |
+| Статус при написании | Proposed |
 | Дата | 2026-11-09 |
 | Автор | Claude Code (воркер) по брифу координатора, карточка #4375 |
 | Родители | rbt_infra [ADR-0003](https://github.com/krikz/rbt_infra/blob/main/docs/adr/0003-robot-software-delivery.md) (pull-модель «传功», фазы A–D), [ADR-0001](https://github.com/krikz/rbt_infra/blob/main/docs/adr/0001-network-architecture.md) (сеть), [ADR-0002](https://github.com/krikz/rbt_infra/blob/main/docs/adr/0002-naming-school-spirit.md) (имена); ADR-0017 (zenoh REST `:8000`); ADR-0148; ADR-AF-0013 |

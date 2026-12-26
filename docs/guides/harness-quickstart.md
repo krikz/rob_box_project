@@ -7,7 +7,7 @@
 > дёргает `MiniMaxProvider` через env-ключ и реальный LLM.
 >
 > Это **минимальный** путь. Архитектурное обоснование — в
-> [ADR-0001](../adr/0001-harness-architecture.md) (особенно §2.2, §2.5 и
+> [ADR-0001](../adr/removed.md#0001-harness-architecture) (особенно §2.2, §2.5 и
 > §2.6). Полный API-reference — в
 > [`src/rob_box_harness/README.md`](https://github.com/krikz/rob_box_dialog_core/blob/main/src/rob_box_harness/README.md)
 > и [`src/rob_box_harness/rob_box_harness/providers/README.md`](https://github.com/krikz/rob_box_dialog_core/blob/main/src/rob_box_harness/rob_box_harness/providers/README.md).
@@ -330,8 +330,8 @@ if __name__ == "__main__":
 
 ## Связанные документы
 
-- [ADR-0001 — Целевая архитектура харнесов](../adr/0001-harness-architecture.md)
-- [ADR-0002 — MiniMax LLM-провайдер](../adr/0002-minimax-provider.md)
+- [ADR-0001 — Целевая архитектура харнесов](../adr/removed.md#0001-harness-architecture)
+- [ADR-0002 — MiniMax LLM-провайдер](../adr/removed.md#0002-minimax-provider)
 - [`src/rob_box_harness/README.md`](https://github.com/krikz/rob_box_dialog_core/blob/main/src/rob_box_harness/README.md) — API-reference фреймворка
 - [`src/rob_box_harness/rob_box_harness/providers/README.md`](https://github.com/krikz/rob_box_dialog_core/blob/main/src/rob_box_harness/rob_box_harness/providers/README.md) — `MiniMaxProvider` API
 - [MiniMax LLM user-guide](MINIMAX.md) — полный гайд по capabilities / vision / tools

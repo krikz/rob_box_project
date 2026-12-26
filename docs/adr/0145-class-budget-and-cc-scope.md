@@ -1,8 +1,11 @@
 # ADR-0145: Бюджет размера класса, расширение CC-budget и вердикты по god-классам (архитектурный аудит 29.09)
 
+> **Статус:** действует. **Тема:** Как работаем.
+> **Суть:** Бюджет размера класса: большой класс не растёт, новый большой — отказ CI.
+
 | Поле | Значение |
 |---|---|
-| Статус | Proposed (на утверждение товарищу Шифу) |
+| Статус при написании | Proposed (на утверждение товарищу Шифу) |
 | Дата | 2026-09-29 |
 | Автор | Claude Code (сводка отчётов шиди-воркеров, каждый факт перепроверен по коду/git) |
 | Контекст | Статический аудит `G: Architecture Audit` run [36577898577](https://github.com/krikz/rob_box_project/actions/runs/36577898577) (класс-метрики `tools/architecture_class_metrics.py`) и runtime-аудит `L: Architecture Audit` run [36468381546](https://github.com/krikz/rob_box_project/actions/runs/36468381546) + свежий [36597906491](https://github.com/krikz/rob_box_project/actions/runs/36597906491) (29.09, success; артефакт runtime-findings в этой сессии **не прочитан** — egress-политика окружения блокирует blob-storage, поэтому runtime-выводов в этом ADR нет) |

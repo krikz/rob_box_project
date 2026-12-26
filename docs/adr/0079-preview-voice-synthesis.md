@@ -1,10 +1,14 @@
 # ADR-0079: preview-voice synthesis — канал picker'а голосов от supervisor'а до шлема
 
+> **Статус:** частично. **Тема:** Шлем.
+> **Суть:** Образец голоса в меню шлема: отдельный синтез мимо очереди динамика, звук слышит только оператор.
+> **Устарело:** в запросе теперь голый текст, а не ssml (ADR-0160 §2.3).
+
 > **ADR-number: 0079** (collision-fix, 2026-09-15, issue #2582/#2601). Сосед `0116-nightly-review-persistence.md` получил тот же номер и переехал в `ADR-0116`; этот ADR первый по merge-time, коммит `31c71f641` (PR #2173).
 
 | Поле | Значение |
 |---|---|
-| Статус | Proposed (после merge → Accepted) |
+| Статус при написании | Proposed (после merge → Accepted) |
 | Дата | 2026-09-08 |
 | Автор | backend worker по issue #2138.A.3 (просьба товарища Шифу: «жму превью на голосе, там крашится ошибка not implemented») |
 | Контекст | Операторский picker голосов (Captain Bridge в Quest) шлёт `/avatar/preview_voice` чтобы услышать «как звучит голос X». supervisor_node.py:1623 валидирует запрос и публикует `preview_synthesis_not_implemented_in_mvp` — заглушку, потому что в tts_node не было отдельного pure-synth пути (только `_synthesize_and_play`, который идёт в FIFO/ALSA/metrics и публикует в `/avatar/tts/audio` для headset-канала ТАРС). ws_server и клиентский `preview_audio_sink.ts` уже заведены и ждут байты в mp3/wav контейнере. |

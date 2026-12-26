@@ -462,7 +462,7 @@ ADR-linked backlog in `nodes-current-state.md` §8.
 | ID | Smell | Where | Fix |
 |---|---|---|---|
 | X-1 | LLM client in 2 sites (dialog + telegram); `rob_box_llm.providers.fake.FakeLLMProvider` already exists as the P0 fakes contract | D1, T7, `src/rob_box_llm/rob_box_llm/providers/fake.py:58-166` | Single `LLMProvider` (C-1) — both sides must call into `rob_box_llm.providers.{deepseek,mimo}` |
-| X-2 | Tool execution in 2 sites (dialog: `mcp_tools/llm_adapter.py`; telegram: `mcp_bridge.py`). `ToolExecutor` port does NOT exist yet in code — proposed in `docs/adr/0001-harness-architecture.md` §2.4 | D8/P3/T10 | Add `ToolExecutor` ABC to `rob_box_core` (C-2) |
+| X-2 | Tool execution in 2 sites (dialog: `mcp_tools/llm_adapter.py`; telegram: `mcp_bridge.py`). `ToolExecutor` port does NOT exist yet in code — proposed in `docs/adr/removed.md#0001-harness-architecture` §2.4 | D8/P3/T10 | Add `ToolExecutor` ABC to `rob_box_core` (C-2) |
 | X-3 | Side-effects inline everywhere (TTS publish, sound publish, cmd_vel publish, MCP call, voice/music, FAISS save) | D4, P2, T3 | `SideEffectBus` (C-6) |
 | X-4 | `declare_parameter` no schema; total ~63 `declare_parameter` calls across 6 persistent nodes + dialog + telegram | D13, P1 | `pydantic-settings` (C-7) |
 | X-5 | `pytest-cov` is NOT enforced on voice/telegram jobs (only on `rob_box_llm.providers.minimax_tts` in `G-TTS-Provider-Tests.yml`); no JUnit XML upload in `G-Run Tests.yml` | n/a | Add per-file threshold and `actions/upload-artifact` for `test-results` |
@@ -477,12 +477,12 @@ ADR-linked backlog in `nodes-current-state.md` §8.
   the HEAD log; the file's own header still claims `e6d621cb` / `c5e51cca`,
   but those commits are not in the `origin/feature/harness-p0-foundation`
   history; verify locally before citing).
-- **Architecture intent:** `docs/adr/0001-harness-architecture.md`.
+- **Architecture intent:** `docs/adr/removed.md#0001-harness-architecture`.
 - **Refactor backlog with effort estimates:** `docs/analysis/nodes-current-state.md`
   §8.
 - **P0 foundation inventory:** `docs/analysis/nodes-current-state.md` §6
   (ports shipped but not yet wired into dialog/persistent/telegram).
 - **Refactoring plan:** `docs/refactoring-plan.md`.
 - **Companion MiniMax provider work:** `architecture/minimax-provider.md`,
-  `docs/adr/0002-minimax-provider.md`, `docs/adr/0003-tts-provider.md` (not
+  `docs/adr/removed.md#0002-minimax-provider`, `docs/adr/removed.md#0003-minimax-tts-architecture` (not
   part of the cross-node analysis scope; tracked separately).

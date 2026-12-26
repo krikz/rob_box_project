@@ -1,7 +1,11 @@
 # ADR-0099 — vision-hailo binding install strategy (Phase 1 vs Phase 1.5+)
 
+> **Статус:** частично. **Тема:** Зрение.
+> **Суть:** Без библиотеки Hailo узел зрения не падает, а честно пишет, что работает заглушкой; саму библиотеку кладёт сборка.
+> **Устарело:** заглушка — не умолчание: сборка всегда ставит настоящую библиотеку.
+
 **Дата:** 2026-09-15
-**Статус:** Accepted (Phase-1 scope, ADR-0089 §3 touchpoint #9 уточнение)
+**Статус при написании:** Accepted (Phase-1 scope, ADR-0089 §3 touchpoint #9 уточнение)
 **Автор:** architect (kanban t_25cd6f13, issue #2499)
 **Тип:** deployment / image-build decision (vision-hailo Dockerfile cleanup)
 **Связанные ADR:** ADR-0089 (AI HAT+ Hailo-8 deployment), ADR-0018 (agent honesty culture — capability-honest)

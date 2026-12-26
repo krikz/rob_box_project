@@ -103,7 +103,7 @@ API-метод ноды или модуль пакета pregen, а не ссы�
   scheduler.{pre_gen,speculative_executor,decision,estimator,quality,
   reflex} modules were removed because they were never wired to a
   live caller — see ADR-0080 §2.8 and ADR-0086».
-* ADR-0086 — `docs/adr/0086-eventbus-reflexlayer-delete-not-wire.md`.
+* ADR-0086 — `docs/adr/removed.md#0086-eventbus-reflexlayer-delete-not-wire`.
 * Текущий `wc -l` показывает только `pregen/`-папку.
 
 ⇒ Заменять ничего не нужно. Подключение пред-генерации уже идёт

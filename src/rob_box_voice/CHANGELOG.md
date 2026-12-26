@@ -64,7 +64,7 @@
 - **MiniMax STT provider — Phase 1 PoC** (issue
   [#2365](https://github.com/krikz/rob_box_project/issues/2365), PR
   [#2369](https://github.com/krikz/rob_box_project/pull/2369),
-  [ADR-0091](../../docs/adr/0091-minimax-stt-provider.md)).
+  [ADR-0091](../../docs/adr/removed.md#0091-minimax-stt-provider)).
   - `MiniMaxSTTProvider` (`src/rob_box_voice/rob_box_voice/stt_providers/minimax_provider.py`)
     — sync/async обёртка над `POST https://api.minimax.io/v1/speech_to_text`,
     реализует `STTProvider` Protocol из `stt_fallback.py`.

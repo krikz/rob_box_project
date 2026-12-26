@@ -594,6 +594,6 @@ decomposition» (создание этого issue **не** входит в те
 - [docs/architecture/SYSTEM_OVERVIEW.md §5.4](../architecture/SYSTEM_OVERVIEW.md) — Avatar Supervisor секция
 - [AGENTS.md](../../AGENTS.md) — культура честности, raw-evidence
 - [ADR-0018](../adr/0018-agent-honesty-culture.md) — «честный FAIL лучше красивого PASS»
-- [ADR-0013](../adr/0013-incremental-delivery-over-big-bang.md) — incremental delivery правила
+- [ADR-0013](../adr/AF-0013-incremental-delivery-over-big-bang.md) — incremental delivery правила
 - [Issue #1576](https://github.com/krikz/rob_box_project/issues/1576) — оригинальный Meta Quest feature request
 - [Issue #1595](https://github.com/krikz/rob_box_project/issues/1595) — этот эпик (decomposition)

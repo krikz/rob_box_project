@@ -5,7 +5,7 @@
 | Дата | 2026-09-01 |
 | Автор | architect (Hermes Agent); карточка `t_c652667d`, issue #1838 |
 | Контекст | OpenSpec внедрён в krikz/rob_box_project через PR #1814 (ADR-0038), #1818 (bulk-import), #1829 (sync hooks). Юзер спрашивает: «а вот этот опенспек а процессные воркеры им уже будут пользоваться?». Проверяем. |
-| Sources of truth | `docs/adr/0038-adopt-openspec.md`, `docs/adr/0039-openspec-integration.md`, `docs/process/agent-flow-openspec-integration.md`, `.agents/skills/openspec-workflow/SKILL.md`, `scripts/agent_flow/agent-flow-openspec-sync.sh` |
+| Sources of truth | `docs/adr/removed.md#0038-adopt-openspec`, `docs/adr/removed.md#0039-openspec-integration`, `docs/process/agent-flow-openspec-integration.md`, `.agents/skills/openspec-workflow/SKILL.md`, `scripts/agent_flow/agent-flow-openspec-sync.sh` |
 | Severity | MEDIUM (research); конкретные фиксы — отдельные карточки |
 
 ---

@@ -1,14 +1,17 @@
 # ADR-0013: ReSpeaker DSP tuning + правильный канал mix — round-2 фикс (issue #1117)
 
+> **Статус:** действует. **Тема:** Диалог и голос.
+> **Суть:** Робот слушает один канал платы микрофонов — тот, что она уже очистила от эха; низкий гул режется на 70 Гц при старте.
+
 | Поле           | Значение                                                                                                                     |
 |----------------|------------------------------------------------------------------------------------------------------------------------------|
-| Статус         | **Accepted** (round-2 supersede ADR-0012)                                                                                    |
+| Статус при написании         | **Accepted** (round-2 supersede ADR-0012)                                                                                    |
 | Дата           | 2026-08-11                                                                                                                   |
 | Автор          | backend (Hermes Agent)                                                                                                       |
 | Kanban         | `t_51383099` (round-2 wake word fix)                                                                                         |
 | Контекст       | Issue [#1117](https://github.com/krikz/rob_box_project/issues/1117) round-2 — даже после PR #1121 (pre-roll 1.0→1.5s) wake word «Робот» теряется в STT: «меня зовут саша» / «алиса» вместо «робот меня зовут саша» |
 | Supersedes     | ADR-0012 (round-1 фикс `mix_channels=[0,1,2,3,4,5]` основан на ошибочной карте каналов)                                       |
-| Предшественники | [ADR-0012](0012-respeaker-6ch-channel-map-and-mixer.md) (round-1, superseded), [ADR-0001](0001-harness-architecture.md) (контекст харнесса) |
+| Предшественники | [ADR-0012](removed.md#0012-respeaker-6ch-channel-map-and-mixer) (round-1, superseded), [ADR-0001](removed.md#0001-harness-architecture) (контекст харнесса) |
 | Связанные       | `src/rob_box_voice/rob_box_voice/audio_node.py` (параметры `mix_channels`, `hpf_on`), `src/rob_box_voice/config/audio_node.yaml`, `src/rob_box_voice/rob_box_voice/utils/respeaker_interface.py` (HPFONOFF register + configure_dsp), `src/rob_box_voice/test/test_audio_node_echo.py` (TestDSPApplyOnStart, TestMixChannels) |
 | Реализация      | Branch `z-backend/1117-round2-mix-ch0-hpf` (PR #1123 к `develop`). Изменения: `mix_channels: [0,1,2,3,4,5] → [0]`, добавлен `hpf_on: 1` + apply на старте через `ReSpeakerInterface.configure_dsp()`, default в yaml — `speech_prefetch: 1.0 → 1.5` уже из PR #1121 |
 | Ветка           | `z-backend/1117-round2-mix-ch0-hpf` → `develop`                                                                              |

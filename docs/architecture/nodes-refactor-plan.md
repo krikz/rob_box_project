@@ -6,7 +6,7 @@
 **Статус:** Proposed → переход в Active после ревью
 **Автор:** architect (Hermes Agent)
 **Связанные артефакты:**
-- ADR-0001 — `docs/adr/0001-harness-architecture.md` (принятые архитектурные решения)
+- ADR-0001 — `docs/adr/removed.md#0001-harness-architecture` (принятые архитектурные решения)
 - Best-practices research — `docs/research/agent-harnesses-best-practices.md` (P1–P15, A1–A8)
 - Интерфейсы текущих нод — `docs/reports/PERSISTENT_NODES_INTERFACES.md` (каталог ROS2-контрактов)
 - Прежний план — `docs/refactoring-plan.md` (514 строк; этот документ — его **консолидированная** замена в `docs/architecture/`)
@@ -466,7 +466,7 @@ class PersistentHarness(Node):
 ## 5. ADR-блоки по ключевым решениям
 
 Эти ADR — **встроены** в план, потому что они влияют на декомпозицию.
-Полные тексты — в `docs/adr/0001-harness-architecture.md` (там же §3
+Полные тексты — в `docs/adr/removed.md#0001-harness-architecture` (там же §3
 содержит отвергнутые альтернативы). Здесь — резюме с обоснованием.
 
 ### ADR-ORCH-001: Не выносим агент-цикл в LangGraph / AutoGen
