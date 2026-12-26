@@ -17,7 +17,7 @@ import pytest
 from rob_box_mcp_tools.core.rtttl_ru import records
 from rob_box_mcp_tools.engine import choir_find as cf
 from rob_box_mcp_tools.engine.classic import ClassicPick
-from rob_box_mcp_tools.engine.gen.choir import name_key
+from rob_box_mcp_tools.engine.gen.choir import ChoirPiece, name_key
 from rob_box_mcp_tools.engine.gen.choir_notes import order_song
 from rob_box_mcp_tools.engine.gen.folk_form import TOP, chords_of, folk_form, tolled
 from rob_box_mcp_tools.engine.gen.folk_words import TABLE, FolkSong, folk_song, folk_songs, laid, slots
@@ -62,6 +62,22 @@ def test_every_verse_fits_its_tune(song):
     syllables = [text for verse in told.song.lyrics for _at, text, _last in verse]
     assert [text for text in syllables if len(re.findall("[аеёиоуыэюя]", text.lower())) != 1] == []
     assert song.by and bool(song.record) != bool(song.score) and (not song.score or song.title and song.notes)
+
+
+@every_song
+def test_the_words_are_written_as_people_write_them(song):
+    """Они едут подписью к файлу песни: буквы те же, а знаков слогов и нот нет."""
+    letters = re.compile("[а-яё]", re.IGNORECASE)
+    assert letters.findall(song.text) == letters.findall("".join(song.verses))
+    assert not set("_=|") & set(song.text) and len(song.text.split("\n\n")) == len(song.verses)
+    assert ChoirPiece("песня", "record:x", folk=song).lyrics == song.text
+
+
+def test_the_choir_and_a_new_sentence_start_a_new_line():
+    assert SONGS["во поле берёза стояла"].text.splitlines()[:3] == [
+        "Во поле берёза стояла, во поле кудрявая стояла.", "Люли, люли, стояла, люли, люли, стояла.",
+        "Некому берёзу заломати, некому кудряву заломати."]
+    assert SONGS["из за острова на стрежень"].text.startswith("Из-за острова на стрежень, на простор речной волны")
 
 
 @every_song

@@ -86,7 +86,9 @@ class ChoirPiece:
 
     @property
     def lyrics(self) -> str:
-        """Слова новой песни для записи библиотеки."""
+        """Слова новой или народной песни для записи библиотеки."""
+        if self.folk is not None:
+            return str(self.folk.text)
         parts = (self.song.verse, self.song.chorus, self.song.second) if self.song is not None else ()
         return "\n\n".join("\n".join(part) for part in parts)
 
