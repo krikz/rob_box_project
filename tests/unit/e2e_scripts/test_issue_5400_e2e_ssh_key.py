@@ -2,8 +2,9 @@
 """#5400: голосовой e2e входит на katana и на Sound Pi ключом выкатки, а не паролем.
 
 Раннер входит на katana, а харнесс уже с неё — на Sound Pi: ключ нужен на обоих шагах. На диск katana он не ложится —
-его держит ssh-агент, который живёт ровно до конца харнесса. Шаг ключа и запуск харнесса здесь исполняет bash, с
-настоящими ``ssh-keygen`` и ``ssh-agent``; вместо ``ssh`` — заглушка, которая выполняет удалённую команду на месте.
+его держит ssh-агент, который живёт ровно до конца харнесса. Ключи TTS идут туда же через stdin: в командной строке их
+видел бы любой процесс katana. Шаг ключа и запуск харнесса здесь исполняет bash, с настоящими ``ssh-keygen`` и
+``ssh-agent``; вместо ``ssh`` — заглушка, которая выполняет удалённую команду на месте.
 
 Run:
     python -m pytest tests/unit/e2e_scripts/test_issue_5400_e2e_ssh_key.py -v -o addopts=""
@@ -45,8 +46,8 @@ def _step(name: str) -> str:
 def _launch() -> str:
     """Команда, которой раннер запускает харнесс на katana."""
     step = _step("E2E voice test (atomic harness)")
-    start = step.index('ssh $E2E_SSH "ros2@${E2E_HOST}"')
-    return step[start: step.index('< "$E2E_SSH_KEY"') + len('< "$E2E_SSH_KEY"')]
+    end = '| tee /tmp/e2e_atomic_out.log"'
+    return step[step.index("{ printf"): step.index(end) + len(end)]
 
 
 def _new_key(file: Path) -> str:
@@ -62,7 +63,8 @@ def test_no_password_is_left():
 
 def test_every_command_to_the_machines_uses_the_key():
     """Команда без ``$E2E_SSH`` пошла бы без ключа и поверила бы любой машине за этим адресом."""
-    commands = [line.strip() for line in WORKFLOW.splitlines() if re.match(r"\s*(if |\w+=\"\$\()?(ssh|scp|rsync) ", line)]
+    commands = [line.strip() for line in WORKFLOW.splitlines()
+                if re.match(r"\s*(if |\w+=\"\$\(|{ .* } \| )?(ssh|scp|rsync) ", line)]
     assert len(commands) > 20
     assert [line for line in commands if "$E2E_SSH" not in line] == []
 
@@ -109,43 +111,46 @@ def test_key_step_checks_both_machines_against_the_checkout(tmp_path):
 
 
 @needs_ssh
+@pytest.mark.parametrize(("yandex", "minimax"), [("ya-secret", "mm-secret"), ("", "")], ids=["tts-keys", "no-tts-keys"])
 @pytest.mark.parametrize("key_is_good", [True, False], ids=["key", "broken-key"])
-def test_the_harness_gets_the_key_from_an_agent_that_dies_with_it(tmp_path, key_is_good):
-    """Харнесс видит ключ в агенте и в уборке; на диске katana ключа нет, агента после прогона тоже."""
+def test_the_harness_gets_the_keys_by_stdin(tmp_path, key_is_good, yandex, minimax):
+    """Харнесс видит ключ ssh в агенте, и в уборке тоже; после прогона агента нет. Ключей TTS может не быть вовсе."""
     key = tmp_path / "robbox_deploy_key"
     public = _new_key(key)
     if not key_is_good:
         key.write_text("не ключ\n", encoding="utf-8")
     binaries = tmp_path / "bin"
     binaries.mkdir()
-    # Удалённая машина: sshd отдаёт команду оболочке, а stdin — ей же.
-    (binaries / "ssh").write_text('#!/bin/bash\nexec bash -c "${@: -1}"\n', encoding="utf-8")
+    # Удалённая машина: sshd отдаёт команду оболочке, а stdin — ей же. Командную строку видят все.
+    (binaries / "ssh").write_text(f'#!/bin/bash\necho "$@" > {tmp_path}/argv\nexec bash -c "${{@: -1}}"\n', encoding="utf-8")
     harness = tmp_path / "harness.sh"
     harness.write_text(
         "#!/bin/bash\n"
         f"trap 'ssh-add -L > {tmp_path}/in_cleanup' EXIT\n"
         f"ssh-add -L > {tmp_path}/in_harness\n"
         f'echo "$SSH_AGENT_PID" > {tmp_path}/agent_pid\n'
-        'echo "robot $ROBOT_HOST:$ROBOT_SSH_PORT run $GITHUB_RUN_ID args $*"\n', encoding="utf-8")
+        'echo "robot $ROBOT_HOST:$ROBOT_SSH_PORT run $GITHUB_RUN_ID args $*"\n'
+        'echo "tts $YANDEX_API_KEY|$MINIMAX_API_KEY"\n', encoding="utf-8")
     for script in (binaries / "ssh", harness):
         script.chmod(0o755)
     environment = {
         "PATH": f"{binaries}:{os.environ['PATH']}", "HOME": str(tmp_path), "TMPDIR": str(tmp_path),
         "E2E_SSH": "-i key", "E2E_SSH_KEY": str(key), "E2E_HOST": "katana.lan", "E2E_ROBOT_HOST": "192.168.2.121",
-        "E2E_ROBOT_SSH_PORT": "2222", "RID": "77", "YKEY": "", "MMKEY": "", "SERIES_CLEAN": "",
+        "E2E_ROBOT_SSH_PORT": "2222", "RID": "77", "YKEY": yandex, "MMKEY": minimax, "SERIES_CLEAN": "",
         "CMD": f"{harness} --text 'Робот, привет'",
     }
     launch = _launch().replace("/tmp/e2e_atomic_out.log", str(tmp_path / "out.log"))
 
     result = subprocess.run(["bash", "-e", "-c", launch], env=environment, capture_output=True, text=True, timeout=60)
 
+    assert "secret" not in (tmp_path / "argv").read_text(encoding="utf-8"), "ключ TTS виден в списке процессов"
     if not key_is_good:
         assert result.returncode != 0
         assert not (tmp_path / "in_harness").exists(), "без ключа харнесс робота не увидит — начинать нечего"
         return
     assert result.returncode == 0, result.stderr
     assert (tmp_path / "out.log").read_text(encoding="utf-8") == (
-        "robot 192.168.2.121:2222 run 77 args --text Робот, привет\n")
+        f"robot 192.168.2.121:2222 run 77 args --text Робот, привет\ntts {yandex}|{minimax}\n")
     for moment in ("in_harness", "in_cleanup"):
         assert (tmp_path / moment).read_text(encoding="utf-8").strip() == public
     agent = int((tmp_path / "agent_pid").read_text(encoding="utf-8"))
