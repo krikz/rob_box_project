@@ -1,8 +1,12 @@
 # ADR-0044: PR-comment bot — contract-drift vs rebase-candidate классификация красного CI
 
+> **Статус:** частично. **Тема:** Как работаем.
+> **Суть:** Бот пишет в PR, почему красный CI: разошёлся контракт или нужен rebase.
+> **Устарело:** merge-gate, на который ссылается текст, удалён.
+
 | Поле | Значение |
 |---|---|
-| Статус | Proposed (после merge → Accepted) |
+| Статус при написании | Proposed (после merge → Accepted) |
 | Дата | 2026-09-01 |
 | Автор | devops (Hermes Agent); ретро-карточка `t_527e1231`, process-fix `t_58c69473` |
 | Родители | ADR-0035 (stale-after-upstream-fix auto-detect), ADR-0036 (mis-scope task guard), ADR-AF-0030 (ADR-нумерация SOT) |

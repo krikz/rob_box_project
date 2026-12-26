@@ -1,7 +1,11 @@
 # ADR-0089 — AI HAT+ 26 TOPS (Hailo-8) deployment на Vision Pi: face / object detection + journal
 
+> **Статус:** частично. **Тема:** Зрение.
+> **Суть:** Людей, лица и предметы робот распознаёт на отдельном ускорителе Hailo-8 на Vision Pi, а не на процессоре.
+> **Устарело:** §8 заменён ADR-0123, запуск — ADR-0110; остановка перед человеком по камере (фаза 1) не сделана.
+
 **Дата:** 2026-09-14
-**Статус:** Accepted (research-backed, Phase 1 ready for PoC)
+**Статус при написании:** Accepted (research-backed, Phase 1 ready for PoC)
 **Автор:** devops worker (карточка t_b9b6cf73, issue #2349, по research note `~/.hermes/profiles/architect/notes/ai-hat-26-tops-research.md`)
 **Тип:** hardware + architecture decision (Vision Pi expansion, расширение perception pipeline)
 **Связанные ADR:** ADR-0010 (perception-bridge), ADR-0027 (Meta Quest AR), ADR-0028 (avatar-supervisor), ADR-0065 (wake-words SSoT), ADR-0070 (wake-gate), ADR-0086 (eventbus bridge)

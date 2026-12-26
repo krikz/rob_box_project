@@ -36,7 +36,7 @@ occasion=...)` → `_run_turn` → TTS-реплика «о, привет, Ден
 || Артефакт | Где проверять | Статус на 2026-09-15 |
 |---|---|---|---|
 | ADR-0103 смержен | `git merge-base --is-ancestor e7c9abc6 HEAD` → exit 0 | ✅ merged 2026-09-15 13:37 |
-| ADR-0102 принят | `docs/adr/0102-turn-occasion-api-contract.md` в `develop` | ⏳ PR #2581 OPEN |
+| ADR-0102 принят | `docs/adr/removed.md#0102-turn-occasion-api-contract` в `develop` | ⏳ PR #2581 OPEN |
 | `core/occasion.py` существует | `git ls-files src/rob_box_voice/rob_box_voice/core/occasion.py` | ❌ нет (после PR-A) |
 | `OccasionGate.may_speak` импортируется | `python -c "from rob_box_voice.core.occasion import OccasionGate"` | ❌ нет (после PR-A) |
 | `EventDetector` имеет прода-импортёра | `git grep "from rob_box_perception.core.event_detector import EventDetector" -- src/ \| wc -l` → ≥2 (тест + `core/occasion.py`) | ⏳ (после PR-A, ADR-0103 §6.9) |

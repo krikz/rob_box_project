@@ -3,7 +3,7 @@
 > Код провайдеров (`rob_box_llm`) живёт в репозитории ядра [krikz/rob_box_dialog_core](https://github.com/krikz/rob_box_dialog_core); пути `src/rob_box_llm/…` ниже — в нём (копия в этом репо удалена, #4932).
 
 > Проектный документ для PR [#907](https://github.com/krikz/rob_box_project/pull/907).
-> Архитектурное решение зафиксировано в [ADR-0002](../docs/adr/0002-minimax-provider.md).
+> Архитектурное решение зафиксировано в [ADR-0002](../docs/adr/removed.md#0002-minimax-provider).
 
 ## 1. Резюме решения
 
@@ -30,7 +30,7 @@ PR #907 (`feature/harness-p0-foundation` → `develop`) на момент ана
 - `src/rob_box_llm/rob_box_llm/providers/mimo.py` — Xiaomi MiMo;
 - `FakeLLMProvider` и offline unit-тесты;
 - типизированная иерархия `ProviderError`;
-- `docs/adr/0001-harness-architecture.md` — целевая архитектура харнесов.
+- `docs/adr/removed.md#0001-harness-architecture` — целевая архитектура харнесов.
 
 ### 2.1 Ограничения текущего контракта
 
@@ -451,7 +451,7 @@ Gate: golden metadata tests для sample rate/format, fallback tests, суще�
 ## 14. Источники
 
 - PR #907: https://github.com/krikz/rob_box_project/pull/907
-- ADR-0001: `docs/adr/0001-harness-architecture.md`
+- ADR-0001: `docs/adr/removed.md#0001-harness-architecture`
 - MiniMax OpenAI SDK: https://platform.minimax.io/docs/api-reference/text-openai-api
 - MiniMax Chat Completions: https://platform.minimax.io/docs/api-reference/text-chat-openai
 - MiniMax model invocation/endpoints: https://platform.minimax.io/docs/guides/text-generation
@@ -467,7 +467,7 @@ TTS-специфичные вопросы — маппинг `TTSSettings` ↔ M
 на стороне `tts_node`, sync vs streaming решение (sync) и raw-bytes
 vs base64 (raw hex-decode) — вынесены в отдельные документы:
 
-- [`docs/adr/0003-minimax-tts-architecture.md`](docs/adr/0003-minimax-tts-architecture.md) — ADR с обоснованием решений и trade-offs.
+- [`docs/adr/removed.md#0003-minimax-tts-architecture`](docs/adr/removed.md#0003-minimax-tts-architecture) — ADR с обоснованием решений и trade-offs.
 - [`docs/architecture/minimax-tts-architecture.md`](docs/architecture/minimax-tts-architecture.md) — реализационный справочник: полные таблицы маппинга, цепочки преобразований, схема конфигурации.
 - [`docs/diagrams/minimax-tts-sequence.mmd`](docs/diagrams/minimax-tts-sequence.mmd) — sequence-диаграмма end-to-end потока.
 

@@ -110,7 +110,7 @@ docker exec voice-assistant python3 /tmp/measure_tts_voice_distinctness.py \
 
 ```
 docs/adr/0127-speaker-register-name-conflict.md     — решение и отклонённые альтернативы
-docs/adr/0097-speaker-register-upsert-vs-update.md  — UPSERT-семантика register()
+docs/adr/removed.md#0097-speaker-register-upsert-vs-update  — UPSERT-семантика register()
 evidence/tts-voice-distinctness-2026-09-22/         — матрицы косинусов, питч-эксперимент
 PR #2743                                            — pytest -v + проигрыш на боевых эмбеддингах (evidence удалён по ADR-0166)
 scripts/e2e/measure_tts_voice_distinctness.py       — замерялка

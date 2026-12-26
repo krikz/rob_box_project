@@ -1,8 +1,11 @@
 # ADR-0163: Порядок в документации; spec-driven попытка (OpenSpec, GSD) — deprecated
 
+> **Статус:** действует. **Тема:** Как работаем.
+> **Суть:** Документация: одна точка входа AGENTS.md, карта docs/README.md, правило, куда класть новый файл.
+
 | Поле | Значение |
 |---|---|
-| Статус | Proposed (только анализ и пометки; переносов и удалений в этом PR нет) |
+| Статус при написании | Proposed (только анализ и пометки; переносов и удалений в этом PR нет) |
 | Дата | 2026-11-05 |
 | Автор | Claude Code (шиди) по задаче товарища Шифу 05.11: «навести порядок в документации; была попытка перейти на spec-driven, что-то пошло не так, надо вычистить» |
 | Домен | RT-нумерация (документация репо целиком). Номер 0162 оставлен параллельному ADR «текущий процесс + hermes/agent-flow deprecated» |
@@ -115,7 +118,7 @@
 |---|---|---|---|
 | `docs/architecture/SYSTEM_OVERVIEW.md:95,152` | «2×10S LiPo», «37V (10S LiPo) × 2». В `HARDWARE.md:713–745` (исправлен 28.10) — 2× smartONE 10S2P **Li-ion**, параллельно, 36/42 В | по коду (два файла противоречат друг другу); факт про батарею — с этикетки, фото Шифу 28.10 | шаг 2 |
 | `README.md`, раздел «Cold-start при недоступных образах (Vision Pi)» | `supercollider`, `voice-assistant`, `telegram-bot`, `avatar-arbiter` описаны как сервисы Vision Pi. По `docker/sound/docker-compose.yaml` они на Sound Pi (ADR-0159, с 19–20.10) | по коду | шаг 2 |
-| `AGENTS.md`, «Где это уже записано» | ссылка `docs/adr/0013-incremental-delivery-over-big-bang.md` битая: файл переименован в `AF-0013-…`, а номер `0013` теперь у `0013-respeaker-dsp-tuning-mix-ch0.md` | измерено (link-check) | шаг 2, согласовать с ADR-0162 (тот же файл) |
+| `AGENTS.md`, «Где это уже записано» | ссылка `0013-incremental-delivery-over-big-bang` битая: файл переименован в `AF-0013-…`, а номер `0013` теперь у `0013-respeaker-dsp-tuning-mix-ch0.md` | измерено (link-check) | шаг 2, согласовать с ADR-0162 (тот же файл) |
 | `README.md` | битые пути `docker/monitor_system.sh`, `scripts/setup/setup_vision_pi.sh:setup_autostart` (второй — ссылка на функцию, не битая) | измерено | шаг 2 |
 | `docs/guides/POWER_MANAGEMENT.md:93,110,180` | 3–5S/4S LiPo — это про HAT питания RPi, не про батарею робота | по коду; **не ошибка**, но читается как противоречие | пометить контекст в шаге 2 |
 | Точки входа «как работать» | `AGENTS.md`, `CONTRIBUTING.md` (983 строки), `.github/copilot-instructions.md` (сейчас «главное» в нём — `.agents/skills/context-engineering` и метка `source:gsd`), `.cursorrules`, `docs/development/AGENT_GUIDE.md` (1172 строки), `CONTEXT.md`. Шесть мест, разные правила | по коду | одна точка входа — `AGENTS.md` (§3), остальные ссылаются на неё; согласовать с ADR-0162. `AGENT_GUIDE.md` удалён 22.12.2026 |

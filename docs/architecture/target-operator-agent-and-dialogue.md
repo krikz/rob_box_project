@@ -1256,8 +1256,8 @@ Quest-трекеры становятся кэшем `/avatar/state`.
 
 ## 15. Связанные документы
 
-- `docs/adr/0001-harness-architecture.md` — исходная схема ports & adapters
-- `docs/adr/0021-dialogue-node-decomposition-discipline.md` — CC-бюджет, сторож
+- `docs/adr/removed.md#0001-harness-architecture` — исходная схема ports & adapters
+- `docs/adr/removed.md#0021-dialogue-node-decomposition-discipline` — CC-бюджет, сторож
 - `docs/adr/0027-meta-quest-ar-control.md` — §3.4 маршрутизация Quest-STT
 - `docs/adr/0028-avatar-supervisor.md` — floor, режимы, §4.5 параметрический канал
 - `docs/architecture/avatar-supervisor-agent.md` — wire-контракт `/avatar/command` v1

@@ -1,6 +1,9 @@
 # ADR-0081 — teleop_floor ↔ twist_mux: единое решение о блокировке
 
-**Status:** accepted (2026-09-09, Шифу: GOODWORKRINKZ в PR #2200 + krikz в issue #2191)
+> **Статус:** действует. **Тема:** Езда и карта.
+> **Суть:** Кто рулит роботом: аварийный стоп, потом пульт, потом шлем, и только затем Telegram, голос и навигация.
+
+**Статус при написании:** accepted (2026-09-09, Шифу: GOODWORKRINKZ в PR #2200 + krikz в issue #2191)
 **Amends:** ADR-0028 §4.2 (LockManager) + ADR-0028 §7 «Открытый вопрос 1»
 **Scope:** `twist_mux` input gating + arbiter/Quest bridge
 **Supersedes:** ADR-0080 (draft, 2026-09-08) — перенумерован из-за коллизии

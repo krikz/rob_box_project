@@ -17,7 +17,7 @@
 |---|---|---|
 | [`docs/adr/0080-voice-and-headset-control-eight-seams.md`](../adr/0080-voice-and-headset-control-eight-seams.md) | **основной**: восемь швов, двенадцать проверяемых инвариантов, порядок закрытия волнами | Proposed, влит |
 | [`docs/adr/0081-teleop-floor-twist-mux-bridge.md`](../adr/0081-teleop-floor-twist-mux-bridge.md) | связка `teleop_floor` ↔ `twist_mux`, решения владельца Q1–Q4, замер на роботе | Accepted, влит |
-| [`docs/adr/0082-amendment-0027-meta-quest-api-drift-fix.md`](../adr/0082-amendment-0027-meta-quest-api-drift-fix.md) | приведение `meta-quest-api.md` в соответствие с кодом | влит |
+| [`docs/adr/removed.md#0082-amendment-0027-meta-quest-api-drift-fix`](../adr/removed.md#0082-amendment-0027-meta-quest-api-drift-fix) | приведение `meta-quest-api.md` в соответствие с кодом | влит |
 | [`docs/architecture/target-operator-agent-and-dialogue.md`](../architecture/target-operator-agent-and-dialogue.md) §13.0 | статус 13 шагов прежнего плана миграции, **проверенный чтением кода** | обновлён |
 | [`CONTEXT.md`](../../CONTEXT.md) | доменный словарь; добавлены: отображение floor, каталог протокола, реплика, ход, сегментация речи | обновлён |
 

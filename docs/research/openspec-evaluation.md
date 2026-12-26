@@ -217,7 +217,7 @@ OpenSpec "built for brownfield" — подходит. **Если** в будущ
 ```markdown
 ## Why
 
-См. [ADR-AF-0026 (recovery card)](../../../docs/adr/0026-recovery-card-contract.md)
+См. [ADR-AF-0026 (recovery card)](../../../docs/adr/removed.md#0026-recovery-card-contract)
 — этот change реализует contract worker'а для recovery-карточек.
 
 [собственно Why текст...]

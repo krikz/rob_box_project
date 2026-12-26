@@ -61,7 +61,7 @@
 
 ## 2. Целевая архитектура (резюме ADR)
 
-Полная версия — в `docs/adr/0001-harness-architecture.md`. Кратко:
+Полная версия — в `docs/adr/removed.md#0001-harness-architecture`. Кратко:
 
 ```
 Adapters:    DialogHarness | PersistentHarness(s) | TelegramHarness

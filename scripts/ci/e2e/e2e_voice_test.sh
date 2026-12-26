@@ -1233,7 +1233,7 @@ if [ -n "$SCENARIO_FILE" ] && [ -z "$ACCEPTANCE_FILE" ] && [ "$ACCEPTANCE_SKIP" 
     log "     3) <scenario_prefix>_acceptance.json  (prefix = strip _v<N>/_suite)"
     log "     4) <scenario_prefix>_acceptance_v<N>.json"
     log "   Обход (НЕ рекомендуется): --acceptance-skip"
-    log "   Подробнее: docs/adr/0022-process-e2e-done-gates.md §4.1"
+    log "   Подробнее: docs/adr/removed.md#0022-process-e2e-done-gates §4.1"
     mkdir -p "$OUT_DIR"
     cat > "$OUT_DIR/acceptance.json" <<EOF
 {

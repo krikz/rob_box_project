@@ -1,7 +1,11 @@
 # ADR-0120 — vision-face: согласование имён ENV с vision-hailo (убрать `FACE_*` namespace)
 
+> **Статус:** частично. **Тема:** Зрение.
+> **Суть:** У лица и предметов на плате свои переменные; внутри контейнера имена одинаковые.
+> **Устарело:** верен только §8, остальное отменено на следующий день.
+
 **Дата:** 2026-09-15
-**Статус:** Accepted (issue #2655, F-1 из component review 2026-09-15, t_4b487ef8)
+**Статус при написании:** Accepted (issue #2655, F-1 из component review 2026-09-15, t_4b487ef8)
 **Автор:** architect worker (kanban t_53258025)
 **Тип:** architecture decision + bug-fix (silently-broken integration, MEDIUM severity)
 

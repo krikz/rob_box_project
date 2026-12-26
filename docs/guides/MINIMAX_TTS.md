@@ -5,7 +5,7 @@
 > Гайд по подключению `MiniMaxTTSProvider` к роботу и его использованию
 > в коде и ROS2-нодах. Архитектурный контракт и решения описаны в
 > [`docs/architecture/minimax-tts-architecture.md`](../architecture/minimax-tts-architecture.md)
-> и [`docs/adr/0003-minimax-tts-architecture.md`](../adr/0003-minimax-tts-architecture.md);
+> и [`docs/adr/removed.md#0003-minimax-tts-architecture`](../adr/removed.md#0003-minimax-tts-architecture);
 > этот документ — **практическая инструкция**, которую можно дать
 > оператору или интегратору.
 
@@ -570,8 +570,8 @@ Bearer eyJhbG...`.
 ## 8. Связанные документы
 
 * [`docs/architecture/minimax-tts-architecture.md`](../architecture/minimax-tts-architecture.md) — реализационный контракт, маппинг параметров, sequence-диаграмма, retry-политика.
-* [`docs/adr/0003-minimax-tts-architecture.md`](../adr/0003-minimax-tts-architecture.md) — ADR с обоснованием решений.
-* [`docs/adr/0002-minimax-provider.md`](../adr/0002-minimax-provider.md) — родительский ADR по провайдеру MiniMax (LLM + TTS).
+* [`docs/adr/removed.md#0003-minimax-tts-architecture`](../adr/removed.md#0003-minimax-tts-architecture) — ADR с обоснованием решений.
+* [`docs/adr/removed.md#0002-minimax-provider`](../adr/removed.md#0002-minimax-provider) — родительский ADR по провайдеру MiniMax (LLM + TTS).
 * [`docs/architecture/minimax-provider.md`](../architecture/minimax-provider.md) — обзорный архитектурный документ.
 * [`docs/diagrams/minimax-tts-sequence.mmd`](../diagrams/minimax-tts-sequence.mmd) — sequence-диаграмма вызова.
 * [`src/rob_box_llm/rob_box_llm/providers/minimax_tts.py`](https://github.com/krikz/rob_box_dialog_core/blob/main/src/rob_box_llm/rob_box_llm/providers/minimax_tts.py) — реализация провайдера.

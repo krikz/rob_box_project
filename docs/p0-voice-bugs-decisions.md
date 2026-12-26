@@ -60,7 +60,7 @@
 - Решение Шифу 11.09 (P0-лист, 4 voice-bugs) — ретро-валидация из `docs/retros/orphan-stale-no-agent-assign-2026-09-14.md` (метод: parent task `t_19342112`).
 - Комментарии Шифу (GOODWORKRINKZ) на #2131 (08.09 06:29 UTC) — парный дефект с #2132.
 - PR #2153 (функциональный fix #2131, смержен в develop, ожидает e2e PASS).
-- ADR-0022 (GATE-2 stale-candidate workflow) — `docs/adr/0022-process-e2e-done-gates.md`.
+- ADR-0022 (GATE-2 stale-candidate workflow) — `docs/adr/removed.md#0022-process-e2e-done-gates`.
 
 ## 7. PM-default: alert-канал для stale-candidate (2026-09-15)
 

@@ -104,7 +104,7 @@ flowchart LR
 | Карта документации | [docs/README.md](docs/README.md) ([ADR-0163](docs/adr/0163-docs-structure-and-spec-driven-deprecation.md)) |
 | Словарь терминов | [CONTEXT.md](CONTEXT.md) |
 | Решения товарища Шифу | [docs/shifu-decisions.md](docs/shifu-decisions.md) |
-| Все архитектурные решения (ADR) | [docs/adr/](docs/adr/) |
+| Действующие решения (ADR), списком по темам | [docs/adr/](docs/adr/README.md) |
 | Процесс: координатор и воркеры | [docs/process/claude-coordinator-robot-flow.md](docs/process/claude-coordinator-robot-flow.md) |
 | Быстрый старт и неполадки | [QUICK_START.md](docs/guides/QUICK_START.md), [TROUBLESHOOTING.md](docs/guides/TROUBLESHOOTING.md) |
 | HIL: симуляция на стеке робота | [scripts/hil/](scripts/hil/), [docker/sim/](docker/sim/) |

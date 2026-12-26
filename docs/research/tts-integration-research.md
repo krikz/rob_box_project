@@ -19,13 +19,13 @@ PR #907 `feat: MiniMax TTS integration` в
 - `docs/research/minimax-tts-api.md` — полный ресёрч по публичному API
   MiniMax TTS (514 строк, 15 разделов; использован как первоисточник
   для раздела 2).
-- `docs/adr/0003-minimax-tts-architecture.md` — архитектурное решение
+- `docs/adr/removed.md#0003-minimax-tts-architecture` — архитектурное решение
   по TTS-провайдеру.
-- `docs/adr/0004-minimax-tts-integration-design.md` — точки расширения и
+- `docs/adr/removed.md#0004-minimax-tts-integration-design` — точки расширения и
   retry-политика.
-- `docs/adr/0006-minimax-tts-pydantic-settings-config.md` — pydantic-схема
+- `docs/adr/removed.md#0006-minimax-tts-pydantic-settings-config` — pydantic-схема
   конфига.
-- `docs/adr/0007-minimax-tts-integration-final.md` — финальный синтез
+- `docs/adr/removed.md#0007-minimax-tts-integration-final` — финальный синтез
   (надстройка над 0003/0004).
 - Исходники:
   - `src/rob_box_llm/rob_box_llm/tts.py` — ABC `TTSProvider` + value objects
@@ -522,7 +522,7 @@ Pay-as-you-go: `extra_info.usage_characters` = биллинговый счётч
 | `aclose()` идемпотентен | ✅ | `minimax_tts.py:663-670` |
 | Закрытие только self-owned клиента | ✅ | `if self._owns_client and not self._client.is_closed` |
 | HTTP-таймаут | ✅ | `timeout=` kwarg (default 30.0) |
-| pydantic-схема конфига | ✅ | ADR-0006 (`docs/adr/0006-minimax-tts-pydantic-settings-config.md`) |
+| pydantic-схема конфига | ✅ | ADR-0006 (`docs/adr/removed.md#0006-minimax-tts-pydantic-settings-config`) |
 
 ---
 
@@ -729,12 +729,12 @@ Pay-as-you-go: `extra_info.usage_characters` = биллинговый счётч
 ### 8.2 Документация проекта
 
 **ADR (архитектурные решения):**
-- `docs/adr/0001-harness-architecture.md` — P0 foundation, выбор «tiny ABC over factory»
-- `docs/adr/0002-minimax-provider.md` — LLM-провайдер MiniMax (верхний уровень)
-- `docs/adr/0003-minimax-tts-architecture.md` — TTS-архитектура
-- `docs/adr/0004-minimax-tts-integration-design.md` — точки расширения, retry, registry hook
-- `docs/adr/0006-minimax-tts-pydantic-settings-config.md` — pydantic-схема конфига
-- `docs/adr/0007-minimax-tts-integration-final.md` — финальный синтез
+- `docs/adr/removed.md#0001-harness-architecture` — P0 foundation, выбор «tiny ABC over factory»
+- `docs/adr/removed.md#0002-minimax-provider` — LLM-провайдер MiniMax (верхний уровень)
+- `docs/adr/removed.md#0003-minimax-tts-architecture` — TTS-архитектура
+- `docs/adr/removed.md#0004-minimax-tts-integration-design` — точки расширения, retry, registry hook
+- `docs/adr/removed.md#0006-minimax-tts-pydantic-settings-config` — pydantic-схема конфига
+- `docs/adr/removed.md#0007-minimax-tts-integration-final` — финальный синтез
 - `docs/adr/0007a-minimax-tts-reliability-fragment.md` — reliability (фрагмент)
 - `docs/adr/0007b-minimax-tts-ros2-audio-contract-fragment.md` — ROS2 AudioData contract
 

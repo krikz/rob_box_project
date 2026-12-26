@@ -4,7 +4,7 @@
 **Статус:** Draft (v1)
 **Автор:** architect (Hermes Agent)
 **Контекст:** Kanban-задача `t_e23474f4` (parent для задач `t_6c0600d7`, `t_ace66f51`).
-**Связанные документы:** `docs/adr/0001-harness-architecture.md`, `docs/refactoring-plan.md`, `src/rob_box_core/README.md`, `src/rob_box_llm/README.md`.
+**Связанные документы:** `docs/adr/removed.md#0001-harness-architecture`, `docs/refactoring-plan.md`, `src/rob_box_core/README.md`, `src/rob_box_llm/README.md`.
 **Назначение:** справочник паттернов, который будут использовать следующие этапы планирования (P1/P2). Документ описывает **как устроены современные харнесы**, а не как мы их реализуем — наша реализация зафиксирована в ADR-0001.
 
 ---

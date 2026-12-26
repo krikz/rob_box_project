@@ -283,7 +283,7 @@ CI на katana (или self-hosted `rob-box`) продолжает жёстко 
     раздел 1.2), но это низкий приоритет **не по размеру, а по риску**: любая правка этого файла
     инвалидирует ~10 GB кеша для `voice_assistant`+`supervisor`+`scenario_runner` (тест), и это тот же
     принцип цены, что зафиксирован в ADR-0100 (§3.2: «build cache voice_base не инвалидируется при
-    апгрейдах aiohttp — экономия ~10 GB pytorch/etc cache rebuild», `docs/adr/0100-aiohttp-apt-vs-pip-voice-assistant.md:126`)
+    апгрейдах aiohttp — экономия ~10 GB pytorch/etc cache rebuild», `docs/adr/removed.md#0100-aiohttp-apt-vs-pip-voice-assistant:126`)
     и в исходном коммите `337548a38` («Kept off voice_base on purpose: changing voice_base would
     invalidate the ~10 GB pytorch etc. cache for every consumer», процитировано в ADR-0100:34). Делать
     это отдельной, узкой, тщательно протестированной карточкой — не попутно с остальным планом.
@@ -816,7 +816,7 @@ ssh vision-pi "cd /path/to/docker/vision && time docker compose pull led-matrix"
 
 ## 11. Связь с ADR
 
-- **ADR-0100** (`docs/adr/0100-aiohttp-apt-vs-pip-voice-assistant.md`) — формально о другом (apt vs pip
+- **ADR-0100** (`docs/adr/removed.md#0100-aiohttp-apt-vs-pip-voice-assistant`) — формально о другом (apt vs pip
   версия `aiohttp`), но фиксирует **тот же принцип**, что раздел 3 (пункт 10) и раздел 10 этого документа
   применяют к `voice_base`: цена правки `voice_base` — инвалидация ~10 GB кеша для всех потребителей
   (§3.2, цитата коммита `337548a38`: «Kept off voice_base on purpose…», ADR-0100:34). Прямого конфликта

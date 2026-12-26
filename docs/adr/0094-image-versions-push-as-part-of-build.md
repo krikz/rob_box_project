@@ -1,12 +1,16 @@
 # ADR-0094 — `.image-versions.*` SHA-tag push: живём в develop из build job (после утери ADR-0031)
 
+> **Статус:** частично. **Тема:** Сборка и выкатка.
+> **Суть:** Версии образов записывает в develop сама сборка, а проверка кода не пропускает версию, которой никто не пользуется.
+> **Устарело:** сборок Main и Vision больше нет, одна — L-Build Pi Services.yml на три платы.
+
 **Дата:** 2026-09-14
-**Статус:** Accepted (фиксация текущего положения + lint-чекер для phantom env-переменных)
+**Статус при написании:** Accepted (фиксация текущего положения + lint-чекер для phantom env-переменных)
 **Автор:** architect (карточка t_dfc688db, issue #2426, по результату ADR-сверки t_a6f2f7e5)
 **Тип:** architecture decision, recovering lost ADR
 **Связанные ADR:** ADR-AF-0030 (нумерация — два домена AF/RT), ADR-0018 (честность), ADR-0116 (nightly-review persistence), ADR-0089 (AI HAT+ deployment — соседний docker/vision overlay)
 **Связанные issues:** #1630 (первоначальный запрос — вынести push в отдельный workflow), #2425 (phantom `MICRO_ROS_AGENT_TAG`), #2377 (phantom SUPERVISOR_TAG/QUEST_TAG), #1388 (race-safe retry), #1560 (concurrency gate)
-**Заменяет:** `docs/adr/0031-sha-tag-push-out-of-build-workflow.md` (утерян при renumber 25.08, PR #1662 → `0031-gsd-orphan-triage.md`)
+**Заменяет:** `docs/adr/0031-sha-tag-push-out-of-build-workflow` (утерян при renumber 25.08, PR #1662 → `0031-gsd-orphan-triage.md`)
 
 > **Почему ADR-0094, а не «восстановление ADR-0031».** ADR-AF-0030 §1.3 запрещает
 > переиспользовать номер, под которым уже существует другой файл. 25.08 в develop
@@ -20,18 +24,18 @@
 
 ### 1.1 История утерянного ADR-0031
 
-25.08.2026 в develop существовал `docs/adr/0031-sha-tag-push-out-of-build-workflow.md`
+25.08.2026 в develop существовал `docs/adr/0031-sha-tag-push-out-of-build-workflow`
 (3 ревизии, последний коммит `5a49225a6`). В тот же день при renumber
 ADR-номеров (PR #1662) файл был заменён на `0031-gsd-orphan-triage.md`,
 а `0031-sha-tag-push-out-of-build-workflow.md` исчез из develop.
 
 ```
-$ git rev-list --all -- docs/adr/0031-sha-tag-push-out-of-build-workflow.md
+$ git rev-list --all -- docs/adr/0031-sha-tag-push-out-of-build-workflow
 5a49225a67d8af2df2d0fbb60d7de9037a6f8334
 8388c8f6bd08ec727332a10a8b5c205ecc0d12f1
 e8f34d1d6596e4e1c2344176a3ff65885a4e56c9
 
-$ git rev-list --all -- docs/adr/0031-gsd-orphan-triage.md | head -1
+$ git rev-list --all -- docs/adr/removed.md#0031-gsd-orphan-triage | head -1
 f43fd16fdb37c4d43609e0bde4dbee59e03ad312
 ```
 
@@ -58,7 +62,7 @@ $ ls .github/workflows/ | grep -i "update"
 # (пусто — L-Update Image Versions.yml не существует)
 
 $ ls docs/adr/0031*
-docs/adr/0031-gsd-orphan-triage.md        # это НЕ про image-versions
+docs/adr/removed.md#0031-gsd-orphan-triage        # это НЕ про image-versions
 
 $ git branch -r | grep image-versions
 # (пусто — ветки ci/image-versions-main/-vision не существуют)
