@@ -73,11 +73,12 @@ class TestFormatTimeRu:
 
         assert format_time_ru(datetime(2026, 8, 31, 0, 30)) == "ноль тридцать"
 
-    def test_one_oclock_singular(self):
-        """01:00 → «один час ровно» (час, не часов)."""
+    def test_one_oclock_is_just_an_hour(self):
+        """01:00 → «час ровно», 01:26 → «час двадцать шесть»: «один двадцать шесть» никто не говорит."""
         from datetime import datetime
 
-        assert format_time_ru(datetime(2026, 8, 31, 1, 0)) == "один час ровно"
+        assert format_time_ru(datetime(2026, 8, 31, 1, 0)) == "час ровно"
+        assert format_time_ru(datetime(2026, 8, 31, 1, 26)) == "час двадцать шесть"
 
     def test_two_oclock_genitive_singular(self):
         """02:00 → «два часа ровно» (часа, не часов)."""
@@ -105,14 +106,10 @@ class TestFormatTimeRu:
         assert format_time_ru(datetime(2026, 8, 31, 12, 0)) == "двенадцать часов ровно"
 
     def test_twelve_one(self):
-        """12:01 → «двенадцать одна минута» — НЕ делаем, формат
-        единичных минут упрощён. Проверяем что минута 1 читается как «одна»."""
+        """12:01 → «двенадцать ноль один»: «двенадцать один» на слух — не время."""
         from datetime import datetime
 
-        # В нашей упрощённой таблице минут: 1 → «один» (HOURS_RU[1]).
-        # Это компромисс: «двенадцать ноль-один» звучало бы уродливо;
-        # «двенадцать один» — приемлемо для голосового ассистента.
-        assert format_time_ru(datetime(2026, 8, 31, 12, 1)) == "двенадцать один"
+        assert format_time_ru(datetime(2026, 8, 31, 12, 1)) == "двенадцать ноль один"
 
     def test_fourteen_oclock(self):
         """14:00 → «четырнадцать часов ровно»."""
@@ -160,10 +157,11 @@ class TestFormatTimeRu:
         assert format_time_ru(datetime(2026, 8, 31, 13, 0)) == "тринадцать часов ровно"
 
     def test_seven_oh_five(self):
-        """07:05 → «семь пять» (без ведущего «ноль пять»)."""
+        """07:05 → «семь ноль пять», 07:10 → «семь десять»."""
         from datetime import datetime
 
-        assert format_time_ru(datetime(2026, 8, 31, 7, 5)) == "семь пять"
+        assert format_time_ru(datetime(2026, 8, 31, 7, 5)) == "семь ноль пять"
+        assert format_time_ru(datetime(2026, 8, 31, 7, 10)) == "семь десять"
 
     def test_invalid_type_raises(self):
         """Передали не datetime — TypeError (защита от тихой поломки)."""
@@ -234,10 +232,10 @@ class TestGetCurrentTimeTool:
         for key in ("time", "date", "weekday", "period", "iso", "formatted_time"):
             assert key in result.data, f"missing legacy field: {key}"
 
-    def test_execute_message_mentions_formatted_time(self):
-        """LLM читает ``message`` и видит русскую пропись — там она тоже есть."""
-        tool = self._make_tool()
-        result = tool.execute()
+    def test_execute_message_is_a_phrase_for_the_ear(self):
+        """``message`` код говорит вслух, когда модель прочла время и промолчала: время — прописью, без «20:41» и
+        «По-русски:» (живой робот 26.12.2026 17:41Z)."""
+        result = self._make_tool().execute()
 
-        # В message есть «По-русски: <formatted_time>».
-        assert result.data["formatted_time"] in result.message
+        assert result.message.startswith(f"Сейчас {result.data['formatted_time']}, {result.data['weekday']}, ")
+        assert result.data["time"] not in result.message and "По-русски" not in result.message
