@@ -121,14 +121,7 @@ from rob_box_llm.provider import LLMSettings
 from rob_box_mcp_tools.voice_request import REQUEST_TOPIC as VOICE_REQUEST_TOPIC
 from rob_box_voice.core import alone_feed, call_response, long_speech_face
 from rob_box_voice.core.known_piece_port import robot_knows
-from rob_box_voice.core.sound_answer import (
-    ModeOutcome,
-    SpeechAsClip,
-    _session_generation,
-    log_line,
-    phrase_from_event,
-    take_speech_outcome,
-)
+from rob_box_voice.core.sound_answer import SoundAnswerGate, SpeechAsClip, _session_generation, default_manifest
 from rob_box_voice.observability import is_metrics_enabled, start_metrics_server
 
 from . import robot_profile
@@ -190,19 +183,16 @@ def declare_params(node: Any) -> None:
     # Выбиратель пути пения (#4079) — тот же режим, что у пути музыки: значение ``mcp_server.music_chooser`` передаёт
     # launch (``rob_box_core.dialog_engine.shared_params``); пусто — умолчание ``chooser_model`` (цепочка).
     node.declare_parameter("music_chooser", "")
-    # Каталог файлов режима «отвечай звуками». Пустой — пакета §0.1 нет, клип не подменяет речь.
+    # Каталог файлов режима «отвечай звуками». Пустой — криков нет, робот отвечает словами.
     node.declare_parameter("sound_answer_clip_dir", "")
 
 
 def wire_sound_answer(node: Any) -> SpeechAsClip:
-    """Режим «отвечай звуками»: речь хода в режиме уходит клипом на штатный ``/voice/sound/trigger``.
+    """Режим «отвечай звуками»: речь хода в режиме уходит криком на штатный ``/voice/sound/trigger``.
 
     «Обычным голосом» снимает режим до хода; фразу об этом уже скажет ``set_voice``, второй реплики нет.
-    Фразу «сказал» говорит :func:`on_sound_answer` — только из ``finished`` и исходной речью, не клипом.
-    Имена, которые клипом не подменяются, диалог отдаёт сам (:func:`sound_answer_names`).
+    Имена, которые звуком не подменяются, диалог отдаёт сам (:func:`sound_answer_names`).
     """
-    from rob_box_voice.core.sound_answer import SoundAnswerGate, default_manifest
-
     pub = node.create_publisher(String, "/voice/sound/trigger", 10)
 
     def publish(payload: str) -> None:
@@ -215,8 +205,8 @@ def wire_sound_answer(node: Any) -> SpeechAsClip:
         str(node.get_parameter("sound_answer_clip_dir").value or ""),
         name_source=lambda: sound_answer_names(node),
     )
-    clip = SpeechAsClip(gate, node._ports.say, publish, node._session)
-    node._ports.say = say_with_sound_answer(node, clip)
+    clip = SpeechAsClip(gate, node._ports.say, publish, node._session, lambda line: node.get_logger().info(line))
+    node._ports.say = clip
     node._sound_stop_pub = node.create_publisher(String, "/voice/sound/stop", 10)
     return clip
 
@@ -245,46 +235,6 @@ def _confident_voice_names(registry: Any) -> Tuple[str, ...]:
     with lock if lock is not None else contextlib.nullcontext():
         voices = tuple(results.values())
     return tuple(name for name in (confident_name(voice) for voice in voices) if name)
-
-
-def _stopped_outcome() -> ModeOutcome:
-    """Исход обрыва. Форму команды («стоп») код уже сверил — в лог идёт она, не текст ответа."""
-    return ModeOutcome("stopped", reason="стоп")
-
-
-def sound_answer_line(node: Any) -> None:
-    """Строка лога из последнего исхода режима. Исхода нет — строки нет: тишина тоже честная.
-
-    Фразу строит :func:`log_line` из полей результата. Текст ответа модели сюда не попадает.
-    """
-    outcome = node._sound_answer.gate.take_outcome()
-    if outcome is not None:
-        node.get_logger().info(log_line(outcome))
-
-
-def on_sound_answer(clip: SpeechAsClip, msg: Any) -> None:
-    """``/voice/sound/event`` клипа режима: «сказал» только если код получил ``finished`` без причины."""
-    phrase = phrase_from_event(clip, msg)
-    if not phrase:
-        return
-    snap = clip._session.snapshot
-    clip.say_finished("", int(snap.epoch), phrase)
-
-
-def say_with_sound_answer(node: Any, clip: SpeechAsClip):
-    """``ports.say``: клип вместо речи плюс строка лога из исхода этого шага.
-
-    Исход забирается сразу после шага: поздний лог из другого хода эту строку уже не повторит.
-    """
-
-    def say(*args, **kwargs):
-        spoken = clip(*args, **kwargs)
-        outcome = take_speech_outcome(clip)
-        if outcome is not None:
-            node.get_logger().info(log_line(outcome))
-        return spoken
-
-    return say
 
 
 def _prefix(agent: str) -> str:
@@ -769,17 +719,12 @@ class DialogNode(Node):
             f"✅ dialog_node v2: {kn.AGENTS[0]}, " f"wake={self._wake[:3]}…, e2e={self._engine_events_state()}"
         )
 
-    def _on_sound_event(self, msg: SoundEvent) -> None:
-        """План слышит звук как раньше. Фраза режима — отдельно, исходной речью, и только на свой ``finished``."""
-        plan_host.on_sound(self, msg)
-        on_sound_answer(self._sound_answer, msg)
-
     def _subscribe(self) -> None:
         # Пароль-отзыв без вейка (#6706) отвечается кодом раньше адресации; остальное — в _on_utterance.
         self.create_subscription(UtteranceMsg, "/voice/stt/utterance", call_response.guard(self, self._on_utterance), 10)
         self.create_subscription(SpeakerResult, "/voice/speaker/result", self._on_speaker, 10)
         self.create_subscription(SpeechEvent, "/voice/speech/event", self._on_speech_event, 10)
-        self.create_subscription(SoundEvent, "/voice/sound/event", self._on_sound_event, 10)
+        self.create_subscription(SoundEvent, "/voice/sound/event", functools.partial(plan_host.on_sound, self), 10)
         self.create_subscription(String, MUSIC_STATE_TOPIC, self._on_music_state, _LATCHED)
         self.create_subscription(String, MUSIC_EVENT_TOPIC, functools.partial(plan_host.on_music_event, self), 10)
         self.create_subscription(
@@ -855,7 +800,7 @@ class DialogNode(Node):
                 self._sound_answer.gate.observe(
                     decision.text, self._session.snapshot.session_id, _session_generation(self._session.snapshot)
                 )
-                sound_answer_line(self)
+                self._sound_answer.report()
                 await self._engine.run(decision)
             except Exception as exc:  # noqa: BLE001 — упавший ход не роняет ноду, но громко
                 self.get_logger().error(f"🧭 [turn-v2] ход упал: {type(exc).__name__}: {exc}")
@@ -971,17 +916,11 @@ class DialogNode(Node):
         return True
 
     def _stop_sound_answer(self) -> None:
-        """Голосовой «стоп» до владельца клипа: STOP на ``/voice/sound/stop`` и снятие ожидания.
-
-        Поздний ``finished`` клипа, который останавливали, «Сказал.» не произнесёт: ожидания уже нет.
-        """
+        """Голосовой «стоп» до владельца звука: ``STOP`` на ``/voice/sound/stop`` рвёт крик режима. Что оборвано,
+        пишет он же."""
         body = String()
         body.data = "STOP"
         self._sound_stop_pub.publish(body)
-        self._sound_answer.gate.stop_pending()
-        self._sound_answer.stop()
-        self._sound_answer.gate.last_outcome = _stopped_outcome()
-        sound_answer_line(self)
 
     def _on_control(self, request: Any, response: Any) -> Any:
         """``DialogControl``: hold — кадр ``OperatorHold`` (TTL), resume — снять его, reset — новая сессия.

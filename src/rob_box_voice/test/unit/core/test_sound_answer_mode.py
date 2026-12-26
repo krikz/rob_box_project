@@ -1,15 +1,14 @@
 """ADR-0175 §1.2: режим «отвечай звуками» — решение кода, не второй путь звука.
 
-Гард: число, имя и причина ошибки клипом не подменяются. «Сказал» строится только
-из фактического ``finished``. ``started`` и ``skipped`` фразы успеха не дают.
+Гард: число, имя и причина ошибки звуком не подменяются. Крик — весь ответ: слов рядом с ним нет.
 """
 
 from __future__ import annotations
 
+import inspect
 import json
 from pathlib import Path
 
-from rob_box_dialog_msgs.msg import SoundEvent
 from rob_box_voice.core.sound_answer import (
     DISABLE_FORMS,
     ENABLE_FORMS,
@@ -17,31 +16,40 @@ from rob_box_voice.core.sound_answer import (
     ModeOutcome,
     SoundAnswerGate,
     SpeechAsClip,
-    StopFlag,
-    aborted,
-    arm,
     choose,
     classify,
-    finished_phrase,
     keeps_precise_text,
     load_manifest,
     log_line,
-    phrase_from_event,
-    take_speech_outcome,
 )
 
 _MANIFEST = Path(__file__).resolve().parents[3] / "config" / "sound_answer_manifest.json"
-_SAID = "Сказал."
 
 
-def test_stub_manifest_has_five_ids_and_no_foreign_files():
+class _Session:
+    """Сессия разговора: снимок без эпох и поколений, как у первого хода."""
+
+    class snapshot:  # noqa: N801 — поле сессии, не тип
+        session_id, epoch, session_generation = "s", 0, 0
+
+
+def _wrapped(gate):
+    """Обёртка порта речи и то, что из неё вышло: сказанное словами, посланные крики, строки лога."""
+    spoken, published, lines = [], [], []
+    clip = SpeechAsClip(
+        gate, lambda *a, **k: spoken.append(a[2]) or "speech", published.append, _Session(), lines.append
+    )
+    return clip, spoken, published, lines
+
+
+def test_manifest_has_five_ids_and_no_foreign_files():
     body = json.loads(_MANIFEST.read_text(encoding="utf-8"))
     ids = [row["id"] for row in body["clips"]]
     assert ids == ["bird", "seal", "elephant", "alligator", "growl"]
-    assert body["version"] == "stub-0"
+    assert body["version"] == "chimera-1"
     assert all("/" not in row["file"] and ".." not in row["file"] for row in body["clips"])
     loaded = load_manifest(str(_MANIFEST))
-    assert loaded.version == "stub-0"
+    assert loaded.version == "chimera-1"
     assert len(loaded.clips) == 5
 
 
@@ -73,15 +81,6 @@ def test_number_word_is_precise_text():
         assert choose(text, manifest).precise
 
 
-def test_said_only_from_finished():
-    assert finished_phrase(SoundEvent.KIND_FINISHED) == _SAID
-    assert finished_phrase(SoundEvent.KIND_STARTED) is None
-    assert finished_phrase(SoundEvent.KIND_SKIPPED, "not_found") is None
-    assert finished_phrase(SoundEvent.KIND_SKIPPED, "stopped") is None
-    assert finished_phrase(SoundEvent.KIND_FINISHED, "stopped") is None
-    assert _SAID not in ""
-
-
 def test_mode_lives_for_the_session_and_new_session_clears_it():
     gate = SoundAnswerGate(str(_MANIFEST), "")
     assert gate.observe("отвечай звуками", "s1", 0) == "enable"
@@ -107,35 +106,17 @@ def test_reset_keeps_session_id_but_raises_generation():
     assert session.snapshot.session_generation == 1
 
 
-def test_missing_file_does_not_replace_speech_or_claim_success(tmp_path):
+def test_missing_file_leaves_the_reply_in_words(tmp_path):
     gate = SoundAnswerGate(str(_MANIFEST), str(tmp_path))
     gate.observe("отвечай звуками", "s", 0)
-    assert gate.instead_of_speech("хорошо", "s", 0, "r1") is None
-    assert gate.on_finished("r1", SoundEvent.KIND_FINISHED) is None
-
-
-def test_ready_clip_replaces_speech_and_phrase_waits_for_finished(tmp_path):
-    (tmp_path / "bird.wav").write_bytes(b"")
-    gate = SoundAnswerGate(str(_MANIFEST), str(tmp_path))
-    gate.observe("отвечай звуками", "s", 0)
-    assert gate.instead_of_speech("привет", "s", 0, "r1") == "bird"
-    assert gate.on_finished("r1", SoundEvent.KIND_STARTED) is None
-    assert gate.on_finished("r1", SoundEvent.KIND_FINISHED) == _SAID
+    assert gate.instead_of_speech("хорошо", "s", 0) is None
+    assert gate.take_outcome() == ModeOutcome("no_clip", clip_id="elephant", reason="no_file")
 
 
 def test_speech_wrapper_does_not_speak_and_play(tmp_path):
     (tmp_path / "elephant.wav").write_bytes(b"")
-    published = []
-    spoken = []
-
-    class _Snap:
-        session_id, epoch = "s", 0
-
-    class _Session:
-        snapshot = _Snap()
-
     gate = SoundAnswerGate(str(_MANIFEST), str(tmp_path))
-    clip = SpeechAsClip(gate, lambda *a, **k: spoken.append(a[2]) or "speech", published.append, _Session())
+    clip, spoken, published, _log = _wrapped(gate)
     gate.observe("отвечай звуками", "s", 0)
     assert clip("t", 0, "хорошо") == ""
     assert spoken == []
@@ -145,33 +126,10 @@ def test_speech_wrapper_does_not_speak_and_play(tmp_path):
     assert len(published) == 1  # точный текст клипом не дублируется
 
 
-def test_finished_phrase_is_spoken_not_played_again(tmp_path):
-    """Хост говорит «Сказал.» исходной речью. Через обёртку эта фраза сама стала бы клипом."""
-    (tmp_path / "elephant.wav").write_bytes(b"")
-    published = []
-    spoken = []
-
-    class _Snap:
-        session_id, epoch, session_generation = "s", 4, 4
-
-    class _Session:
-        snapshot = _Snap()
-
-    gate = SoundAnswerGate(str(_MANIFEST), str(tmp_path))
-    clip = SpeechAsClip(gate, lambda *a, **k: spoken.append(a[2]) or "speech", published.append, _Session())
-    gate.observe("отвечай звуками", "s", 4)
-    assert clip("t", 4, "хорошо") == ""
-    event = type(
-        "E", (), {"request_id": json.loads(published[0])["request_id"], "kind": SoundEvent.KIND_FINISHED, "reason": ""}
-    )()
-    phrase = phrase_from_event(clip, event)
-    assert phrase == _SAID
-    assert clip.say_finished("", 4, phrase) == "speech"
-    assert spoken == [_SAID]
-    assert len(published) == 1
-    later = type("E", (), {"request_id": event.request_id, "kind": SoundEvent.KIND_SKIPPED, "reason": "stopped"})()
-    assert phrase_from_event(clip, later) is None
-    assert spoken == [_SAID]
+def test_wrapper_names_its_parameters_for_the_core():
+    """Ядро шлёт ``boundary``, только если порт называет этот параметр (``turn._accepts``, #4207)."""
+    clip, *_rest = _wrapped(SoundAnswerGate(str(_MANIFEST), ""))
+    assert list(inspect.signature(clip).parameters) == ["turn_id", "epoch", "text", "voice", "emotion", "boundary"]
 
 
 def _lines(*outcomes):
@@ -185,8 +143,6 @@ def test_log_line_is_built_from_the_outcome_not_from_the_reply():
         ModeOutcome("disabled"),
         ModeOutcome("clip", clip_id="bird", reason="greeting"),
         ModeOutcome("no_clip", reason="no_catalog"),
-        ModeOutcome("no_clip", reason="catalog_empty"),
-        ModeOutcome("stopped", reason="стоп"),
         ModeOutcome("no_clip", clip_id="bird", reason="no_file"),
         ModeOutcome("no_clip", reason="precise"),
     )
@@ -195,8 +151,6 @@ def test_log_line_is_built_from_the_outcome_not_from_the_reply():
         f"{LOG_PREFIX} снят",
         f"{LOG_PREFIX} клип 'bird'",
         f"{LOG_PREFIX} клипа нет (каталог пуст)",
-        f"{LOG_PREFIX} клипа нет (каталог пуст)",
-        f"{LOG_PREFIX} 'стоп' оборвал клип",
         f"{LOG_PREFIX} клипа нет (файла нет: 'bird')",
         f"{LOG_PREFIX} клипа нет (точный текст)",
     ]
@@ -212,45 +166,21 @@ def test_gate_records_enable_disable_clip_and_empty_catalog(tmp_path):
     assert gate.take_outcome() == ModeOutcome("enabled")
     assert gate.take_outcome() is None  # исход забран один раз
     gate.observe("отвечай звуками", "s", 0)
-    assert gate.instead_of_speech("привет", "s", 0, "r-empty") is None
+    assert gate.instead_of_speech("привет", "s", 0) is None
     assert gate.take_outcome() == ModeOutcome("no_clip", reason="no_catalog")
     assert gate.observe("обычным голосом", "s", 0) == "disable"
     assert gate.take_outcome() == ModeOutcome("disabled")
 
 
-def test_ready_clip_outcome_is_taken_by_the_host_not_logged_here(tmp_path):
+def test_wrapper_logs_every_step_once(tmp_path):
     (tmp_path / "bird.wav").write_bytes(b"")
-    published = []
-
-    class _Snap:
-        session_id, epoch, session_generation = "s", 0, 0
-
-    class _Session:
-        snapshot = _Snap()
-
     gate = SoundAnswerGate(str(_MANIFEST), str(tmp_path))
-    clip = SpeechAsClip(gate, lambda *a, **k: "speech", published.append, _Session())
+    clip, _spoken, _published, lines = _wrapped(gate)
     gate.observe("отвечай звуками", "s", 0)
-    gate.take_outcome()  # исход включения забирает ход, не обёртка речи
+    clip.report()  # включение пишет ход, до ответа модели
     assert clip("t", 0, "привет") == ""
-    assert take_speech_outcome(clip) == ModeOutcome("clip", clip_id="bird", reason="greeting")
-    assert take_speech_outcome(clip) is None
-
-
-def test_stop_generation_is_not_finished():
-    flag = StopFlag()
-    generation = arm(flag)
-    assert not aborted(flag, generation)
-    flag.set()
-    assert aborted(flag, generation)
-
-
-def test_stop_before_the_thread_starts_is_not_forgotten():
-    """STOP до входа в поток не теряется: ``arm`` флаг больше не снимает."""
-    flag = StopFlag()
-    flag.set()
-    generation = arm(flag)
-    assert aborted(flag, generation)
+    clip.report()  # второй строки из того же шага нет
+    assert lines == [f"{LOG_PREFIX} включён", f"{LOG_PREFIX} клип 'bird'"]
 
 
 def test_known_name_from_the_dialog_is_not_a_clip(tmp_path):
@@ -258,15 +188,4 @@ def test_known_name_from_the_dialog_is_not_a_clip(tmp_path):
     (tmp_path / "elephant.wav").write_bytes(b"")
     gate = SoundAnswerGate(str(_MANIFEST), str(tmp_path), name_source=lambda: ("Маша",))
     gate.observe("отвечай звуками", "s", 0)
-    assert gate.instead_of_speech("это Маша", "s", 0, "r1") is None
-    assert "r1" not in gate._pending
-
-
-def test_stop_clears_pending_so_late_finished_stays_silent(tmp_path):
-    """Обрыв снимает ожидание: поздний ``finished`` клипа, который останавливали, «Сказал.» не говорит."""
-    (tmp_path / "bird.wav").write_bytes(b"")
-    gate = SoundAnswerGate(str(_MANIFEST), str(tmp_path))
-    gate.observe("отвечай звуками", "s", 0)
-    assert gate.instead_of_speech("привет", "s", 0, "r1") == "bird"
-    assert gate.stop_pending() == ("r1",)
-    assert gate.on_finished("r1", SoundEvent.KIND_FINISHED) is None
+    assert gate.instead_of_speech("это Маша", "s", 0) is None

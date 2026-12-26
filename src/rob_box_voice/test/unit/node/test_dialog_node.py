@@ -521,6 +521,12 @@ def test_clear_stop_interrupt_cancels_speech_of_epoch(node):
     assert _published(node, "/voice/speech/cancel")
 
 
+def _hear_sound(node, msg):
+    """Событие владельца звука — через подписку, которую нода завела сама."""
+    (callback,) = [fake.callback for topic, fake in node._subscribers if topic == "/voice/sound/event"]
+    callback(msg)
+
+
 def _sound_answer_lines(node):
     """Строки режима, которые нода реально отдала логгеру. Префикс один — приёмка грепает его.
 
@@ -539,7 +545,7 @@ def test_turn_logs_mode_enable_and_disable(node):
     """Включение и снятие пишутся из хода, до ответа модели. Режима нет — строки нет."""
     snap = node._session.snapshot
     node._sound_answer.gate.observe("привет", snap.session_id, snap.session_generation)
-    dn.sound_answer_line(node)
+    node._sound_answer.report()
     assert _sound_answer_lines(node) == []
 
     node._on_utterance(_utterance("Робот, отвечай звуками"))
@@ -557,7 +563,7 @@ def test_speech_port_logs_the_chosen_clip_and_an_empty_catalog(node, tmp_path):
     gate.clip_dir = str(tmp_path)
     snap = node._session.snapshot
     gate.observe("отвечай звуками", snap.session_id, snap.session_generation)
-    dn.sound_answer_line(node)
+    node._sound_answer.report()
 
     assert node._ports.say("t", 0, "привет") == ""
     assert "🔇 [sound-answer] клип 'bird'" in _sound_answer_lines(node)
@@ -570,44 +576,42 @@ def test_speech_port_logs_the_chosen_clip_and_an_empty_catalog(node, tmp_path):
     assert "🔇 [sound-answer] клипа нет (каталог пуст)" in _sound_answer_lines(node)
 
 
-def test_voice_stop_logs_that_stop_aborted_the_clip(node):
-    """«Стоп» дошёл до владельца клипа — одна строка обрыва, не текст ответа."""
+def test_voice_stop_reaches_the_owner_of_the_sound(node):
+    """«Стоп» уходит владельцу звука и сам ничего не заявляет: оборвал ли он крик, пишет владелец."""
     node._interrupt("стоп", "u-stop", "utterance")
-    assert "🔇 [sound-answer] 'стоп' оборвал клип" in _sound_answer_lines(node)
+    assert [msg.data for msg in _published(node, "/voice/sound/stop")] == ["STOP"]
+    assert _sound_answer_lines(node) == []
 
 
-def test_voice_stop_reaches_the_clip_owner_and_late_finished_stays_silent(node, tmp_path):
-    """Голосовой «стоп» снимает ожидание и поднимает флаг, по которому клип — ``stopped``, не ``finished``.
-
-    Раньше диалог публиковал только отмену речи: клип доигрывал, и код говорил «Сказал.» про звук,
-    который останавливали. Исход клипа считает ``clip_outcome`` — та же функция, что ветка потока
-    ``SoundNode.play_sound_thread``. Ноду звука сюда не импортируем: она требует аудио-бэкенды.
-    """
+def test_the_cry_is_the_whole_answer(node, tmp_path):
+    """Крик доиграл — робот молчит. До 27.12 он после каждого крика говорил голосом «Сказал.»."""
     from rob_box_dialog_msgs.msg import SoundEvent
-    from rob_box_voice.core.sound_answer import arm, clip_outcome
 
-    node._sound_answer.gate.clip_dir = str(tmp_path)
     (tmp_path / "bird.wav").write_bytes(b"")
-    node._sound_answer.gate.observe(
-        "отвечай звуками", node._session.snapshot.session_id, node._session.snapshot.session_generation
-    )
-    assert (
-        node._sound_answer.gate.instead_of_speech(
-            "привет", node._session.snapshot.session_id, node._session.snapshot.session_generation, "clip-1"
-        )
-        == "bird"
-    )
+    node._sound_answer.gate.clip_dir = str(tmp_path)
+    snap = node._session.snapshot
+    node._sound_answer.gate.observe("отвечай звуками", snap.session_id, snap.session_generation)
+    assert node._ports.say("t", 0, "привет") == ""
+    (trigger,) = _triggers(node)
+    assert trigger["sound"] == "bird"
 
-    generation = arm(node._sound_answer.stopped)
-    node._interrupt("стоп", "u-stop", "utterance")
-    published = _published(node, "/voice/sound/stop")
-    assert published and published[-1].data == "STOP"
-    assert clip_outcome(node._sound_answer.stopped, generation, True) == "stopped"
+    finished = SoundEvent()
+    finished.request_id, finished.kind, finished.reason = trigger["request_id"], SoundEvent.KIND_FINISHED, ""
+    _hear_sound(node, finished)
+    assert _published(node, "/voice/speech/request") == []
 
-    late = SoundEvent()
-    late.request_id, late.kind, late.reason = "clip-1", SoundEvent.KIND_FINISHED, ""
-    node._on_sound_event(late)
-    assert "Сказал." not in node._sound_answer.spoken
+
+def test_count_keeps_its_sentence_boundary_through_the_mode_wrapper_4207(node):
+    """«Хватит» дочитывает звучащее число. Ядро шлёт границу, только если видит параметр ``boundary`` у ``ports.say``:
+    обёртка режима (22.11.2026) его прятала, и счёт обрывался посередине числа."""
+    from rob_box_dialog.turn import send_speech
+    from rob_box_dialog_msgs.msg import SpeechRequest
+
+    send_speech(node._ports, "t-count", 0, "Один. Два. Три.", None, None)
+    send_speech(node._ports, "t-words", 0, "Всё хорошо.", None, None)
+    count, words = _published(node, "/voice/speech/request")
+    assert (count.text, count.boundary) == ("Один. Два. Три.", SpeechRequest.BOUNDARY_SENTENCE)
+    assert (words.text, words.boundary) == ("Всё хорошо.", SpeechRequest.BOUNDARY_NONE)
 
 
 def _clip_going(log, request_id):
@@ -638,11 +642,11 @@ def test_sound_event_of_the_finished_clip_closes_its_record_in_the_turn_window_5
     assert _clip_said(node._engine.log) == [f"{CLIP_HEAD_5748} — идёт (started)]"]
     started = SoundEvent()
     started.request_id, started.kind = "clip-5748", SoundEvent.KIND_STARTED
-    node._on_sound_event(started)
+    _hear_sound(node, started)
     assert _clip_said(node._engine.log) == [f"{CLIP_HEAD_5748} — идёт (started)]"]
     finished = SoundEvent()
     finished.request_id, finished.kind = "clip-5748", SoundEvent.KIND_FINISHED
-    node._on_sound_event(finished)
+    _hear_sound(node, finished)
     assert _clip_said(node._engine.log) == [f"{CLIP_HEAD_5748} — сделано]"]
     assert _published(node, "/voice/speech/request") == [], "слов об итоге клипа нет"
 
@@ -655,7 +659,7 @@ def test_sound_event_of_the_cut_clip_closes_its_record_in_the_chat_that_asked_57
     _clip_going(chat, "clip-chat-5748")
     cut = SoundEvent()
     cut.request_id, cut.kind, cut.reason = "clip-chat-5748", SoundEvent.KIND_SKIPPED, "cancelled"
-    node._on_sound_event(cut)
+    _hear_sound(node, cut)
     assert _clip_said(chat) == [f"{CLIP_HEAD_5748} — отменено (cancelled)]"]
     assert _clip_said(node._engine.log) == []
 
@@ -669,10 +673,7 @@ def test_known_name_from_the_session_is_not_replaced_by_a_clip(node, tmp_path):
     node._session.set_speaker(SpeakerRef(name="Маша", name_state="confirmed"))
     snap = node._session.snapshot
     node._sound_answer.gate.observe("отвечай звуками", snap.session_id, snap.session_generation)
-    assert (
-        node._sound_answer.gate.instead_of_speech("это Маша", snap.session_id, snap.session_generation, "name-1")
-        is None
-    )
+    assert node._sound_answer.gate.instead_of_speech("это Маша", snap.session_id, snap.session_generation) is None
 
 
 def _ready_clip_dir(tmp_path):
