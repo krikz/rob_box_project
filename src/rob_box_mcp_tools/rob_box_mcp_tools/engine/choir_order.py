@@ -11,6 +11,8 @@
 слова ложатся на ноты этой песни. «Хором спой эту песню» после рэпа — хор поёт сам рэп (``recited``,
 ``rob_box_music.arrange.given_words``). Что просят, разбирает :mod:`.choir_request`: там же срок («на пять минут») и
 просьба прислать файл в чат. Ноты по названию ищет :mod:`.choir_find`.
+
+Пока песня готовится, «стоп» её отменяет (:mod:`.coming_order`): сама она уже не запоёт, а допетое ляжет на полку.
 """
 
 from __future__ import annotations
@@ -31,6 +33,7 @@ from .choir_find import Found, Tune, asked_piece, known_tune, piece_of, spoken_n
 from .choir_group import choir_of_group
 from .choir_judge import Judge
 from .choir_request import EITHER, NEW, TITLE_WORDS_MAX, TOPIC, ChoirRequest, choir_request
+from .coming_order import ComingOrder
 from .engine_tools import SOURCE_DECLINED, classic_outcome, play_bridged, tool_result, unstage
 from .gen.choir import KIND, ChoirPiece, ChoirTrack
 from .gen.choir_words import song_piece
@@ -48,6 +51,8 @@ OFFERED = 3
 NEW_SONG = "choir_song"
 #: «Сочини и спой хором» после отказа — о том, чего не нашли, если отказ был недавно.
 MISSED_S = 600.0
+#: Прошлую песню отменили, а голоса с неё ещё не снять: слова пишет модель.
+CANCELLED_TEXT = "Прошлую песню отменил, но голоса ещё не освободились: повтори через несколько секунд."
 
 
 @dataclass(frozen=True)
@@ -58,6 +63,11 @@ class Listener:
     chat: str = ""
     file: bool = False
     seconds: Optional[float] = None
+
+    @property
+    def sent(self) -> bool:
+        """Запись уйдёт в чат: она нужна и тогда, когда на деке её уже не ждут."""
+        return bool(self.file and self.chat)
 
 
 def deck_name(now: Mapping[str, Any]) -> str:
@@ -145,6 +155,13 @@ def refusal_text(reason: str) -> str:
     return f"Хором не вышло: {known.get(reason, 'голосовой движок не работает')}."
 
 
+def busy_text(maker: Any, order: Optional[ComingOrder], still: str) -> str:
+    """Голоса заняты песней ``order``: что сказать новой просьбе. Отменённую и никому не нужную бросают — пусто."""
+    if order is None or not order.needless:
+        return still or "Ещё готовлю прошлую песню, подожди немного."
+    return "" if maker.abandon() else CANCELLED_TEXT
+
+
 def declined(message: str) -> Any:
     """Отказ с фразой кода."""
     return tool_result({"ok": False, "reason": SOURCE_DECLINED, "message": message}, WHAT)
@@ -168,16 +185,17 @@ class OpenDeck:
         self._before = deck_mark(tool)
         self._ends_at = clock() + float(tool._owner.now_playing().get("remaining_s", math.inf))  # noqa: SLF001
 
-    def _ours(self) -> bool:
+    def on_deck(self) -> bool:
+        """Дека всё та же: заказ встанет."""
         now = deck_mark(self._tool)
         ended = not now and self._clock() >= self._ends_at  # доиграло само, а не остановили
         return now == self._before or ended
 
     def deliver(self, track_id: str, _title: str = "", seconds: Optional[float] = None) -> bool:
-        return self._ours() and bool(self._play(track_id, **play_length(seconds)).success)
+        return self.on_deck() and bool(self._play(track_id, **play_length(seconds)).success)
 
     def fail(self) -> bool:
-        return self._ours()
+        return self.on_deck()
 
 
 class ChoirOrder:
@@ -192,6 +210,7 @@ class ChoirOrder:
         self._judge = judge
         self._promise, self._pending = "", KIND  # ответ идущего заказа: модель зовёт тул дважды за ход
         self._still = ""  # что сказать другой просьбе, пока песня готовится
+        self._coming: Optional[ComingOrder] = None  # сам заказ: его отменяет «стоп»
         self._missed = ("", -math.inf)  # чего не нашли и когда
 
     def start(self, tool: Any, text: str, heard: Optional[str], turn: Optional[str], chat: Optional[str] = None,
@@ -238,10 +257,9 @@ class ChoirOrder:
 
     def _cannot(self) -> str:
         """Фраза, почему новую песню сейчас не спеть; пусто — можно."""
-        if self._maker.busy():
-            return self._still or "Ещё готовлю прошлую песню, подожди немного."
-        why = self._maker.refusal()
-        return refusal_text(why) if why else ""
+        busy = busy_text(self._maker, self._coming, self._still) if self._maker.busy() else ""
+        why = "" if busy else self._maker.refusal()
+        return busy or (refusal_text(why) if why else "")
 
     def _sing(self, row: Mapping[str, Any], to: Listener) -> Any:
         """Готовый хор — на деку, запись — в чат."""
@@ -269,7 +287,7 @@ class ChoirOrder:
         if ready is not None:
             return self._sing(ready, to)
         title = piece.title or piece.source_id
-        return self._launch(tool, title, lambda: piece, turn, found, to, {
+        return self._launch(tool, title, lambda _order: piece, turn, found, to, {
             "pending": KIND, "source_message": wait_text(piece.title, found[0].found)
         }, f"Ещё раскладываю на голоса «{title}»")
 
@@ -291,9 +309,9 @@ class ChoirOrder:
         topic = "" if given else asked.topic or (missed if time.monotonic() - at < MISSED_S else "")
         tune = self._tune(tool, asked.tune)
 
-        def source() -> Optional[ChoirPiece]:
+        def source(order: ComingOrder) -> Optional[ChoirPiece]:
             song = sing_given(self._ask, asked.said, given) if given else write_song(self._ask, asked.said, topic)
-            if song is None:
+            if song is None or order.needless:  # отменили, пока сочинялись слова: петь её некому
                 return None
             piece = song_piece(song, topic, to.seconds, tune.piece, known_as(asked, tune, given))
             self._tell(to, f"{'Назвал' if given else 'Придумал'}: «{piece.title}». Распеваемся.")
@@ -313,19 +331,20 @@ class ChoirOrder:
             self._log().error(f"❌ [choir] мелодия «{name}»: {type(exc).__name__}: {exc}")
             return Tune(why=f" Мелодию «{name}» взять не вышло — будет своя.")
 
-    def _launch(self, tool: Any, title: str, source: Callable[[], Optional[ChoirPiece]], turn: Optional[str],
-                found: Optional[Found], to: Listener, answer: Dict[str, Any], still: str) -> Any:
+    def _launch(self, tool: Any, title: str, source: Callable[[ComingOrder], Optional[ChoirPiece]],
+                turn: Optional[str], found: Optional[Found], to: Listener, answer: Dict[str, Any], still: str) -> Any:
         """Песня готовится в фоне: ``source`` — что петь, ``found`` — известная мелодия, ``answer`` — ответ тула,
         ``still`` — ответ другой просьбе."""
         played, deck = self._deck_until_ready(tool, found)
         if not played.get("ok"):
             return tool_result(played, WHAT)
         answer = {**played, **answer, "source_message": answer["source_message"] + file_text(to)}
-        if not self._maker.launch(title, source, turn, lambda made: self.done(made, deck, to)):
-            deck.fail()
+        order = tool._owner.coming.begin(title, deck, to.sent)  # noqa: SLF001 — дека заказа
+        if not self._maker.launch(title, lambda: source(order), turn, lambda made: self.done(made, order, to)):
+            order.fail()
             return declined(self._cannot() or refusal_text("internal"))
         self._promise, self._pending = answer["source_message"], answer["pending"]
-        self._still = f"{still}, подожди немного."
+        self._still, self._coming = f"{still}, подожди немного.", order
         return tool_result(answer, WHAT)
 
     def _deck_until_ready(self, tool: Any, found: Optional[Found]) -> Tuple[Dict[str, Any], Any]:
@@ -343,15 +362,16 @@ class ChoirOrder:
             tool._started(row, model)  # noqa: SLF001
         return result, hold
 
-    def done(self, made: ChoirTrack, deck: Any, to: Listener = Listener()) -> None:
-        """Песня готова или не вышла: хор входит на деку сам, без речи поверх входа; запись — в чат, если просили."""
+    def done(self, made: ChoirTrack, order: ComingOrder, to: Listener = Listener()) -> None:
+        """Песня готова или не вышла: хор входит на деку сам, без речи поверх входа; запись — в чат, если просили.
+        Заказ отменили — ни звука, ни слов."""
         if made.reason:
-            if deck.fail() or to.chat:
+            if order.fail() or (to.chat and not order.needless):
                 self._tell(to, refusal_text(made.reason))
             return
         self._send_file(to, made.track_id, made.title)
-        if not deck.deliver(made.track_id, made.title, **play_length(to.seconds)):
-            self._log().info(f"🎶 [choir] {made.track_id} «{made.title}» готов, на деке уже другое: лежит в библиотеке")
+        if not order.deliver(made.track_id, made.title, **play_length(to.seconds)):
+            self._log().info(f"🎶 [choir] {made.track_id} «{made.title}» готов, его уже не ждут: лежит в библиотеке")
 
     def _tell(self, to: Listener, text: str) -> None:
         """Реплика заказа — туда, откуда просили."""
@@ -359,7 +379,7 @@ class ChoirOrder:
         self._send(lambda: self._post(to.chat, text) if chat else self._speak(text), "реплика не сказана")
 
     def _send_file(self, to: Listener, track_id: str, title: str) -> None:
-        if to.file and to.chat and self._post:
+        if to.sent and self._post:
             song = song_message(track_id, title, KIND)
             self._send(lambda: self._post(to.chat, song, SONG_FILE), "запись не отправлена")
 

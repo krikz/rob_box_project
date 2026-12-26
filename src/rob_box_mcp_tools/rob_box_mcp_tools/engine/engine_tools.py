@@ -813,8 +813,10 @@ class DjSetTool(MCPTool):
                 self.breaks.begin(session, reason)
 
     def _stop(self) -> MCPToolResult:
-        """Стоп сета, а без сета — деки v2 (одиночный трек ``request_music``); ждущий сет не вернётся."""
+        """Стоп сета, а без сета — деки v2 (одиночный трек ``request_music``); ждущий сет не вернётся, а заказ,
+        который готовится, не зазвучит."""
         self.breaks.drop()
+        self._owner.coming.drop()
         session, self._session = self._session, None
         if session is None or not session.active:  # сета нет или он доиграл сам — стоп деки v2
             result = self._owner.stop("user_stop")

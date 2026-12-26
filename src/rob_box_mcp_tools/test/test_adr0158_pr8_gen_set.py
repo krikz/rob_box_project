@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from rob_box_mcp_tools.engine.coming_order import ComingOrders
 from rob_box_mcp_tools.engine.cut_in import CUT_IN_CUE_BEATS
 from rob_box_mcp_tools.engine.gen import gen_session as gs
 from rob_box_mcp_tools.engine.gen.budget import BudgetPolicy
@@ -268,6 +269,7 @@ class Owner:
 
     def __init__(self):
         self.played, self.on_started, self.on_finished = [], None, None
+        self.coming = ComingOrders(lambda: None)
 
     def play(self, program, dj=None, once=False):
         self.played.append(program)
