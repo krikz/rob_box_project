@@ -86,6 +86,19 @@ def test_long_name_and_long_lists_are_cut() -> None:
     assert f"показаны первые {map_items.MAX_ITEMS}" in note and f"показаны первые {map_items.MAX_WALLS}" in note
 
 
+def test_signs_the_robot_read_stand_on_the_plan_by_their_own_words() -> None:
+    """Прочитанная табличка (#7302) — предмет с её текстом в кавычках; битая запись остальных не прячет."""
+    sign = {"text": "Склад № 3", "x": 4.0, "y": -1.5, "width_m": 0.4, "facing": 3.14, "place": "дверь"}
+    signs = [sign, {**sign, "text": "о" * 80}, {**sign, "x": None}, {**sign, "text": " "}]
+    message = map_layer_status.payload(1797957123.5, "place-a", True, "", [_item()], signs=signs)
+    snapshot, note = parse_layer(message)
+    couch, store, long_one = snapshot["items"]
+    assert couch["name"] == "диван"
+    assert store == {"name": "«Склад № 3»", "x": 4.0, "y": -1.5, "width": 0.4, "stale": False}
+    assert len(long_one["name"]) == map_items.MAX_NAME_CHARS and long_one["name"].endswith("…»")
+    assert note == "надписи — пропущено негодных записей: 2"
+
+
 class _Harness:
     def __init__(self) -> None:
         self.clock = 100.0
