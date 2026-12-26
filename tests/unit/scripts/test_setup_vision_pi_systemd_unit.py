@@ -26,7 +26,9 @@ Refs:
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -289,25 +291,28 @@ def test_setup_script_defines_setup_health_monitor() -> None:
     )
 
 
-def test_setup_script_invokes_setup_health_monitor_in_main() -> None:
-    """setup_health_monitor должен вызываться из main() (после setup_autostart)."""
-    text = SCRIPT.read_text(encoding="utf-8")
-    # Извлечь тело main()
-    main_match = re.search(r"^main\s*\(\)\s*\{(.*?)^\}", text, re.MULTILINE | re.DOTALL)
-    assert main_match is not None, "main() не найдена"
-    main_body = main_match.group(1)
-    # setup_health_monitor должен быть ПОСЛЕ setup_autostart (так
-    # закомментировано в коде: «t_5ab5e44a: health-monitor ставим ПОСЛЕ
-    # setup_autostart»).
-    autostart_pos = main_body.find("setup_autostart")
-    health_pos = main_body.find("setup_health_monitor")
-    assert autostart_pos >= 0, "setup_autostart не вызывается в main()"
-    assert health_pos >= 0, "setup_health_monitor не вызывается в main()"
-    assert health_pos > autostart_pos, (
-        "setup_health_monitor должен вызываться ПОСЛЕ setup_autostart — "
-        "иначе ExecStartPost из robbox-vision.service упадёт (нет /var/log/"
-        "robbox-vision-boot.log и нет SSoT-скрипта в /usr/local/bin)"
-    )
+def test_unit_and_health_timer_are_installed_together() -> None:
+    """Юнит и таймер здоровья ставит reinstall_vision_pi_systemd.sh — его зовут и выкатка, и setup_node.sh.
+
+    Без setup_health_monitor юнит остаётся без /var/log/robbox-vision-boot.log и без скрипта в /usr/local/bin,
+    на который ссылается его ExecStartPost.
+    """
+    helper = (SCRIPT.parent / "reinstall_vision_pi_systemd.sh").read_text(encoding="utf-8")
+    calls = [line.strip() for line in helper.splitlines()]
+    assert calls.index("setup_autostart") < calls.index("setup_health_monitor")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="нужен bash и POSIX")
+def test_setup_vision_pi_hands_the_board_to_setup_node(tmp_path: Path) -> None:
+    """Плату с нуля настраивает один скрипт: setup_vision_pi.sh только зовёт setup_node.sh с ролью vision.
+
+    Пока установщиков было два, подкачка у них была разная, и документы описывали ту, которой нет ни на одной плате.
+    """
+    shutil.copy(SCRIPT, tmp_path / SCRIPT.name)
+    (tmp_path / "setup_node.sh").write_text('echo "роль: $*"\n', encoding="utf-8")
+    result = subprocess.run(["bash", str(tmp_path / SCRIPT.name)], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "роль: vision"
 
 
 # --------------------------------------------------------------------------- #

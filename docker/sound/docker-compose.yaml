@@ -302,11 +302,8 @@ services:
     # tts_node / stt_node / speaker_id_node каждые ~30 с).
     #
     # memswap_limit: 6g разрешает контейнеру занять до 5 GB RAM + 1 GB
-    # swap поверх. На Vision Pi сейчас dphys-swapfile 2 GB (file-based,
-    # медленный), zram-swap по ADR-0111 ещё не поднят — но даже file-based
-    # swap даёт буфер на короткие пики, чтобы OOM-killer не убивал ноды
-    # сразу. После раскатки zram (ADR-0111, issue #2621) этот лимит станет
-    # более эффективным; до тех пор это страховка от каскадных SIGKILL.
+    # swap поверх: буфер на короткие пики, чтобы OOM-killer не убивал ноды
+    # сразу. Подкачка на Sound Pi — zram 2 ГБ (scripts/setup/setup_node.sh).
     #
     # Долгосрочное решение (НЕ в этой карточке — backend work, см.
     # issue #2676 "Proposed fix §2"): вынести тяжёлые ноды (Vosk STT,

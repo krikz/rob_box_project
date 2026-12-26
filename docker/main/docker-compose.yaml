@@ -506,9 +506,7 @@ services:
       - ./maps:/maps:ro
       # Слои карт (ADR-0169, #4369): map_layer пишет сюда неподвижные предметы, по файлу на карту.
       - ./maps/layer:/map_layer
-    # Memory limits отключены для Raspberry Pi (kernel не поддерживает cgroup memory limits)
-    # mem_limit: 512m  # Perception - лёгкий контейнер
-    # memswap_limit: 768m
+    # Потолка памяти на Main Pi нет ни у кого, кроме шлюза площадки: 16 ГБ, занято 4 (ADR-0111).
     command: ["/ros_scripts/ros_with_namespace.sh", "/scripts/start_perception.sh"]
     depends_on:
       zenoh-router:
