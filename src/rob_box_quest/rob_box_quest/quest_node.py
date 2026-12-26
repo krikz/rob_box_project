@@ -475,7 +475,7 @@ class QuestBridge:
         # Phase 2 (issue #2002): supervisor service-client — ЕДИНЫЙ
         # /supervisor/execute (ExecuteCommand). Legacy Trigger-клиенты
         # на /avatar_arbiter/{acquire_floor,release_floor,set_avatar_mode}
-        # удалены в Phase 2 C3 (см. ADR-0013 — incremental delivery).
+        # удалены в Phase 2 C3 (см. ADR-AF-0013 — маленькие PR).
         # None в unit-тестах моста; реальный клиент создаётся в QuestNode
         # и прокидывается через ``supervisor_execute_client=``. Sync-обёртки
         # supervisor_acquire_floor / supervisor_release_floor /
@@ -2122,7 +2122,7 @@ class QuestNode(Node):
                 "dead-man enforcement недоступен (ADR-0028 §4.5 monitor-safe)."
             )
 
-        # Phase 2 (issue #2002, ADR-0013): supervisor service-client —
+        # Phase 2 (issue #2002, ADR-AF-0013): supervisor service-client —
         # ЕДИНЫЙ /supervisor/execute (ExecuteCommand.srv, ADR-0051 §2.1).
         # supervisor.execute(Command) реально проксирует в avatar_arbiter
         # (LockManager/FSM, ADR-0051 §2.2). Старые Trigger-клиенты
@@ -2336,7 +2336,7 @@ class QuestNode(Node):
             heartbeat_pub=self._heartbeat_pub,
             # Phase 2 (issue #2002): QuestBridge теперь ходит через
             # ЕДИНЫЙ /supervisor/execute (ExecuteCommand.srv). Legacy
-            # Trigger-клиенты на /avatar_arbiter/* удалены (ADR-0013).
+            # Trigger-клиенты на /avatar_arbiter/* удалены (ADR-AF-0013).
             supervisor_execute_client=self._srv_execute,
             avatar_state_subscription=self._avatar_state_sub,
         )
@@ -2397,7 +2397,7 @@ class QuestNode(Node):
         # см. `_on_depth_image` и streams/registry.py.
         #
         # camera_oak_color остаётся как depthai-stub (отдельная карточка,
-        # правило маленьких PR — ADR-0013): capture-поток стартует,
+        # правило маленьких PR — ADR-AF-0013): capture-поток стартует,
         # ``OakDepthaiSource.open()`` возвращает False на образе без
         # depthai → поток тихо завершается. Цвет на роботе уже приходит
         # через ROS-топик camera_rear (0x1001), см. `_on_camera_image`.

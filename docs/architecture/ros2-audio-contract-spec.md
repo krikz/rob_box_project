@@ -421,11 +421,11 @@ self.finished_pub.publish(finished_msg)
 | ADR-0007b (влит в [ADR-0007](../adr/removed.md#0007-minimax-tts-integration-final)) | frozen PCM-контракт v1, QoS, opt-in streaming | основной документ для §1.1 и §3 |
 | ADR-0007a (влит в [ADR-0007](../adr/removed.md#0007-minimax-tts-integration-final)) | retry/CB, error mapping | ссылка на §4.3 сценарии ошибок |
 | [ADR-0004](../adr/removed.md#0004-minimax-tts-integration-design) | порт, registry, retry | базовая архитектура |
-| [ADR-0012](../adr/removed.md#0012-respeaker-6ch-channel-map-and-mixer) | **ReSpeaker 6-канальный режим — карта каналов и `mix_channels` канонический дефолт** | cross-reference: контракт **выходного** потока STT → откуда берётся (`audio_node` capture) |
+| [HARDWARE.md §3.4](./HARDWARE.md) | каналы платы микрофонов и `mix_channels` | cross-reference: откуда берётся входной поток STT (`audio_node` capture) |
 | [architecture/minimax-tts-architecture.md](./minimax-tts-architecture.md) | реализационная детализация TTS | детальный маппинг полей TTSSettings → T2A body |
 | [analysis/tts-current-interface.md](../analysis/tts-current-interface.md) | as-is снапшот PR #907 | первоисточник по current state |
 | [research/tts-integration-research.md](../research/tts-integration-research.md) | сводный research-отчёт | первоисточник по MiniMax API |
 | [diagrams/minimax-tts-ros2-dataflow.mmd](../diagrams/minimax-tts-ros2-dataflow.mmd) | **Mermaid dataflow-диаграмма** | сопутствует этой спеке |
 | [diagrams/minimax-tts-ros2-audio-contract-sequence.mmd](../diagrams/minimax-tts-ros2-audio-contract-sequence.mmd) | sequence-диаграмма (ADR-0007b §2) | sequence-вариант; не дубликат |
 
-> **Cross-reference (capture-сторона).** Эта спецификация описывает **выходной** PCM-контракт от TTS до динамика. **Входной** capture-контракт (микрофон ReSpeaker → `/audio/audio`) живёт в [ADR-0012](../adr/removed.md#0012-respeaker-6ch-channel-map-and-mixer). Новому разработчику: если вы видите 6-канальный capture и параметр `mix_channels` в `audio_node.py` — это **не баг** «лишние каналы». Ch5/Ch6 = playback-референс (несёт чистый цифровой сигнал фразы), A/B-валидированный дефолт `[0,1,2,3,4,5]` (PR #1093). Исключение Ch5-6 (`[0,1,2,3]`) ломает Yandex STT — откачено в `826fc128`.
+> **Cross-reference (capture-сторона).** Эта спецификация описывает **выходной** PCM-контракт от TTS до динамика. **Входной** capture-контракт (микрофон ReSpeaker → `/audio/audio`) описан в [HARDWARE.md §3.4](./HARDWARE.md). Новому разработчику: шесть каналов захвата при `mix_channels: [0]` в `audio_node` — **не баг**. Распознаванию нужен один обработанный канал, остальные пять — сырые микрофоны и звук самого робота: из последнего пишет `core/playback_tap.py`.

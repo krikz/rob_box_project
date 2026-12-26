@@ -144,7 +144,7 @@ export function createTars2MetricsPanel(
   texture.magFilter = THREE.LinearFilter;
   texture.colorSpace = THREE.SRGBColorSpace;
 
-  // 16:9 — по ADR-0074 §4.0 (вариант E: все три экрана Captain Bridge
+  // 16:9 (решение Шифу 2026-09-08: все три экрана Captain Bridge
   // одного aspect ratio, как основной 4.8 × 2.7). Геометрия — ЕДИНИЧНЫЙ
   // план (1×1): реальный размер в метрах задаётся снаружи через
   // mesh.scale.set(width, height, 1) (см. captain_bridge.ts:

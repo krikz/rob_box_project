@@ -206,7 +206,7 @@ def _minimax_call_limit_s(node) -> Optional[float]:
     return http_call_limit_s(_minimax_http_timeout())
 
 
-# Issue #2158, ADR-0076 — сбор STT-семплов с wake-сегментов шлема для
+# Issue #2158, ADR-0114 — сбор STT-семплов с wake-сегментов шлема для
 # эмпирического пополнения wake-листа ТАРС. Kill-switch через переменную
 # ``ROBBOX_STT_COLLECT=1``; по умолчанию модуль no-op (см. ADR §2.2).
 # Pure-Python, тестируется отдельно в test_tars_sample_logger.py.
@@ -301,7 +301,7 @@ from rob_box_core.stt_hypotheses import NO_HYPOTHESES  # noqa: E402 — как �
 from rob_box_voice import robot_profile  # noqa: E402 — как соседние импорты
 from rob_box_voice.core import echo_window  # noqa: E402 — как соседние импорты после блока try/except
 
-# ADR-0101 §3.3.5 / Issue #2536 / PR-E: «unclear cooldown» живёт в
+# Issue #2536: «unclear cooldown» живёт в
 # едином OccasionGate (см. core/occasion.py). Импортируем типы на
 # уровне модуля: ``OccasionGate`` создаётся в ``__init__`` (default, если
 # kwarg не передан), а ``Occasion`` / ``VerdictKind`` нужны в
@@ -467,7 +467,7 @@ class STTNode(Node):
     yandex_phase_order: tuple = yandex_phases.DEFAULT_ORDER
 
     def __init__(self, *, occasion_gate: OccasionGate | None = None) -> None:
-        # ADR-0101 §3.3.5 / Issue #2536 / PR-E: «unclear cooldown» идёт
+        # Issue #2536: «unclear cooldown» идёт
         # через единый ``OccasionGate``. ``occasion_gate`` — optional kwarg:
         # если передан (dialog_node создаёт и прокидывает в ноду),
         # ``_maybe_speak_unclear`` спрашивает у gate (OccasionGate.may_speak)
@@ -620,7 +620,7 @@ class STTNode(Node):
         self._operator_followup_until: float = 0.0
         # #1990 — источник текущей обрабатываемой фразы (для barge-гейтов).
         self._active_source: str = _SRC_RESPEAKER
-        # ADR-0076: последние STT-попытки (используется side-channel-сборщиком
+        # ADR-0114: последние STT-попытки (используется side-channel-сборщиком
         # wake-семплов; см. _route_wake_result / _log_wake_rejection).
         self._last_attempts: list = []
         self.yandex_timeout_s: float = float(self.get_parameter("yandex_timeout_s").value)
@@ -640,7 +640,7 @@ class STTNode(Node):
         self.unclear_cooldown_s: float = float(self.get_parameter("unclear_cooldown_s").value)
         self.tts_grace_s: float = float(self.get_parameter("tts_grace_s").value)
         self._last_unclear_at: float = 0.0  # монотонное время последней фразы «не расслышал»
-        # ADR-0101 §3.3.5 (PR-E): единый gate для всех поводов. Если
+        # Issue #2536: gate для «не расслышал» (core/occasion.py). Если
         # ``occasion_gate`` не передан (типичный случай — ROS launch
         # передаёт только YAML-параметры, kwargs не доходят), создаём
         # gate локально с cooldown'ом из ``unclear_cooldown_s``. Внешний
@@ -1037,7 +1037,7 @@ class STTNode(Node):
         if _STT_FALLBACK_AVAILABLE:
             with start_span("stt.recognize") as _stt_span:
                 text, attempts = _recognize_for_source(self, audio_bytes, source)
-                # ADR-0076: сохраняем попытки для side-channel-сборщика
+                # ADR-0114: сохраняем попытки для side-channel-сборщика
                 # wake-сегментов (вызывается ниже в _route_wake_result /
                 # _log_wake_rejection). Никуда больше не уходит.
                 self._last_attempts = list(attempts)
@@ -1081,7 +1081,7 @@ class STTNode(Node):
             # случиться в нашем пакете, но пусть будет legacy-fallback).
             text = self._recognize_legacy(audio_bytes)
             attempts = []
-            # ADR-0076: фиксируем пустые попытки для wake-сборщика.
+            # ADR-0114: фиксируем пустые попытки для wake-сборщика.
             self._last_attempts = []
 
         # Эхо собственной речи робота (core/echo_window.py): голос звучал только в эхо-окне (#4072), короткий обрывок
@@ -1178,7 +1178,7 @@ class STTNode(Node):
         Длительность сегмента в строке — чтобы такой перекос было видно
         сразу, без сопоставления с соседним «🎤 Получена фраза».
         """
-        # ADR-0076: side-channel. Пусто/короткое на wake — это ровно тот
+        # ADR-0114: side-channel. Пусто/короткое на wake — это ровно тот
         # случай, когда STT «не расслышал» или «съел первую букву». Пишем
         # его как семпл (с raw_text=None или коротким text), чтобы в сводке
         # увидеть «а сколько вообще сегментов пропадает молча».
@@ -1226,7 +1226,7 @@ class STTNode(Node):
         began = operator_wake.phrase_began(getattr(self, "_phrase_started_at", 0), duration)  # окно — по голосу (#6116)
         routed = operator_wake.route(self, text, time.monotonic(), spoken, wall=time.time(), during=during, began=began)
         if routed.command is None:
-            # ADR-0076: side-channel для эмпирического сбора STT-семплов
+            # ADR-0114: side-channel для эмпирического сбора STT-семплов
             # шлема. Никак не меняет маршрутизацию — это side-channel.
             # Длительность сегмента: пишем «от последней фразы до текущего
             # момента». self._phrase_started_at обнуляется между сегментами
@@ -1264,7 +1264,7 @@ class STTNode(Node):
         робот говорит фразу → микрофон слышит эхо → VAD триггерит новую
         фразу → снова неясный результат → снова «не расслышал»...
 
-        ADR-0101 §3.3.5 / Issue #2536 (PR-E): решение принимает
+        Issue #2536: решение принимает
         ``OccasionGate`` — ``Occasion(kind="unclear_acknowledgement")``
         → ``may_speak`` → ``ALLOW``/``DEFER``. На ``ALLOW`` отдаём фразу
         владельцу речи (``speech_client.say``: голый текст, эмоция ``confused``),

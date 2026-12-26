@@ -1,4 +1,4 @@
-"""Юнит-тесты для ADR-0076 — side-channel сборщик STT-семплов «ТАРС» с шлема.
+"""Юнит-тесты для ADR-0114 — side-channel сборщик STT-семплов «ТАРС» с шлема.
 
 Что проверяем:
 
@@ -125,7 +125,7 @@ class TestAppendEnabled:
         assert nested.exists()
 
     def test_readonly_filesystem_does_not_raise(self, tmp_path, monkeypatch):
-        """ADR-0076 §2.2: side-channel не должен ронять STT-ноду.
+        """ADR-0114 §2.2: side-channel не должен ронять STT-ноду.
 
         Любой OSError на записи (read-only FS, EROFS, ENOSPC, EPERM...)
         приводит к возврату False, а не к исключению.
@@ -204,6 +204,6 @@ class TestSnapshotBuilder:
 
 class TestDefaultLogPath:
     def test_default_under_data_dir(self):
-        # ADR-0076 §2.2: data/ уже в .gitignore — случайный запуск не утечёт.
+        # ADR-0114 §2.2: data/ уже в .gitignore — случайный запуск не утечёт.
         assert DEFAULT_LOG_PATH.parent.name == "data"
         assert DEFAULT_LOG_PATH.name == "stt_tars_samples.jsonl"

@@ -15,7 +15,7 @@ timeout. Root cause is a deadlock between the executor and the subscriber:
   blocked in ``wait()``. The callback finally lands **after** the wait
   returns with a timeout — exactly the 1.3–1.7 s post-timeout arrival.
 
-The fix in ADR-0072 switches ``avatar_supervisor`` to
+The fix (issue #2131) switches ``avatar_supervisor`` to
 ``rclpy.executors.MultiThreadedExecutor`` (mirroring ``dialog_node``).
 These tests pin that contract so the deadlock can't sneak back.
 

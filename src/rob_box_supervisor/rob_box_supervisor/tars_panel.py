@@ -128,7 +128,7 @@ class TarsPanelDispatcher:
         # panel_request → panel_data. В дефолтной группе panel_request не
         # мог стартовать до конца хода → mcp_server ловил таймаут 8 с, а
         # ТАРС жаловался «avatar_supervisor не отвечает». Тот же класс бага,
-        # что #2131/ADR-0072 для /mcp/result. Reentrant: callback короткий
+        # что #2131 для /mcp/result (supervisor_node.main). Reentrant: callback короткий
         # (валидация + spawn потока), параллельные запросы не должны
         # выстраиваться друг за другом.
         sub_kwargs: dict[str, Any] = {}

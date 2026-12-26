@@ -1,6 +1,6 @@
-"""Unit-тесты :mod:`rob_box_voice.core.occasion` (PR-A, ADR-0101 §3.1).
+"""Unit-тесты :mod:`rob_box_voice.core.occasion` (issue #2536).
 
-Покрывают acceptance-критерии §6.2-6.6:
+Покрывают acceptance-критерии issue, §6.2-6.6:
 
 - §6.2 — per-source кулдаун.
 - §6.3 — глобальный дебаунс (любые-два повода ближе N).
