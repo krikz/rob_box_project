@@ -99,7 +99,7 @@ def _install_ros_stand_ins() -> None:
     geometry = types.ModuleType('geometry_msgs.msg')
     geometry.Twist = _Msg
     std = types.ModuleType('std_msgs.msg')
-    std.Bool = std.Int32 = std.String = _Msg
+    std.Bool = std.Int32 = std.String = std.UInt8MultiArray = _Msg
     dialog = types.ModuleType('rob_box_dialog_msgs.msg')
     dialog.ExpressionRequest = dialog.SpeechEnvelope = dialog.SessionState = _Msg
     dialog.ExpressionEvent = type('ExpressionEvent', (_Msg,), {'KIND_STARTED': 0, 'KIND_SKIPPED': 1})

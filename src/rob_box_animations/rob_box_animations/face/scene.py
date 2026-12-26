@@ -27,10 +27,12 @@ class FaceContext:
 
     #: speaker direction, degrees off the robot's nose, + = robot's left (DOA)
     gaze_deg: Optional[float] = None
-    #: mouth openness 0..1 from the speech or choir envelope; None = the scene's own animation
+    #: mouth openness 0..1 from the speech or choir envelope, the vowel already in it; None = the scene's own animation
     mouth_level: Optional[float] = None
-    #: vowel hint of the envelope window: 'A' | 'O' | 'E'
-    vowel: str = 'A'
+    #: width of the lips of that vowel, 0 «у» .. 1 «и» (``talk.VOWELS``)
+    mouth_wide: float = 0.5
+    #: levels of the playing music by band, bass first, 0..1; None = nobody measures them
+    bands: Optional[Tuple[float, ...]] = None
     #: tempo of the playing track
     bpm: Optional[float] = None
     #: beats since the track start: integer part = beat number, fraction = phase
@@ -92,14 +94,14 @@ def finish(f: Frame, t: float, ctx: FaceContext, *, music: bool = False) -> Fram
     if not (f.rear_l.any() or f.rear_r.any()) and (not E.has_bg(ctx.face) or ctx.face.get('rear')):
         theme = R.THEMES.get(ctx.rear_theme, R.THEMES['default'])
         f.rear_l, f.rear_r = theme(t)
-    E.features(f, t, ctx.face)
-    if ctx.tint is not None:
-        k = np.asarray(ctx.tint, dtype=float)
-        f.eye_l, f.eye_r, f.mouth = f.eye_l * k, f.eye_r * k, f.mouth * k
     beats = ctx.beat_phase
     if beats is None and ctx.bpm:
         beats = t * ctx.bpm / 60.0
-    return E.layers(f, t, ctx.face, beats=beats, level=ctx.mouth_level, gain=ctx.bg_gain, music=music)
+    E.features(f, t, ctx.face, beats)
+    if ctx.tint is not None:
+        k = np.asarray(ctx.tint, dtype=float)
+        f.eye_l, f.eye_r, f.mouth = f.eye_l * k, f.eye_r * k, f.mouth * k
+    return E.layers(f, t, ctx.face, beats=beats, level=ctx.mouth_level, gain=ctx.bg_gain, music=music, bands=ctx.bands)
 
 
 class Scene:

@@ -56,9 +56,12 @@ class Backdrops:
         tap = math.exp(-((p - 0.1) / 0.085) ** 2) + 0.58 * math.exp(-((p - 0.34) / 0.11) ** 2)
         return self._light(np.full_like(self.x, 0.12 + 0.86 * tap), (1, 0.04, 0.21))
 
-    def equalizer(self, t, beats=None, level=None):
-        """Animated bars, driven by speech amplitude when available, otherwise by the DJ beat or a demo clock."""
+    def equalizer(self, t, beats=None, level=None, bands=None):
+        """Animated bars: the measured ``bands`` of the music (bass on the left of the unfolded strip), else the speech
+        amplitude, else the DJ beat or a demo clock."""
         p = math.tau * (t * 1.6 if beats is None else beats)
         amplitude = 0.7 + 0.3 * math.cos(p) if level is None else np.clip(level, 0, 1)
+        if bands is not None and level is None:
+            amplitude = np.interp(self.bar, np.linspace(0, self.bar.max(), len(bands)), bands)
         bars = 0.62 + 0.24 * np.cos(self.bar * 1.3 - p) + 0.14 * np.sin(self.bar * 2.7 + 2 * p)
         return self._light(np.clip(self.height * amplitude * bars - self.row, 0, 1), self.gradient)

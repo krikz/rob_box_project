@@ -143,7 +143,7 @@ def test_speech_event_through_the_subscription_makes_the_face_talk_and_cancel_sh
     node.director.voice_seen(now)
     node.director._wake_until = now                      # wakeup start-up scene is over
     on_event(speech_event(kind=speech_event.KIND_STARTED, speech_id='s1', agent='personality'))
-    assert node.director.choose(time.time())[0] == 'talk_jaw'
+    assert node.director.choose(time.time())[0] == 'talk'
     on_event(speech_event(kind=speech_event.KIND_CANCELLED, speech_id='s1', agent='personality'))
     assert not node.director.speaking(time.time())
 

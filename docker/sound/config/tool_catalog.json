@@ -2189,19 +2189,23 @@
               "accelerating",
               "ambulance",
               "angry",
+              "blooming",
               "braking",
               "charging",
+              "crying",
               "error",
               "fire_truck",
               "happy",
               "hypnotoad",
               "idle",
+              "in_love",
               "low_battery",
               "police_lights",
               "road_service",
               "roadworks_beacon",
               "sad",
               "sleep",
+              "sleepy",
               "surprised",
               "talking",
               "thinking",
@@ -2217,7 +2221,7 @@
           },
           "face": {
             "type": "object",
-            "description": "Слоты лица; всё, что не задано, берётся из текущей сцены. left/right - со стороны человека напротив робота. Только значения из списков, свободных цветов и форм нет. Эффекты - когда уместно к смыслу реплики, не в каждом ответе. bg (фон под глазами и ртом): rainbow - праздник, дискотека, радость; fire - рок, азарт, злость в шутку; matrix - думаю, ищу, считаю, «взламываю»; plasma - спокойный перелив, эмбиент, без повода; rain - грусть, дождь, тихая погода; snow - снегопад, мороз, Новый год; stars - мерцание звёзд, ночь, космос; aurora - северное сияние, спокойствие; scanline - бегущая строка развёртки, сканирование; heartbeat - сердцебиение, волнение; equalizer - столбики звука на всех панелях. fx (разовый импульс в начале сцены): slash - резкое «отрезал», шутка-удар; glitch - что-то не вышло, ошибка, путаница; boot - проснулся, включился; power_down - засыпаю, выключаюсь; shockwave - волна от центра рта, дроп; flash - одиночная вспышка фотоаппарата; sparkle - искры, получилось; wipe - шторка, переход; charge - коплю энергию. feat (замена черт): loading_eyes - долгое ожидание, загрузка; pixel_eyes - пиксельный взгляд, ретро; spiral_eyes - спирали, голова кругом; heart_eyes - сердечки, симпатия; star_eyes - звёздочки, восторг; dollar_eyes - доллары, шутка о цене; tear - катится слеза. tint=rainbow - тоже праздник. feedback только при прямой оценке робота собеседником: praise - похвалили, blame - отругали. vibe - анимация фоном на минуты, когда её просят держать: «на постоянку», «как основную», «включи вайб …» (hypnotoad, police_lights, fire_truck, ambulance, road_service, roadworks_beacon, happy, sad, angry, victory); off - снять, когда просят обычное лицо или убрать эту анимацию. Показать на время - без vibe.",
+            "description": "Слоты лица; всё, что не задано, берётся из текущей сцены. left/right - со стороны человека напротив робота. Только значения из списков, свободных цветов и форм нет. Эффекты - когда уместно к смыслу реплики, не в каждом ответе. bg (фон под глазами и ртом): rainbow - праздник, дискотека, радость; fire - рок, азарт, злость в шутку; matrix - думаю, ищу, считаю, «взламываю»; plasma - спокойный перелив, эмбиент, без повода; rain - грусть, дождь, тихая погода; snow - снегопад, мороз, Новый год; stars - мерцание звёзд, ночь, космос; aurora - северное сияние, спокойствие; scanline - бегущая строка развёртки, сканирование; heartbeat - сердцебиение, волнение; equalizer - столбики звука на всех панелях. fx (разовый импульс в начале сцены): slash - резкое «отрезал», шутка-удар; glitch - что-то не вышло, ошибка, путаница; boot - проснулся, включился; power_down - засыпаю, выключаюсь; shockwave - волна от центра рта, дроп; flash - одиночная вспышка фотоаппарата; sparkle - искры, получилось; wipe - шторка, переход; charge - коплю энергию. feat (замена черт): loading_eyes - долгое ожидание, загрузка; pixel_eyes - пиксельный взгляд, ретро; spiral_eyes - спирали, голова кругом; heart_eyes - сердца бьются, любовь, симпатия; star_eyes - звёздочки, восторг; dollar_eyes - доллары, шутка о цене; flower_eyes - раскрываются цветы: весна, нежность, комплимент; crying_eyes - рыдает, слёзы ручьём; squeezed_eyes - зажмурился: страшно, больно, кисло; tear - катится слеза. tint=rainbow - тоже праздник. feedback только при прямой оценке робота собеседником: praise - похвалили, blame - отругали. vibe - анимация фоном на минуты, когда её просят держать: «на постоянку», «как основную», «включи вайб …» (hypnotoad, police_lights, fire_truck, ambulance, road_service, roadworks_beacon, happy, sad, angry, victory, in_love, blooming, crying); off - снять, когда просят обычное лицо или убрать эту анимацию. Показать на время - без vibe.",
             "properties": {
               "eyes": {
                 "type": "string",
@@ -2228,6 +2232,7 @@
                   "squint",
                   "wide",
                   "closed",
+                  "smile",
                   "shades",
                   "x"
                 ]
@@ -2347,6 +2352,9 @@
                   "heart_eyes",
                   "star_eyes",
                   "dollar_eyes",
+                  "flower_eyes",
+                  "crying_eyes",
+                  "squeezed_eyes",
                   "tear"
                 ]
               },
@@ -2372,7 +2380,10 @@
                   "happy",
                   "sad",
                   "angry",
-                  "victory"
+                  "victory",
+                  "in_love",
+                  "blooming",
+                  "crying"
                 ]
               },
               "duration_s": {
@@ -3359,19 +3370,23 @@
               "accelerating",
               "ambulance",
               "angry",
+              "blooming",
               "braking",
               "charging",
+              "crying",
               "error",
               "fire_truck",
               "happy",
               "hypnotoad",
               "idle",
+              "in_love",
               "low_battery",
               "police_lights",
               "road_service",
               "roadworks_beacon",
               "sad",
               "sleep",
+              "sleepy",
               "surprised",
               "talking",
               "thinking",

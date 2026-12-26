@@ -189,7 +189,7 @@ def test_director_shows_turn_then_idle_and_talking_beats_it():
         d.on_cmd_vel(0.3, 0.5, t + i * 0.1)
     assert d.choose(t + 0.5)[0] == 'turn_left'
     d.on_speech_event(SpeechEvent(kind=SpeechEvent.KIND_STARTED, speech_id='s1', agent='personality'), t + 0.5)
-    assert d.choose(t + 0.5)[0].startswith('talk_')
+    assert d.choose(t + 0.5)[0] == 'talk'
     d.on_speech_event(SpeechEvent(kind=SpeechEvent.KIND_CANCELLED, speech_id='s1', agent='personality'), t + 0.6)
     d.voice_seen(t + 3)
     assert d.choose(t + 3)[0].startswith('idle_')
