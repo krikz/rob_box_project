@@ -31,6 +31,7 @@ from .memory import *
 from .navigation import *
 from .people import *  # #4469: пульт Telegram по лицам (people_list, person_photo, name_person)
 from .perception import *
+from .read_text import ReadTextTool  # «что тут написано?» - надписи перед роботом
 from .ros_admin import *  # #4516: чтение ROS-графа и VESC для пульта TG и ТАРС (operator.admin)
 from .say import *  # AV-21: operator-agent minimal TTS (no emotion/animation)
 from .personality_task import PersonalityTaskTool  # #5917: задание личности от ТАРС
@@ -62,6 +63,7 @@ __all__ = [
     "ApproachPersonTool",  # #6035
     "FindPersonTool",  # журнал встреч (#6146)
     "ObserveTool",  # #6158
+    "ReadTextTool",  # «что тут написано?»
     "FollowPersonTool",  # #6036
     "FollowObjectTool",  # #6074
     "FaceGroupTool",  # #6270

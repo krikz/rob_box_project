@@ -2568,6 +2568,40 @@
     {
       "llm_visible": true,
       "operator_visible": false,
+      "read_only": true,
+      "destructive": false,
+      "idempotent": false,
+      "starts_music": false,
+      "execution_type": "long",
+      "event_source": "topic:/perception/read/result",
+      "name": "read_text",
+      "description": "Прочитать надписи перед роботом: табличку на двери, вывеску, ценник, лист бумаги, подпись на коробке, экран. Для «что тут написано?», «прочитай табличку», «какой это кабинет?». Возвращает texts - дословный текст каждой надписи и на чём она: повторяй его слово в слово, без догадок. Список пуст - надписей не видно: попроси поднести поближе или повернуть робота. Буквы в три сантиметра видны метров с двух-трёх. Не для стихов, сказок и рэпа - их ты сочиняешь сам.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "what": {
+            "type": "string",
+            "description": "Что прочитать, словами человека: «табличка на двери», «синяя коробка»; пусто - всё.",
+            "default": ""
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "signature": {
+        "params": [
+          "what"
+        ],
+        "required": [],
+        "accepts_kwargs": false
+      },
+      "skill": [
+        "navigation"
+      ]
+    },
+    {
+      "llm_visible": true,
+      "operator_visible": false,
       "read_only": false,
       "destructive": false,
       "idempotent": false,
