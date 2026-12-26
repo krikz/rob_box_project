@@ -204,7 +204,7 @@ def test_marathon_stand_keeps_the_night_clock_and_the_real_time_format(tmp_path)
     finally:
         stand.close()
     assert ok and data["iso"].startswith("2026-10-24T01:4") and data["period"] == "ночь"
-    assert data["formatted_time"].startswith("один сорок") or data["formatted_time"].startswith("один ")
+    assert data["formatted_time"].split()[0] in ("час", "один")  # «один сорок» говорило ядро до 0.7.298
 
 
 def test_flags():
