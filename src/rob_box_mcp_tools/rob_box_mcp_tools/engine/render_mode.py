@@ -76,11 +76,17 @@ class RenderSwitch:
 
     def for_order(self, ask: SourceAsk, heard_text: Optional[str], text: Optional[str]) -> SourceAsk:
         """Отдельный заказ (реплика ``heard_text``; нет её — слова заказа ``text``) в вечер «всё вживую» играет живой
-        код — если человек не назвал другого пути: «сгенерируй», «спой», готовый трек."""
-        if self.evening.mode != LIVE or ask.engine or ask.generated or ask.vocal or ask.robot_voice:
+        код — если человек не назвал другого пути: «сгенерируй», «спой», готовый трек. Называет его человек, а не тул:
+        на «поставь трек про море» модель звала ``generate_music``, и шла платная генерация (живой прогон 26.12)."""
+        if self.evening.mode != LIVE or ask.engine:
+            return ask
+        heard = source_ask(heard_text) if heard_text else ask
+        if heard.generated or heard.vocal or heard.robot_voice:
             return ask
         said = render_ask(heard_text or text or "")
-        return ask if said is not None and said.mode == READY else replace(ask, engine=LIVE_ENGINE)
+        if said is not None and said.mode == READY:
+            return ask
+        return replace(ask, generated=False, vocal=False, robot_voice=False, engine=LIVE_ENGINE)
 
     # ── Заказ сета ────────────────────────────────────────────────────────────────────────────────────────────
 

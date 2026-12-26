@@ -182,10 +182,11 @@ class SetSides:
 
     def fixed(self) -> Tuple[int, str]:
         """``(номер, сторона)`` последнего трека, который уже не сменить: играет или ждёт своей доли. Сет уступил деку
-        заказу (``set_break``) — тот, на котором его прервали."""
+        заказу (``set_break``) — тот, на котором его прервали. Сет только что заказан поверх другой музыки — ждёт доли его
+        первый трек, а не следующий за ним."""
         now, current = self._owner.now_playing(), self._session._current or {}  # noqa: SLF001 — трек этого сета
         pending = now.get("pending") if self._session.active else None
-        no = self._session.track_no + bool(now.get("playing") and pending)
+        no = self._session.track_no + bool(current and now.get("playing") and pending)
         made = self._made.get(str(pending or current.get("track_id")))
         return no, made[1] if made else self._born if no > self._ahead else LIVE
 
