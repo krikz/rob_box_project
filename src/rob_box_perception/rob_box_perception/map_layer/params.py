@@ -187,6 +187,9 @@ class WallParams:
     #: Мебель посреди комнаты: островок толще первого и мельче второго, м. Перегородка в доме — 0,1 м.
     thick_m: float = 0.25
     room_m: float = 2.0
+    #: Лицо вещи, которую лидар видел только спереди: не длиннее первого, м, а сбоку и за ней смотрим на столько, м.
+    front_m: float = 2.5
+    around_m: float = 0.3
     #: Шаг угла, градусы: дальше прямую уточняют сами клетки. Замер: шаг 1° даёт те же стены вдвое дольше.
     angle_step_deg: float = 2.0
     #: С этого значения клетка карты занята.
@@ -198,4 +201,5 @@ class WallParams:
         _require(self.hidden_m >= 0 and self.anchor_m >= 0, "hidden_m >= 0, anchor_m >= 0")
         _require(0 < self.min_density <= 1, "0 < min_density <= 1")
         _require(0 < self.thick_m < self.room_m, "0 < thick_m < room_m")
+        _require(self.min_length_m <= self.front_m and 0 < self.around_m, "min_length_m <= front_m, around_m > 0")
         _require(0 < self.angle_step_deg <= 10, "0 < angle_step_deg <= 10")
