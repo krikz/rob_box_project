@@ -220,6 +220,8 @@ def test_no_ready_answer_takes_the_name_of_our_song():
 @pytest.mark.parametrize("work, answer", [
     ("лунную сонату", "Moonlight Sonata"), ("полёт шмеля", "Flight of the Bumblebee"),
     ("из фильма матрица", "The Matrix"), ("халф лайф", ""), ("ветер перемен скорпионс", "Wind of Change"),
+    ("вальс", "Blue Danube"),  # поиск находил рингтон «Walls»
+    ("фокстрот", "For You Rio Rita"),
 ])
 def test_famous_music_is_ready(work, answer):
     """Файл пакета читается; подтверждает ли каталог робота каждый ответ, меряет проба заказов — партитур здесь нет."""
