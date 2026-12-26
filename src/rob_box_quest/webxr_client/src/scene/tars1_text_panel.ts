@@ -151,7 +151,7 @@ export function createTars1TextPanel(
   texture.magFilter = THREE.LinearFilter;
   texture.colorSpace = THREE.SRGBColorSpace;
 
-  // Соотношение сторон canvas и плоскости — 16:9 (ADR-0074 §4.0, вариант E:
+  // Соотношение сторон canvas и плоскости — 16:9 (решение Шифу 2026-09-08:
   // все три экрана Captain Bridge должны быть одного aspect ratio, как
   // основной 4.8 × 2.7). Геометрия — ЕДИНИЧНЫЙ план (1×1): фактический
   // размер в метрах задаётся снаружи через mesh.scale.set(width, height, 1)

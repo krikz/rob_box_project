@@ -256,7 +256,7 @@ KIND_HEARTBEAT: int = 6
 # Имя единого сервиса для всего шва «клиент ↔ supervisor». Клиенты
 # (Quest, Telegram, будущий web-admin) после миграции (Phase 2) будут
 # дёргать только его; в Phase 1 legacy-сервисы остаются и продолжают
-# работать — никаких breaking changes (ADR-0013 incremental delivery).
+# работать — никаких breaking changes (ADR-AF-0013, маленькие PR).
 EXECUTE_COMMAND_SERVICE: str = "/supervisor/execute"
 
 # Reason-коды для Response.msg (должны совпадать со списком в
@@ -729,7 +729,7 @@ class AvatarSupervisor(Node):
         # ── Bridge.execute(Command) — единый шов «клиент ↔ supervisor»
         # (ADR-0051 §2.1, issue #2002). В Phase 1 фасад работает ПАРАЛЛЕЛЬНО
         # с legacy сервисами (``/avatar_arbiter/*``): никаких breaking changes
-        # (ADR-0013). Полная миграция клиентов — отдельная карточка Phase 2.
+        # (ADR-AF-0013). Полная миграция клиентов — отдельная карточка Phase 2.
         #
         # Регистрация ``/supervisor/execute`` через IDL-тип
         # ``ExecuteCommand`` (из rob_box_supervisor_msgs). На mock-стенде
@@ -2563,9 +2563,9 @@ def main(args: Optional[list] = None) -> None:
     deadlock-голоду subscriber'а ``/mcp/result``: пока основной поток блокирован
     в ``LLMToolCallAdapter.execute_tool_call_sync.result_event.wait()``,
     callback ``on_result`` не мог быть доставлен → стабильный таймаут 10 с.
-    Решение — ``MultiThreadedExecutor`` (как в ``dialogue_node.main``): тогда
+    Решение — ``MultiThreadedExecutor``: тогда
     ``ReentrantCallbackGroup`` адаптера реально диспетчеризует callback в
-    фоновом потоке. См. ADR-0072.
+    фоновом потоке. Вернуть один поток — вернуть таймаут каждого тула.
     """
     if not rclpy.ok():
         rclpy.init(args=args)

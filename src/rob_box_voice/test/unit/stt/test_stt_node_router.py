@@ -341,7 +341,7 @@ class TestWakeRoute:
     @pytest.mark.parametrize(
         "misrecognition",
         [
-            # ADR-0076 §2.5: STT-искажения «ТАРС» из микрофона шлема
+            # ADR-0114 §2.5: STT-искажения «ТАРС» из микрофона шлема
             # на текущем словаре НЕ проходят в /avatar/stt/result.
             # Это freeze: инвариант 6a зафиксирован ДО того, как мы
             # (или кто-то после нас) добавим варианты в operator

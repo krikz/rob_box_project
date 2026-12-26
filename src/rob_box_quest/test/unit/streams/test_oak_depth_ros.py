@@ -182,7 +182,7 @@ class TestQuestNodeDepthForwarder:
 
         PR #2138.B чинит depth, color — отдельная история. Этот тест
         фиксирует «НЕ удалять в этом PR» — color-фикс требует
-        отдельного согласования (правило маленьких PR, ADR-0013).
+        отдельного согласования (правило маленьких PR, ADR-AF-0013).
         """
         source = self._quest_node_path().read_text(encoding="utf-8")
         tree = ast.parse(source)
@@ -206,7 +206,7 @@ class TestQuestNodeDepthForwarder:
 
         assert found, (
             "camera_oak_color удалён из CameraProvider в этом PR — это "
-            "нарушение правила маленьких PR (ADR-0013). Для color — "
+            "нарушение правила маленьких PR (ADR-AF-0013). Для color — "
             "отдельная карточка + согласование. Откатите удаление."
         )
 
