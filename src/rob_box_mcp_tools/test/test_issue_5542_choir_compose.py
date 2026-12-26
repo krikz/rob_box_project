@@ -173,9 +173,9 @@ def test_the_new_words_are_sung_on_the_known_tune(studio):
 
 
 def test_a_tune_that_is_not_found_is_said_at_once(studio):
-    result = _ask(studio, "спой хором приглашение на новый год под калинку")
+    result = _ask(studio, "спой хором приглашение на новый год под катюшу")
     assert result.data["pending"] == co.NEW_SONG and result.data["title"] == "приглашение на новый год"
-    assert result.data["source_message"] == WAIT + " Нот «калинку» не нашёл — мелодия будет своя."
+    assert result.data["source_message"] == WAIT + " Нот «катюшу» не нашёл — мелодия будет своя."
 
 
 def test_a_tune_that_carries_no_words_is_not_played_and_not_ordered(studio, monkeypatch):
