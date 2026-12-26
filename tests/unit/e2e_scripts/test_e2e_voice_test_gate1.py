@@ -15,7 +15,7 @@ test_e2e_voice_test_gate1.py — юнит-тесты ADR-0022 GATE-1 acceptance.
 Run:
   python3 -m pytest tests/unit/e2e_scripts/test_e2e_voice_test_gate1.py -v --no-cov
 
-ADR-0022 GATE-1 source: docs/adr/0022-process-e2e-done-gates.md §4.1
+ADR-0022 GATE-1 source: docs/adr/removed.md#0022-process-e2e-done-gates §4.1
 """
 
 import json

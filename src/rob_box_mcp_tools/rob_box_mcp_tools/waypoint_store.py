@@ -35,7 +35,7 @@ a no-op against the wrong schema and every insert here would then fail
 with "no such column: map_id". Deliberate, documented blocker — not an
 oversight. See the ``sqlite_db_path`` comment in
 ``docker/sound/config/voice_assistant/dialogue_node.yaml`` and
-``docs/adr/0055-voice-memory-db-unify-with-harness.md``.
+``docs/adr/removed.md#0055-voice-memory-db-unify-with-harness``.
 
 Thread-safe: every public method acquires ``self._lock``.
 

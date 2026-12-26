@@ -301,7 +301,7 @@ else:
 ## 6. Файлы, на которые НЕ нужно трогать (для worker)
 
 - `docs/adr/0127-speaker-register-name-conflict.md` — прецедент false-positive, не менять.
-- `docs/adr/0119-encounter-seam-current-speaker-id-sso.md` — SSO спикера, не менять.
+- `docs/adr/removed.md#0119-encounter-seam-current-speaker-id-sso` — SSO спикера, не менять.
 - `scripts/ci/e2e/e2e_voice_test.sh` — `must_not_say` уже работает (issue #2791).
 - `src/rob_box_voice/rob_box_voice/dialogue_node.py:_prepare_user_input_context` — PR #2789 уже починил бэклог-утечку.
 

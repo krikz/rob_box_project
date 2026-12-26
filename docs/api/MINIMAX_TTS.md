@@ -4,7 +4,7 @@
 > **Модуль:** `rob_box_llm.providers.minimax_tts`
 > **Транспорт:** HTTP `POST https://api.minimax.io/v1/t2a_v2` (MiniMax T2A v2)
 > **Альтернативы по base_url:** `https://api-uw.minimax.io` (Reduced TTFA), провайдерская нода для Китая
-> **Стиль:** Markdown с блоками OpenAPI-стиля. Для архитектурных решений см. [ADR-0003](../adr/0003-minimax-tts-architecture.md); для пользовательского сценария — [Getting Started](../guides/MINIMAX_TTS_GETTING_STARTED.md).
+> **Стиль:** Markdown с блоками OpenAPI-стиля. Для архитектурных решений см. [ADR-0003](../adr/removed.md#0003-minimax-tts-architecture); для пользовательского сценария — [Getting Started](../guides/MINIMAX_TTS_GETTING_STARTED.md).
 
 ---
 
@@ -459,10 +459,10 @@ async def synthesize_bytes(
 - [docs/guides/MINIMAX_TTS.md](../guides/MINIMAX_TTS.md) — пользовательский гайд с примерами ROS2
 - [docs/guides/MINIMAX_TTS_GETTING_STARTED.md](../guides/MINIMAX_TTS_GETTING_STARTED.md) — минимальный путь от нуля до публикации в ROS2
 - [`examples/tts_minimax_example.py`](../../examples/tts_minimax_example.py) — исполняемый registry/factory → PCM → WAV пример
-- [ADR-0001](../adr/0001-harness-architecture.md) — базовая архитектура harness и capability registry
+- [ADR-0001](../adr/removed.md#0001-harness-architecture) — базовая архитектура harness и capability registry
 - [docs/research/minimax-tts-api.md](../research/minimax-tts-api.md) — research-реферат публичного API MiniMax
 - [docs/architecture/minimax-tts-architecture.md](../architecture/minimax-tts-architecture.md) — реализационный контракт
-- [docs/adr/0003-minimax-tts-architecture.md](../adr/0003-minimax-tts-architecture.md) — ADR с обоснованием
-- [docs/adr/0008-tts-provider-extension-points-landed.md](../adr/0008-tts-provider-extension-points-landed.md) — точки расширения (`BaseTTSProvider`)
+- [docs/adr/removed.md#0003-minimax-tts-architecture](../adr/removed.md#0003-minimax-tts-architecture) — ADR с обоснованием
+- [docs/adr/removed.md#0008-tts-provider-extension-points-landed](../adr/removed.md#0008-tts-provider-extension-points-landed) — точки расширения (`BaseTTSProvider`)
 
 **Версия документа:** 1.1 (2026-07-24) · **Покрывает:** `rob_box_llm>=0.2.1`, `MiniMaxTTSProvider` поверх MiniMax T2A v2 HTTP.

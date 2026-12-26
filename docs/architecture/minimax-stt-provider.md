@@ -14,7 +14,7 @@ Related documents:
 * **ADR-0124** — `docs/adr/0124-stt-provider-chain-priority.md`
   (chain order, dead cache, config SSoT). **Supersedes ADR-0091
   §2.2/§2.3/§5.**
-* ADR-0091 — `docs/adr/0091-minimax-stt-provider.md` (provider contract,
+* ADR-0091 — `docs/adr/removed.md#0091-minimax-stt-provider` (provider contract,
   diarization side-channel; chain sections superseded)
 * ADR-0108 — empty-text semantics
 * Config — `docker/sound/config/voice_assistant/stt_node.yaml` (the only copy since #6302 — the package

@@ -497,6 +497,6 @@ genuine gaps in the current interface:
 | Streaming publish wrapper | `tts_node.py` | 1260-1327 |
 | Transcoding helpers | `src/rob_box_voice/rob_box_voice/utils/audio_transcode.py` | 48-128 (entrypoints) + fallbacks 210-281 |
 | `package.xml` deps for TTS path | `src/rob_box_voice/package.xml` | 23-32 (`httpx`, `ffmpeg`, `rob_box_llm`) |
-| ADR for the integration | `docs/adr/0003-minimax-tts-architecture.md` | whole |
+| ADR for the integration | `docs/adr/removed.md#0003-minimax-tts-architecture` | whole |
 | Implementation detaill | `docs/architecture/minimax-tts-architecture.md` | whole |
 | Cross-node context | `docs/analysis/current-nodes.md` | persistent row (§1 table) |

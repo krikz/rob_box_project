@@ -100,7 +100,7 @@
 
 Зелёные pytest и flake8 — ещё не зелёный CI. Перед пушем прогони то, что гоняет `G: Lint Code`:
 `python scripts/lint/{cc_budget,cc_budget_refs,class_budget,seam_without_consumer,ownership_check,temp_adr0148_check}.py`
-и `bash scripts/lint/validate_adr_namespace.sh --ref origin/develop` (на Windows — `python -X utf8`).
+и `python scripts/lint/adr_index.py --check` (на Windows — `python -X utf8`).
 
 ### Тесты `tests/unit`
 
@@ -111,9 +111,13 @@
 
 ### ADR
 
-- Файл `docs/adr/NNNN-<kebab-slug>.md`, заголовок `# ADR-NNNN: …`. Номер — следующий свободный на `origin/develop` **и** в открытых PR. Коллизию ловит `scripts/lint/validate_adr_namespace.sh` (hard gate в `G: Lint Code`).
-- **Серия `AF-` заморожена с 05.11.2026** (ADR-0162 §3 п. 4, решение Шифу 05.11): новые процессные ADR пишутся в общей серии `NNNN`. Файлы `docs/adr/AF-*.md` остаются как история; гард по-прежнему проверяет оба домена.
-- Переименовать (перенумеровать) старый ADR — только с согласия Шифу.
+Порядок — [ADR-0181](docs/adr/0181-adr-order.md), список действующих — [docs/adr/README.md](docs/adr/README.md).
+
+- В `docs/adr` лежит только то, что действует. Ссылка на номер, которого там нет, — смотри `docs/adr/removed.md`: что решали, чем заменили и где текст.
+- Новое решение — `docs/adr/NNNN-<kebab-slug>.md`, номер следующий свободный, сразу под заголовком статус, тема и суть. Ошибку, план работ и замер в ADR не пишем.
+- Код отменил решение — в том же PR удали файл и добавь строку в `removed.md`; отменил часть — поставь «частично» и напиши, что устарело.
+- После правки: `python3 scripts/lint/adr_index.py` (список собирает он, руками не правим). В CI он же с `--check`.
+- Номера старым решениям не меняем: на них ссылается код.
 
 ### Документы
 

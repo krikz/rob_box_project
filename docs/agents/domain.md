@@ -5,9 +5,8 @@
 ## Перед изучением читай
 
 - **`CONTEXT.md`** (корень репо) — глоссарий домена (термины + `_Avoid_`).
-- **`docs/adr/`** — ADR в зоне работы. Формат: `NNNN-<slug>.md` (4 цифры,
-  следующий свободный после максимума в `origin/develop`). См.
-  `AGENTS.md` §«ADR» и ADR-AF-0030.
+- **`docs/adr/README.md`** — действующие решения списком по темам: найди свою зону
+  и прочти файлы из неё. Номера нет в списке — смотри `docs/adr/removed.md`.
 - **`docs/architecture/`** — если задача про системную
   архитектуру.
 - **`README.md`** / `docs/development/` — если про процессы сборки/тестов.
@@ -21,7 +20,6 @@
   избегает (`_Avoid_`).
 - **Противоречишь ADR** — пометь явно:
   `contradicts ADR-00XX (slug), but worth reopening because…`.
-- **ADR создаёшь** только когда все 3 критерия истинны (hard to reverse +
-  surprising + real trade-off) — см. `.agents/skills/domain-modeling/SKILL.md`.
-- Номер ADR — через `bash scripts/lint/validate_adr_namespace.sh` ДО
-  `gh pr create` (exit 0 = clean, exit 1 = collision).
+- **ADR создаёшь** только когда решение дорого менять и без текста его сломают по
+  незнанию — правила в `docs/adr/0181-adr-order.md`. Перед PR:
+  `python scripts/lint/adr_index.py`.

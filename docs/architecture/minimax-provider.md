@@ -2,7 +2,7 @@
 
 > Код ядра диалога (`rob_box_dialog`, `rob_box_dialog_host`, `rob_box_harness`, `rob_box_llm`, `rob_box_music`) живёт в репозитории [krikz/rob_box_dialog_core](https://github.com/krikz/rob_box_dialog_core); пути `src/rob_box_*` ниже — в нём, робот ставит ядро тегом из Dockerfile. Копия в этом репо удалена (#4932). <!-- stale-paths: ignore-file -->
 
-> **ADR reference:** See [ADR-0002: MiniMax Provider](../adr/0002-minimax-provider.md) for the formal architecture decision record.
+> **ADR reference:** See [ADR-0002: MiniMax Provider](../adr/removed.md#0002-minimax-provider) for the formal architecture decision record.
 
 | Поле         | Значение                                                                |
 |--------------|-------------------------------------------------------------------------|
@@ -11,7 +11,7 @@
 | Автор        | developer (Hermes Agent)                                                |
 | Контекст     | Kanban task `t_ac5f796b`                                                |
 | Родители     | `t_7e32da0e` (review архитектурного дизайна)                            |
-| Связанные    | ADR-0001 (harness), `docs/adr/0002-minimax-provider.md`                 |
+| Связанные    | ADR-0001 (harness), `docs/adr/removed.md#0002-minimax-provider`                 |
 | Зависимости  | `rob_box_llm>=0.2.0`, `httpx>=0.27`                                     |
 
 ---
@@ -209,7 +209,7 @@ TTS-специфичные вопросы — маппинг `TTSSettings` ↔ M
 на стороне `tts_node`, sync vs streaming решение (sync) и raw-bytes
 vs base64 (raw hex-decode) — вынесены в отдельные документы:
 
-- [`../adr/0003-minimax-tts-architecture.md`](../adr/0003-minimax-tts-architecture.md) — ADR с обоснованием решений и trade-offs.
+- [`../adr/removed.md#0003-minimax-tts-architecture`](../adr/removed.md#0003-minimax-tts-architecture) — ADR с обоснованием решений и trade-offs.
 - [`minimax-tts-architecture.md`](minimax-tts-architecture.md) — реализационный справочник: полные таблицы маппинга, цепочки преобразований, схема конфигурации.
 - [`../diagrams/minimax-tts-sequence.mmd`](../diagrams/minimax-tts-sequence.mmd) — sequence-диаграмма end-to-end потока.
 

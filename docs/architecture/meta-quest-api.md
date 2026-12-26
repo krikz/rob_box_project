@@ -1,7 +1,7 @@
 # rob_box_quest — WebSocket / REST API контракт
 
 > Companion-документ к [ADR-0027](../adr/0027-meta-quest-ar-control.md)
-> и [ADR-0082](../adr/0082-amendment-0027-meta-quest-api-drift-fix.md) (drift
+> и [ADR-0082](../adr/removed.md#0082-amendment-0027-meta-quest-api-drift-fix) (drift
 > fix 2026-09-08, см. §13 «Amendment history»).
 >
 > Описывает **точный** wire-протокол между веб-клиентом (браузер desktop/планшет

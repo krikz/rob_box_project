@@ -1,8 +1,11 @@
 # ADR-0032: Meta Quest WebXR client — финальный стек и ассет-pipeline
 
+> **Статус:** действует. **Тема:** Шлем.
+> **Суть:** Экран шлема написан на Three.js и TypeScript без обёрток; модели сжимаются при сборке, а не в шлеме.
+
 | Поле | Значение |
 |---|---|
-| Статус | **Accepted** (финальный по research #1677, заменяет draft в ADR-0027 §3 / §4 для Phase 2+ Captain Bridge) |
+| Статус при написании | **Accepted** (финальный по research #1677, заменяет draft в ADR-0027 §3 / §4 для Phase 2+ Captain Bridge) |
 | Дата | 2026-08-26 |
 | Автор | architect (Hermes Agent), kanban t_2be7ef6f (re-issue от feature/avatar после архива t_280ca547, базовый PR #1679 был закрыт из-за base=develop), issue #1677 |
 | Контекст | Phase 2+ Captain Bridge требует hand-tracking, UI panels, environment — после Phase 1.5 (минимальный Three.js WebXR клиент из #1639). Нужно зафиксировать стек (Three.js vs Babylon / R3F), asset pipeline (glTF + Draco + Meshopt + KTX2), debug workflow, perf targets до начала implementation. |
@@ -238,7 +241,7 @@ Debug tools (dev-only, не в проде):
 - `docs/research/2026-08-26-meta-quest-webxr-best-practices.md` — **этот research**, детали §1–§6
 - `docs/adr/0027-meta-quest-ar-control.md` — Phase 1 (WSS + auth + protocol)
 - `docs/adr/0028-avatar-supervisor.md` — координатор режимов (Quest ↔ Telegram)
-- `docs/adr/0030-adr-numbering-sot.md` — почему ADR-0032 (а не 0027.1)
+- `docs/adr/removed.md#0030-adr-numbering-sot` — почему ADR-0032 (а не 0027.1)
 - `docs/architecture/meta-quest-api.md` — wire-протокол WSS (включая telemetry event'ы)
 - `docs/plans/2026-08-25-webxr-captain-bridge-design.md` — общий design Captain Bridge
 - `docs/plans/2026-08-24-meta-quest-telepresence.md` — vision телеприсутствия

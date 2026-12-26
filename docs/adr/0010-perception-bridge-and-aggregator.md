@@ -1,8 +1,12 @@
 # ADR-0010: Perception architecture — UART bridge + ROS2 aggregator as two complementary nodes
 
+> **Статус:** частично. **Тема:** Зрение.
+> **Суть:** Датчики сводят два узла: мост платы датчиков и сборщик контекста. Языковую модель ни один из них не зовёт.
+> **Устарело:** мост датчиков теперь на Sound Pi (порт /dev/sensor_hub); узлов reflection_node и startup_greeting_node нет.
+
 | Поле         | Значение                                                                |
 |--------------|-------------------------------------------------------------------------|
-| Статус       | **Accepted** (retroactive)                                              |
+| Статус при написании       | **Accepted** (retroactive)                                              |
 | Дата         | 2026-07-28                                                              |
 | Автор        | architect (Hermes Agent)                                                |
 | Формат       | MADR (Markdown Any Decision Record)                                     |

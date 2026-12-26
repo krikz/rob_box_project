@@ -1,8 +1,12 @@
 # ADR-0028: Avatar Supervisor — единый координатор режимов для аватара (Quest) и Telegram-бота
 
+> **Статус:** частично. **Тема:** Шлем.
+> **Суть:** Режим робота, право на руль и право на голос выдаёт один узел; шлем и Telegram просят их одним договором команд.
+> **Устарело:** узел разделён на арбитра и ТАРС (ADR-0051), §4.5 отменён; порядок на руле — ADR-0081.
+
 | Поле | Значение |
 |---|---|
-| Статус | Accepted (wire contract — §4.7 — реализован карточкой AV-14 / issue #1906; вид в строке исправлен 12.12.2026, issue #5559) |
+| Статус при написании | Accepted (wire contract — §4.7 — реализован карточкой AV-14 / issue #1906; вид в строке исправлен 12.12.2026, issue #5559) |
 | Дата | 2026-08-24 |
 | Автор | architect, по инициативе товарища Шифу |
 | Контекст | Расширение фичи #1576 (Meta Quest / WebXR-аватар). Telegram-бот (`rob_box_telegram`) сейчас работает автономно, минуя общий state — отсюда race conditions (Quest едет, а Telegram шлёт `/forward`) и дублирование логики режимов |
@@ -542,8 +546,8 @@ regression в существующих приоритетах (joystick, nav2 �
 ## 8. Ссылки
 
 - [ADR-0027](../adr/0027-meta-quest-ar-control.md) — Meta Quest / WebXR-аватар, voice modes §3.4, dead-man §3.3
-- [ADR-0021](../adr/0021-dialogue-node-discipline.md) — dialogue_node остаётся единственным владельцем голосового пайплайна
-- [ADR-0017](../adr/0017-zenoh-router-spof.md) — Zenoh-инфраструктура между Pi
+- [ADR-0021](removed.md#0021-dialogue-node-decomposition-discipline) — dialogue_node остаётся единственным владельцем голосового пайплайна
+- [ADR-0017](0017-zenoh-router-spof-redundancy.md) — Zenoh-инфраструктура между Pi
 - [ADR-0018](../adr/0018-agent-honesty-culture.md) — raw-evidence для всех утверждений «работает»
 - [docs/architecture/meta-quest-api.md](../architecture/meta-quest-api.md) — wire-протокол Quest, к которому добавляются frame-типы §4.4
 - [docs/architecture/SYSTEM_OVERVIEW.md](../architecture/SYSTEM_OVERVIEW.md) — верхнеуровневая архитектура (секция Avatar Supervisor добавляется этим ADR)

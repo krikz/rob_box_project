@@ -224,10 +224,8 @@ jobs:
       # needs:-графом зависимых сервисов, множеством сервисов в
       # tag_and_push/verify_in_registry, множеством *_TAG-полей в sed
       # (ловит phantom-поля вроде RTABMAP_SYNC_TAG/MICRO_ROS_AGENT_TAG) и
-      # форматом тега (ros_distro). Hard gate (no continue-on-error) —
-      # тот же паттерн, что ADR-0057 §2.1 применил для
-      # validate_adr_namespace.sh: "рядом с уже существующим guard'ом
-      # того же класса" (здесь — рядом с Test-package coverage guard).
+      # форматом тега (ros_distro). Hard gate (no continue-on-error), стоит
+      # рядом с гардом того же класса — Test-package coverage guard.
       # -o addopts="" отключает --cov=rob_box_harness из корневого
       # pytest.ini — этот guard не про rob_box_harness и coverage-гейт
       # к нему не относится (тот же приём, что в
@@ -683,9 +681,7 @@ jobs:
   # ============================================================================
   # Repo guards
   # Тяжёлые гарды репозитория: CC-budget, class-size, seam-without-consumer,
-  # Docker/compose + resource-pack, Dialog topic ownership (+ self-tests), ADR-namespace.
-  # ADR-namespace guard сам подтягивает опору внутри шага (baseline_ref.py: develop, без него — main, #6672;
-  # он последний в job'е), отдельный fetch не нужен.
+  # Docker/compose + resource-pack, Dialog topic ownership (+ self-tests), порядок в ADR.
   # ============================================================================
   # ============================================================================
   # tests/unit целиком, четырьмя долями разом (ADR-0057: каталог, а не список файлов).
@@ -880,20 +876,11 @@ jobs:
           FRESH_WORK_TEXT="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.title + "\n" + (.body // "")')" \
             python scripts/lint/fresh_work_check.py --merged refs/remotes/pull/merge
 
-      # ADR-AF-0030 §2.4 / issue #2076 Phase 2: ADR-namespace collision guard
-      # с поддержкой двух доменов (AF для agent-flow, RT для рантайма).
-      # Hard gate (no continue-on-error) — PR с новым docs/adr/(AF-)?NNNN-*.md
-      # на занятом в своём домене номере должен фейлить lint ещё до merge-gate.
-      # Сам скрипт ждёт подтянутую опору (на runner checkout без push контекста — нужна явная выборка ref'а).
-      # Опору выбирает baseline_ref.py: origin/develop, а если develop на origin нет (GitHub удаляет его после
-      # релизного PR) — origin/main с ::warning::, а не падение всех прогонов (#6672). Тесты опоры и самого
-      # сторожа — здесь же.
-      - name: ADR-namespace collision guard (ADR-AF-0030)
-        run: |
-          python -m unittest scripts.lint.test_baseline_ref -v
-          bash scripts/lint/tests/test_validate_adr_namespace.sh
-          BASE="$(python scripts/lint/baseline_ref.py)"
-          bash scripts/lint/validate_adr_namespace.sh --ref "$BASE"
+      # В docs/adr лежит только действующее: шапка у каждого файла, номер занят один раз, список README.md свежий,
+      # пути к ADR во всём репозитории живы. На PR проверяется слияние с develop, поэтому номер, занятый соседним
+      # влитым PR, виден здесь же. Тесты — tests/unit/scripts/test_adr_index.py.
+      - name: ADR order (ADR-0181)
+        run: python scripts/lint/adr_index.py --check
 
   # ============================================================================
   # YAML Linting

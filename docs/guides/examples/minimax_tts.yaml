@@ -15,7 +15,7 @@
 # Подробнее:
 #   - docs/guides/MINIMAX_TTS.md — пользовательский гайд
 #   - docs/architecture/minimax-tts-architecture.md — реализационный контракт
-#   - docs/adr/0003-minimax-tts-architecture.md — ADR
+#   - docs/adr/removed.md#0003-minimax-tts-architecture — ADR
 # =============================================================================
 
 /**:

@@ -5,8 +5,8 @@
 **Автор:** analyst (Hermes Agent)
 **Контекст:** Kanban-задача `t_aeb3c867` (parent для архитектурных задач `t_25b8e221`, `t_b4cb8948`).
 **Связанные документы:**
-- `docs/adr/0003-minimax-tts-architecture.md` — ADR, описывающее уже принятую интеграцию
-- `docs/adr/0002-minimax-provider.md` — ADR верхнего уровня (Accepted)
+- `docs/adr/removed.md#0003-minimax-tts-architecture` — ADR, описывающее уже принятую интеграцию
+- `docs/adr/removed.md#0002-minimax-provider` — ADR верхнего уровня (Accepted)
 - `docs/architecture/minimax-provider.md` — разбор PR #907, as-is → target
 - `docs/architecture/minimax-tts-architecture.md` — reference по нашему `MiniMaxTTSProvider`
 - `docs/research/agent-harnesses-best-practices.md` — общий research по харнесам

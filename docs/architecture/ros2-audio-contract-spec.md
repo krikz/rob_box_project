@@ -5,7 +5,7 @@
 > **Спецификация** (не ADR) контракта аудиопотока от MiniMax TTS API
 > до физического динамика ROS 2-узла. Зафиксированные параметры
 > контракта (PCM-формат, топики, QoS) задокументированы в
-> ADR-0007b (фрагмент влит в [ADR-0007](../adr/0007-minimax-tts-integration-final.md) 27.07.2026);
+> ADR-0007b (фрагмент влит в [ADR-0007](../adr/removed.md#0007-minimax-tts-integration-final) 27.07.2026);
 > этот документ дополняет их и сводит в один reference-документ
 > всё, что нужно реализатору и интегратору.
 
@@ -15,8 +15,8 @@
 | Дата | 2026-07-21 |
 | Автор | ros2-engineer (Hermes Agent) |
 | Контекст | Kanban task `t_9bb85faf` |
-| Родитель | [ADR-0007](../adr/0007-minimax-tts-integration-final.md) §2.5 |
-| Смежные | ADR-0007b (frozen contract v1) и ADR-0007a (retry/CB) — оба фрагмента влиты в [ADR-0007](../adr/0007-minimax-tts-integration-final.md), [architecture/minimax-tts-architecture.md](./minimax-tts-architecture.md) |
+| Родитель | [ADR-0007](../adr/removed.md#0007-minimax-tts-integration-final) §2.5 |
+| Смежные | ADR-0007b (frozen contract v1) и ADR-0007a (retry/CB) — оба фрагмента влиты в [ADR-0007](../adr/removed.md#0007-minimax-tts-integration-final), [architecture/minimax-tts-architecture.md](./minimax-tts-architecture.md) |
 | Связанный код | `src/rob_box_llm/rob_box_llm/tts.py`, `src/rob_box_llm/rob_box_llm/providers/minimax_tts.py`, `src/rob_box_voice/rob_box_voice/tts_node.py`, `src/rob_box_voice/rob_box_voice/audio_playback_manager.py`, `src/rob_box_voice/rob_box_voice/utils/audio_transcode.py` |
 | Диаграмма | [`../diagrams/minimax-tts-ros2-dataflow.mmd`](../diagrams/minimax-tts-ros2-dataflow.mmd) |
 
@@ -417,10 +417,10 @@ self.finished_pub.publish(finished_msg)
 
 | Документ | Что даёт | Связь |
 |---|---|---|
-| [ADR-0007](../adr/0007-minimax-tts-integration-final.md) | финальный архитектурный контракт интеграции | parent §2.5 |
-| ADR-0007b (влит в [ADR-0007](../adr/0007-minimax-tts-integration-final.md)) | frozen PCM-контракт v1, QoS, opt-in streaming | основной документ для §1.1 и §3 |
-| ADR-0007a (влит в [ADR-0007](../adr/0007-minimax-tts-integration-final.md)) | retry/CB, error mapping | ссылка на §4.3 сценарии ошибок |
-| [ADR-0004](../adr/0004-minimax-tts-integration-design.md) | порт, registry, retry | базовая архитектура |
+| [ADR-0007](../adr/removed.md#0007-minimax-tts-integration-final) | финальный архитектурный контракт интеграции | parent §2.5 |
+| ADR-0007b (влит в [ADR-0007](../adr/removed.md#0007-minimax-tts-integration-final)) | frozen PCM-контракт v1, QoS, opt-in streaming | основной документ для §1.1 и §3 |
+| ADR-0007a (влит в [ADR-0007](../adr/removed.md#0007-minimax-tts-integration-final)) | retry/CB, error mapping | ссылка на §4.3 сценарии ошибок |
+| [ADR-0004](../adr/removed.md#0004-minimax-tts-integration-design) | порт, registry, retry | базовая архитектура |
 | [HARDWARE.md §3.4](./HARDWARE.md) | каналы платы микрофонов и `mix_channels` | cross-reference: откуда берётся входной поток STT (`audio_node` capture) |
 | [architecture/minimax-tts-architecture.md](./minimax-tts-architecture.md) | реализационная детализация TTS | детальный маппинг полей TTSSettings → T2A body |
 | [analysis/tts-current-interface.md](../analysis/tts-current-interface.md) | as-is снапшот PR #907 | первоисточник по current state |

@@ -5,7 +5,7 @@
 > Гайд по подключению `MiniMaxProvider` (text + vision) к потребителям
 > `rob_box_llm`. Архитектурный контракт и решения — в
 > [`architecture/minimax-provider.md`](../../architecture/minimax-provider.md)
-> и [ADR-0002](../adr/0002-minimax-provider.md). Этот документ — практическая
+> и [ADR-0002](../adr/removed.md#0002-minimax-provider). Этот документ — практическая
 > инструкция: API key, env, factory-конфиг, capabilities, image input,
 > типовые сценарии и troubleshooting.
 >
@@ -149,7 +149,7 @@ MINIMAX_MODEL=
 >   содержит только totals);
 > * stdout даже при exception (см. `MiniMaxRedactedLogFilter`).
 >
-> Подробнее — [ADR-0002 § «Секреты»](../adr/0002-minimax-provider.md).
+> Подробнее — [ADR-0002 § «Секреты»](../adr/removed.md#0002-minimax-provider).
 
 ---
 
@@ -582,9 +582,9 @@ API key в любой record после его разрешения из ENV. Е
 
 * [`architecture/minimax-provider.md`](../../architecture/minimax-provider.md)
   — целевая архитектура, capability-граф, фазы M0–M6.
-* [ADR-0002](../adr/0002-minimax-provider.md) — capability-segregated
+* [ADR-0002](../adr/removed.md#0002-minimax-provider) — capability-segregated
   MiniMax-интеграция (Accepted).
-* [ADR-0001](../adr/0001-harness-architecture.md) — целевая архитектура
+* [ADR-0001](../adr/removed.md#0001-harness-architecture) — целевая архитектура
   харнесов (P0 foundation).
 * [`docs/guides/MINIMAX_TTS.md`](MINIMAX_TTS.md) — пользовательский гайд
   для **MiniMax TTS** (отдельный endpoint, общий API key).

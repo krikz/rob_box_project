@@ -7,7 +7,7 @@
 # supervisor_node (там остались голос + супервизор-агент оператора).
 #
 # Источники истины:
-#   - docs/adr/0051-operator-agent.md §2.2 (или target-архитектура)
+#   - docs/adr/0051-supervisor-operator-agent-arbiter-split.md §2.2 (или target-архитектура)
 #   - docs/architecture/target-operator-agent-and-dialogue.md §4, §9.7
 #   - issue #1987 (operator-agent 04: avatar_arbiter)
 #   - docker/sound/scripts/supervisor/start_supervisor.sh (паттерн)

@@ -3,7 +3,7 @@
 
 ASCII-схема и mermaid-вариант для архитектуры слоёв памяти робота.
 
-См. ADR-0037 (docs/adr/0037-memory-layers-persistence.md).
+См. ADR-0037 (docs/adr/removed.md#0037-memory-layers-persistence).
 
 ---
 

@@ -1,14 +1,17 @@
 # ADR-0015: E2E verdict — single source of truth, в workflow не должно быть второго валидатора
 
+> **Статус:** действует. **Тема:** Как работаем.
+> **Суть:** Вердикт голосового прогона считает один харнесс и пишет в verdict.txt; workflow второй раз не судит.
+
 | Поле         | Значение                                                                  |
 |--------------|---------------------------------------------------------------------------|
-| Статус       | **Proposed**                                                              |
+| Статус при написании       | **Proposed**                                                              |
 | Дата         | 2026-08-12                                                                |
 | Автор        | architect (Hermes Agent)                                                  |
 | Формат       | MADR (Markdown Any Decision Record)                                       |
 | Контекст     | retro `t_9d11200a`; e2e-flaky-validator pattern (round-50/55/56)           |
 | Родители     | ADR-0001 §2.7 (harness architecture), ADR-0014 (e2e-done-card closes on merge) |
-| Связанные ADR | [ADR-0001](0001-harness-architecture.md), [ADR-0014](../fixes/adr-0014-e2e-done-closes-on-merge.md) (см. PR #1123) |
+| Связанные ADR | [ADR-0001](removed.md#0001-harness-architecture), [ADR-0014](../fixes/adr-0014-e2e-done-closes-on-merge.md) (см. PR #1123) |
 | Закрывает    | процесс-баг «harness PASS + workflow FAIL» (round-50/55/56: `E2E_VERDICT PASS` × 2 + `❌ ONLY GREETING`) |
 | Реализуют    | (devops) t_devops-A-fix-check-cycle + t_devops-B-remove-workflow-validator |
 
