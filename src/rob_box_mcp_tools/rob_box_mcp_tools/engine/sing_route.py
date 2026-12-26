@@ -17,7 +17,8 @@
 Раньше их всех — «чем играть дальше» (#6949): вся реплика — «дальше вживую», «верни готовые», «чередуй»
 (``rob_box_music.render_mode.render_route``). Id ``render:<способ>`` — заказ ``edit_music`` собирает код: модель на
 «дальше вживую» завела бы второй сет, а «дальше готовые» грамматика читает как пьесу «готовые». Идёт ли сет, говорит
-ход (``in_set``): под ним «играй вживую» меняет сет, без него — заказывает музыку.
+ход (``in_set``): под ним «играй вживую» меняет сет, без него — заказывает музыку. Так же и «следующий трек» под сетом
+(``rob_box_music.next_track.next_route``, id ``next:track``): модель обещала переключить и не звала ничего.
 
 Третий путь — «заказ пьесы по имени» (#3609): вся реплика — «сыграй калинку» (:func:`.known_piece.named_order`), и пьеса
 с этим именем есть в библиотеках робота. Есть ли она, знает процесс музыки: его спрашивает порт ``known``. Id
@@ -38,6 +39,7 @@ from rob_box_dialog.code_order import asks_more
 from rob_box_dialog.knowledge import EDIT_OTHER_OWNER_STEMS, PLAY_ROUTE, PROVIDER_USABLE_HEALTH
 from rob_box_dialog.words import has_word
 from rob_box_music.choice import Chooser
+from rob_box_music.next_track import next_route
 from rob_box_music.render_mode import render_route
 from rob_box_music.source import SingContext, choose_sing
 from rob_box_music.track_edit import edit_route
@@ -94,6 +96,10 @@ class SingRouteHost:
 
     def __call__(self, text: str, recent: Sequence[str], playing: bool, voiced: bool = False,
                  in_set: bool = False) -> str:
+        skip = next_route(text, in_set)
+        if skip:
+            self._log(f"{self._mark} [next] путь хода {skip}: идёт сет, просят следующий трек, заказ — кодом")
+            return skip
         way = render_route(text, in_set)
         if way:
             what = "сет" if in_set else "музыку"

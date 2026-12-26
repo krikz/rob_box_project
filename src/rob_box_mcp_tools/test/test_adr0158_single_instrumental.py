@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from rob_box_mcp_tools.engine.gen.budget import DAILY_CREDITS_DEFAULT
+from rob_box_mcp_tools.engine.cut_in import CUT_IN_CUE_BEATS
 from rob_box_mcp_tools.engine.gen import gen_session as gs
 from rob_box_mcp_tools.engine.gen.instrumental import InstrumentalMaker
 from rob_box_mcp_tools.engine.gen.library_play import play_library_track
@@ -77,7 +78,7 @@ def test_generate_rock_bridges_with_cache_then_new_track_cuts_in_on_a_bar(tmp_pa
     t.rig.clock.run_until(ready + 3 * bridge["form_beats"])
     live = _events(t.rig, "started")[-1]
     assert live["track_id"] == hold.live_id and live["deck"] == "B"
-    assert live["start_beat"] - ready <= BAR + gs.CUT_IN_CUE_BEATS  # вход на ближайшем такте, не в конце формы
+    assert live["start_beat"] - ready <= BAR + CUT_IN_CUE_BEATS  # вход на ближайшем такте, не в конце формы
     assert t.said == ["А вот новый трек «Rock T1.0», рок, 2 минуты 30 секунд."]  # название и длина — из кэша
     assert t.lib.ledger.spent_since("2000-01-01") == 12.0  # трата — по факту ответа, в gen_ledger
 

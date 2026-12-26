@@ -131,12 +131,12 @@ class RenderSwitch:
         session = dj._session if dj.running else dj.breaks.session  # noqa: SLF001
         return going if going is not None and going.session is session else None
 
-    def hurry(self, now: bool = True) -> None:
-        """Сету, который ждал конца заказа, трек нужен сейчас: запись, которую ещё пишут, не ждать
-        (``GenSet.hurry``)."""
+    def hurry(self, now: bool = True, track_no: int = 0) -> None:
+        """Запись, которую ещё пишут, не ждать (``gen_session.Haste``): сет вернулся после заказа, на деке тишина
+        (``now``) или человек просит трек ``track_no`` сейчас (:mod:`next_track`)."""
         records = self._last.records if self._last is not None else None
         if records is not None:
-            records.hurry(now)
+            records.hurry(now, track_no)
 
     @property
     def asked(self) -> str:
