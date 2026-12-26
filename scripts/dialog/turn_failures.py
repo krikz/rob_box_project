@@ -88,8 +88,12 @@ DEAF, NO_SPEECH = "deaf", "no_speech"
 TIER1_SILENT_KINDS: Tuple[str, ...] = ("stop_speech", "silence", "unsilence", "answer")
 #: Стоп всего молчит, только если тулов стопа музыки в ходе не было (``turn.music_stop_phrase``, решение Шифу 05.11).
 STOP_ALL_KIND = "stop_all"
-#: Стадии конца хода, которые молчат законно: ход тишины и перебитый ход.
-SILENT_STAGES: Tuple[str, ...] = (kn.SILENCED_TURN_STAGE, "cancelled")
+#: Стадия конца хода, которая молчит законно: ход тишины.
+SILENT_STAGES: Tuple[str, ...] = (kn.SILENCED_TURN_STAGE,)
+#: Статус перебитого хода: ядро кончает его стадией ``done`` (``TurnEngine.run``, ``_stale``). Отвечает не он, а ход после
+#: него. Живой робот 26.12.2026 17:41Z: робот начал отвечать на паузе (#6125), человек договорил — первый ход отменён, а
+#: детектор счёл его «ходом без речи».
+INTERRUPTED = "cancelled"
 #: Ход-рефлекс голого вейка (``address.BARE_WAKE``: «Робот» без слов, бэклог пуст): ход кончается на первой стадии
 #: (``finished`` на ``addressed``) без модели и без речи — по замыслу (``test_bare_wake_is_reflex_only_zero_llm`` ядра).
 #: Ответ ему — рефлекс стадии ``knowledge.REFLEXES["addressed"]``: звук «услышал» и кольцо к говорящему. Живой робот
@@ -172,7 +176,9 @@ def legit_silence(turn: _Turn) -> bool:
     """Ход молчит законно: тишина, перебивание, ответ текстом в чат, пас модели на подхват бэклога, рефлекс голого
     вейка, запись в книжку маршрута, Tier-1 без фразы, ответ одним звуком или лицом на просьбу (данных ход не читал,
     ``turn.sound_owed``)."""
-    if turn.stage in SILENT_STAGES or turn.agent == kn.TEXT_CHANNEL_AGENT or turn.passed:
+    if turn.stage in SILENT_STAGES or turn.status == INTERRUPTED:
+        return True
+    if turn.agent == kn.TEXT_CHANNEL_AGENT or turn.passed:
         return True
     if bare_wake_reflex(turn) or arrival_notes(turn):
         return True

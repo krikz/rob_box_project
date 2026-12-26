@@ -152,9 +152,24 @@ def test_started_speech_owner_is_the_turn_it_was_queued_in():
     assert [(v.turn_id, v.reason) for v in tf.detect(events)] == [("t2", "empty")]
 
 
-@pytest.mark.parametrize("stage", [tf.kn.SILENCED_TURN_STAGE, "cancelled"])
-def test_silenced_and_interrupted_turns_are_silent_by_right(stage):
-    assert tf.detect(turn(0.0, stage=stage)) == []
+def test_silenced_turn_is_silent_by_right():
+    assert tf.detect(turn(0.0, stage=tf.kn.SILENCED_TURN_STAGE)) == []
+
+
+def test_interrupted_turn_from_the_robot_log_is_not_a_failure():
+    """Человек договорил, пока робот отвечал на паузе (#6125, 26.12.2026 17:41Z): начатый ход отменён, отвечает следующий."""
+    lines = [
+        "[dialog_node-3] [INFO] [1798306902.510000000] [dialog_node]: 🧭 [turn-v2] форма команды: закрыты=['passed'] "
+        "пение=- тулы=- turn=db92175b7530",
+        "[dialog_node-3] [INFO] [1798306904.380000000] [dialog_node]: 📨 [execute] событие get_current_time "
+        "db92175b7530/0 done - ход_ждёт=True запрос=True",
+        "[dialog_node-3] [INFO] [1798306904.503315270] [dialog_node]: 📊 [turn] turn_id=db92175b7530 epoch=0 "
+        "agent=personality stage=done status=cancelled latency_ms=1998 llm_calls=1 llm_provider=deepseek tokens=13484 "
+        "reason=interrupt",
+    ]
+    assert tf.detect(tf.events_from_log(lines)) == []
+    answered = [line.replace("status=cancelled", "status=finished") for line in lines]
+    assert kinds(tf.detect(tf.events_from_log(answered))) == [(tf.NO_SPEECH, "query_only")]
 
 
 def test_failed_turn_without_speech():
