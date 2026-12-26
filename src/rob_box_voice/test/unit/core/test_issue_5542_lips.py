@@ -13,8 +13,6 @@ import pytest
 
 from rob_box_voice.core import lips as lp
 
-pytestmark = pytest.mark.unit
-
 RATE, WINDOW_MS = 24000, 40
 #: Сколько звучит гласная, согласная и пауза, секунд.
 LASTS = {**dict.fromkeys(lp.VOWEL_CODES, 0.16), lp.SILENCE: 0.3}
