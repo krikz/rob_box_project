@@ -461,15 +461,18 @@ def build_sing(node: Any, states: Callable[[], Any]) -> Any:
     """Путь пения хода Личности до основной модели (#4079): ``SingRouteHost`` — решение ``rob_box_music.source``,
     выбиратель — тот же, что у пути музыки: режим ``music_chooser`` (значение ``mcp_server.music_chooser``,
     ``chooser_from_env``: цепочка Jev → LLM → кубик при неясном разрыве или детерминированный). «Сыграй калинку» хост
-    узнаёт через :func:`robot_knows` (#3609), «сегодня всё играем вживую» — из снимка плеера (#6949)."""
+    узнаёт через :func:`robot_knows` (#3609), «сегодня всё играем вживую» и что сет ждёт конца песни — из снимка плеера
+    (#6949)."""
     from rob_box_mcp_tools.engine.chooser_model import chooser_from_env  # noqa: PLC0415
     from rob_box_mcp_tools.engine.evening import live_evening  # noqa: PLC0415
+    from rob_box_mcp_tools.engine.set_break import set_waits  # noqa: PLC0415
     from rob_box_mcp_tools.engine.sing_route import SingRouteHost  # noqa: PLC0415
 
     mode = str(node.get_parameter("music_chooser").value or "")
     return SingRouteHost(chooser_from_env(mode, log=node.get_logger), states, node.get_logger().info,
                          known=functools.partial(robot_knows, node),
-                         live=lambda: live_evening(getattr(node, "_music_player_state", None)))
+                         live=lambda: live_evening(getattr(node, "_music_player_state", None)),
+                         waits=lambda: set_waits(getattr(node, "_music_player_state", None)))
 
 
 def build_chat_tools(node: Any, personality_tools: Any) -> Any:

@@ -18,7 +18,9 @@
 (``rob_box_music.render_mode.render_route``). Id ``render:<способ>`` — заказ ``edit_music`` собирает код: модель на
 «дальше вживую» завела бы второй сет, а «дальше готовые» грамматика читает как пьесу «готовые». Идёт ли сет, говорит
 ход (``in_set``): под ним «играй вживую» меняет сет, без него — заказывает музыку. Так же и «следующий трек» под сетом
-(``rob_box_music.next_track.next_route``, id ``next:track``): модель обещала переключить и не звала ничего.
+(``rob_box_music.next_track.next_route``, id ``next:track``): модель обещала переключить и не звала ничего. Сет, который
+ждёт конца заказанной песни (``set_break``), — тоже сет: на «следующий трек» посреди неё модель заказала ту же песню ещё
+раз, да с платной генерацией (26.12).
 
 Третий путь — «заказ пьесы по имени» (#3609): вся реплика — «сыграй калинку» (:func:`.known_piece.named_order`), и пьеса
 с этим именем есть в библиотеках робота. Есть ли она, знает процесс музыки: его спрашивает порт ``known``. Id
@@ -76,11 +78,13 @@ class SingRouteHost:
     музыки (``chooser_from_env``); ``mark`` — метка строки лога: у Личности :data:`MARK`, у чата Telegram — своя
     (:meth:`for_log`, ревью #4153: ход чата не принимается за голосовой путь); ``known`` — порт к библиотекам музыки:
     ``реплика -> назвала ли она пьесу, которую робот знает``; ``live`` — идёт ли вечер вживую
-    (``evening.live_evening``, #6949): поёт сам робот, генерация — только названная («сгенерируй песню»)."""
+    (``evening.live_evening``, #6949): поёт сам робот, генерация — только названная («сгенерируй песню»); ``waits`` —
+    ждёт ли сет конца отдельного заказа (``set_break.set_waits``)."""
 
     def __init__(
         self, chooser: Chooser, states: Callable[[], Sequence[Any]], log: Callable[[str], Any], mark: str = MARK,
         known: Callable[[str], bool] = knows_nothing, live: Callable[[], bool] = lambda: False,
+        waits: Callable[[], bool] = lambda: False,
     ) -> None:
         self._chooser = chooser
         self._states = states
@@ -88,14 +92,16 @@ class SingRouteHost:
         self._mark = mark
         self._known = known
         self._live = live
+        self._waits = waits
 
     def for_log(self, mark: str) -> "SingRouteHost":
-        """Тот же путь пения (выбиратель, доска провайдеров, порт к музыке и вечер — одни), строки лога — с другой
+        """Тот же путь пения (выбиратель, доска провайдеров, порт к музыке, вечер и сет — одни), строки лога — с другой
         меткой: хост чата."""
-        return SingRouteHost(self._chooser, self._states, self._log, mark, self._known, self._live)
+        return SingRouteHost(self._chooser, self._states, self._log, mark, self._known, self._live, self._waits)
 
     def __call__(self, text: str, recent: Sequence[str], playing: bool, voiced: bool = False,
                  in_set: bool = False) -> str:
+        in_set = in_set or self._waits()
         skip = next_route(text, in_set)
         if skip:
             self._log(f"{self._mark} [next] путь хода {skip}: идёт сет, просят следующий трек, заказ — кодом")

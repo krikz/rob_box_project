@@ -849,6 +849,21 @@ def test_in_a_live_evening_the_sing_route_leaves_out_the_generation_6949():
     assert host(metal, (), False) == "generate:song:V6"
 
 
+def test_next_track_calls_back_the_set_that_waits_for_a_song_6949():
+    """Что сет ждёт конца заказанной песни, хост читает из последнего снимка плеера ноды: «следующий трек» — кодом."""
+    import logging
+
+    node = types.SimpleNamespace(
+        get_parameter=lambda name: types.SimpleNamespace(value="deterministic"),
+        get_logger=lambda: logging.getLogger("dialog_node_test"),
+        _music_player_state=types.SimpleNamespace(dj_info={"set_waits": True}),
+    )
+    host = dn.build_sing(node, lambda: [])
+    assert host("Робот, следующий трек", (), True) == "next:track"
+    node._music_player_state = types.SimpleNamespace(dj_info={"enabled": False})
+    assert host("Робот, следующий трек", (), True) == ""
+
+
 def test_dialog_node_declares_the_music_chooser_parameter(node):
     assert node.get_parameter("music_chooser").value == ""
 

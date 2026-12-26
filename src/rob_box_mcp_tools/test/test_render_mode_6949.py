@@ -12,6 +12,7 @@ import asyncio
 import itertools
 import threading
 import time
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
@@ -30,6 +31,7 @@ from rob_box_mcp_tools.engine.gen import gen_session as gs
 from rob_box_mcp_tools.engine.gen.library import GeneratedMusicLibrary
 from rob_box_mcp_tools.engine.search import ThemeHits
 from rob_box_mcp_tools.engine.session import NEARLY_LEAD_BEATS, SetSession
+from rob_box_mcp_tools.engine.set_break import snapshot_facts
 from rob_box_mcp_tools.engine.sing_route import SingRouteHost
 from rob_box_music import knowledge as kn
 from rob_box_music.choice import DeterministicChooser
@@ -77,7 +79,7 @@ def _studio(tmp_path, cached=6, money=True, style="club", theme=""):
                                records=lambda ids: {}, words=lambda word: ThemeHits(), gen_library=lambda: rig.lib)
     rig.dj.adapter = rig.dj.editor.adapter = rig.adapter
     rig.dj.editor._wait = _clock_wait(rig)
-    rig.owner.extra = rig.dj.render.evening.facts
+    rig.owner.extra = partial(snapshot_facts, rig.dj)
     rig.edit = EditMusicTool(node, rig.req)
     return rig
 
