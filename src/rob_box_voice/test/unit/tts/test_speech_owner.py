@@ -608,7 +608,7 @@ def test_streamed_envelope_follows_first_sound_and_duration_arrives_late(setup):
     t0 = lambda env: env.t0.sec * 1_000_000_000 + env.t0.nanosec  # noqa: E731
     again = len(second.levels) - 3  # 0.1 с по 40 мс; впереди - прошлые окна заново (#5542)
     assert again == 1 and t0(second) + again * 40_000_000 - t0(first) == 50_000_000
-    assert list(second.levels) == [0.5, 0.25, 0.25, 0.1768]
+    assert list(second.levels) == pytest.approx([0.5, 0.25, 0.25, 0.1768], abs=1e-4)  # в сообщении float32
 
 
 # -- метаданные чанка ---------------------------------------------------------------
