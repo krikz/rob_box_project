@@ -74,11 +74,13 @@ def _missing_synth_fail(detail: str) -> bool:
     return detail.startswith("/s_new") and "not found" in detail
 
 
-def _choir_fields(once: bool, levels: str, beat: Mapping[str, Any]) -> Dict[str, Any]:
-    """Рот по готовому хору от той же звучащей доли, что в started. Петле и мосту огибающая не подходит."""
-    if once and levels and "beat_at" in beat:
-        return {"choir_levels": levels, "choir_at": beat["beat_at"]}
-    return {}
+def _choir_fields(once: bool, levels: str, vowels: str, beat: Mapping[str, Any]) -> Dict[str, Any]:
+    """Рот по готовому хору от той же звучащей доли, что в started: громкость и, если записаны, гласные — той же
+    длины. Петле и мосту огибающая не подходит."""
+    if not (once and levels and "beat_at" in beat):
+        return {}
+    lips = {"choir_vowels": vowels[:len(levels)].ljust(len(levels), "0")} if vowels else {}
+    return {"choir_levels": levels, "choir_at": beat["beat_at"], **lips}
 
 
 def _tell(listener: Optional[Callable[[Any], None]], what: Any) -> None:
@@ -173,7 +175,7 @@ class PlayerOwner:
         self.coming = ComingOrders(self.publish_state)
 
     def play(self, program: Any, dj: Optional[Mapping[str, Any]] = None, *, once: bool = False,
-             choir_levels: str = "", beats: Optional[float] = None) -> Dict[str, Any]:
+             choir_levels: str = "", choir_vowels: str = "", beats: Optional[float] = None) -> Dict[str, Any]:
         """Проверить ресурсы и запустить программу на деке. Звук — по событию ``started``.
 
         ``once`` — конечный трек: один проход формы или ``beats`` долей (срок человека), потом ``finished``; иначе
@@ -188,14 +190,16 @@ class PlayerOwner:
             self._queued, self._pending_dj = None, None
             self._once = program.track_id if once else None
         try:
-            self._adapter.start(program, partial(self.track_started, choir_levels=choir_levels, beats=beats))
+            self._adapter.start(program, partial(self.track_started, choir_levels=choir_levels,
+                                                 choir_vowels=choir_vowels, beats=beats))
         except Exception as exc:  # noqa: BLE001 — отказ громкий, а не тишина
             return self._reject(program.track_id, "exec_error", f"{type(exc).__name__}: {exc}")
         self._log.info(f"🎵 [music] exec track_id={program.track_id} deck={program.deck} "
                        f"bpm={program.bpm} — ждём started")
         return {"ok": True, "track_id": program.track_id}
 
-    def track_started(self, snap: Dict[str, Any], *, choir_levels: str = "", beats: Optional[float] = None) -> None:
+    def track_started(self, snap: Dict[str, Any], *, choir_levels: str = "", choir_vowels: str = "",
+                      beats: Optional[float] = None) -> None:
         """Колбэк адаптера из потока клока: трек реально встал на долю ``start_beat``; конечному — ``beats`` долей
         звучать (нет — один проход формы)."""
         track_id = snap.get("track_id")
@@ -209,7 +213,7 @@ class PlayerOwner:
                 now = self._clock()
                 beat = beat_fields(snap, now)
                 self._current = dict(snap, started_at=now, length_beats=length)
-                self._choir = _choir_fields(track_id == self._once, choir_levels, beat)
+                self._choir = _choir_fields(track_id == self._once, choir_levels, choir_vowels, beat)
                 if self._pending_dj is not None:
                     self._dj, self._pending_dj = _at_clock_tempo(self._pending_dj, snap), None
                 content = content_field(self._dj)

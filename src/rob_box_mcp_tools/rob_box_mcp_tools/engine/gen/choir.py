@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -27,6 +28,7 @@ from rob_box_music.arrange.new_song import SongText
 from ...chimera_host.invoke import ChimeraHost
 from ..search import stem
 from .beasts import SINGS
+from .choir_lips import LIPS_FILE
 from .quota import enforce_quota
 
 _LOG = logging.getLogger(__name__)
@@ -270,7 +272,10 @@ class ChoirMaker:
         return ChoirTrack(track_id, piece.title)
 
     def keep(self, folder: Path, mp3: Path) -> None:
-        """Что ещё из папки заказа положить рядом с записью ``mp3``: хору — ничего."""
+        """Что ещё из папки заказа положить рядом с записью ``mp3``: губы под пение (:mod:`.choir_lips`)."""
+        lips = folder / LIPS_FILE
+        if lips.is_file():
+            shutil.copyfile(lips, mp3.with_name(LIPS_FILE))
 
     def _render(self, piece: ChoirPiece, order: Path, out: Path) -> Dict[str, Any]:
         order.write_text(json.dumps(piece.order(out), ensure_ascii=False), encoding="utf-8")

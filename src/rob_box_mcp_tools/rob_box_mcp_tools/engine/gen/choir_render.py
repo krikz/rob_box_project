@@ -9,6 +9,7 @@
 вместо солиста, ``guest`` — зверь, который споёт вступление и проигрыш; ``rap`` — слова ``words`` читают хором.
 Битбоксу ноты не нужны, вместо них ``beatbox``: ``style``, ``seed`` и ``seconds`` номера или ``loop`` — петля под рэп;
 ей ещё ``wav`` — тот же звук для деки, такты ровно, без долей, которые прибавляет mp3.
+Рядом с mp3 — губы под пение (:mod:`.choir_lips`).
 Ответ — одна строка JSON в stdout: длина, темп, стиль, спеты ли слова партитуры, сколько записей спето и сколько
 секунд заняла каждая ступень.
 
@@ -42,7 +43,8 @@ from rob_box_music.arrange.score_words import worded
 from rob_box_music.render.chimera import VoiceJob, plan_jobs
 
 from ...chimera_host.invoke import FAST, ChimeraHost
-from .choir_mix import RATE, mix_choir, mix_loop
+from .choir_lips import LIPS_FILE, choir_vowels
+from .choir_mix import RATE, first_bar_s, mix_choir, mix_loop
 from .choir_notes import order_song, order_text, song_form
 from .folk_form import folk_form, tolled
 from .folk_words import FolkSong, laid
@@ -206,7 +208,10 @@ def render_order(order: Mapping[str, Any], *, engine: str = "", clock: Callable[
         marks.append(clock())
         sound = (mix_loop if order.get("wav") else mix_choir)(plan, take)
     marks.append(clock())
-    encode_mp3(sound, Path(str(order["out"])))
+    out = Path(str(order["out"]))
+    encode_mp3(sound, out)
+    if plan.voices:
+        out.with_name(LIPS_FILE).write_text(choir_vowels(plan, first_bar_s(plan), len(sound) / RATE), encoding="ascii")
     if order.get("wav"):
         write_deck_wav(sound, Path(str(order["wav"])))
     marks.append(clock())
