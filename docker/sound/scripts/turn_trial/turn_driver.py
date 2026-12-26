@@ -47,7 +47,7 @@ AUDIO_TYPES = ("audio_common_msgs/msg/AudioData", "audio_common_msgs/msg/AudioDa
 #: Темы, по которым в конце записывается, кто издаёт и кто слушает.
 ENDPOINT_TOPICS = (UTTERANCE_TOPIC, "/voice/speech/request", "/voice/speech/event", "/dialog/output",
                    OPERATOR_TOPIC, "/avatar/command_result", "/mcp/execute", "/mcp/result")
-#: Строки длиннее режутся: список тулов ``/mcp/tools`` — десятки килобайт. Ответ тула и итог ТАРС короче и целы.
+#: Строки длиннее режутся, чтобы журнал читался. Ответ тула и итог ТАРС короче и целы.
 TEXT_LIMIT = 4000
 LIST_LIMIT = 8
 

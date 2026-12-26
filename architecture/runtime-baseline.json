@@ -152,10 +152,6 @@
       "scope": "repo"
     },
     {
-      "key": "dead_output|/mcp/tools|",
-      "scope": "repo"
-    },
-    {
       "key": "dead_output|/navigation/goal_progress|",
       "scope": "repo"
     },

@@ -127,13 +127,8 @@ def _install_fake_mcp_server_dependencies(monkeypatch):
         KEEP_LAST = 1
 
     class DurabilityPolicy:
-        # Issue #1812: mcp_server.py's ``publish_tools`` QoS (line ~203)
-        # gained a ``durability=DurabilityPolicy.TRANSIENT_LOCAL`` at some
-        # point after this fake ``rclpy.qos`` stub was written, so every
-        # test using ``_load_mcp_server_module`` started failing at import
-        # time with ``ImportError: cannot import name 'DurabilityPolicy'``
-        # — an infra gap, unrelated to any one feature, that happened to
-        # surface again with the watchdog tests added here.
+        # Latched-топики mcp_server.py (снимок музыки) берут отсюда
+        # TRANSIENT_LOCAL; без него модуль не импортируется (#1812).
         TRANSIENT_LOCAL = 1
 
     class String:
