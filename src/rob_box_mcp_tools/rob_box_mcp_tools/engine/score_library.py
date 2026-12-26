@@ -43,6 +43,7 @@ from rob_box_music.works import (SCORE, WorkCandidate, WorkRef, WorkWord, form_b
 from ..core.translit_ru import transliterate_ru
 from .search import (_PREFIX_SLACK, _WHOLE_WORD_MAX, PartQuery, Term, ThemeQuery, round_robin, sound_key,
                      title_key)
+from .work_parts import by_fame
 
 #: Переменная окружения с каталогом библиотеки (перекрывает :data:`DEFAULT_DIR`).
 ENV = "ROB_BOX_SCORE_LIBRARY"
@@ -172,8 +173,8 @@ class ScoreIndex:
         """Партитуры произведения (ADR-0157 §3.2): композитор назван — только с ним в поле ``composer``; слова
         названия — в поле ``title``, целым словом. Названы оба — сначала произведение, затем другие пьесы того же
         композитора (ближайшее). Лучшие ``limit`` — по признакам выбора (``choice.score``: название, рейтинг,
-        узнаваемость по ``hooks`` — словам RTTTL-хуков заказа (``works.hook_words``) и просмотрам, длинная форма),
-        без сортировки всего."""
+        узнаваемость по ``hooks`` — словам RTTTL-хуков заказа (``works.hook_words``) и просмотрам, длинная форма; части
+        одного произведения — по известности, :func:`.work_parts.by_fame`), без сортировки всего."""
         composer = _all_of([self._spelled(w, COMPOSER) for w in ref.composer])
         words = [self._spelled(w, TITLE) for w in ref.title]
         title = _all_of(words) or set()
@@ -182,13 +183,13 @@ class ScoreIndex:
         if composer is not None and not match:  # название не совпало целиком (слова просьбы, опечатка): по словам
             found = Counter(i for hit in words for i in hit & rows)
             match = {i: ref.title_match(str(self._rows[i].get("title") or ""), n) for i, n in found.items()}
-        cands = {i: self._candidate(i, match.get(i, 0.0), 1.0 if ref.composer else 0.0, hooks) for i in rows}
+        cands = by_fame({i: self._candidate(i, match.get(i, 0.0), 1.0 if ref.composer else 0.0, hooks) for i in rows})
         best = heapq.nlargest(limit, rows, key=lambda i: (score(cands[i].features()), -i))
         return [cands[i] for i in best]
 
     def _candidate(self, i: int, title_match: float, composer_match: float,
                    hooks: Sequence[frozenset]) -> WorkCandidate:
-        """Кандидат строки ``i`` с признаками выбора (размер переводится в 4/4, рейтинг PDMX 0..1, узнаваемость,
+        """Кандидат строки ``i`` с признаками выбора (размер играется песней, рейтинг PDMX 0..1, узнаваемость,
         длинная форма)."""
         row = self._rows[i]
         title = str(row.get("title") or "")

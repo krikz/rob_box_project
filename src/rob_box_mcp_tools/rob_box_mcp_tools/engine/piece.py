@@ -399,7 +399,7 @@ class PieceChain:
               confirmed: bool = False) -> Optional[Tuple[ClassicPick, Dict[str, Any]]]:
         """Пьеса, о которой просили (:func:`asked_for`), без подмены похожей (#5542, хор) и её ``played``; нет такой —
         ``None``. Первой берётся та, которую собирает и синт: она звучит, пока хор раскладывают. Синту не по силам ни
-        одна (вальс, «Лакримоза» на 12/8) — ``found=False``, без песни, но с нотами: хор поёт в любом размере."""
+        одна (в партитуре нет аккордов) — ``found=False``, без песни, но с нотами: хору хватит мелодии и баса."""
         ref, candidates, records = self.candidates(work, key)
         tune = self._tune(ref, candidates, records)
         order = self._order(work, ref, candidates, records, tune, confirmed)

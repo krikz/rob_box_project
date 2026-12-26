@@ -274,7 +274,10 @@
    "интернационал": {"work": "The Internationale"},
    "дорогой длинною": {"work": "Those Were the Days"},
    "снег кружится": {},
-   "а снег идёт": {}
+   "робот": {"composer": "T.A.T.U.", "work": "Robot"},
+   "children": {"composer": "Robert Miles", "work": "Children"},
+   "hallelujah": {"composer": "Leonard Cohen", "work": "Hallelujah"},
+   "аллилуйя": {"composer": "Leonard Cohen", "work": "Hallelujah"}
   },
   "Новый год": {
    "тихая ночь": {"work": "Silent Night"},
@@ -294,7 +297,7 @@
    "барыня": {"work": "Barynya"},
    "калинка малинка": {"work": "Kalinka"},
    "очи чёрные": {"work": "Dark Eyes"},
-   "собачий вальс": {"work": "Dog Waltz"},
+   "собачий вальс": {"work": "Chopsticks 1"},
    "гимн советского союза": {"work": "State Anthem of the Soviet Union"},
    "гимн сша": {"work": "Star-Spangled Banner"},
    "гимн франции": {"work": "La Marseillaise"},
