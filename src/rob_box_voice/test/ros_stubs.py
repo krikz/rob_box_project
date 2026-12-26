@@ -204,9 +204,9 @@ def _qos_module() -> types.SimpleNamespace:
     """``rclpy.qos`` — every policy the voice nodes actually import.
 
     ``DurabilityPolicy`` is required by ``dialog_node`` (latched
-    ``/voice/providers/state``), ``sound_node`` and the latched
-    ``/mcp/tools`` catalog. Missing it is an ImportError at module scope, so
-    it takes out every test in the directory rather than one assertion.
+    ``/voice/providers/state``) and ``sound_node``. Missing it is an
+    ImportError at module scope, so it takes out every test in the
+    directory rather than one assertion.
     """
     return types.SimpleNamespace(
         HistoryPolicy=_Policy,

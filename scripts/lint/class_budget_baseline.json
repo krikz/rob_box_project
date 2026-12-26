@@ -8,8 +8,8 @@
   },
   "classes": {
     "src/rob_box_mcp_tools/rob_box_mcp_tools/mcp_server.py:MCPServer": {
-      "wmc": 91,
-      "methods": 17
+      "wmc": 90,
+      "methods": 16
     },
     "src/rob_box_perception/rob_box_perception/face_store.py:FaceStore": {
       "wmc": 167,

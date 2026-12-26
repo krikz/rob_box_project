@@ -4,12 +4,10 @@ mcp_server.py - MCP Server для предоставления инструме�
 
 Эта нода:
 1. Регистрирует все доступные MCP инструменты
-2. Публикует список инструментов в OpenAI Tool Calls формате (совместимо с DeepSeek, Qwen, и др.)
-3. Принимает запросы на выполнение инструментов
-4. Возвращает результаты выполнения
+2. Принимает запросы на выполнение инструментов
+3. Возвращает результаты выполнения
 
 ROS 2 интерфейс:
-- Публикует: /mcp/tools (String) - JSON список доступных инструментов
 - Подписывается на: /mcp/execute (String) - JSON запросы на выполнение
 - Подписывается на: /dialog/intent (Intent) - «стой» (stop_motion) кончает идущие тулы движения (motion_calls, #7025)
 - Публикует: /mcp/result (String) - JSON результаты выполнения
@@ -697,25 +695,6 @@ class MCPServer(Node):
         )
         self._qos_profile = qos_profile
 
-        # Publisher для списка инструментов.
-        #
-        # TRANSIENT_LOCAL (latched): каталог инструментов — это статическое
-        # объявление, а не поток данных. Раньше здесь висел таймер на 10с,
-        # который каждые десять секунд сериализовал ~50 схем с indent=2 и
-        # публиковал их в топик, у которого в проде не было ни одного
-        # подписчика. У этой ноды уже была история CPU-петли
-        # (mcp-server-cpu-loop-2026-08-22), так что периодическая рассылка
-        # мегабайтного JSON в никуда — не мелочь. Теперь публикуем один раз
-        # при старте, а late joiner'ы (dialog_node, `ros2 topic echo`)
-        # получают последнее сообщение из durability-кэша.
-        tools_qos = QoSProfile(
-            reliability=ReliabilityPolicy.RELIABLE,
-            durability=DurabilityPolicy.TRANSIENT_LOCAL,
-            history=HistoryPolicy.KEEP_LAST,
-            depth=1,
-        )
-        self.tools_pub = self.create_publisher(String, "/mcp/tools", tools_qos)
-
         # Publisher для результатов
         self.result_pub = self.create_publisher(String, "/mcp/result", qos_profile)
 
@@ -726,7 +705,13 @@ class MCPServer(Node):
         # KEEP_LAST 1): перезапущенный audio_node/dialog_node сразу
         # получает последний снимок, а не «ничего не играет» до тика.
         # Подписчики обязаны подписываться тоже TRANSIENT_LOCAL.
-        self.music_state_pub = self.create_publisher(String, MUSIC_STATE_TOPIC, tools_qos)
+        latched = QoSProfile(
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            history=HistoryPolicy.KEEP_LAST,
+            depth=1,
+        )
+        self.music_state_pub = self.create_publisher(String, MUSIC_STATE_TOPIC, latched)
         self._player_owner = _attach_player_owner(self, getattr(self, "_renardo_runtime", None))
         self._speech_duck = _attach_speech_duck(self, getattr(self, "_renardo_runtime", None))
         # Точки активной карты темой /navigation/waypoints: их рисует карта мостика (#5694).
@@ -849,9 +834,6 @@ class MCPServer(Node):
             self.get_logger().warning(
                 f"⚠️ Не удалось подписаться на /voice/tts/provider_state: {exc}"
             )
-
-        # Публикуем каталог инструментов один раз — он latched (см. tools_qos).
-        self.publish_tools()
 
         self.get_logger().info(f"🛠️ MCP Server запущен с {len(self.registry)} инструментами")
         self.get_logger().info(f"   Инструменты: {', '.join(self.registry.list_tools())}")
@@ -1456,15 +1438,6 @@ class MCPServer(Node):
         except Exception as exc:
             self.get_logger().error(f"❌ Ошибка инициализации FAQStore: {exc}")
             self.faq_store = None
-
-    def publish_tools(self):
-        """Публикация списка доступных инструментов в OpenAI Tool Calls формате."""
-        tools = self.registry.get_openai_tools()
-        msg = String()
-        # Без indent: сообщение читает машина, а отступы удваивали payload.
-        msg.data = json.dumps(tools, ensure_ascii=False)
-        self.tools_pub.publish(msg)
-        self.get_logger().info(f"📤 Опубликован каталог из {len(tools)} инструментов (latched)")
 
     def on_execute_request(self, msg: String):
         """

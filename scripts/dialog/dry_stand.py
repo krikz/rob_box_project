@@ -600,7 +600,7 @@ class FakePlayer:
     def play(self, track_id: str, title: str, dj: Optional[Mapping[str, Any]] = None) -> str:
         """``PlayerOwner.play`` и его ``started``: трек на деке, строка старта, снимок."""
         self._track, self._title = track_id, title
-        self._dj = {**(dj or {}), "enabled": bool((dj or {}).get("enabled"))}
+        self._dj = {"title": title, **(dj or {}), "enabled": bool((dj or {}).get("enabled"))}
         # player_owner.py: f"🎵 [music] started track_id={track_id} " + поля старта ``k=v`` через пробел
         self._stand.emit(f"🎵 [music] started track_id={track_id} clock_beat=0.0 start_beat=0.0 phase_in_form=0 "
                          f"late_beats=0.0 bpm={STAND_BPM} deck=A form_beats={STAND_FORM_BEATS} players_aligned=True "
@@ -660,7 +660,6 @@ class FakePlayer:
                                             ts=stand.clock.now())
         snap = parse_music_state(payload)
         stand.music_mem.observe_state(snap, now=stand.clock.now())
-        stand.music_mem.observe_track_name(self._title)
         stand.session.set_music(MusicStateRef("playing" if self._track else "idle", track_id=self._track,
                                               title=self._title))
 

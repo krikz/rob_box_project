@@ -285,8 +285,8 @@ def test_telegram_visible_tools_are_registered_and_hidden_from_personality(catal
 def test_registered_tools_are_not_hidden_from_the_llm(catalog) -> None:
     """A registered tool should be in the catalog and visible, or explicitly hidden.
 
-    Catches the reverse drift — the 13 tools that ``mcp_server`` wired up,
-    published on ``/mcp/tools`` and kept alive, while the LLM had no way to
+    Catches the reverse drift — the 13 tools that ``mcp_server`` wired up
+    and kept alive, while the LLM had no way to
     call any of them. Hiding is still allowed, but it has to be a decision
     recorded on the tool (``llm_visible = False``), not an accident.
     """
