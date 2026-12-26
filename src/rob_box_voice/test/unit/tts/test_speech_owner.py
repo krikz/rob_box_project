@@ -247,13 +247,36 @@ def test_5542_lips_know_the_text_with_numbers_in_words_and_whose_voice_it_is(set
     asked = []
     monkeypatch.setattr(so, "lip_model", lambda provider: provider)
     monkeypatch.setattr(so, "Lips", lambda text, model: asked.append((text, model)) or types.SimpleNamespace(
-        codes=lambda audio, rate, window_ms: [len(asked)] * (len(audio) * 1000 // rate // window_ms)))
+        again=0, codes=lambda audio, rate, window_ms: [len(asked)] * (len(audio) * 1000 // rate // window_ms)))
     owner.admit(_chunk(text="Мне 5 лет"), "s1")
     owner.synthesized("s1", 1.0, {"used_provider": "chimera", "used_voice": "male"}, None)
     owner.started("s1", np.full((8000, 2), 0.25, dtype=np.float32), 16000, 0.0)
     owner.streamed("s1", np.full(3200, 0.25, dtype=np.float32), 16000, 0.5)
     assert asked == [("Мне пять лет", "chimera")]
     assert [list(env.vowel_hint) for env in node.pubs["/voice/speech/envelope"].sent] == [[1] * 12, [1] * 5]
+
+
+def test_5542_the_next_piece_tells_the_end_of_the_last_one_again(setup, monkeypatch):
+    """Конец прошлого куска огибающая несёт ещё раз: его гласные стали видны по следующим словам."""
+    node, owner, _clock = setup
+    said = iter([[1] * 12, [2] * 3 + [3] * 5])
+    lips = types.SimpleNamespace(again=0)
+
+    def codes(*_audio):
+        lips.again = 3 if rec.sounded.size else 0
+        return next(said)
+
+    lips.codes = codes
+    monkeypatch.setattr(so, "Lips", lambda *_args: lips)
+    owner.admit(_chunk(), "s1")
+    rec = owner.ledger.get("s1")
+    owner.started("s1", np.full((7680, 2), 0.25, dtype=np.float32), 16000, 0.0)
+    owner.streamed("s1", np.full(3200, 0.5, dtype=np.float32), 16000, 0.48)
+    first, second = node.pubs["/voice/speech/envelope"].sent
+    assert (list(first.levels), list(first.vowel_hint)) == ([0.25] * 12, [1] * 12)
+    assert (list(second.levels), list(second.vowel_hint)) == ([0.25] * 3 + [0.5] * 5, [2] * 3 + [3] * 5)
+    begins = [env.t0.sec + env.t0.nanosec / 1e9 for env in (first, second)]
+    assert begins[1] - begins[0] == pytest.approx(0.48 - 3 * 0.04)
 
 
 def test_5542_broken_lips_do_not_hold_the_voice(setup, monkeypatch):
@@ -583,8 +606,9 @@ def test_streamed_envelope_follows_first_sound_and_duration_arrives_late(setup):
     assert rec.duration_s == 2.5
     first, second = node.pubs["/voice/speech/envelope"].sent
     t0 = lambda env: env.t0.sec * 1_000_000_000 + env.t0.nanosec  # noqa: E731
-    assert t0(second) - t0(first) == 50_000_000
-    assert len(second.levels) == 3  # 0.1 с по 40 мс
+    again = len(second.levels) - 3  # 0.1 с по 40 мс; впереди - прошлые окна заново (#5542)
+    assert again == 1 and t0(second) + again * 40_000_000 - t0(first) == 50_000_000
+    assert list(second.levels) == pytest.approx([0.5, 0.25, 0.25, 0.1768], abs=1e-4)  # в сообщении float32
 
 
 # -- метаданные чанка ---------------------------------------------------------------

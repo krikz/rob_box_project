@@ -99,8 +99,9 @@ class MouthTrack:
         return max((c[2] for c in self._chunks), default=-math.inf)
 
     def _window(self, now: float) -> Tuple[float, int]:
-        """(share of the peak, vowel hint) of the window that sounds now; silence is (0, 0)."""
-        for _sid, t0, t1, frame_s, lv, peak, vw in self._chunks:
+        """(share of the peak, vowel hint) of the window that sounds now; silence is (0, 0). Where the chunks overlap,
+        the newest is right: a streamed reply hears its last vowels better with the next words."""
+        for _sid, t0, t1, frame_s, lv, peak, vw in reversed(self._chunks):
             if t0 <= now < t1:
                 i = min(int((now - t0) / frame_s), len(lv) - 1)
                 x = lv[i] / peak

@@ -144,6 +144,16 @@ def test_cancel_by_speech_id_shuts_the_mouth_and_keeps_the_other_reply():
     assert m.until() == pytest.approx(10.9)
 
 
+def test_a_newer_chunk_corrects_the_windows_that_have_not_sounded_yet():
+    """The next piece of a streamed reply hears again how the previous one ended (#5542)."""
+    m = MouthTrack()
+    m.add('s', 100.0, 40, [0.5] * 20, [4] * 20, 100.0)
+    assert [m.pose(100.02 + 0.04 * i) for i in range(10)][-1][1] < 0.1        # «у»
+    m.add('s', 100.4, 40, [0.5] * 20, [5] * 20, 100.39)
+    assert [m.pose(100.42 + 0.04 * i) for i in range(10)][-1][1] > 0.9        # «и», though the first chunk says «у»
+    assert m.until() == pytest.approx(101.2)
+
+
 def _sung(hints, levels=None):
     """Lips (openness, width) at the end of every 40 ms window of a reply with these vowel hints."""
     m = MouthTrack()

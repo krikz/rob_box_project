@@ -7,11 +7,11 @@
 только, когда какая буква звучит. Буквы идут по порядку, поэтому задача — самый похожий путь по ним (Витерби): каждый
 кадр в 20 мс — та же буква, следующая или через одну. Насколько кадр похож на букву, знает :class:`LipModel` — средний
 спектр и громкость тринадцати классов звуков; у Химеры и у голосов провайдеров модели свои. Реплика приходит кусками
-(поток MiniMax): :class:`Lips` помнит, на чём остановилась, и продолжает.
+(поток MiniMax): :class:`Lips` помнит, на чём остановилась, продолжает и пересматривает конец прошлого куска.
 
 Проверено 26.12.2026. У Химеры движок отдаёт настоящие губы: гласная верна в 85 % кадров песен, которых модель не
-видела. У восьми голосов MiniMax и Яндекса начала слов сверены с распознавателем речи: 82 % — не дальше 0,2 с. Секунда
-речи считается на Sound Pi за 3 мс.
+видела. У восьми голосов MiniMax и Яндекса начала слов сверены с распознавателем речи: 83 % — не дальше 0,2 с. Потоком,
+кусками по секунде, губы те же в 97 % окон. Секунда речи считается на Sound Pi за 3 мс.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from importlib import resources
 from types import MappingProxyType
-from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -55,6 +55,8 @@ _LOW_HZ, _HIGH_HZ = 120.0, 4600.0
 _HEARD_DB = (-45.0, -25.0)
 #: Сомкнутые губы держим не короче двух окон огибающей: одно при 25 кадрах в секунду не видно.
 _SHUT_WINDOWS = 2
+#: Столько прошлого звука следующий кусок пересматривает: поток приходит в 3–6 раз быстрее, чем звучит.
+LOOK_BACK_S = 2.0
 #: Пауза короче стольких кадров рот не закрывает: это стык слов.
 _PAUSE_FRAMES = 4
 
@@ -153,8 +155,11 @@ class Lips:
         self._sounds = sounds_of(text)
         self._model = model or lip_model()
         self._levels = np.zeros(0)  # громкость кадров, которые уже прозвучали: от неё считается «громко»
-        self._last = QUIET  # гласная, которая держится на согласных
         size = len(self._sounds)
+        #: Последние :data:`LOOK_BACK_S` секунд: их путь и форма, и гласная, которая держалась перед ними.
+        self._back, self._shape = np.zeros((0, size), dtype=int), np.zeros((0, self._model.shapes.shape[1]))
+        self._last = QUIET
+        self.again = 0  # сколько прошлых окон :meth:`codes` пересмотрел
         #: Счёт пути, который кончается в каждом звуке; два пустых места впереди — чтобы сдвиги не проверяли край.
         self._best = np.full(size + 2, -np.inf)
         kinds = [CLASSES.index(sound.kind) for sound in self._sounds]
@@ -167,19 +172,26 @@ class Lips:
         self._jump = np.concatenate([[-np.inf] * 2, move[:-1] - [sound.skip for sound in self._sounds[1:]], [-np.inf]])
 
     def codes(self, audio: Any, rate: int, window_ms: int) -> List[int]:
-        """Коды окон по ``window_ms`` следующего куска; букв в тексте нет — пусто."""
+        """Коды окон по ``window_ms``: сначала :attr:`again` прошлых окон заново, затем окна этого куска. Какая буква
+        звучала в конце прошлого куска, видно только по следующему. Букв в тексте нет — пусто."""
         samples = np.asarray(audio, dtype=np.float32)
         samples = samples[:, 0] if samples.ndim > 1 else samples
+        self.again = 0
         if not self._sounds or not samples.size:
             return []
         shape, level = features(samples, rate, self._model.shapes.shape[1])
         self._levels = np.concatenate([self._levels, level])
-        path = self._follow(self._model.scores(shape, level - np.percentile(self._levels, 95)))
-        codes, frames = self._shapes(path, shape), max(1, round(window_ms / 1000 / HOP_S))
-        return windows(codes, frames, -(-len(samples) // max(1, int(rate * window_ms / 1000))))
+        steps = self._follow(self._model.scores(shape, level - np.percentile(self._levels, 95)))
+        back, shape = np.concatenate([self._back, steps]), np.concatenate([self._shape, shape])
+        codes, held = self._shapes(_way(back, int(self._best[2:].argmax())), shape)
+        frames = max(1, round(window_ms / 1000 / HOP_S))
+        self.again, odd = divmod(len(self._shape), frames)
+        rest = max(0, len(codes) - round(LOOK_BACK_S / HOP_S))
+        self._back, self._shape, self._last = back[rest:], shape[rest:], held[rest - 1] if rest else self._last
+        return windows(codes[odd:], frames, self.again + -(-len(samples) // max(1, int(rate * window_ms / 1000))))
 
     def _follow(self, scores: np.ndarray) -> np.ndarray:
-        """Звук каждого кадра куска: самый похожий путь от того, на чём кончился прошлый."""
+        """Счёт путей по кадрам куска; ответ — для каждого кадра и звука, на сколько звуков назад был прошлый кадр."""
         emitted = scores[:, self._kinds]
         emitted = np.where(self._open_too[None], np.maximum(emitted, scores[:, [0]]), emitted)
         size, best = len(self._sounds), self._best
@@ -199,27 +211,22 @@ class Lips:
             fresh[first + 2: last + 2] = ways[choice, np.arange(last - first)] + seen[first:last]
             best = fresh
         self._best = best
-        place = int(best[2:].argmax())
-        path = np.zeros(len(emitted), dtype=int)
-        for frame in range(len(emitted) - 1, -1, -1):
-            path[frame] = place
-            place = max(0, place - back[frame, place])
-        return path
+        return back
 
-    def _shapes(self, path: np.ndarray, shape: np.ndarray) -> List[int]:
-        """Код каждого кадра: гласная держится на согласных до следующей, долгая пауза — тишина."""
-        out: List[int] = []
+    def _shapes(self, path: np.ndarray, shape: np.ndarray) -> Tuple[List[int], List[int]]:
+        """``(код, гласная, которая держится)`` каждого кадра: на согласных — прежняя, в долгой паузе — тишина."""
+        codes: List[int] = []
+        held: List[int] = []
+        last = self._last
         for start, end in _runs(self._letters[path]):
             sound = self._sounds[path[start]]
             if sound.kind in VOWEL_CODES:
-                self._last = self._vowel(sound, shape[start:end])
-                code = self._last
+                last = self._vowel(sound, shape[start:end])
             elif sound.kind == SILENCE and end - start >= _PAUSE_FRAMES:
-                self._last = code = QUIET
-            else:
-                code = SHUT if sound.kind in CLOSED else self._last
-            out += [code] * (end - start)
-        return out
+                last = QUIET
+            codes += [SHUT if sound.kind in CLOSED else last] * (end - start)
+            held += [last] * (end - start)
+        return codes, held
 
     def _vowel(self, sound: _Sound, shape: np.ndarray) -> int:
         """«О», которое звучит как «а», — «а»."""
@@ -234,6 +241,15 @@ def windows(codes: Sequence[int], frames: int, count: int) -> List[int]:
     """Кадры → ``count`` окон по ``frames`` кадров: сомкнутые губы важнее гласной, гласная — тишины."""
     rows = [codes[at * frames: (at + 1) * frames] or [QUIET] for at in range(count)]
     return _held([SHUT if SHUT in row else max(row, key=lambda code: (code != QUIET, row.count(code))) for row in rows])
+
+
+def _way(back: np.ndarray, place: int) -> np.ndarray:
+    """Звук каждого кадра: от последнего (``place``) назад по шагам ``back``."""
+    path = np.zeros(len(back), dtype=int)
+    for frame in range(len(back) - 1, -1, -1):
+        path[frame] = place
+        place = max(0, place - back[frame, place])
+    return path
 
 
 def _runs(letters: np.ndarray) -> List[Tuple[int, int]]:

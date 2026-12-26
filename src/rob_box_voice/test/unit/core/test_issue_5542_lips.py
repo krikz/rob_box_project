@@ -63,15 +63,28 @@ def test_a_window_for_every_level_of_the_envelope():
         assert len(lp.Lips("мы едем домой").codes(stereo, rate, FRAME_MS)) == len(envelope_levels(stereo, rate))
 
 
-def test_the_next_piece_of_a_stream_goes_on_from_the_same_letter():
+@pytest.mark.parametrize("piece_s", [0.36, 0.4, 1.0])
+def test_the_next_piece_of_a_stream_goes_on_and_hears_the_last_one_again(piece_s):
+    """Какой буквой кончился кусок, видно по следующему: вместе они дают те же губы, что реплика целиком."""
     text = "мама, папу"
-    sound = voice(text)
-    whole = shapes(lp.Lips(text).codes(sound, RATE, WINDOW_MS))
+    sound, size = voice(text), int(RATE * piece_s)
+    whole = lp.Lips(text).codes(sound, RATE, WINDOW_MS)
     lips, codes = lp.Lips(text), []
-    for at in range(0, len(sound), RATE * 2 // 5):
-        codes += lips.codes(sound[at: at + RATE * 2 // 5], RATE, WINDOW_MS)
-    assert whole == "06161061640" and codes[0] == lp.QUIET
-    assert np.mean(np.array(codes) == np.array(lp.Lips(text).codes(sound, RATE, WINDOW_MS))) > 0.9
+    for at in range(0, len(sound), size):
+        fresh = lips.codes(sound[at: at + size], RATE, WINDOW_MS)
+        assert lips.again * WINDOW_MS / 1000 == pytest.approx(min(at / RATE, lp.LOOK_BACK_S), abs=0.05)
+        codes = codes[: len(codes) - lips.again] + fresh
+    assert shapes(whole) == "06161061640" and len(codes) == len(whole)
+    assert np.mean(np.array(codes) == np.array(whole)) > 0.95
+
+
+def test_a_long_reply_is_heard_again_only_for_the_last_two_seconds():
+    lips = lp.Lips("мама папа дуди мама папа дуди мама папа дуди")
+    sound = voice("мама папа дуди мама папа дуди мама папа дуди")
+    assert len(sound) > RATE * 4
+    lips.codes(sound[: RATE * 3], RATE, WINDOW_MS)
+    tail = lips.codes(sound[RATE * 3: RATE * 4], RATE, WINDOW_MS)
+    assert lips.again == 50 and len(tail) == 75
 
 
 def test_shut_lips_are_seen_and_vowels_hold_over_consonants():
