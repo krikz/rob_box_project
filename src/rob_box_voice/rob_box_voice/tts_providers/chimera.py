@@ -58,6 +58,10 @@ VOICE_PREFIX = "chimera_"
 SOFT_GLIDE_S = 0.03
 #: Согласный длиннее этого (с) — долгий: «нн» между гласными, «щ».
 LONG_CONSONANT_S = 0.1
+#: Русская «р» фронт-энда — один удар языка, 25 мс: в речи движка он пропадает, «построил карту» слышно как «поставил
+#: четыре». Трелью она слышна: распознаватель речи (whisper turbo, 26.12.2026, #5542) разобрал 94 слова из 148 в обычных
+#: репликах вместо 69 и 84 из 146 в рэпе вместо 61. В пении трель стоит с 23.12 (``rob_box_music.arrange.verse.clear``).
+TAP, TRILL = "ɾ", "r"
 #: Пик движка около 0,35 от полной шкалы — заметно тише облачных голосов. Доводим до общего уровня здесь:
 #: громкость робота (``volume_db``) одна на все голоса.
 TARGET_PEAK = 0.9
@@ -158,13 +162,15 @@ def own_stressed(text: str) -> str:
 
 
 def _consonants(segments: Sequence[Mapping[str, Any]]) -> str:
-    """Согласные слога в IPA: короткий «j» после согласного — его мягкость (``ʲ``), долгий согласный — ``ː``."""
+    """Согласные слога в IPA: короткий «j» после согласного — его мягкость (``ʲ``), долгий согласный — ``ː``, «р» —
+    трелью (:data:`TRILL`)."""
     out: List[str] = []
     for segment in segments:
         ipa, duration = str(segment.get("ipa") or ""), segment.get("dur")
         if ipa == "j" and duration is not None and duration < SOFT_GLIDE_S and out:
             out.append("ʲ")
             continue
+        ipa = TRILL if ipa == TAP else ipa
         out.append(ipa + ("ː" if duration is not None and duration >= LONG_CONSONANT_S else ""))
     return "".join(out)
 
