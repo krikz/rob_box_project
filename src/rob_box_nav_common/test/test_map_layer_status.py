@@ -20,6 +20,7 @@ def test_message_carries_the_map_the_reason_and_the_items():
         "why": "режим rtabmap — mapping",
         "items": [CHAIR],
         "wanted": [],
+        "signs": [],
         "walls": [],
     }
 

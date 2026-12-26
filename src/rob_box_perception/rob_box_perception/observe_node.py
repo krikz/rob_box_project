@@ -33,12 +33,11 @@ from std_msgs.msg import String
 
 from . import observe_runner as orun
 from . import read_text, vision_llm
+from .observation_frames import BASE_FRAME, NoTransform, RigidTransform, Tf2Lookup, TransformStale
 from .ros_exit import shutdown_rclpy
 
 REQUEST_TOPIC = "/perception/observe/request"
 RESULT_TOPIC = "/perception/observe/result"
-READ_REQUEST_TOPIC = "/perception/read/request"
-READ_RESULT_TOPIC = "/perception/read/result"
 OBSERVATIONS_TOPIC = "/perception/observations"
 #: Решающая мозаика итога - картинкой для мостика (слово vector4 17.12 20:13Z): ``header.frame_id`` - id наблюдения.
 MOSAIC_TOPIC = "/perception/observe/mosaic"
@@ -47,6 +46,8 @@ MOSAIC_MAX_BYTES = 150 * 1024
 CLIP_SERVICE = "/perception/observe/clip"
 #: Сколько ждать первый кадр камеры, с.
 FIRST_FRAME_WAIT_S = 5.0
+#: Сколько ждать ``/tf_static``, с: тема защёлкнута, приходит вместе с подпиской.
+CAMERA_TF_WAIT_S = 2.0
 #: Наблюдения детектора к кадру: не дальше по времени, с.
 NEAR_STAMP_S = 0.6
 #: Потолок вызовов модели в час для наблюдений.
@@ -98,11 +99,11 @@ class ObserveNode(Node):
         self._root = orun.observations_root(env)
         self._busy = threading.Lock()
         self._results = self.create_publisher(String, RESULT_TOPIC, 10)
-        self._readings = self.create_publisher(String, READ_RESULT_TOPIC, 10)
+        self._readings = self.create_publisher(String, read_text.RESULT_TOPIC, 10)
         self._mosaics = self._mosaic_publisher()
         self._clip_srv = self._serve_clips()
         self.create_subscription(String, REQUEST_TOPIC, self._on_request, 10)
-        self.create_subscription(String, READ_REQUEST_TOPIC, self._on_read_request, 10)
+        self.create_subscription(String, read_text.REQUEST_TOPIC, self._on_read_request, 10)
         self.get_logger().info(
             f"#6158 наблюдение: {REQUEST_TOPIC} → {RESULT_TOPIC}; {why}; потолок {self._budget.per_window}/ч; "
             f"архив {self._root} (неделя, ≤500 МБ)"
@@ -222,25 +223,46 @@ class ObserveNode(Node):
 
     def _read(self, request: Dict[str, Any]) -> Dict[str, Any]:
         from .gaze import OakDSource  # noqa: PLC0415 - камера только на время чтения
+        from .utils.pull_tf import PullTfBuffer  # noqa: PLC0415
 
-        camera = OakDSource(self, depth_enabled=False)
+        camera = OakDSource(self)  # с глубиной: по ней видно, где надпись висит
+        frames = PullTfBuffer(self)
         try:
             self._wait_first_frame(camera)
             reader = read_text.TextReader(
-                frame=lambda: self._frame(camera),
+                view=lambda: self._view(camera),
                 describe=self._describe,
                 budget=self._budget,
+                camera=lambda frame_id: self._camera_on_robot(frames, frame_id),
                 log=self.get_logger().info,
             )
             return reader.run(request, orun.Archive(self._root, "read", time.time()))
         finally:
             camera.stop()
+            frames.close()
+
+    def _camera_on_robot(self, frames: Any, frame_id: str) -> Optional[RigidTransform]:
+        """Как камера стоит на роботе. TF молчит - текст всё равно прочитан, места у надписей не будет."""
+        try:
+            return Tf2Lookup(frames).latest(BASE_FRAME, frame_id, CAMERA_TF_WAIT_S)
+        except (NoTransform, TransformStale) as error:
+            self.get_logger().warning(f"чтение: как стоит камера, неизвестно: {error}")
+            return None
 
     @staticmethod
     def _wait_first_frame(camera: Any) -> None:
         deadline = time.monotonic() + FIRST_FRAME_WAIT_S
         while camera.poll_latest() is None and time.monotonic() < deadline:
             time.sleep(0.1)
+
+    @staticmethod
+    def _view(camera: Any) -> Optional[read_text.View]:
+        frame = camera.poll_latest()
+        if frame is None:
+            return None
+        return read_text.View(
+            frame.rgb, float(frame.stamp), frame.frame_id, frame.depth_mm, frame.intrinsics, frame.depth_status
+        )
 
     @staticmethod
     def _frame(camera: Any) -> Optional[Tuple[Any, Tuple[int, int], float]]:

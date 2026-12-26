@@ -9,6 +9,7 @@
   ``/rtabmap/initialpose``             позу роботу задали со стороны;
   ``/navigation/localization_guard``   std_msgs/String, защёлкнутая: живы ли одометрия и поза;
   ``/map_layer/portraits``             std_msgs/String: что облачная модель сказала о Предмете (``portraits``);
+  ``/perception/read/result``          std_msgs/String: что робот прочёл перед собой (``read_text``);
   ``/perception/people/names``         std_msgs/String, защёлкнутая: имена людей — Предмету такой клички не даём;
   ``/rtabmap/rtabmap/get_parameters``  режим rtabmap: слой копит только при локализации;
   ``/maps/.active_db`` и сама база     какая карта активна (только чтение).
@@ -27,7 +28,7 @@ from typing import Any, Optional
 
 from rob_box_nav_common import localization_guard_status, map_layer_status
 from rob_box_nav_common.rtabmap_stats import map_update
-from rob_box_perception import camera_frame, people_names_topic
+from rob_box_perception import camera_frame, people_names_topic, read_text
 from rob_box_perception.active_map import DEFAULT_DB, DEFAULT_STATE, MAPS_ROOT, active_map
 from rob_box_perception.map_layer import portraits
 from rob_box_perception.map_layer.runner import MapLayerRunner
@@ -113,6 +114,7 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover - нужен R
     listen(OccupancyGrid, GRID_TOPIC, lambda message: runner.on_grid(grid_view(message)), latched)
     listen(String, localization_guard_status.TOPIC, lambda message: runner.on_guard(message.data, now()), latched)
     listen(String, portraits.TOPIC, lambda message: runner.on_portrait(message.data))
+    listen(String, read_text.RESULT_TOPIC, lambda message: runner.on_reading(message.data))
     listen(String, people_names_topic.TOPIC, lambda message: runner.on_people(message.data), latched)
     node.create_service(RenameMapItem, map_layer_status.RENAME_SERVICE, rename)
     node.create_service(MapItemPhoto, map_layer_status.PHOTO_SERVICE, photo)

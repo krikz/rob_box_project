@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""map_item_trip.py - тул ``go_to_map_item``: подъехать к предмету карты (#4369, ADR-0169 §2.5).
+"""map_item_trip.py - тул ``go_to_map_item``: подъехать к предмету или надписи карты (#4369, #7302, ADR-0169 §2.5).
 
 К какому предмету - решает ``core.map_items``, где у него встать - ``core.map_item_approach`` по глобальному костмапу
 и планировщику Nav2. Сама поездка - та же, что к точке: замок руля, сторож локализации, гашение контроллера, фразы
@@ -18,7 +18,7 @@ from rclpy.action import ActionClient
 from rob_box_dialog import knowledge as kn
 
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
-from ..core import map_item_approach, map_items
+from ..core import map_item_approach, map_items, map_signs
 from ..core.action_outcome import NAV_SERVER_UNAVAILABLE, NAV_XY_TOLERANCE_M, trip_ceiling_s
 from ..costmap_probe import CostmapProbe
 from ..localization_watch import LocalizationWatch
@@ -57,8 +57,8 @@ class _Trip(NamedTuple):
 
     route: map_item_approach.Route
     frame_id: str
-    #: Предмет для фразы: «диван Барсик».
-    word: str
+    #: К чему едем - для фраз.
+    goal: map_items.Goal
     #: Он же в данных тула.
     facts: Dict[str, Any]
 
@@ -105,8 +105,9 @@ class GoToMapItemTool(MCPTool):
         return (
             "Подъехать к предмету, отмеченному на карте, и встать к нему лицом: диван, стол, холодильник, телевизор, "
             "раковина. Для «подъедь к дивану», «съезди к холодильнику», а знаешь кличку предмета - «поезжай к "
-            "Барсику». Что вообще отмечено - map_items; к точке по имени едет navigate_to_waypoint, к человеку - "
-            "approach_person. Подходят несколько предметов - не едет и возвращает их список: спроси, к какому."
+            "Барсику». И к табличке, которую робот раньше прочёл: «подъедь к табличке «Склад»». Что вообще отмечено - "
+            "map_items; к точке по имени едет navigate_to_waypoint, к человеку - approach_person. Подходят несколько - "
+            "не едет и возвращает их список: спроси, к какому."
         )
 
     @property
@@ -115,7 +116,7 @@ class GoToMapItemTool(MCPTool):
             MCPToolParameter(
                 name="target",
                 type="string",
-                description="К какому предмету: слово человека или кличка, «диван», «Барсик».",
+                description="К чему: слово человека или кличка, «диван», «Барсик», «табличка Склад».",
                 required=True,
             ),
             MCPToolParameter(
@@ -172,15 +173,15 @@ class GoToMapItemTool(MCPTool):
         if not pose.ok:
             raise _NotGoing(_pose_failure(pose, "Не поехал: не знаю, где стою на карте"))
         now = self.node.get_clock().now().nanoseconds / 1e9
-        choice = map_items.choose(layer, place, pose, now, target, near, nearest)
+        choice = map_items.choose(layer, place, pose, now, target, near, nearest, map_signs.as_items(layer))
         if choice.options:
             raise _refused(map_items.SEVERAL, f"{choice.trouble}. К какому ехать?", options=choice.options)
         if choice.item is None:
             raise _refused(kn.NAV_UNKNOWN_TARGET, choice.trouble)
-        word = map_items.name_of(choice.item)
-        return _Trip(self._route(choice.item, pose, word), pose.frame_id, word, choice.facts)
+        goal = map_items.on_the_road(choice.item)
+        return _Trip(self._route(choice.item, pose, goal), pose.frame_id, goal, choice.facts)
 
-    def _route(self, item: Dict[str, Any], pose: MapPose, word: str) -> map_item_approach.Route:
+    def _route(self, item: Dict[str, Any], pose: MapPose, goal: map_items.Goal) -> map_item_approach.Route:
         """Где встать у предмета. Робот уже у него - там, где стоит: только повернётся."""
         body = self._costmap.body()
         if body is None:
@@ -194,13 +195,13 @@ class GoToMapItemTool(MCPTool):
         if here and body.fits(under_robot) and not map_item_approach.walled_off(item, here, costs):
             return map_item_approach.Route(here, 0.0, 0)
         if min(around) == map_item_approach.UNKNOWN_COST:
-            raise _refused(NO_ROOM, f"К предмету «{word}» не подъехать: место вокруг него на карте не обследовано")
+            raise _refused(NO_ROOM, f"К {goal.to} не подъехать: место вокруг {goal.him} на карте не обследовано")
         free = [stand for stand, cost in zip(stands, around) if body.fits(cost)]
         if not free:
-            raise _refused(NO_ROOM, f"К предмету «{word}» не подъехать: рядом нет свободного места")
+            raise _refused(NO_ROOM, f"К {goal.to} не подъехать: рядом нет свободного места")
         route = self._road(item, free, pose, body, costs)
         if route.stand is None:
-            raise _refused(NO_PATH, f"Не нашёл, как проехать к предмету «{word}»", goal_checks=route.asked)
+            raise _refused(NO_PATH, f"Не нашёл, как проехать к {goal.to}", goal_checks=route.asked)
         return route
 
     def _road(
@@ -237,7 +238,7 @@ class GoToMapItemTool(MCPTool):
     def _drive(self, trip: _Trip, ceiling: float) -> MCPToolResult:
         stand, path_m, asked = trip.route
         self.log_info(
-            f"🧭 {trip.word}: встану в ({stand.x:.2f}, {stand.y:.2f}), до края {stand.gap_m:.2f} м, "
+            f"🧭 {trip.goal.word}: встану в ({stand.x:.2f}, {stand.y:.2f}), до края {stand.gap_m:.2f} м, "
             f"путь {'неизвестен' if path_m is None else format(path_m, '.2f') + ' м'}, мест спрошено {asked}"
         )
         result = _send_nav_goal(
@@ -254,7 +255,7 @@ class GoToMapItemTool(MCPTool):
         )
         _with_target(
             result,
-            trip.word,
+            trip.goal.word,
             item=trip.facts,
             goal={"x": round(stand.x, 3), "y": round(stand.y, 3), "theta": round(stand.heading, 3)},
             frame_id=trip.frame_id,
@@ -263,12 +264,12 @@ class GoToMapItemTool(MCPTool):
             goal_checks=asked,
         )
         if result.success:
-            result.message = _arrived_words(result, trip.word, trip.facts["on_place"])
+            result.message = _arrived_words(result, trip.goal, trip.facts["on_place"])
             result.data["summary"] = map_items.sentence(result.message)
         return result
 
 
-def _arrived_words(result: MCPToolResult, word: str, on_place: bool) -> str:
+def _arrived_words(result: MCPToolResult, goal: map_items.Goal, on_place: bool) -> str:
     there = result.data.get(kn.NAV_ARRIVAL_FIELD) == kn.NAV_ALREADY_THERE
-    said = f"Уже стою у предмета «{word}», смотрю на него" if there else f"Подъехал к предмету «{word}»"
+    said = f"Уже стою у {goal.at}, смотрю на {goal.him}" if there else f"Подъехал к {goal.to}"
     return said if on_place else f"{said}. В последний раз я его здесь не нашёл"

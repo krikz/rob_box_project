@@ -1,6 +1,7 @@
 """«Что тут написано?»: разбор ответа модели, самый резкий кадр, отказы (#7302)."""
 
 import json
+import math
 
 import pytest
 
@@ -46,11 +47,11 @@ def _reader(answer, pictures, budget=None, model=True):
     """Чтение на заготовленных кадрах: каждый опрос камеры - следующий кадр, последний повторяется."""
     clock, asked, feed = _Clock(), [], list(pictures)
 
-    def frame():
+    def view():
         if not feed:
             return None
         index = min(int(clock.t / 0.2), len(feed) - 1)
-        return feed[index], (1280, 720), float(index)
+        return read_text.View(feed[index], float(index))
 
     def describe(jpeg, prompt, schema):
         asked.append((jpeg, prompt, schema))
@@ -59,7 +60,7 @@ def _reader(answer, pictures, budget=None, model=True):
         return answer if isinstance(answer, str) else json.dumps(answer, ensure_ascii=False)
 
     reader = read_text.TextReader(
-        frame=frame,
+        view=view,
         describe=describe if model else None,
         budget=budget or _Budget(),
         clock=clock.now,
@@ -77,7 +78,12 @@ def test_signs_come_with_their_place_and_box(tmp_path):
     result = reader.run({"what": "табличка на  стене"}, archive)
     assert result["ok"] is True and result["reason"] == ""
     assert result["texts"] == [
-        {"text": "Осторожно, ступенька", "place": "табличка на стене", "box": [0.313, 0.093, 0.499, 0.24]}
+        {
+            "text": "Осторожно, ступенька",
+            "place": "табличка на стене",
+            "box": [0.313, 0.093, 0.499, 0.24],
+            "spot": {"trouble": "как стоит камера, неизвестно"},
+        }
     ]
     _jpeg, prompt, schema = asked[0]
     assert "«табличка на стене»" in prompt and schema is read_text.SCHEMA
@@ -161,3 +167,121 @@ def test_a_shop_window_is_cut_to_the_limit():
 def test_prompt_without_a_wish_asks_for_everything():
     assert "Человек спросил" not in read_text.prompt("  ")
     assert "ровно те буквы" in read_text.prompt(), "без этого модель читала «Аптечка» как «Аптека» (проба 26.12)"
+
+
+FOCAL = 919.0
+K = (FOCAL, FOCAL, 640.0, 360.0)
+#: Табличка посередине кадра: 200 пикселей в ширину.
+MIDDLE = [540 / 1280, 310 / 720, 740 / 1280, 410 / 720]
+
+
+def _camera(tilt_deg=0.0):
+    """Камера на роботе, задранная на ``tilt_deg``: кадр REP-103 в ``base_link``, как в URDF."""
+    half = math.radians(-tilt_deg) / 2.0
+    sin, cos = math.sin(half), math.cos(half)
+    x, y, z, w = -0.5, 0.5, -0.5, 0.5
+    turned = (cos * x + sin * z, cos * y + sin * w, cos * z - sin * x, cos * w - sin * y)  # поворот вокруг y робота
+    return read_text.RigidTransform((-0.108, 0.0, 0.457), turned)
+
+
+LEVEL, TILTED = _camera(), _camera(15.0)
+
+
+def _wall(ahead_m, slope=0.0, noise_m=0.0, camera=LEVEL):
+    """Глубина отвесной стены, мм: до неё ``ahead_m`` по полу, на метр вправо она дальше на ``slope`` метров."""
+    rows, columns = np.mgrid[0:720, 0:1280].astype(np.float64)
+    ray = np.stack([(columns - K[2]) / FOCAL, (rows - K[3]) / FOCAL, np.ones_like(rows)])
+    ahead, right, _up = (np.tensordot(np.asarray(row), ray, axes=1) for row in read_text.level_of(camera))
+    depth = ahead_m / (ahead - slope * right)
+    if noise_m:
+        depth = depth + np.random.default_rng(7).normal(0.0, noise_m, depth.shape)
+    return (depth * 1000.0).astype(np.uint16)
+
+
+def _view(depth_mm, status="ok"):
+    return read_text.View(np.zeros((720, 1280, 3), np.uint8), 1.0, "optical", depth_mm, K, status)
+
+
+@pytest.mark.unit
+def test_the_spot_of_a_sign_comes_from_depth():
+    spot = read_text.spot_of(_view(_wall(2.0)), [840 / 1280, 310 / 720, 1040 / 1280, 410 / 720], LEVEL)
+    assert spot["ahead_m"] == pytest.approx(2.0, abs=0.01)
+    assert spot["right_m"] == pytest.approx(300 * 2.0 / FOCAL, abs=0.01)
+    assert spot["width_m"] == pytest.approx(200 * 2.0 / FOCAL, abs=0.01)
+    assert (spot["up_m"], spot["slope"]) == (pytest.approx(0.0, abs=0.01), pytest.approx(0.0, abs=0.02))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("ahead_m", [1.2, 2.0, 3.0])
+def test_a_tilted_camera_does_not_move_a_high_sign(ahead_m):
+    """Камера робота задрана на 15°: табличка в 0,9 м над ней остаётся на своей стене и высоте с любого места."""
+    ahead, _right, up = read_text.level_of(TILTED)
+    ray = next(
+        (0.0, (row - K[3]) / FOCAL, 1.0)
+        for row in range(720)
+        if _dot(up, (0.0, (row - K[3]) / FOCAL, 1.0)) / _dot(ahead, (0.0, (row - K[3]) / FOCAL, 1.0)) <= 0.9 / ahead_m
+    )
+    middle = (ray[1] * FOCAL + K[3]) / 720
+    box = [600 / 1280, middle - 0.02, 680 / 1280, middle + 0.02]
+    spot = read_text.spot_of(_view(_wall(ahead_m, camera=TILTED)), box, TILTED)
+    assert spot["ahead_m"] == pytest.approx(ahead_m, abs=0.02) and spot["up_m"] == pytest.approx(0.9, abs=0.03)
+
+
+def _dot(one, other):
+    return sum(left * right for left, right in zip(one, other))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("camera", [LEVEL, TILTED], ids=["ровно", "задрана"])
+@pytest.mark.parametrize("slope", [-1.0, -0.5, 0.36, 1.0])
+def test_the_turn_of_a_sign_is_measured_through_stereo_noise(slope, camera):
+    """Шум 2 см на каждом пикселе; ``slope=1`` - табличка повёрнута на 45°."""
+    spot = read_text.spot_of(_view(_wall(1.5, slope, noise_m=0.02, camera=camera)), MIDDLE, camera)
+    assert spot["slope"] == pytest.approx(slope, abs=0.06)
+
+
+@pytest.mark.unit
+def test_a_hand_in_front_of_the_wall_does_not_turn_the_sign():
+    depth = _wall(1.5, 0.36, noise_m=0.01)
+    depth[300:420, 690:760] = 1200
+    spot = read_text.spot_of(_view(depth), MIDDLE, LEVEL)
+    assert spot["slope"] == pytest.approx(0.36, abs=0.1)
+
+
+@pytest.mark.unit
+def test_a_far_small_label_has_a_spot_but_no_turn():
+    spot = read_text.spot_of(_view(_wall(2.0)), [630 / 1280, 350 / 720, 660 / 1280, 370 / 720], LEVEL)
+    assert spot["width_m"] < read_text.PLANE_MIN_WIDTH_M and spot["slope"] is None
+
+
+@pytest.mark.unit
+def test_without_depth_box_or_camera_the_reason_is_named():
+    assert read_text.spot_of(_view(np.zeros((720, 1280), np.uint16)), MIDDLE, LEVEL) == {"trouble": "depth_invalid"}
+    assert read_text.spot_of(_view(None, "depth_out_of_sync"), MIDDLE, LEVEL) == {"trouble": "depth_out_of_sync"}
+    assert read_text.spot_of(_view(_wall(2.0)), None, LEVEL) == {"trouble": "нет рамки"}
+    assert read_text.spot_of(_view(_wall(2.0)), MIDDLE, None) == {"trouble": "как стоит камера, неизвестно"}
+
+
+@pytest.mark.unit
+def test_depth_that_comes_after_its_frame_is_used():
+    """Глубина может прийти позже кадра: последний ответ камеры о том же кадре - с ней."""
+    rgb, polls = _picture(), []
+
+    def view():
+        polls.append(None)
+        late = len(polls) >= 4
+        return read_text.View(rgb, 5.0, "optical", _wall(2.0), K, "ok") if late else read_text.View(rgb, 5.0, "optical")
+
+    clock = _Clock()
+    reader = read_text.TextReader(
+        view=view,
+        describe=lambda jpeg, prompt, schema: json.dumps({"texts": [SIGN]}),
+        budget=_Budget(),
+        camera={"optical": LEVEL}.get,
+        clock=clock.now,
+        sleep=clock.sleep,
+        wall=lambda: 1_000.0,
+        log=lambda line: None,
+    )
+    result = reader.run({}, None)
+    assert result["frames"] == 1 and result["texts"][0]["spot"]["ahead_m"] == pytest.approx(2.0, abs=0.01)

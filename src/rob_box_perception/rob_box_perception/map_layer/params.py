@@ -168,6 +168,36 @@ class GateParams:
 
 
 @dataclass(frozen=True)
+class SignParams:
+    """Надписи карты (#7302): какую считать прежней и когда месту верить. Пока без замера на роботе."""
+
+    #: Кадр детектора к кадру чтения — не дальше, с: на роботе детектор отдаёт два кадра в секунду.
+    near_sec: float = 0.6
+    #: За это время камера не сдвинулась и не повернулась больше, м и рад: читает робот стоя.
+    still_m: float = 0.15
+    still_rad: float = math.radians(4.0)
+    #: Дальше глубине камеры не верим, м.
+    max_distance_m: float = 5.0
+    #: Тот же текст не дальше этого — та же надпись, м; похожи буквы не меньше чем на столько.
+    same_sign_m: float = 0.8
+    same_text_share: float = 0.85
+    #: Другой текст ближе этого, на той же высоте и с той же стороны — листок сменили, м и рад.
+    same_spot_m: float = 0.3
+    same_height_m: float = 0.15
+    same_side_rad: float = math.radians(60.0)
+    #: Сколько последних чтений держат место.
+    place_memory_reads: int = 5
+    #: Надписей на карте не больше: сверх — забываем давно прочитанную.
+    max_signs: int = 100
+
+    def __post_init__(self) -> None:
+        _require(self.near_sec > 0 and self.still_m > 0 and self.still_rad > 0, "near_sec, still_m, still_rad > 0")
+        _require(0 < self.same_spot_m <= self.same_sign_m < self.max_distance_m, "same_spot_m <= same_sign_m")
+        _require(0 < self.same_text_share <= 1, "0 < same_text_share <= 1")
+        _require(self.place_memory_reads >= 1 and self.max_signs >= 1, "place_memory_reads, max_signs >= 1")
+
+
+@dataclass(frozen=True)
 class WallParams:
     """Стены карты (ADR-0169 §2.6): какой ряд занятых клеток считать стеной."""
 
