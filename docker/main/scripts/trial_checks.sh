@@ -233,7 +233,9 @@ check_containers() {
         for i in "${!commits[@]}"; do
             [ "${commits[$i]}" != "$candidate" ] || continue
             same=""
-            for channel in $(printf '%s\n' $candidate_channels "${channels[$i]}" | awk '!seen[$0]++'); do
+            # Набор, где на Main не сменилось ничего (№30, 26.12): на теге набора ни одной службы, канал взять не у
+            # кого — пробуем оба.
+            for channel in $(printf '%s\n' $candidate_channels "${channels[$i]}" dev test | awk '!seen[$0]++'); do
                 expected_id=$(docker image inspect -f '{{.Id}}' "${refs[$i]%-*-*}-$channel-$candidate" 2>/dev/null)
                 if [ -n "$expected_id" ] && { [ "$expected_id" = "${ids[$i]}" ] \
                     || same_content "${refs[$i]%-*-*}-$channel-$candidate" "${refs[$i]}"; }; then
