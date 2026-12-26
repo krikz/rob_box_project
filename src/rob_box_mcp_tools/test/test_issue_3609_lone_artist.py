@@ -176,7 +176,8 @@ def test_only_the_scores_of_the_artist(scores):
 
 @pytest.mark.parametrize(("text", "known"), [
     ("сыграй Queen", True),
-    ("сыграй дип пёрпл", False),  # архив имени на слух не знает
+    ("сыграй дип пёрпл", True),  # имя записано русскими буквами
+    ("сыграй битлов", False),  # такого имени архив и на слух не знает
     ("включи песню группы Queen", True),
     ("включи Prince", False),  # не о музыке
     ("сыграй Titanic", False),
