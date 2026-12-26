@@ -37,7 +37,7 @@ SR = 16000
         "робот сколько будет дважды два",
         "робот расскажи анекдот про программистов",
         "робот запомни что я люблю зелёный чай без сахара",
-        "ну вот мы сидели и решили спросить робокс робокс сколько сейчас времени",
+        "ну ладно робот выключи музыку",
     ],
 )
 def test_a_whole_request_is_finished(text):
@@ -60,6 +60,8 @@ def test_a_whole_request_is_finished(text):
         "робот скажи пожалуйста сколько",
         "включи музыку",
         "они долго шли домой и тогда робот впервые испытал одиночество а потом все молчали и смотрели в окно",
+        "и тогда робот впервые испытал одиночество",
+        "ну вот мы сидели и решили спросить робокс робокс сколько сейчас времени",
     ],
 )
 def test_a_call_a_torn_request_and_talk_beside_the_robot_wait(text):
@@ -177,6 +179,16 @@ def test_quiet_words_the_vad_missed_after_the_chunk_are_still_recognised():
     assert len(_sent(node)) == 2 and _marks(node)[-1]["final"] and _marks(node)[-1]["id"]
 
 
+def test_a_long_talk_is_not_cut_on_every_pause():
+    """Каждый кусок — платный запрос распознавания: чей-то рассказ режется на паузах не больше четырёх раз."""
+    node, sent = _mic(), 0
+    for _ in range(ss.PAUSE_CHUNKS_MAX + 3):
+        _hear(node, (1.4, 3000), (1.0, 40))
+        sent += ss.emit_pause_chunk(node, 1.0) is not None
+        ss.emit_running_chunk(node)
+    assert sent == ss.PAUSE_CHUNKS_MAX
+
+
 def test_zero_switches_it_off():
     node = _mic(early_s=0.0)
     _hear(node, (1.4, 3000), (2.0, 40))
@@ -191,7 +203,10 @@ def test_zero_switches_it_off():
 class _Stt:
     def __init__(self) -> None:
         self.wake_words, self.log = WAKE, _Log()
-        self._speech_chunks = sc.SpeechChunks()
+        self.now, self.deg = 100.0, 40.0
+        self._speech_chunks = sc.SpeechChunks(clock=lambda: self.now)
+        self._phrase_window = (0.0, 0.0)
+        self._doa = SimpleNamespace(during=lambda start, end: SimpleNamespace(usable_deg=self.deg))
         self._active_utterance_id, self._admission = "", None
         self.published: List[tuple] = []
         self.rejected: List[str] = []
@@ -247,10 +262,42 @@ def test_talk_beside_the_robot_comes_whole_at_the_end_with_its_voice():
 def test_words_added_after_the_answer_come_as_the_whole_speech():
     node = _Stt()
     node.chunk("c0", 0, "робокс включи музыку")
+    node.now += 3.0
     node.chunk("c1", 1, "погромче")
     assert [row[0] for row in node.published] == ["робокс включи музыку", "робокс включи музыку погромче"]
     node.end(2)
     assert len(node.published) == 2
+
+
+@pytest.mark.parametrize("why", ["другая сторона", "поздно", "длинно", "не следом"])
+def test_talk_beside_the_robot_does_not_go_on_with_the_request(why):
+    """Проба на роботе 26.12 17:15Z: рядом играл подкаст, и после ответа на «который сейчас час» каждый его кусок
+    уходил роботу как добавка к просьбе — он отвечал подкасту."""
+    node = _Stt()
+    node.chunk("c0", 0, "робокс который сейчас час")
+    node.now += 3.0 if why != "поздно" else sc.ADDED_WITHIN_S + 1
+    node.deg = 200.0 if why == "другая сторона" else 50.0
+    words = "и вот эта модель выходит на первое место по тестам" if why == "длинно" else "вот эта модель"
+    if why == "не следом":
+        node.chunk("c1", 1, "")
+        node.chunk("c2", 2, words)
+    else:
+        node.chunk("c1", 1, words)
+    assert [row[0] for row in node.published] == ["робокс который сейчас час"]
+    node.end(3)
+    assert [row[0] for row in node.published][1:] == [words], "остальное — само по себе, без зова"
+
+
+def test_the_robot_is_called_in_the_middle_of_someone_elses_talk():
+    """Раньше просьба посреди чужой речи без трёхсекундных пауз считалась упоминанием робота в рассказе."""
+    node = _Stt()
+    node.chunk("c0", 0, "и вот эта модель выходит на первое место по всем открытым тестам за последний год")
+    node.chunk("c1", 1, "робокс выключи музыку")
+    assert node.published == [("робокс выключи музыку", "c1", "yandex")]
+    node.chunk("c2", 2, "а дальше поговорим о том сколько стоит её обучение и кто за это платит")
+    node.end(3)
+    rest = node.published[1][0]
+    assert "робокс" not in rest and rest.startswith("и вот эта") and rest.endswith("кто за это платит")
 
 
 def test_noise_after_the_answer_adds_nothing_and_silence_is_rejected_as_before():
@@ -265,11 +312,9 @@ def test_noise_after_the_answer_adds_nothing_and_silence_is_rejected_as_before()
 
 
 def test_an_answered_speech_without_its_end_mark_is_not_repeated_by_the_timeout():
-    now = [100.0]
     node = _Stt()
-    node._speech_chunks = sc.SpeechChunks(clock=lambda: now[0])
     node.chunk("c0", 0, "робокс выключи музыку")
-    now[0] += sc.PENDING_TIMEOUT_S + 1
+    node.now += sc.PENDING_TIMEOUT_S + 1
     sc._flush_expired(node)
     assert len(node.published) == 1 and node._speech_chunks.pending() == 0
 
