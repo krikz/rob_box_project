@@ -210,7 +210,8 @@
    "сейлор мун": {"work": "Sailor Moon"},
    "интерстеллар": {},
    "гладиатор": {"work": "Gladiator Main Theme"},
-   "рэмбо": {}
+   "рэмбо": {},
+   "один дома": {"work": "Carol of the Bells"}
   },
   "Игры": {
    "дум": {"work": "Doom"},
@@ -237,7 +238,10 @@
    "файнал каунтдаун": {"work": "The Final Countdown"},
    "глаз тигра": {"work": "Eye of the Tiger"},
    "ай оф зе тайгер": {"work": "Eye of the Tiger"},
-   "ветер перемен": {"work": "Wind of Change"},
+   "ветер перемен скорпионс": {"work": "Wind of Change"},
+   "ветер перемен группы скорпионс": {"work": "Wind of Change"},
+   "ветер перемен scorpions": {"work": "Wind of Change"},
+   "скорпионс ветер перемен": {"work": "Wind of Change"},
    "винд оф чендж": {"work": "Wind of Change"},
    "девушка из ипанемы": {"work": "Girl From Ipanima"},
    "странники в ночи": {"work": "Strangers in the Night"},
@@ -246,6 +250,7 @@
    "мой путь синатры": {"composer": "Frank Sinatra", "work": "My Way"},
    "нью йорк нью йорк": {"work": "New York New York"},
    "какой чудесный мир": {"work": "What a Wonderful World"},
+   "какой прекрасный мир": {"work": "What a Wonderful World"},
    "чудесный мир": {"work": "What a Wonderful World"},
    "зелёные рукава": {"work": "Greensleeves"},
    "ничто другое не важно": {"work": "Nothing Else Matters"},
@@ -272,7 +277,6 @@
    "кумпарсита": {"work": "La Cumparsita"},
    "марсельеза": {"work": "La Marseillaise"},
    "интернационал": {"work": "The Internationale"},
-   "дорогой длинною": {"work": "Those Were the Days"},
    "снег кружится": {},
    "робот": {"composer": "T.A.T.U.", "work": "Robot"},
    "children": {"composer": "Robert Miles", "work": "Children"},
