@@ -1577,12 +1577,13 @@ def live_candidate(program: Any, staged: Mapping[str, Any], piece: Any, held: bo
 
 def unstage(staged: Dict[str, Any]) -> Tuple[Any, bool, Dict[str, Any], Any]:
     """Снять с собранного заказа ``(программа, once, строка истории, модель трека)``; у пьесы — фраза кода о ней
-    из результата (ADR-0157 R6), её же скажет голос."""
+    из результата (ADR-0157 R6), её же скажет голос: ход диалога читает ``source_message``
+    (``rob_box_dialog.knowledge.OUTCOME_OWNER_TEXT``), без неё — общее «Включаю музыку.»."""
     program, once, row = staged.pop("program"), staged.pop("once"), staged.pop("history", {})
     model = staged.pop("track", None)
     if "played" in staged:
         from rob_box_dialog_host.media_phrases import launch_text
-        staged["message"] = launch_text("", staged)
+        staged["message"] = staged["source_message"] = launch_text("", staged)
     return program, once, row, model
 
 
