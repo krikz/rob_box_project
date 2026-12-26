@@ -266,13 +266,14 @@ def test_beside_a_live_side_a_live_track_takes_the_place(tmp_path, _being_writte
 # --- сет ждёт конца заказа, один трек, тишина ------------------------------------------------------------------------
 
 
-def test_the_next_track_calls_the_waiting_set_back(tmp_path):
+@pytest.mark.parametrize("words", ["Робот, следующий трек", "Робот, вернись к сету"])
+def test_the_next_track_calls_the_waiting_set_back(tmp_path, words):
     """Посреди сета звучит заказанная песня: следующий за ней — трек сета."""
     rig = _show(tmp_path)
     set_id = _snap(rig, "set_id")
     song, _said = _order(rig)
     rig.clock.run_until(song["start_beat"] + 8)
-    assert _ask(rig) == (True, "back", NOW_TEXT)
+    assert _ask(rig, words) == (True, "back", NOW_TEXT)
     assert _snap(rig, "set_id") == set_id and _snap(rig, "track_no", "tracks") == (3, 4)
     assert not _events(rig, "finished")  # песню не дослушали
 
@@ -287,6 +288,7 @@ def test_the_host_knows_that_a_set_waits_for_the_song(tmp_path):
     assert host(words, (), True) == ""  # играет сет: о нём хосту говорит ход (``in_set``)
     _order(rig)
     assert host(words, (), True) == host.for_log("чат")(words, (), True) == NEXT_ROUTE
+    assert host("Робот, вернись к сету", (), True) == NEXT_ROUTE  # модель: «он вернётся сам»
     assert host("Робот, дальше вживую", (), True) == "render:live"
     assert _ask(rig) == (True, "back", NOW_TEXT)
     _next(rig)  # трек сета вступил — сет больше не ждёт

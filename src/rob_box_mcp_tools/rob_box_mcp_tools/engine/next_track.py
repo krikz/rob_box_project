@@ -7,7 +7,8 @@
 
 * Идёт сет — следующий трек входит на ближайшей фразе (``cut_in.NextNow``). Ещё собирается — войдёт, как соберётся;
   запись, которую пишет генерация, не ждём, если её есть чем заменить.
-* Сет ждёт конца отдельного заказа — заказ вон, сет дальше (``SetBreak.back_now``).
+* Сет ждёт конца отдельного заказа — заказ вон, сет дальше (``SetBreak.back_now``). «Вернись к сету» тогда — та же
+  просьба.
 * Играет один трек или тишина — переключать не на что.
 """
 
@@ -17,7 +18,7 @@ import logging
 from typing import Any, Dict, Optional
 
 from rob_box_music import knowledge as kn
-from rob_box_music.next_track import asks_next
+from rob_box_music.next_track import asks_back, asks_next
 
 from .set_break import NOW_TEXT
 
@@ -26,9 +27,13 @@ _LOG = logging.getLogger(__name__)
 _DONE = frozenset({"now", "coming", "building"})
 
 
-def next_asked(change: Optional[str], heard_text: Optional[str]) -> bool:
-    """Просят следующий трек: словами человека или слотом модели, если слова его прямо не называют."""
-    return change == kn.NEXT_TRACK or asks_next(heard_text or "")
+def next_asked(request: Any, change: Optional[str], heard_text: Optional[str]) -> bool:
+    """Просят следующий трек: словами человека или слотом модели, если слова его прямо не называют. ``request`` —
+    заказ музыки (``engine_tools.RequestMusicTool``): у него сет, который может ждать конца заказа."""
+    said = heard_text or ""
+    if change == kn.NEXT_TRACK or asks_next(said):
+        return True
+    return asks_back(said) and request._dj.breaks.session is not None  # noqa: SLF001 — тул сета у заказа один
 
 
 def next_track(dj: Any) -> Dict[str, Any]:

@@ -1411,7 +1411,7 @@ class EditMusicTool(MCPTool):
                 heard_text: Optional[str] = None) -> MCPToolResult:
         """``heard_text`` — скрытый аргумент хода (``llm_adapter.TURN_CONTEXT_ARGS``): виды правки — из него."""
         slot = (change,) if change in kn.TRACK_EDITS else ()
-        if next_asked(change, heard_text):
+        if next_asked(self._request, change, heard_text):
             data = next_track(self._request._dj)  # noqa: SLF001 — тул сета: он у заказа музыки один
         else:
             data = edit_or_switch(self._request, slot, heard_text)
