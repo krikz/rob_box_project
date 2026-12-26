@@ -353,7 +353,8 @@ def test_a_record_still_being_written_does_not_leave_silence(tmp_path, monkeypat
 
     rig.clock.run_until(song["start_beat"] + song["form_beats"] + 1)
 
-    _wait(lambda: rig.dj.running)
+    # Возвращает сет другой поток, а часы теста на двоих не рассчитаны: крутим их, когда он закончил.
+    _wait(lambda: any("возвращается после заказа" in line for _level, line in rig.log.lines))
     _next(rig)
     assert _side(rig) == side and _snap(rig, "track_no", "tracks") == (2, 4)
 
