@@ -134,7 +134,7 @@ from rob_box_voice.observability import is_metrics_enabled, start_metrics_server
 from . import robot_profile
 from .core import chat_reply
 from .core import dialog_v2_parity as parity
-from .core import echo_window, greeting_window, identity_question, mind_feed, plan_host, task_board
+from .core import early_answer, echo_window, greeting_window, identity_question, mind_feed, plan_host, task_board
 from .core import registry_feeds
 from .core.backlog_voice import note_backlog_voice
 from .core.chat_stop import TurnSteps, interrupt_chat, on_chat_stop, on_motion_stop
@@ -806,6 +806,7 @@ class DialogNode(Node):
             self._on_chat(int(msg.chat_id), msg.text, now, chat_reply.ref_of_utterance(msg))
             return
         uid = str(getattr(msg, "utterance_id", "") or "")
+        msg.text = early_answer.continued(self, msg)  # человек договорил после раннего ответа (#6125, шаг 4)
         heard = heard_from(msg, now=now, person_ref=person_ref_from(self._speakers, uid), faces=self._faces)
         snap = self._session.snapshot
         decision = decide_in_session(heard, self._backlog, self._wake, snap, greeting=greeting_window.window(self))

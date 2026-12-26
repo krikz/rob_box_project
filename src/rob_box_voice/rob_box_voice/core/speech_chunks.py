@@ -17,6 +17,11 @@
 
 Пока речь идёт, после каждого её куска с текстом в :data:`PARTIAL_TOPIC` уходит всё распознанное с её начала (шаг 5):
 по нему ``dialog_node`` показывает лицо «слушаю», если рассказ — роботу (``core.long_speech_face``).
+
+Ранний ответ (шаг 4). Кусок с меткой ``pause`` пришёл посреди паузы: речь, может быть, уже закончена. Просьба к роботу
+сказана целиком (:func:`rob_box_voice.core.phrase_end.is_finished`) — реплика уходит сразу, не дожидаясь 3 с тишины;
+нет — ждём, как раньше. Человек всё-таки продолжил — в конце речи уходит вся она с начала, и диалог отвечает на неё
+вместо начатого (``core/early_answer.py``); промолчал — второй раз не уходит ничего.
 """
 
 from __future__ import annotations
@@ -27,6 +32,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from rob_box_voice.core.phrase_end import is_finished
 from rob_box_voice.core.speech_split import CHUNK_MARK_TOPIC
 
 #: Последний кусок речи не пришёл за столько секунд после прошлого куска — отдать накопленное. Кусок идущей речи
@@ -45,12 +51,13 @@ PARTIAL_TOPIC = "/voice/stt/partial"
 @dataclass(frozen=True)
 class ChunkMark:
     """Метка куска: ``chunk_id`` — id PCM куска (пусто — конец речи без звука), ``phrase`` — id речи (её первого
-    куска), ``index`` — номер куска, ``final`` — последний."""
+    куска), ``index`` — номер куска, ``final`` — последний, ``pause`` — ушёл на паузе (речь, может быть, кончилась)."""
 
     chunk_id: str
     phrase: str
     index: int
     final: bool
+    pause: bool = False
 
 
 def partial_payload(mark: ChunkMark, text: str) -> str:
@@ -63,23 +70,38 @@ def parse_mark(data: str) -> Optional[ChunkMark]:
     try:
         payload = json.loads(data or "")
         return ChunkMark(str(payload.get("id") or ""), str(payload["phrase"]), int(payload.get("index", 0)),
-                         bool(payload.get("final", False)))
+                         bool(payload.get("final", False)), bool(payload.get("pause", False)))
     except (ValueError, TypeError, KeyError, AttributeError):
         return None
 
 
 @dataclass
 class _Phrase:
-    """Речь, чьи куски ещё идут: тексты по номерам кусков и когда пришёл последний."""
+    """Речь, чьи куски ещё идут: тексты по номерам кусков, когда пришёл последний и что из неё уже ушло в диалог
+    (``said``). ``source`` — id и провайдер последнего куска, ушедшего на паузе: конец такой речи приходит без звука,
+    а у реплики должен остаться её голос."""
 
     texts: Dict[int, str] = field(default_factory=dict)
     seconds: float = 0.0
     touched: float = 0.0
     ended: bool = False
+    said: str = ""
+    source: Optional[Tuple[str, str]] = None
 
 
 #: Решения :meth:`SpeechChunks.take`.
-SOLO, HOLD, WHOLE = "solo", "hold", "whole"
+SOLO, HOLD, PAUSE, WHOLE, SAID = "solo", "hold", "pause", "whole", "said"
+
+
+@dataclass(frozen=True)
+class Ended:
+    """Речь, которая кончилась без звука: текст, секунды, id и провайдер куска, ушедшего на паузе (``None`` — такого
+    не было), и ушла ли она уже в диалог целиком."""
+
+    text: str = ""
+    seconds: float = 0.0
+    source: Optional[Tuple[str, str]] = None
+    said: bool = False
 
 
 class SpeechChunks:
@@ -106,12 +128,14 @@ class SpeechChunks:
                 self._marks.pop(next(iter(self._marks)))
         return None
 
-    def take(self, chunk_id: str, text: str, seconds: float) -> Tuple[str, str]:
+    def take(self, chunk_id: str, text: str, seconds: float, provider: str = "") -> Tuple[str, str]:
         """Распознанный кусок ``chunk_id`` с текстом ``text`` (пусто — кусок без слов): (решение, текст реплики).
 
         * :data:`SOLO` — кусок не из длинной речи: реплика — сам текст, как раньше;
         * :data:`HOLD` — за куском речь продолжается: текст ждёт, в диалог ничего;
-        * :data:`WHOLE` — последний кусок: реплика — вся речь по порядку кусков (пусто — слов не было).
+        * :data:`PAUSE` — кусок ушёл на паузе: текст — вся речь до неё, отдавать ли сейчас, решает :func:`publish`;
+        * :data:`WHOLE` — последний кусок: реплика — вся речь по порядку кусков (пусто — слов не было);
+        * :data:`SAID` — последний кусок ничего не добавил к тому, что уже ушло на паузе: молчать.
         """
         with self._lock:
             mark = self._marks.pop(chunk_id, None)
@@ -122,10 +146,20 @@ class SpeechChunks:
                 phrase.texts[mark.index] = text
             phrase.seconds += float(seconds)
             phrase.touched = self._clock()
+            if mark.pause:
+                phrase.source = (chunk_id, provider)
+                return PAUSE, _joined(phrase)
             if not mark.final:
                 return HOLD, ""
             del self._phrases[mark.phrase]
-        return WHOLE, _joined(phrase)
+        whole = _joined(phrase)
+        return (SAID, "") if phrase.said and phrase.said == whole else (WHOLE, whole)
+
+    def give(self, phrase_id: str, text: str) -> None:
+        """Запомнить, что речь ``phrase_id`` с этим текстом уже ушла в диалог (ранний ответ)."""
+        with self._lock:
+            if phrase_id in self._phrases:
+                self._phrases[phrase_id].said = text
 
     def mark_of(self, chunk_id: str) -> Optional[ChunkMark]:
         """Метка куска ``chunk_id``, не снимая её (снимает :meth:`take`); метки нет — ``None``."""
@@ -138,19 +172,23 @@ class SpeechChunks:
             phrase = self._phrases.get(phrase_id)
             return _joined(phrase) if phrase is not None else ""
 
-    def flush(self, phrase_id: str) -> Tuple[str, float]:
-        """Отдать накопленное речи ``phrase_id`` (конец без звука): (текст, секунды); речи нет — ("", 0)."""
+    def flush(self, phrase_id: str) -> Ended:
+        """Отдать накопленное речи ``phrase_id`` (конец без звука); речи нет — пустой :class:`Ended`."""
         with self._lock:
             phrase = self._phrases.pop(phrase_id, None)
-        return (_joined(phrase), phrase.seconds) if phrase is not None else ("", 0.0)
+        if phrase is None:
+            return Ended()
+        whole = _joined(phrase)
+        return Ended(whole, phrase.seconds, phrase.source, said=bool(phrase.said) and phrase.said == whole)
 
     def expired(self) -> List[Tuple[str, str, float]]:
-        """Речи без последнего куска дольше срока: (id, текст, секунды) — их отдают, не дожидаясь."""
+        """Речи без последнего куска дольше срока: (id, текст, секунды) — их отдают, не дожидаясь. Уже отданная на паузе
+        целиком второй раз не уходит."""
         now = self._clock()
         with self._lock:
             due = [pid for pid, p in self._phrases.items() if now - p.touched >= self.timeout_s]
             gone = [(pid, self._phrases.pop(pid)) for pid in due]
-        return [(pid, _joined(phrase), phrase.seconds) for pid, phrase in gone]
+        return [(pid, _joined(phrase), phrase.seconds) for pid, phrase in gone if phrase.said != _joined(phrase)]
 
     def pending(self) -> int:
         """Сколько речей ждут своего конца."""
@@ -185,7 +223,9 @@ def publish(node: Any, text: str, utterance_id: str, duration_s: float, provider
     """Реплика ReSpeaker в диалог: кусок длинной речи ждёт её конца, последний отдаёт всю речь (#6125)."""
     chunks = _chunks_of(node)
     mark = None if chunks is None else chunks.mark_of(utterance_id)
-    verdict, whole = (SOLO, text) if chunks is None else chunks.take(utterance_id, text, duration_s)
+    verdict, whole = (SOLO, text) if chunks is None else chunks.take(utterance_id, text, duration_s, provider)
+    if verdict == SAID or (verdict == PAUSE and not _answer_now(node, mark, whole, chunks)):
+        return
     if verdict == HOLD:
         node.get_logger().info(f"🧵 [#6125] кусок речи принят, речь продолжается — жду конец ({len(text)} знаков)")
         _send_partial(node, mark, chunks)
@@ -193,6 +233,16 @@ def publish(node: Any, text: str, utterance_id: str, duration_s: float, provider
     if verdict == WHOLE:
         node.get_logger().info(f"🧵 [#6125] речь из нескольких кусков — одной репликой ({len(whole)} знаков)")
     node.publish_result(whole, utterance_id=utterance_id, duration_s=duration_s, provider=provider)
+
+
+def _answer_now(node: Any, mark: ChunkMark, so_far: str, chunks: SpeechChunks) -> bool:
+    """Пауза посреди речи: просьба уже сказана целиком — отдать её сейчас; нет — ждать конца."""
+    if not is_finished(so_far, node.wake_words):
+        node.get_logger().info(f"⏸️ [#6125] пауза, просьбы пока нет — жду конец речи ({len(so_far)} знаков)")
+        return False
+    chunks.give(mark.phrase, so_far)
+    node.get_logger().info(f"⏩ [#6125] просьба сказана целиком — отвечаю на паузе ({len(so_far)} знаков)")
+    return True
 
 
 def _send_partial(node: Any, mark: Optional[ChunkMark], chunks: SpeechChunks) -> None:
@@ -211,6 +261,8 @@ def rejected(node: Any, text: str, source: str, duration: float, admission: Any)
     if verdict == SOLO or (verdict == WHOLE and not whole):
         node._handle_rejected_text(text, source, duration, admission)
         return
+    if verdict in (PAUSE, SAID):  # пустой кусок на паузе: итог — в конце речи (:func:`_on_mark`)
+        return
     if verdict == WHOLE:
         node.get_logger().info(f"🧵 [#6125] последний кусок без слов — отдаю речь ({len(whole)} знаков)")
         node.publish_result(whole, utterance_id=uid, duration_s=duration, provider="")
@@ -221,8 +273,16 @@ def rejected(node: Any, text: str, source: str, duration: float, admission: Any)
 def _on_mark(node: Any, data: str) -> None:
     """Метка из ROS: конец речи без звука — отдать накопленное сейчас."""
     phrase_id = node._speech_chunks.on_mark(data)
-    if phrase_id:
-        _release(node, *node._speech_chunks.flush(phrase_id), why="конец речи без последнего куска")
+    ended = node._speech_chunks.flush(phrase_id) if phrase_id else Ended(said=True)
+    if ended.said:
+        return
+    if ended.source is None:
+        _release(node, ended.text, ended.seconds, why="конец речи без последнего куска")
+    elif ended.text:  # всё сказанное распознано ещё на паузе: реплика — с голосом и провайдером того куска
+        uid, provider = ended.source
+        node.publish_result(ended.text, utterance_id=uid, duration_s=ended.seconds, provider=provider)
+    else:
+        node._handle_rejected_text("", "respeaker", ended.seconds, node._admission)
 
 
 def _flush_expired(node: Any) -> None:
