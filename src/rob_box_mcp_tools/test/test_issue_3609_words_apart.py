@@ -14,7 +14,8 @@ from rob_box_music.request_slots import RequestSlots
 
 from rob_box_mcp_tools.core.rtttl_library import RtttlLibrary, _default_archive
 from rob_box_mcp_tools.engine.engine_tools import instead_of
-from rob_box_mcp_tools.engine.request_slots import doubt_text, missing_title
+from rob_box_mcp_tools.engine.request_slots import Catalog, doubt_text, missing_title
+from rob_box_mcp_tools.engine.search import terms
 
 from .test_issue_3609_title_by_words import Model, _order, _parse, _title, piece_chain, score_catalog, slot_parser
 
@@ -100,6 +101,28 @@ def test_a_missing_song_of_a_known_group(parser_of, pieces):
     result = _order(parser, pieces, text)
     assert result.success, result.message
     assert result.data["played"]["replacement_for"] == JONAS
+
+
+@pytest.mark.parametrize(("heard", "title", "group"), [
+    ("дон ти стоп ми нау", "Don't Stop Me Now", "Queen"),  # «стоп» рядом с Queen — «Ice Queen» и «Stop That Time»
+    ("киллер квин", "Killer Queen", "Queen"),
+    ("хардор бета фастер стронгор", "Harder Better Faster Stronger", "Daft Punk"),
+])
+def test_words_of_a_missing_title_do_not_find_a_stranger(parser_of, pieces, heard, title, group):
+    """Песни в архиве нет, а слова её названия стоят у чужих: играет другая песня той же группы, и голос так и
+    скажет."""
+    text = f"сыграй {heard}"
+    told = {text: {"work": title, "composer": group}}
+    result = _order(parser_of(Model(told, told)), pieces, text)
+    assert result.success, result.message
+    played = result.data["played"]
+    assert (played["composer"], played["replacement_for"]) == (group, heard)
+
+
+def test_words_that_the_author_has_are_searched_beside_him(archive):
+    """«Токката» у Баха есть, и без точного названия от LLM она остаётся в поиске."""
+    said = terms(archive, "токкату стоп")
+    assert Catalog(lambda: archive, None).beside("Bach", said) == ("токкату",)
 
 
 @pytest.mark.parametrize(("slots", "missing"), [

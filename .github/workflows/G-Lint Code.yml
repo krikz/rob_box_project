@@ -662,6 +662,7 @@ jobs:
             scripts/music/test_pdmx_batch.py \
             scripts/music/test_score_corpus_stats.py \
             scripts/music/test_chord_tables.py \
+            scripts/music/test_english_sounds.py \
             scripts/music/test_score_import.py \
             scripts/music/test_score_sung.py \
             scripts/music/test_melody_pack.py \

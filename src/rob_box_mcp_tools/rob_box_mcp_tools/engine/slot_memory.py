@@ -9,7 +9,7 @@
    — то, о чём робот уже спрашивал. Забываются через :data:`TTL_DAYS` и с новой редакцией вопроса (:func:`_edition`).
 
 Хранится ответ модели, а не находка: архив меняется с набором, и подтверждает ответ каталог каждый раз заново. Фразы
-сверяются по основам слов: «лунная соната» — тот же заказ.
+сверяются по основам слов (:func:`_root`): «лунная соната» — тот же заказ, а «из сумерек» — те же «Сумерки».
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -37,6 +38,11 @@ READY_FILE = "slot_answers.json"
 BUSY_S = 0.5
 #: Предлог перед названием фильма: «из шрека», «саундтрек к амели».
 _FROM = ("из", "к", "от")
+#: Гласная, которая в других падежах выпадает, и мягкий знак на её месте: «сумерек» — «сумерки», «отец» — «отца», «лев» —
+#: «льва».
+_FLEETING = re.compile(r"(?<=[бвгджзклмнпрстфхцчшщ])[еоь](?=[бвгджзклмнпрстфхцчшщ]$)")
+#: Окончания прилагательных, которых поиск не срезает: «грязные танцы» — «из грязных танцев».
+_MANY = re.compile(r"(?<=\w{3})(?:ыми|ые|ых|ым)$")
 _SCHEMA = ("CREATE TABLE IF NOT EXISTS slot_answers (phrase TEXT PRIMARY KEY, fields TEXT NOT NULL, "
            "thought INTEGER NOT NULL, edition TEXT NOT NULL, created_at TEXT NOT NULL)")
 
@@ -44,9 +50,14 @@ _SCHEMA = ("CREATE TABLE IF NOT EXISTS slot_answers (phrase TEXT PRIMARY KEY, fi
 Kept = Tuple[Dict[str, str], bool]
 
 
+def _root(word: str) -> str:
+    """Основа слова, одна на все падежи: «черепашек» и «черепашки», «воробья» и «воробей»."""
+    return _FLEETING.sub("", stem(_MANY.sub("", word)).rstrip("ь"))
+
+
 def phrase_key(work: str) -> str:
     """Название заказа по основам слов: «лунную сонату» и «Лунная соната» — одно и то же."""
-    return " ".join(map(stem, theme_phrase(work).split()))
+    return " ".join(map(_root, theme_phrase(work).split()))
 
 
 def _title(work: str) -> str:
