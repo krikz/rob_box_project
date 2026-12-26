@@ -293,6 +293,15 @@ def test_item_behind_the_wall_is_not_beside_the_point():
     assert "диван — у стены, от меня 7.8 м впереди" in told(items, walls=[WALL])
 
 
+def test_item_behind_the_wall_is_better_than_none():
+    """Другого дивана у кухни нет: стеной на карте бывает и шкаф, а на «не отмечено» человеку ответить нечего."""
+    items = [an_item("couch", 7.8, 0.0), an_item("chair", 3.0, 1.0)]
+    assert told(items, target="диван", near="кухни", walls=[WALL]).startswith(
+        "На карте «дом»: диван — у стены, 2.8 м от точки «кухня», от меня 7.8 м впереди"
+    )
+    assert ask(items, near="кухни", walls=[WALL])[1]["total"] == 1  # спросили обо всём - стул рядом есть
+
+
 @pytest.mark.parametrize(
     ("walls", "beside"),
     [
@@ -305,8 +314,8 @@ def test_item_behind_the_wall_is_not_beside_the_point():
     ids=["стена", "дверь в стене", "лицо самого предмета", "точка у стены", "стена вдоль прямой"],
 )
 def test_only_a_wall_between_them_parts_the_item_from_the_point(walls, beside):
-    items = [an_item("refrigerator", 7.8, 0.0)]
-    assert ask(items, near="кухни", walls=walls)[1]["total"] == int(beside)
+    items = [an_item("refrigerator", 7.8, 0.0), an_item("chair", 4.0, 1.0)]
+    assert ask(items, near="кухни", walls=walls)[1]["total"] == 1 + beside
 
 
 def test_items_on_both_sides_of_a_wall_are_not_beside_each_other():

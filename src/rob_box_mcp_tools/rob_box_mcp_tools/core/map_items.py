@@ -337,15 +337,18 @@ def _spots(question: _Question, pose: MapPose, near: bool) -> List[_Spot]:
     if question.by_wall:
         spots = [spot for spot in spots if spot.by_wall]
     elif near:
+        # Все, кто ближе трёх метров, - за стеной: лучше назвать их, чем никого. Стеной на карте бывает и шкаф.
+        if not any(spot.mark for spot in spots):
+            spots = [_spot(item, question, pose, through_walls=True) for item in question.items]
         return sorted((spot for spot in spots if spot.mark), key=lambda spot: spot.mark_m)
     if pose.ok:
         spots.sort(key=lambda spot: spot.robot_m)
     return spots
 
 
-def _spot(item: Dict[str, Any], question: _Question, pose: MapPose) -> _Spot:
+def _spot(item: Dict[str, Any], question: _Question, pose: MapPose, through_walls: bool = False) -> _Spot:
     others = [mark for mark in question.marks if mark.get("item_id") != item["item_id"]]
-    beside = [mark for mark in others if _beside(item, mark, question.walls)]
+    beside = [mark for mark in others if _beside(item, mark, () if through_walls else question.walls)]
     mark, mark_m = nearest_waypoint((item["x"], item["y"]), beside)
     by_wall = any(_off_wall(item, wall) <= BY_WALL_M for wall in question.walls)
     if not pose.ok:
