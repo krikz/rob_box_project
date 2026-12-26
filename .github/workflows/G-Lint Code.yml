@@ -1149,6 +1149,7 @@ jobs:
       - name: "Robot hotpatch (issue #6428)"
         run: |
           bash scripts/robot_dev/tests/test_hotpatch.sh
+          bash scripts/robot_dev/tests/test_silent_music.sh
 
       - name: Lint shell scripts
         run: |
