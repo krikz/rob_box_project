@@ -23,7 +23,7 @@ from rob_box_music.choice import Choice, ChoiceQuestion, DeterministicChooser, O
 
 SECRET = "sk-test-DO-NOT-LOG-0123456789"
 #: Диджей без сета: от него заказу нужен только редактор играющего трека.
-NO_SET = SimpleNamespace(editor=None)
+NO_SET = SimpleNamespace(editor=None, render=None, breaks=None)
 
 #: Разрыв 0.2 < CHOOSER_CLEAR_GAP — неоднозначный вопрос: модель зовётся; детерминированный ответ — ``toccata``.
 AMBIGUOUS = ChoiceQuestion(

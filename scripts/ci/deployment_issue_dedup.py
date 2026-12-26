@@ -77,6 +77,11 @@ CRITICAL_DEMOTED_TO_WARNING = [
     # остаются critical.
     r"Rtabmap\.cpp:\d+::process\(\) Rejecting localization \(\d+ <-> -?\d+\) in this iteration because a wrong loop "
     r"closure has been detected after graph optimization",
+    # #7185, выкатка №21 (run 51776632187): бот Telegram не достучался до серверов Telegram — при старте или посреди
+    # опроса. Он повторяет сам, поэтому узел пишет об этом WARN (уровень решает тип исключения, bot_errors.py). В
+    # тексте сбоя бывают слова «Error» и «failure» («Temporary failure in name resolution»). Узко: только эта строка
+    # узла; второй бот с тем же токеном, отвергнутый токен и упавший обработчик узел пишет ERROR — это critical.
+    r"\[WARN\] \[\d+\.\d+\] \[telegram_node\]: Telegram is unreachable \(",
 ]
 
 # Окно «proximity_guard стартовал слепым»: нода при старте первым тиком пишет ERROR «нет свежих
@@ -657,28 +662,6 @@ CRITICAL_EXCLUDE_BY_SCOPE = {
         # anchors the rule so an unrelated perception ERROR (e.g.
         # a real librtabmap_core crash) is still surfaced.
         r"rtabmap\.icp_odometry.*didn't receive imu newer than previous image/scan \(0\.0000 sec\)$",
-    ],
-    # ADR-0159 PR-7 (В9): telegram-bot переехал на Sound Pi — его логи разбираются в
-    # scope "sound". Правило ниже раньше стояло в "vision" (там жил telegram-bot);
-    # перенесено, а не продублировано.
-    "sound": [
-        # telegram_node start_polling transient (issue #1433 / deploy run
-        # 32170854307, test round-147): on the first long-poll to
-        # api.telegram.org the Vision Pi WiFi AP (10.1.1.1, see docs/adr/)
-        # is still bringing the DNS/TLS path up, so PTB's
-        # start_polling(timeout=30) raises asyncio.TimeoutError. The retry
-        # loop in telegram_node._run_telegram_loop catches it, sleeps
-        # 5s/10s/15s/... up to 60s and re-enters polling; on the 3rd attempt
-        # the connection is warm and the bot stays up. The
-        # "[ERROR] telegram_node: Bot crashed (N): Timed out. Retry in Ns"
-        # line is the retry loop's own progress log, NOT a deployment
-        # failure — container_status / topics / metrics are all healthy.
-        # A real telegram_node failure (e.g. "Bot crashed (N): Conflict:
-        # terminated by other getUpdates request") does not match this
-        # pattern and is still reported; the negative test
-        # test_extract_relevant_log_line_still_catches_telegram_node_real_conflict_in_vision_scope
-        # covers that case.
-        r"bot crashed \(\d+\): timed out\. retry in",
     ],
 }
 

@@ -22,7 +22,7 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from rob_box_music import knowledge as kn
@@ -30,8 +30,7 @@ from rob_box_music.arrange.hook import theme_fit
 from rob_box_music.arrange.song import SongMaterial, score_song, song_track
 from rob_box_music.diversity import track_history
 from rob_box_music.instruments import LeadChoice
-from rob_box_music.material import ScoreMaterial
-from rob_box_music.model import BEATS_PER_BAR
+from rob_box_music.material import ScoreMaterial, bar_beats
 from rob_box_music.render.program import Program
 from rob_box_music.render.renardo import render
 from rob_box_music.spoken_title import spoken_title
@@ -60,6 +59,8 @@ class ClassicPick:
     composer: str = ""  # автор для фразы, по-русски (``spoken_title``): ``artist`` RTTTL, ``composer`` партитуры
     track: Any = None  # модель трека (``model.Track``) — в файл каталога моделей после ``started`` (I24)
     work: str = ""  # каталожное название (до ``spoken_title``) — ``work_id`` кавера в кэше (ADR-0158 §2.5)
+    theme: Tuple[str, ...] = ()  # рингтоны произведения, по которым узнана партитура: хор ищет в ней тему (#5542)
+    sung: str = ""  # партитура той же песни со словами: по ней поёт хор (:mod:`.sung_piece`, #5542)
 
 
 def pick_piece(candidates: Iterable[Any],
@@ -123,16 +124,24 @@ def find_record(library: Any, query: str) -> tuple:
     return (record, "") if hit is not None else (None, reason)
 
 
-def song_material(record: Dict[str, Any], title: str, per_bar: float = BEATS_PER_BAR) -> SongMaterial:
-    """RTTTL записи → ``melody_to_compose_params`` → ``harmonize`` → материал песни (ноты не трогаются).
-    ``per_bar`` — долей в такте: 3 у песни на три четверти. Такую поёт хор, синт играет только 4/4."""
+def record_bar(record: Mapping[str, Any]) -> float:
+    """Четвертей в такте записи. Размер есть у русских песен (``core.rtttl_ru``: «Александра» — 3/4); рингтон архива его
+    не знает — он на 4/4."""
+    count, unit = str(record.get("meter") or "4/4").split("/")
+    return bar_beats((int(count), int(unit)))
+
+
+def song_material(record: Dict[str, Any], title: str) -> SongMaterial:
+    """RTTTL записи → ``melody_to_compose_params`` → ``harmonize`` → материал песни (ноты не трогаются) в размере
+    записи: вальс звучит вальсом и на синте, и у хора (#3609, #5542)."""
+    per_bar = record_bar(record)
     params = melody_to_compose_params(rtttl_to_melody(record["rtttl"]), per_bar=per_bar)
     harmony = params["harmony"]
     return SongMaterial(
         melody_id=str(record.get("name") or ""), title=title, bpm=int(params["bpm"]),
         root=kn.ROOTS.index(str(params["root"])), mode=str(params["scale"]),
         lead=harmony.lead, bass=harmony.bass, pad=harmony.pad, pad_sus=harmony.pad_sus,
-        drums=harmony.drums, hats=harmony.hats, per_bar=float(per_bar),
+        drums=harmony.drums, hats=harmony.hats, per_bar=per_bar,
     )
 
 
@@ -226,7 +235,8 @@ def pick_score(materials: Mapping[str, ScoreMaterial], ids: Sequence[str], query
         return ClassicPick(query, False, "; ".join(reasons) or "партитур по названию нет")
     mid, track = built[0]
     material = materials[mid]
-    return _picked(query, track, material.title, deck, SCORE, material.composer, material.title)
+    pick = _picked(query, track, material.title, deck, SCORE, material.composer, material.title)
+    return replace(pick, theme=tuple(references))
 
 
 def classic_picker(library_factory: Callable[[], Any]) -> Callable[..., ClassicPick]:
@@ -242,4 +252,4 @@ def classic_picker(library_factory: Callable[[], Any]) -> Callable[..., ClassicP
 
 
 __all__ = ["ClassicPick", "PieceMemory", "classic_picker", "find_record", "pick_classic", "pick_piece", "pick_record",
-           "pick_score", "rank_scores", "score_songs", "song_material"]
+           "pick_score", "rank_scores", "record_bar", "score_songs", "song_material"]

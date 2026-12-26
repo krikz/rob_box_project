@@ -86,12 +86,12 @@ from rob_box_dialog.e2e_events import open_events
 from rob_box_dialog.execute import transport_timeouts
 from rob_box_dialog.interrupt import TurnsInFlight, on_interrupt
 from rob_box_dialog.memory import profiled_person
-from rob_box_dialog.music_state import MusicStateMemory
+from rob_box_dialog.music_state import MusicStateMemory, music_ref
 from rob_box_dialog.pickup_parties import rights_speaker
 from rob_box_dialog.prompts import personality_prompt, telegram_prompt
 from rob_box_dialog.respond import ActionResult
 from rob_box_dialog.scenes import HOLD, RESET, RESUME, SceneDirector, apply_control
-from rob_box_dialog.session import MusicStateRef, SceneFrame, Session
+from rob_box_dialog.session import SceneFrame, Session
 from rob_box_dialog.shift_log import ShiftLog
 from rob_box_dialog.speaker_adapter import confident_name, named_self, speaker_ref
 from rob_box_dialog.turn import TurnEngine, host_sections, note_late, say_late
@@ -385,6 +385,12 @@ def voice_turn_context(
     return context
 
 
+def recited_context(node: Any) -> Dict[str, Any]:
+    """``recited`` — что робот читает или только что прочёл: «спой хором эту песню» — об этом (#5542). Смотрится при
+    вызове тула: к тому времени чтение уже остановлено, а текст его ещё помнится."""
+    return {"recited": functools.partial(plan_host.recited, node)}
+
+
 def _voice_name(speakers: Any, uid: str) -> Optional[str]:
     """Имя, под которым биометрия уверенно узнала голос фразы ``uid``; результата нет или голос не уверенный - ``None``."""
     return confident_name(speakers.peek(uid))
@@ -455,13 +461,18 @@ def build_sing(node: Any, states: Callable[[], Any]) -> Any:
     """Путь пения хода Личности до основной модели (#4079): ``SingRouteHost`` — решение ``rob_box_music.source``,
     выбиратель — тот же, что у пути музыки: режим ``music_chooser`` (значение ``mcp_server.music_chooser``,
     ``chooser_from_env``: цепочка Jev → LLM → кубик при неясном разрыве или детерминированный). «Сыграй калинку» хост
-    узнаёт через :func:`robot_knows` (#3609)."""
+    узнаёт через :func:`robot_knows` (#3609), «сегодня всё играем вживую» и что сет ждёт конца песни — из снимка плеера
+    (#6949)."""
     from rob_box_mcp_tools.engine.chooser_model import chooser_from_env  # noqa: PLC0415
+    from rob_box_mcp_tools.engine.evening import live_evening  # noqa: PLC0415
+    from rob_box_mcp_tools.engine.set_break import set_waits  # noqa: PLC0415
     from rob_box_mcp_tools.engine.sing_route import SingRouteHost  # noqa: PLC0415
 
     mode = str(node.get_parameter("music_chooser").value or "")
     return SingRouteHost(chooser_from_env(mode, log=node.get_logger), states, node.get_logger().info,
-                         known=functools.partial(robot_knows, node))
+                         known=functools.partial(robot_knows, node),
+                         live=lambda: live_evening(getattr(node, "_music_player_state", None)),
+                         waits=lambda: set_waits(getattr(node, "_music_player_state", None)))
 
 
 def build_chat_tools(node: Any, personality_tools: Any) -> Any:
@@ -814,10 +825,8 @@ class DialogNode(Node):
             return
         greeting = greeting_window.take_reply(self, decision.source, heard)
         self._interrupt(decision.text, uid, "utterance")
-        turn = in_tool_turn(
-            voice_turn_context(self._speakers, uid, decision.text, self._wake),
-            self._turn(decision, greeting, snap.epoch),
-        )
+        context = voice_turn_context(self._speakers, uid, decision.text, self._wake)
+        turn = in_tool_turn({**context, **recited_context(self)}, self._turn(decision, greeting, snap.epoch))
         self.last_turn = self._turns.add(asyncio.run_coroutine_threadsafe(turn, self._loop), uid)
 
     def _on_chat(self, chat_id: int, text: str, now: float, ref: str = "") -> None:
@@ -828,7 +837,7 @@ class DialogNode(Node):
             interrupt_chat(self, chat_id, decision.text)
             end = chat_turn_end(self, chat_id, ref)
             context = {"heard_text": decision.text, "chat": channel_ref(chat_id)}  # чат — куда прислать песню (#5542)
-            turn = in_tool_turn(context, chat_turn(self, chat_id, decision, ref, end))
+            turn = in_tool_turn({**context, **recited_context(self)}, chat_turn(self, chat_id, decision, ref, end))
             future = asyncio.run_coroutine_threadsafe(turn, self._loop)
             future.add_done_callback(end.on_done)  # отмена до первого шага: тело хода и его finally не исполняются
             self.last_chat_turn = self._chat_turns.add(chat_id, ref, future)
@@ -926,8 +935,7 @@ class DialogNode(Node):
         self._music.observe_state(snap)
         self._shift.music(snap, self._music.last_ended)  # что звучало за смену и как кончилось (#4076)
         plan_host.on_music(self, snap)
-        title = str((snap.dj_info or {}).get("title") or "") or None
-        music = MusicStateRef("playing" if snap.is_playing() else "idle", track_id=snap.track_id, title=title)
+        music = music_ref(snap)
         self._session.set_music(music)
         self._chats.set_music(music)  # чат — пульт робота: путь пения и срез судят по музыке робота (#4142)
         self._scenes.on_music(bool(snap.dj), snap.dj_info)

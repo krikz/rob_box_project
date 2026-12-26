@@ -38,11 +38,17 @@ pytestmark = pytest.mark.unit
 ])
 def test_a_piece_ends_where_a_pass_or_a_phrase_ends(seconds, beats):
     """Проход формы здесь — 128 долей, 64 секунды."""
-    assert play_beats(SimpleNamespace(form_beats=128.0, bpm=120.0), seconds) == beats
+    assert play_beats(SimpleNamespace(form_beats=128.0, bpm=120.0, bar_beats=4.0), seconds) == beats
+
+
+@pytest.mark.parametrize(("seconds", "beats"), [(1, 12.0), (30, 60.0), (47, 96.0), (100, 192.0)])
+def test_a_waltz_ends_on_its_own_phrase(seconds, beats):
+    """Фраза вальса — четыре его такта, 12 долей: на 16-й доле срок обрывал бы такт. Проход — 96 долей, 48 секунд."""
+    assert play_beats(SimpleNamespace(form_beats=96.0, bpm=120.0, bar_beats=3.0), seconds) == beats
 
 
 def test_a_phrase_does_not_go_beyond_the_form():
-    assert play_beats(SimpleNamespace(form_beats=100.0, bpm=120.0), 49) == 100.0
+    assert play_beats(SimpleNamespace(form_beats=100.0, bpm=120.0, bar_beats=4.0), 49) == 100.0
 
 
 # ── Срок в словах заказа ──────────────────────────────────────────────────────────────────────────────────────────
@@ -139,7 +145,7 @@ def test_the_owner_counts_from_the_first_beat_of_the_track():
 
 def test_the_choir_hears_the_time_itself():
     _dj, request = _tools(_rig())
-    request.choir = SimpleNamespace(start=lambda _tool, *asked, chat=None: asked)
+    request.choir = SimpleNamespace(start=lambda _tool, *asked, **_turn: asked)
     text, heard = "калинку на пять минут", "спой хором калинку на пять минут"
     assert request.order("melody", text, heard_text=heard) == (text, heard, None)
 

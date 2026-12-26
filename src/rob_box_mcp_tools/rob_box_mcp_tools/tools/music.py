@@ -14,6 +14,7 @@ music.py - музыкальные тулы вокруг движка v2 (ADR-014
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
+from rob_box_dialog.knowledge import ORDER_CANCELLED_FIELD
 from rob_box_music.works import key_slot
 
 from ..engine import master_gain as mg
@@ -121,9 +122,15 @@ def _mismatch_note(match: Optional[Dict[str, Any]], requested: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def stop_text(was_playing: bool) -> str:
-    """Фраза о стопе по результату (ADR-0148): код знает, звучало ли что-то на деке."""
-    return "Музыка остановлена." if was_playing else "Музыка и так не играла — на всякий случай всё остановил."
+def stop_text(was_playing: bool, cancelled: bool = False) -> str:
+    """Фраза о стопе по результату (ADR-0148): код знает, звучало ли что-то на деке и готовился ли заказ."""
+    if was_playing:
+        return "Музыка остановлена."
+    return CANCELLED_TEXT if cancelled else "Музыка и так не играла — на всякий случай всё остановил."
+
+
+#: Стоп застал тишину, но хор или битбокс ещё готовились и зазвучали бы сами (#5542).
+CANCELLED_TEXT = "Заказ отменён: то, что готовилось, не зазвучит."
 
 
 #: Стоп по ``track_id``, а на деке уже другая музыка (трек человека): тул её не трогает и говорит об этом.
@@ -143,8 +150,8 @@ class StopMusicTool(MCPTool):
     @property
     def description(self) -> str:
         return (
-            "Выключить всю музыку: диджей-сет, трек или пьесу движка и mp3 из библиотеки. "
-            "Повторный вызов в тишине безопасен. Что сказать, вернёт тул."
+            "Выключить всю музыку: диджей-сет, трек или пьесу движка и mp3 из библиотеки. Отменяет и песню, которая "
+            "ещё готовится (music_state preparing). Повторный вызов в тишине безопасен. Что сказать, вернёт тул."
         )
 
     @property
@@ -177,13 +184,17 @@ class StopMusicTool(MCPTool):
         owner = getattr(self.node, "_player_owner", None)
         dj_set = getattr(self.node, "_dj_set_tool", None)
         was_playing = bool(owner is not None and owner.is_playing()) or bool(getattr(dj_set, "running", False))
+        cancelled = owner is not None and owner.coming.drop()  # хор, который готовится, сам уже не запоёт (#5542)
         stop_deck = getattr(self.node, "_stop_deck", None)
         if callable(stop_deck):
             stop_deck("user_stop")
         if owner is not None and not was_playing:
             owner.stop("user_stop")  # явный стоп в «тишине»: снять деку и погасить группу всё равно
         self.log_info(f"[stop_music] was_playing={was_playing}")
-        return MCPToolResult(success=True, data={"was_playing": was_playing}, message=stop_text(was_playing))
+        if cancelled:
+            self.log_info("[stop_music] заказ, который ещё готовился, отменён")
+        data = {"was_playing": was_playing, **({ORDER_CANCELLED_FIELD: True} if cancelled else {})}
+        return MCPToolResult(success=True, data=data, message=stop_text(was_playing, cancelled))
 
     def _stop_track(self, track_id: str, boundary: str) -> MCPToolResult:
         """Снять ОДИН трек, а не всю музыку: код выступления снимает свой бит по id (ADR-0148). На деке этого id нет
@@ -266,8 +277,14 @@ class GetMusicStateTool(MCPTool):
             message = status["message"]
         elif deck.get("playing") or deck.get("pending"):
             message = now_playing_track_text(deck)
+            if isinstance(status, dict) and status.get("waiting"):  # заказ посреди сета: сет вернётся (#6949)
+                message += f" {status['message']}"
         else:
             message = NOTHING_PLAYING_TEXT
+        coming = owner.coming.title if owner is not None else ""
+        if coming:
+            data["preparing"] = coming
+            message += f" Готовлю «{coming}» — скоро зазвучит."
         note, engine = _engine_note(self._runtime, owner)
         message += note
         data.update(engine)

@@ -1,0 +1,12 @@
+{
+  "name": "core_pin_live_acceptance_v1",
+  "schema_version": 1,
+  "_comment": [
+    "Приёмка пина ядра (#4932): ход с тулом, клубная музыка и стоп «глуше» под музыкой обязаны пройти на новом теге.",
+    "Музыку доказывают паттерны шагов (`[music] started` / `stop … reason=user_stop`), тул сета или трека — любой из двух."
+  ],
+  "expected_tool_calls": [
+    "get_current_time"
+  ],
+  "must_not_call": []
+}

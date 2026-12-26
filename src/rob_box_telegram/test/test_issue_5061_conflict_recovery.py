@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Issue #5061 — a swallowed Conflict must not leave polling dead.
+"""Issue #5061 — the end of the polling task must not leave the channel mute.
 
-python-telegram-bot catches ``telegram.error.Conflict`` inside its own polling
-task and never raises it to the caller, so the node's loop used to sleep
-forever on a channel that accepts nothing. These tests drive the real
-``_run_telegram`` / ``_run_telegram_loop`` with a fake updater:
+python-telegram-bot never raises what its polling task died with to the
+caller, so the node's loop used to sleep forever on a channel that accepts
+nothing. These tests drive the real ``_run_telegram`` / ``_run_telegram_loop``
+with a fake updater (the real library — ``test_issue_7185_poll_network.py``):
 
-* the polling task dies with Conflict — the loop logs it in plain words and
-  starts polling again;
+* the polling task dies — the loop says why in plain words and starts polling
+  again;
 * a second instance in the same container hits the file lock and never calls
   ``start_polling``.
 """
@@ -73,17 +73,17 @@ from rob_box_telegram.telegram_node import TelegramNode  # noqa: E402
 
 
 class _DyingUpdater:
-    """Updater whose polling task dies the way the library's does on Conflict.
+    """Updater whose polling task dies the way the library's does on a rejected token.
 
     ``start_polling`` creates the task and returns, as python-telegram-bot's
-    ``Updater.start_polling`` does. The task then raises — the failure the
-    live bot saw on 21.11, which the library logs and swallows.
+    ``Updater.start_polling`` does. The task then raises, and nobody outside
+    is told.
     """
 
     def __init__(self, deaths):
         self._deaths = list(deaths)
         self.start_calls = 0
-        self._polling_task = None
+        self._Updater__polling_task = None
 
     async def start_polling(self, *args, **kwargs):
         self.start_calls += 1
@@ -92,7 +92,7 @@ class _DyingUpdater:
         async def die():
             raise death
 
-        self._polling_task = asyncio.create_task(die())
+        self._Updater__polling_task = asyncio.create_task(die())
 
     async def stop(self):
         return None
@@ -103,11 +103,11 @@ class _QuietUpdater:
 
     def __init__(self):
         self.start_calls = 0
-        self._polling_task = None
+        self._Updater__polling_task = None
 
     async def start_polling(self, *args, **kwargs):
         self.start_calls += 1
-        self._polling_task = asyncio.create_task(asyncio.sleep(0))
+        self._Updater__polling_task = asyncio.create_task(asyncio.sleep(0))
 
     async def stop(self):
         return None
@@ -166,7 +166,7 @@ def _node_for_run():
 
 
 class ConflictRecoveryTest(unittest.TestCase):
-    def test_swallowed_conflict_retries_and_logs(self):
+    def test_dead_polling_task_restarts_and_says_why(self):
         updater = _DyingUpdater([Conflict("terminated by other getUpdates request")] * 5)
         node = _node_for_run()
         # The lock must be free: this drives the real outer loop, which takes it.
@@ -193,11 +193,11 @@ class ConflictRecoveryTest(unittest.TestCase):
         self.assertIn("ended on its own", _logged(node))
 
     def test_no_polling_task_keeps_idling(self):
-        """An updater that hides its task (older library) must not spin the restart."""
+        """An updater that hides its task (another library version) must not spin the restart; the log says so."""
         updater = MagicMock()
         updater.start_polling = AsyncMock()
         updater.stop = AsyncMock()
-        del updater._polling_task
+        del updater._Updater__polling_task
         node = _node_for_run()
         with patch.object(node_mod.Application, "builder", return_value=_builder_for(_app_with(updater))), patch.object(
             node_mod, "publish_menu", AsyncMock()
@@ -205,6 +205,7 @@ class ConflictRecoveryTest(unittest.TestCase):
             asyncio.run(TelegramNode._run_telegram(node, "token"))
         self.assertEqual(updater.start_polling.await_count, 1)
         node.get_logger.return_value.error.assert_not_called()
+        self.assertIn("hides its polling task", str(node.get_logger.return_value.warning.call_args_list))
 
 
 class PollingLockTest(unittest.TestCase):

@@ -33,15 +33,17 @@ from .test_issue_3609_request_slots import EMPTY
 pytestmark = pytest.mark.unit
 
 ELOCHKA = "V Lesu Rodilas' Elochka"
-#: Каталог партитур: ``(id, название, автор, размер)``. На 3/4 синт пьесу не собирает (ADR-0154 §3.6).
+#: Размер, который синт не собирает: единица такта короче 16-й (ADR-0154 §3.6). Вальс он играет вальсом.
+UNPLAYED = (3, 32)
+#: Каталог партитур: ``(id, название, автор, размер)``.
 NOTES = (
     ("pdmx:elochka", ELOCHKA, "Л.Бекман", (4, 4)),
-    ("pdmx:shchedryk", "Щедрик (Shchedryk)", "Mykola Leontovych", (3, 4)),
+    ("pdmx:shchedryk", "Щедрик (Shchedryk)", "Mykola Leontovych", UNPLAYED),
     ("pdmx:carol", "Carol of the Bells", "Mykola Leontovych", (4, 4)),
     ("pdmx:medley", "Christmas Trombone Medley", "Leontovych", (4, 4)),
     ("pdmx:rockin", "Rockin' Around the Christmas Tree", "Brenda Lee", (4, 4)),
-    ("pdmx:flowers", "Waltz of the Flowers", "Tchaikovsky", (3, 4)),
-    ("pdmx:newyear", "Happy New Year", "", (3, 4)),
+    ("pdmx:flowers", "Waltz of the Flowers", "Tchaikovsky", UNPLAYED),
+    ("pdmx:newyear", "Happy New Year", "", UNPLAYED),
 )
 
 
@@ -236,7 +238,7 @@ def test_one_word_of_several_is_not_the_title(parser_of, pieces):
 
 
 def test_another_reading_when_the_notes_do_not_build(parser_of, pieces):
-    """«Щедрик» в 3/4 синт не соберёт — играет «Carol of the Bells»: то же произведение под другим названием."""
+    """Ноты «Щедрика» не собрались — играет «Carol of the Bells»: то же произведение под другим названием."""
     text = "сыграй щедрик"
     model = Model({text: {"work": "Shchedryk"}}, {text: {"work": "Carol of the Bells"}})
     result = _order(parser_of(model), pieces, text)

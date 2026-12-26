@@ -9,7 +9,8 @@
 в следующей), и живёт дальше: следующие вариации собираются по поправленному рецепту. В сете правка держится и в
 следующих треках (``recipe.HandEdit``; ход со слоем — только в этом), а темп становится темпом сета
 (``SetSession.retempo``). Настроение («помягче», #4173) сет меняет стилем (``knowledge.SET_VIBES``,
-``engine_tools.restyle_set``). Готовая запись, пьеса, сет из записей, тишина — честный отказ кодом
+``engine_tools.restyle_set``). Готовая запись, пьеса и сет из записей по рецепту не пересобираются: их бас и тон
+крутит эквалайзер мастер-шины (``record_eq``), темп и инструменты — честный отказ. Тишина — отказ кодом
 (``knowledge.EDIT_REFUSALS``). Фраза исхода — из исхода (``track_edit.edit_text``).
 """
 
@@ -42,6 +43,7 @@ from rob_box_music.track_edit import (
 
 from .live_code import bar_at
 from .live_set import LiveConductor, Sounding, changed_players
+from .record_eq import RecordEq
 from .recipe import LiveRecipe, RecipeBook
 
 _LOG = logging.getLogger(__name__)
@@ -49,6 +51,8 @@ _LOG = logging.getLogger(__name__)
 EDIT_WAIT_S = 6.0
 #: Источник играющего (факт ``source`` снимка плеера) → вид для отказа правки.
 _SOURCE_KIND = {"generated": FILE, "piece": PIECE, "melody": PIECE}
+#: Что играет не по рецепту: правит эквалайзер (:class:`RecordEq`).
+_RECORDED = (FILE, PIECE, SET, OTHER)
 #: ``(событие «встала», срок) -> встала ли``: настоящий поток ждёт ``threading.Event``, тест крутит клок симулятора.
 Wait = Callable[[threading.Event, float], bool]
 #: ``стиль -> результат dj_set`` (``ok``, ``track_id``…): идущий сет продолжается в этом стиле
@@ -85,6 +89,11 @@ def _target(snap: Mapping[str, Any], recipe: Optional[LiveRecipe], asked: Sequen
             recipe.cut,
         )
     return EditTarget(_SOURCE_KIND.get(str(snap.get("source") or ""), OTHER))
+
+
+def _where(target: EditTarget, snap: Mapping[str, Any]) -> str:
+    """Где играет трек — для журнала."""
+    return " (подложка)" if target.backing else " (сет)" if snap.get("enabled") else ""
 
 
 def _still_cut(now: LayerCut, cut: LayerCut) -> bool:
@@ -128,6 +137,8 @@ class TrackEditor:
         self.adapter = adapter
         #: Дирижёр вариаций живого трека (#6949): какая звучит; ставит ``LiveOrder`` или сет. Нет — трек без смен.
         self.live: Optional[LiveConductor] = None
+        #: Ручки низа и верха под записью (#6949): ставит ``mcp_server``; нет — запись честно не правится.
+        self.eq: Optional[RecordEq] = None
         self._log = log
         self._wait = wait
         self._wait_s = wait_s
@@ -145,6 +156,9 @@ class TrackEditor:
             recipe = self.recipes.get(track_id)
             target = _target(snap, recipe, asked)
             plan = plan_edit(asked, target)
+            turned = self._turn_eq(asked, plan, track_id, snap)
+            if turned is not None:
+                return turned
             reason = ""
             if plan.changes_sound and recipe is not None:
                 with self._sounding(track_id) as sounding:
@@ -153,12 +167,23 @@ class TrackEditor:
                 plan, track_id = self._restyle(plan, track_id)
             elif recipe is not None and _back_already(plan):
                 plan = self._entry(track_id, recipe, plan, recipe.model())  # слой на месте, но по форме может молчать
-        where = " (подложка)" if target.backing else " (сет)" if snap.get("enabled") else ""
         self._log().info(
-            f"🎚️ [edit] {'слова' if named else 'слот'} {list(asked)} играет={target.kind}{where} "
+            f"🎚️ [edit] {'слова' if named else 'слот'} {list(asked)} играет={target.kind}{_where(target, snap)} "
             f"track_id={track_id or '—'} → {_outcome(plan, reason)}"
         )
         return self._result(plan, target, track_id, reason)
+
+    def _turn_eq(self, asked: Sequence[str], plan: EditPlan, track_id: str,
+                 snap: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+        """Правка записи, пьесы и сета из записей, от которой ``plan`` отказался: ручки мастер-шины, у сета — на все его
+        следующие треки. ``None`` — играет не запись или ручек нет."""
+        if plan.refused not in _RECORDED or self.eq is None:
+            return None
+        done = self.eq.edit(asked, track_id, str(snap.get("set_id") or ""))
+        self._log().info(f"🎚️ [edit] {list(asked)} играет=запись track_id={track_id or '—'} → ручки={done.get('eq')} "
+                         f"сделано={done['changes']} предел={done['limited']} не умеет={done['missing']} "
+                         f"отказ={done.get('reason') or '—'}")
+        return done
 
     def release(self, track_id: str, cut: LayerCut) -> str:
         """Вырезка вступления ``cut`` снята: играющий трек с ближайшего такта звучит целиком (``set_intro``). «» —

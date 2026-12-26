@@ -243,7 +243,10 @@ class NextPost:
 
 
 def next_post(posts: list, now: datetime, min_gap: timedelta = MIN_GAP) -> NextPost:
-    """Что публиковать сейчас: первый по номеру approved с наступившим not_before, если выдержана пауза.
+    """Что публиковать сейчас: approved с самым ранним наступившим not_before, если выдержана пауза.
+
+    Срок важнее номера: очередь переставляют словами (``studio_queue``), и пост с большим номером может стоять
+    раньше. По номеру пост, чей слот пропал (сбой публикации), ушёл бы за всеми остальными. Равные сроки — по номеру.
 
     Разбор 27.11 (#5251): причину пропуска сообщение публикатора склеивало из двух — «нет approved-поста
     с наступившим not_before» и «нужно ≥ 48 ч» шли вместе, какое бы из ограничений ни сработало. Здесь
@@ -257,19 +260,18 @@ def next_post(posts: list, now: datetime, min_gap: timedelta = MIN_GAP) -> NextP
     approved = [post for post in posts if post.status == "approved"]  # posts отсортированы по номеру
     if not approved:
         return NextPost(reason=SKIP_NO_APPROVED, last=last, gap_until=gap_until)
-    due = [post for post in approved if post.not_before <= now]
+    waiting = min(approved, key=lambda post: post.not_before)  # при равных сроках min берёт меньший номер
+    due = waiting.not_before <= now
     if due and gap_until is None:
-        return NextPost(post=due[0], last=last)
+        return NextPost(post=waiting, last=last)
     if due:
-        return NextPost(reason=SKIP_GAP, waiting=due[0], last=last, gap_until=gap_until)
-    # Срок не наступил ни у одного: первым выйдет пост с самым ранним not_before (при равных — по номеру).
-    waiting = min(approved, key=lambda post: post.not_before)
+        return NextPost(reason=SKIP_GAP, waiting=waiting, last=last, gap_until=gap_until)
     reason = SKIP_NOT_DUE if gap_until is None else SKIP_NOT_DUE_AND_GAP
     return NextPost(reason=reason, waiting=waiting, last=last, gap_until=gap_until)
 
 
 def pick_next(posts: list, now: datetime, min_gap: timedelta = MIN_GAP) -> Optional[Post]:
-    """Следующий пост: первый по номеру со статусом approved и наступившим not_before.
+    """Следующий пост: со статусом approved и самым ранним наступившим not_before.
 
     Если с прошлой публикации прошло меньше min_gap — None (не чаще раза в 48 ч). Причину пропуска
     отдаёт ``next_post``.
@@ -725,6 +727,17 @@ def make_transport(kind: str = "robot", robot: str = "ros2@10.1.1.22", token: Op
     if kind == "robot":
         return RobotTransport(robot)
     raise ValueError(f"неизвестный транспорт {kind!r}: нужен robot или direct")
+
+
+HEADLINE_RE = re.compile(r"<b>(.+?)</b>", re.S)
+
+
+def headline(body: str) -> str:
+    """Тезис поста — первая жирная строка; нет её — начало текста. По нему пост узнаёт Шифу."""
+    match = HEADLINE_RE.search(body or "")
+    text = re.sub(r"<[^>]+>", "", match.group(1) if match else (body or ""))
+    text = " ".join(text.split()).rstrip(".")
+    return text if len(text) <= 90 else text[:89].rsplit(" ", 1)[0] + "…"
 
 
 def number_of(post: Post) -> int:

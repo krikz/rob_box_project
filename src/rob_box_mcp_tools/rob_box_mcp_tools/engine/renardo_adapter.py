@@ -10,6 +10,9 @@
 Здесь же живут разбор ответа scsynth ``/fail`` (#1808), спуск группы (#3137), загрузка буферов
 сэмплов (#1815).
 
+Рисунки плееров (ноты, акценты, удары) идут от начала своего трека, где бы он ни встал (:func:`count_from_start`,
+#6949): сам Renardo считает их от нулевой доли клока.
+
 Темп: ``Clock.update_tempo_now(bpm)``. Пара ``Clock.bpm = N`` + ``Clock.set_time`` теряет
 смену темпа: ``update_tempo`` откладывает её на следующий такт, а ``set_time`` сбрасывает
 ``bpm_start_time`` (``renardo_lib/TempoClock.py:218,420``; найдено в PR-2, #3329).
@@ -27,6 +30,9 @@ from types import CodeType
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from rob_box_music import knowledge as kn
+from rob_box_music.model import BEATS_PER_BAR
+
+from .record_eq import FLAT
 
 #: Issue #3112: ``Clock.set_time`` ставит клок в середину такта за 2 доли до начала формы —
 #: ``next_bar()`` тогда даёт ровно k·F при любом ``nudge`` в (-2, +2) долей (перенесено из
@@ -64,6 +70,9 @@ HANDOFF_STOP_BEATS = 0.125
 #: с новыми атрибутами, а прошлый такт доигрывает как был.
 RETUNE_LEAD_BEATS = 0.125
 
+#: Ключ контекста Renardo: ``{плеер: доля, с которой начался его рисунок}`` (:func:`count_from_start`).
+PATTERN_STARTS = "rbx_pattern_starts"
+
 #: Проблема с ресурсом до exec: ``(reason, detail)``.
 Problem = Tuple[str, str]
 
@@ -74,6 +83,28 @@ ENGINE_BOOTING = "renardo_booting"
 #: говорит его как есть, ``music.edit_said``) и хвост ``get_music_state``. Фраза живёт в хосте, как ``BUSY_TEXT``
 #: генерации: таблица фраз ядра приезжает в образ пином, а не из ``src/``.
 ENGINE_BOOTING_TEXT = "Музыка ещё поднимается после запуска. Попроси через полминуты."
+
+
+def count_from_start(player_class: Any) -> Dict[str, float]:
+    """Плееры Renardo играют свой рисунок с начала трека; вернуть ``{плеер: доля начала}`` — его ведёт
+    :class:`RenardoAdapter` (:data:`PATTERN_STARTS`).
+
+    ``Player.count`` считает номер события от нулевой доли клока, как будто плеер играл всегда. Первый трек встаёт на
+    долю, кратную своей форме, и начинает с первой ноты. Следующий трек сета встаёт за блэнд до конца прежнего: форма
+    160 тактов, стык на доле 1696 — рисунок длиной в форму начинался с 104-го такта, а секции (``var(start=…)``) — с
+    первого. Бас, пэд и тема молчали там, где форма их открывала, и играли там, где закрывала (#6949, проба на
+    ``renardo_lib`` 0.9.13)."""
+    starts: Dict[str, float] = {}
+    count = player_class.count
+
+    def counted(self: Any, time: Optional[float] = None, event_after: bool = False) -> Tuple[int, float]:
+        start = starts.get(self.id, 0.0)
+        now = self.metro.now() if time is None else time
+        number, beat = count(self, now - start, event_after)
+        return number, beat + start
+
+    player_class.count = counted
+    return starts
 
 
 def split_osc_address(data: bytes) -> Tuple[Optional[str], bytes]:
@@ -163,12 +194,12 @@ def ramp_down_group(send_osc: Callable[..., None], group: int = 1,
 def set_master_controls(send_osc: Callable[..., None], master: Mapping[str, float], lag_s: float) -> None:
     """``/n_set 999`` — ручки мастер-шины трека поверх ``knowledge.MASTER_DEFAULTS`` (ADR-0149 §3.10, PR-7).
 
-    Все ручки выставляются каждый раз, поэтому трек вне сета получает ``trim 0`` и обычный выравниватель (правило
-    сброса ADR-0147 §3.2). ``trimLag`` — время переезда громкости (в блэнде — его длина). Образ без ``trim`` в
+    Все ручки выставляются каждый раз, поэтому трек вне сета получает ``trim 0``, ровный эквалайзер
+    (``record_eq.FLAT``) и обычный выравниватель (правило сброса ADR-0147 §3.2). ``trimLag`` — время переезда громкости (в блэнде — его длина). Образ без ``trim`` в
     ``masterfilter.scd`` неизвестную ручку молча пропускает. Best-effort: SC недоступен — музыку не роняем.
     """
     args: List[Any] = ["trimLag", float(lag_s)]
-    for name, value in {**kn.MASTER_DEFAULTS, **master}.items():
+    for name, value in {**FLAT, **kn.MASTER_DEFAULTS, **master}.items():
         args += [name, float(value)]
     try:
         send_osc("/n_set", MASTER_NODE, *args)
@@ -211,6 +242,11 @@ def load_sample_buffers(samples: Any, symbols: Iterable[str]) -> List[str]:
 def audio_files(program: Any) -> Tuple[str, ...]:
     """Файлы целых треков программы (абсолютные пути ``sample_files``, ``render.audio``): их буферы — десятки МБ."""
     return tuple(sorted(f for f in getattr(program, "sample_files", ()) if os.path.isabs(f)))
+
+
+def _bar_of(program: Any) -> float:
+    """Такт музыки в долях: у вальса — три (``Program.bar_beats``, #3609)."""
+    return float(getattr(program, "bar_beats", BEATS_PER_BAR))
 
 
 def free_buffers(samples: Any, files: Iterable[str]) -> None:
@@ -267,6 +303,8 @@ class RenardoAdapter:
         # (стык, nearly_finished) — после стопа запланированный стык музыку не воскрешает.
         self._generation = 0
         self._arc_track: Optional[str] = None  # чей ``Program.arc`` ведёт мастер-шину
+        #: ``track_id -> ручки``: что человек накрутил на эту запись или её сет (``record_eq.RecordEq.of``, #6949).
+        self.eq: Callable[[str], Mapping[str, float]] = lambda _track_id: {}
         # Прошлый процесс мог упасть посреди сета с ``trim −9`` на мастер-шине: она переживает рестарт mcp_server.
         set_master_controls(send_osc, {}, kn.TRIM_LAG_S)
 
@@ -313,14 +351,17 @@ class RenardoAdapter:
         now = float(clock.now())
         lead = start_lead_beats(program.bpm, self._lead_beats)
         code = compiled(program.code)  # до set_time: в запас до первой доли — только exec (#6949 Ж2)
-        clock.set_time(((now + lead) // form + 1) * form - lead)
+        first = ((now + lead) // form + 1) * form
+        clock.set_time(first - lead)
+        self._from_start(ns, program, first)
         exec(code, ns)  # noqa: S102 — программа v2 = вывод render(), не текст LLM
         self._live_slots, self._audio = tuple(program.slots.values()), audio_files(program)
         return self._arm_started(ns, program, on_started, origin=None, lag_s=kn.TRIM_LAG_S)
 
     def cue(self, program: Any, at_beat: float, on_started: Callable[[Dict[str, Any]], None],
             on_failed: Callable[[str, str], None], *, leave_at: Optional[float] = None,
-            on_left: Optional[Callable[[], None]] = None, fade: Tuple[Optional[str], float] = (None, 0.0)) -> None:
+            on_left: Optional[Callable[[], None]] = None, fade: Tuple[Optional[str], float] = (None, 0.0),
+            tempo: Optional[float] = None) -> None:
         """Следующий трек сета: плееры программы встают ровно на долю ``at_beat`` (фаза 0).
 
         Встык (``leave_at`` нет) ``at_beat`` — граница формы играющего трека (ADR-0149 §4.3);
@@ -328,8 +369,9 @@ class RenardoAdapter:
         звучат вместе, своп баса и бочки — в самих формах (``model.blend_bars``). Программа
         исполняется в потоке клока за ``lead_beats`` до ``at_beat`` (``Clock.next_bar()`` =
         ``at_beat``) на другой деке; плееры уходящего снимаются за ``HANDOFF_STOP_BEATS`` до
-        ``leave_at`` (его повтор формы не звучит), дека свободна — ``on_left``. Без ``set_time``
-        и без смены темпа: темп один на сет (§4.4). Ошибка exec → ``on_failed``, уходящий трек
+        ``leave_at`` (его повтор формы не звучит), дека свободна — ``on_left``. Без ``set_time``;
+        темп один на сет (§4.4), и меняет его только ``tempo`` — на доле стыка после записи: у неё
+        темпа на клоке нет (``session.Seams.tempo``, #6949). Ошибка exec → ``on_failed``, уходящий трек
         при этом играет дальше (не тишина). ``fade`` — ``(дека, доли)``: ноты файла уходящей деки гаснут с доли
         ``at_beat`` (вход результата посреди прохода моста-файла, ``BridgeHold``), а не звучат до конца ``sus``.
         """
@@ -337,12 +379,17 @@ class RenardoAdapter:
         clock = ns["Clock"]
         generation = self._generation
 
+        def _rbx_tempo() -> None:
+            if generation == self._generation:
+                clock.update_tempo_now(float(tempo))  # type: ignore[arg-type]
+
         def _rbx_cue() -> None:
             if generation != self._generation:
                 return  # стоп/рестарт раньше стыка
             leaving = tuple(s for s in self._live_slots if s not in program.slots.values())
             try:
                 self._stop_slots(ns, program.slots.values())
+                self._from_start(ns, program, float(at_beat))
                 exec(compiled(program.code), ns)  # noqa: S102 — программа v2 = вывод render(), не текст LLM
             except Exception as exc:  # noqa: BLE001 — отказ громкий, уходящий трек играет дальше
                 on_failed("exec_error", f"{type(exc).__name__}: {exc}")
@@ -366,6 +413,8 @@ class RenardoAdapter:
                     on_left()
 
             clock.schedule(_rbx_deck_free, leave - HANDOFF_STOP_BEATS)
+            if tempo is not None and float(tempo) != float(clock.get_bpm()):
+                clock.schedule(_rbx_tempo, float(at_beat) - RETUNE_LEAD_BEATS)  # первая доля — уже в нём
             if fade[0] and fade[1]:
                 self._fade_deck(clock, float(at_beat), program.bpm, fade, generation)
 
@@ -397,14 +446,13 @@ class RenardoAdapter:
         трек не перезапускается, сетка тактов та же. Возвращает долю правки; исход — ``on_done`` из потока клока.
         ``guard`` — играет ли ещё тот трек (стык сета, стоп): нет — правка холостая. Код компилируется здесь, до
         расчёта такта: правку человека (#4029) никто заранее не прогрел, а ``compile`` в клоке — задержка нот."""
-        from rob_box_music.model import BEATS_PER_BAR
         from rob_box_music.render.renardo import at_form_start
 
         ns = self._namespace()
         clock = ns["Clock"]
         generation = self._generation
         code = compiled(at_form_start(program.code, start_beat))
-        bar = float(BEATS_PER_BAR)
+        bar = _bar_of(program)
         ahead = float(clock.now()) + RETUNE_LEAD_BEATS - float(start_beat)
         at = float(start_beat) + max(0, math.ceil(ahead / bar - 1e-9)) * bar
 
@@ -470,6 +518,7 @@ class RenardoAdapter:
         start_beat = min(starts.values())
         phase = start_beat % form if origin is None else start_beat - origin
         info = {"track_id": program.track_id, "deck": program.deck, "form_beats": form,
+                "bar_beats": _bar_of(program),
                 "start_beat": start_beat, "players_aligned": len(set(starts.values())) == 1,
                 "phase_in_form": round(phase, 3)}
 
@@ -478,7 +527,8 @@ class RenardoAdapter:
         generation = self._generation
 
         def trimmed(offset_db: float) -> Dict[str, float]:
-            return {**master, "trim": master.get("trim", kn.MASTER_DEFAULTS["trim"]) + offset_db}
+            trim = master.get("trim", kn.MASTER_DEFAULTS["trim"]) + offset_db
+            return {**self.eq(program.track_id), **master, "trim": trim}
 
         def owns_master() -> bool:
             """Дугу ведёт последний вставший трек; стоп и рестарт её обрывают."""
@@ -502,7 +552,7 @@ class RenardoAdapter:
         self._arc_track = program.track_id
 
         def _rbx_track_started() -> None:
-            set_master_controls(self._send_osc, trimmed(arc[0][1]) if arc else master, lag_s)
+            set_master_controls(self._send_osc, trimmed(arc[0][1] if arc else 0.0), lag_s)
             if arc:
                 _rbx_arc_pass(start_beat)
             beat = float(clock.now())
@@ -511,6 +561,11 @@ class RenardoAdapter:
 
         clock.schedule(_rbx_track_started, start_beat)
         return info
+
+    @staticmethod
+    def _from_start(ns: Mapping[str, Any], program: Any, beat: float) -> None:
+        """Рисунки плееров программы начинаются с доли ``beat`` (:func:`count_from_start`); звать до exec."""
+        ns.get(PATTERN_STARTS, {}).update(dict.fromkeys(program.slots.values(), float(beat)))
 
     @staticmethod
     def _stop_slots(ns: Mapping[str, Any], slots: Iterable[str]) -> None:

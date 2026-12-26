@@ -1,4 +1,4 @@
-"""Звук хора (#5542): сведение записей движка (``choir_mix``) и процесс заказа (``choir_render``).
+"""Звук хора и битбокса (#5542): сведение записей движка (``choir_mix``) и процесс заказа (``choir_render``).
 
 Движок голосов и ffmpeg подставные, сигналы простые — тоны и щелчки: видно, где партия легла, какой она высоты и
 громкости. В образе ``rob-box-ci`` нет scipy, там тесты пропускаются; гоняет их «G-Lint Code», шаг «scripts/music».
@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,7 +19,10 @@ import numpy as np
 import pytest
 
 from rob_box_mcp_tools.engine.gen import choir as gc
+from rob_box_mcp_tools.engine.gen.beatbox import BeatPiece
+from rob_box_music.arrange.beatbox import rap_loop
 from rob_box_music.arrange.choir import NA, Beat, ChoirPlan, ChoirSong, Clip, Voice
+from rob_box_music.material import SungPart, from_json, to_json
 from rob_box_music.render.chimera import BEAT_LEAD_S, VOICE_LEAD_S
 
 from .test_issue_5542_choir_notes import SCALE, VOWELS, WORDS, score_file, spoken
@@ -82,6 +87,20 @@ def test_a_part_sounds_on_its_beat(group, at):
 def test_the_beatbox_bar_sounds_on_the_bar_line():
     sound = cm.mix_choir(_plan(beats=(Beat("kit", 1, "B . . .", 4),), levels=((0, 0.0, 0.0),)), _sung)
     assert _onset(sound) == pytest.approx(cm.START_S + 4 * BEAT_S, abs=0.004)
+
+
+def test_the_pickup_opens_the_recording_and_everything_else_waits_for_the_first_bar():
+    """Затакт в полторы доли: солист начинает запись, а битбокс, его громкость и конец песни сдвинуты на столько же."""
+    beats = tuple(Beat("kit", bar, "B . . .", 4) for bar in (0, 1))
+    levels = ((0, 0.0, 0.0), (1, -20.0, -20.0))
+    plan = replace(_plan(_voice("lead", -1.5)), lead_in=1.5)
+    assert _onset(cm.mix_choir(plan, _sung)) == pytest.approx(cm.START_S + cm.NUDGE_S["lead"], abs=0.004)
+    assert cm.seconds_of(plan) == cm.seconds_of(_plan(_voice("lead"))) + 1.5 * BEAT_S
+
+    beatbox = cm.mix_choir(replace(_plan(beats=beats, levels=levels), lead_in=1.5), _sung)
+    first = cm.START_S + 1.5 * BEAT_S
+    assert _onset(beatbox) == pytest.approx(first, abs=0.004)
+    assert _louder_db(beatbox, (first, first + 0.4), (first + 2.0, first + 2.4)) == pytest.approx(20, abs=3)
 
 
 @pytest.mark.parametrize("tint", [3.0, -4.0])
@@ -170,13 +189,13 @@ class Studio:
 
     DEVNULL, SubprocessError = subprocess.DEVNULL, subprocess.SubprocessError
 
-    def __init__(self, rate=48000, fault=""):
-        self.rate, self.fault, self.sung, self.encoded, self.words = rate, fault, [], None, []
+    def __init__(self, rate=48000, fault="", read=spoken):
+        self.rate, self.fault, self.sung, self.encoded, self.words, self.read = rate, fault, [], None, [], read
 
     def run(self, command, cwd=None, input=None, **_options):  # noqa: A002 — имя параметра subprocess.run
         heard = b""
         if command[1] == "syllables":
-            heard = json.dumps(spoken(command[2])).encode()
+            heard = json.dumps(self.read(command[2])).encode()
         elif command[0] == "ffmpeg":
             self.encoded = np.frombuffer(input, "<f4").reshape(-1, 2)
             Path(command[-1]).write_bytes(b"ID3")
@@ -222,6 +241,105 @@ def test_a_score_order_is_sung_in_its_own_meter(studio, tmp_path):
                              engine="chimera")
     bar_s = 3 * 60.0 / answer["bpm"]
     assert answer["seconds"] == pytest.approx(cm.START_S + (answer["bars"] + 1) * bar_s + cm.TAIL_S, abs=0.06)
+    assert answer["words"] is False
+
+
+def _english(line):
+    """Ответ движка на английские слова: слог — буквы до гласной вместе с ней, хвост слова — у последнего."""
+    return [{"text": part, "onset": [], "nucleus": {"ipa": "a", "stress": 1}, "coda": [], "wordEnd": part is parts[-1],
+             "phraseEnd": False}
+            for parts in (re.findall(r"[^aeiouy]*[aeiouy](?:[^aeiouy]+$)?", word) for word in line.split())
+            for part in parts]
+
+
+def test_the_words_under_the_notes_are_sung(studio, tmp_path):
+    """«Спой хором тихую ночь»: слова — под нотами партитуры, по слогу на ноту, а читает их движок — целым словом."""
+    path = Path(score_file(tmp_path))
+    score = from_json(path.read_text(encoding="utf-8"))
+    text = "Si- lent night, ho- ly night! All is calm, all is bright.".split()
+    verse = tuple((note, part.rstrip("-"), not part.endswith("-")) for note, part in enumerate(text))
+    path.write_text(to_json(replace(score, sung=(SungPart("part:0", "Soprano", score.melody, verses=(verse,)),))),
+                    encoding="utf-8")
+    engine = studio(read=_english)
+    answer = cr.render_order({"title": "Silent Night", "score": str(path), "out": str(tmp_path / "choir.mp3")},
+                             engine="chimera")
+    assert answer["words"] and any("silentnightholynight" in sung for sung in engine.words), engine.words
+
+
+# ── битбокс ──
+
+def _band(sound, low, high):
+    """Громкость полосы, дБ."""
+    spectrum = np.abs(np.fft.rfft(sound)) ** 2
+    freqs = np.fft.rfftfreq(len(sound), 1 / cm.RATE)
+    return 10 * np.log10(spectrum[(freqs >= low) & (freqs < high)].sum() + 1e-12)
+
+
+def test_every_hit_gets_its_own_lows_and_highs():
+    """Бочке прибавлен низ, малому убран: внутри одного такта, по шагам рисунка."""
+    bar_s = 2.0
+    record = np.random.default_rng(1).standard_normal(int((BEAT_LEAD_S + bar_s) * cm.RATE)) * 0.1
+    beat = Beat("kit", 0, "B> . Pf> .", 4, ((12.0, 6.0), (12.0, 6.0), (-9.0, 0.0), (-9.0, 0.0)))
+    done = cm.hit_by_hit(record, beat, bar_s)
+    kick, snare = (tuple(int((BEAT_LEAD_S + at + edge) * cm.RATE) for edge in (0.05, 0.85)) for at in (0, 1))
+    for (first, last), low_db, high_db in ((kick, 12.0, 6.0), (snare, -9.0, 0.0)):
+        was, now = record[first:last], done[first:last]
+        assert _band(now, 30, 90) - _band(was, 30, 90) == pytest.approx(low_db, abs=1.5)
+        assert _band(now, 1000, 8000) - _band(was, 1000, 8000) == pytest.approx(high_db, abs=0.3)
+
+
+def test_the_choir_keeps_the_beatbox_it_had():
+    """Раскладку хора хозяин слушал и принял: без ``gains`` такт звучит, как спел движок, с подъёмом низа бочки."""
+    plain, asked = (_plan(beats=(Beat("kit", 0, "B . . .", 4, gains),), levels=((0, 0.0, 0.0),))
+                    for gains in ((), ((0.0, 0.0),) * 4))
+    lows = [_band(cm.mix_choir(plan, _sung).mean(axis=1), 30, 100) for plan in (plain, asked)]
+    assert lows[0] > lows[1]
+
+
+@pytest.mark.parametrize("first", [0, 3, 4, 11])
+def test_the_ring_loses_nothing(first):
+    sound = np.arange(1.0, 24.0)
+    ring = cm.ring(sound, first, 4)
+    assert len(ring) == 4 and ring.sum() == sound.sum()
+    assert ring[0] == sound[first % 4::4].sum()  # начало круга — отсчёт ``first`` и все через круг от него
+
+
+def test_the_loop_is_whole_bars_and_its_end_leads_into_its_beginning():
+    """Хвост последнего удара звучит в начале петли: на стыке повтора нет ни тишины, ни щелчка."""
+    beats = tuple(Beat("kit", bar, "B . . B", 4, ((0.0, 0.0),) * 4) for bar in (0, 1))
+    plan = _plan(beats=beats, levels=((0, 0.0, 0.0),))
+    sound = cm.mix_loop(plan, lambda job: _tone(440, 2.6, BEAT_LEAD_S))  # такт звучит две секунды, запись — дольше
+    assert len(sound) == 2 * 4 * BEAT_S * cm.RATE
+    mono = sound.mean(axis=1)
+    edge = np.abs(np.diff(np.concatenate([mono[-400:], mono[:400]])))
+    assert edge[399] <= edge.max() and edge.max() < 0.12
+    assert _louder_db(sound, (0.0, 0.1), (3.9, 4.0)) == pytest.approx(0, abs=6)
+
+
+def test_a_beatbox_order_is_sung_without_notes(studio, tmp_path):
+    engine, out = studio(), tmp_path / "beat.mp3"
+    answer = cr.render_order(BeatPiece("fast", 7, 25.0).order(out), engine="chimera")
+    assert answer["ok"] and answer["bpm"] == 170 and out.read_bytes() == b"ID3"
+    assert answer["jobs"] == len(engine.sung) <= 30 and 15 < answer["seconds"] < 35
+    assert not list(tmp_path.glob("*.wav"))
+
+
+def test_the_rap_loop_comes_with_a_deck_file_of_whole_bars(studio, tmp_path):
+    """mp3 прибавляет к краям доли секунды, и повтор хромал бы: деке — свой wav, такты в нём ровно."""
+    studio()
+    order = BeatPiece("groove", 1, loop=True).order(tmp_path / "loop.mp3")
+    answer = cr.render_order(order, engine="chimera")
+    rate, deck = wavfile.read(order["wav"])
+    plan = rap_loop("groove", 1)
+    assert (rate, deck.shape[1]) == (16000, 2) and answer["bars"] == plan.bars
+    assert len(deck) / rate == pytest.approx(plan.bars * 4 * 60 / plan.song.bpm, abs=1e-3)
+    assert np.abs(deck).max() > 10000
+
+
+def test_unknown_style_fails_by_name(studio, tmp_path):
+    studio()
+    with pytest.raises(cr.ChoirFailed, match="польку"):
+        cr.render_order({"title": "x", "out": str(tmp_path / "x.mp3"), "beatbox": {"style": "польку"}}, engine="c")
 
 
 def _vowels(part):

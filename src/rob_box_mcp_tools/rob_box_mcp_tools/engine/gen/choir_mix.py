@@ -1,4 +1,4 @@
-"""Сведение хора (#5542): записи голосов Химеры → готовый звук. Только числа: без ROS, процессов и файлов.
+"""Сведение хора и битбокса (#5542): записи голосов Химеры → готовый звук. Только числа: без ROS, процессов и файлов.
 
 План хора (``rob_box_music.arrange.choir``) говорит, где, насколько громко и с какой стороны звучит каждая партия;
 здесь — уровни по слышимой громкости, низ баса и бочки, перегруз «гитар», комната или зал, общий уровень.
@@ -10,9 +10,9 @@ from fractions import Fraction
 from typing import Callable, Dict, List, Mapping, Tuple
 
 import numpy as np
-from scipy.signal import butter, fftconvolve, resample_poly, sosfilt
+from scipy.signal import butter, fftconvolve, resample_poly, sosfilt, sosfiltfilt
 
-from rob_box_music.arrange.choir import ChoirPlan
+from rob_box_music.arrange.choir import Beat, ChoirPlan, HitGain
 from rob_box_music.arrange.choir_beat import bar_seconds
 from rob_box_music.render.chimera import BEAT_LEAD_S, VOICE_LEAD_S, VoiceJob, beat_job, clip_job
 
@@ -22,6 +22,8 @@ TAIL_S = 2.2  # после последнего такта
 FADE_S = 1.2
 LEVEL = 0.1  # громкость партии при 0 дБ
 PEAK = 0.89
+#: То же у битбокса: щелчки языком острые, и при смене частоты их пики вырастают на 3 дБ.
+HITS_PEAK = 0.7
 #: Солист «поёт», когда он громче этой доли своей громкости; окно, по которому это видно, и плавность, секунды.
 SINGS, SINGS_WINDOW_S, SINGS_GLIDE_S = 0.25, 0.04, 0.1
 #: Ниже этой частоты под солистом ничего не тише: слов там нет, а бас и бочка держат песню.
@@ -33,6 +35,11 @@ GAINS_DB = {"guitar_voice": -8.0, "amp": -2.0, "bass": 0.0, "lead": 3.0, "voices
 NUDGE_S = {"amp": -0.020, "amp_left": -0.020, "amp_right": -0.020, "bass": -0.010, "voices": -0.015, "lead": -0.003}
 #: Партия «гитар» → панорама чистого голоса, доля в левом и правом усилителе.
 AMPS = {"amp": (0.0, 1.0, 1.0), "amp_left": (-0.7, 1.0, 0.35), "amp_right": (0.7, 0.35, 1.0)}
+#: Громкость отдельных ударов (``Beat.gains``): граница низа и верха, насколько раньше удара она меняется — у губ и
+#: языка есть замах, — и как плавно.
+HIT_LOW_HZ, HIT_AHEAD_S, HIT_GLIDE_S = 150, 0.02, 0.004
+#: Петля начинается чуть раньше первой доли: край повтора приходится на замах, а не на сам удар бочки.
+LOOP_LEAD_S = 0.01
 
 Sound = np.ndarray
 
@@ -140,8 +147,8 @@ class Desk:
                     for lane in self.buses[bus]]
             self.buses[bus] = tuple(low + (lane - low) * gain for low, lane in zip(lows, self.buses[bus]))
 
-    def master(self, impulse: Sound, wet_gain: float, push: float) -> Sound:
-        """Шины с их уровнями, помещение, мягкий потолок и спад в конце."""
+    def summed(self, impulse: Sound, wet_gain: float) -> Sound:
+        """Шины с их уровнями и помещение."""
         dry, send = np.zeros((self.size, 2)), np.zeros((self.size, 2))
         for bus, (bus_dry, bus_send) in self.buses.items():
             gain = 10 ** (GAINS_DB[bus] / 20)
@@ -149,15 +156,39 @@ class Desk:
             send += bus_send * gain
         for side in range(2):
             dry[:, side] += wet_gain * fftconvolve(send[:, side], impulse[:, side])[: self.size]
-        out = sosfilt(butter(2, 38, "highpass", fs=RATE, output="sos"), dry, axis=0)
-        out = np.tanh(out / max(np.percentile(np.abs(out), 99.6), 1e-9) * push)
-        tail = int(FADE_S * RATE)
+        return sosfilt(butter(2, 38, "highpass", fs=RATE, output="sos"), dry, axis=0)
+
+    def master(self, impulse: Sound, wet_gain: float, push: float, peak: float = PEAK) -> Sound:
+        """Песня целиком: мягкий потолок и спад в конце."""
+        return levelled(self.summed(impulse, wet_gain), push, peak, FADE_S)
+
+
+def levelled(sound: Sound, push: float, peak: float, fade_s: float = 0.0) -> Sound:
+    """Мягкий потолок, спад последних ``fade_s`` секунд и общий уровень: пик — ``peak``."""
+    out = np.tanh(sound / max(np.percentile(np.abs(sound), 99.6), 1e-9) * push)
+    tail = int(fade_s * RATE)
+    if tail:
         out[-tail:] *= np.linspace(1, 0, tail)[:, None] ** 2
-        return out * (PEAK / max(np.abs(out).max(), 1e-9))
+    return out * (peak / max(np.abs(out).max(), 1e-9))
+
+
+def ring(sound: Sound, first: int, size: int) -> Sound:
+    """``size`` отсчётов с ``first`` по кругу: хвост после них звучит в начале, замах перед ними — в конце."""
+    out = np.zeros((size, *sound.shape[1:]))
+    for start in range(first % size - size if first % size else 0, len(sound), size):
+        piece = sound[max(start, 0): start + size]
+        at = max(-start, 0)
+        out[at: at + len(piece)] += piece
+    return out
+
+
+def first_bar_s(plan: ChoirPlan) -> float:
+    """Секунда записи, с которой начинается первый такт: до него — тишина и затакт."""
+    return START_S + plan.lead_in * 60.0 / plan.song.bpm
 
 
 def _voices(desk: Desk, plan: ChoirPlan, take: Callable[[VoiceJob], Sound]) -> None:
-    beat_s = 60.0 / plan.song.bpm
+    beat_s, start_s = 60.0 / plan.song.bpm, first_bar_s(plan)
     amps = {-0.75: np.zeros(desk.size), 0.75: np.zeros(desk.size)}
     ready: Dict[str, Sound] = {}
     for voice in plan.voices:
@@ -166,7 +197,7 @@ def _voices(desk: Desk, plan: ChoirPlan, take: Callable[[VoiceJob], Sound]) -> N
             sound = untint(take(job), voice.clip.tint)
             ready[job.key] = sound / max(loudness(sound), 1e-9) * LEVEL
         signal = ready[job.key] * 10 ** (voice.level_db / 20)
-        at_s = START_S + voice.at * beat_s - VOICE_LEAD_S + NUDGE_S[voice.group]
+        at_s = start_s + voice.at * beat_s - VOICE_LEAD_S + NUDGE_S[voice.group]
         if voice.group in AMPS:
             pan, *shares = AMPS[voice.group]
             first, piece = desk.spot(signal, at_s)
@@ -187,15 +218,36 @@ def _voices(desk: Desk, plan: ChoirPlan, take: Callable[[VoiceJob], Sound]) -> N
         desk.add("amp", amplifier(lane, DRIVE_DB) * reference * gate, 0.0, pan, 0.1)
 
 
+def hit_by_hit(record: Sound, beat: Beat, bar_s: float) -> Sound:
+    """Такт битбокса, где у каждого удара своя громкость низа и верха (``Beat.gains``)."""
+    lows, rest = np.ones(len(record)), np.ones(len(record))
+    for step, gains in enumerate(beat.gains):
+        begin = max(0, int((BEAT_LEAD_S + step * bar_s / beat.steps - HIT_AHEAD_S) * RATE))
+        lows[begin:], rest[begin:] = (10 ** (gain / 20) for gain in gains)
+    lows, rest = (running_mean(curve, int(HIT_GLIDE_S * RATE)) for curve in (lows, rest))
+    low = sosfiltfilt(butter(2, HIT_LOW_HZ, "lowpass", fs=RATE, output="sos"), record)  # без сдвига фазы: делит начисто
+    return low * lows + (record - low) * rest
+
+
+def hits_apart(plan: ChoirPlan) -> bool:
+    """У каждого удара своя громкость — это номер битбокса, а не хор под битбокс."""
+    return any(beat.gains for beat in plan.beats)
+
+
 def _beats(desk: Desk, plan: ChoirPlan, take: Callable[[VoiceJob], Sound]) -> None:
-    bar_s = bar_seconds(plan.song)
+    bar_s, start_s = bar_seconds(plan.song), first_bar_s(plan)
+    ready: Dict[Tuple[str, Tuple[HitGain, ...]], Sound] = {}
     for kind, column, pan in (("kit", 1, 0.0), ("hats", 2, 0.25)):
         lane = np.zeros(desk.size)
         for beat in plan.beats:
-            if beat.kind == kind:
-                first, piece = desk.spot(take(beat_job(beat, plan.song)), START_S + beat.bar * bar_s - BEAT_LEAD_S)
-                lane[first: first + len(piece)] += piece
-        if kind == "kit":
+            if beat.kind != kind:
+                continue
+            job = beat_job(beat, plan.song)
+            if (job.key, beat.gains) not in ready:
+                ready[job.key, beat.gains] = hit_by_hit(take(job), beat, bar_s) if beat.gains else take(job)
+            first, piece = desk.spot(ready[job.key, beat.gains], start_s + beat.bar * bar_s - BEAT_LEAD_S)
+            lane[first: first + len(piece)] += piece
+        if kind == "kit" and not hits_apart(plan):
             lane = shelf_low(lane, 110, KICK_SHELF_DB)
         level = loudness(lane)
         if level:
@@ -207,7 +259,7 @@ def _beat_gain(plan: ChoirPlan, column: int, size: int, bar_s: float) -> Sound:
     """Громкость битбокса ступенями по кускам, переходы — 15 мс."""
     gain = np.zeros(size)
     for point in plan.beat_levels:
-        first = int((START_S + point[0] * bar_s - 0.06) * RATE)
+        first = int((first_bar_s(plan) + point[0] * bar_s - 0.06) * RATE)
         gain[max(first, 0):] = 10 ** (point[column] / 20)
     return running_mean(gain, int(0.015 * RATE))
 
@@ -216,16 +268,29 @@ def seconds_of(plan: ChoirPlan) -> float:
     return START_S + plan.beats_total * 60.0 / plan.song.bpm + TAIL_S
 
 
-def mix_choir(plan: ChoirPlan, take: Callable[[VoiceJob], Sound]) -> Sound:
-    """План и записи движка (``take`` отдаёт моно 48 кГц) → стерео, пик :data:`PEAK`. Без битбокса — зал."""
+def _sung(plan: ChoirPlan, take: Callable[[VoiceJob], Sound]) -> Desk:
+    """Все партии плана на своих местах."""
     desk = Desk(seconds_of(plan))
     _voices(desk, plan, take)
     _beats(desk, plan, take)
     if plan.under_lead:
-        desk.under_lead(dict(plan.under_lead), START_S + plan.bars * bar_seconds(plan.song))
+        desk.under_lead(dict(plan.under_lead), first_bar_s(plan) + plan.bars * bar_seconds(plan.song))
+    return desk
+
+
+def mix_loop(plan: ChoirPlan, take: Callable[[VoiceJob], Sound]) -> Sound:
+    """Петля: ровно такты плана, повтор без шва — конец звучит в начале."""
+    size = int(round(plan.bars * bar_seconds(plan.song) * RATE))
+    whole = _sung(plan, take).summed(room(), 1.0)
+    return levelled(ring(whole, int(round((first_bar_s(plan) - LOOP_LEAD_S) * RATE)), size), 0.95, HITS_PEAK)
+
+
+def mix_choir(plan: ChoirPlan, take: Callable[[VoiceJob], Sound]) -> Sound:
+    """План и записи движка (``take`` отдаёт моно 48 кГц) → стерео, пик :data:`PEAK`. Без битбокса — зал."""
+    desk = _sung(plan, take)
     if plan.beats:
-        return desk.master(room(), 1.0, 0.95)
+        return desk.master(room(), 1.0, 0.95, HITS_PEAK if hits_apart(plan) else PEAK)
     return desk.master(hall(), 2.2, 0.8)
 
 
-__all__: List[str] = ["RATE", "Desk", "loudness", "mix_choir", "seconds_of", "untint"]
+__all__: List[str] = ["RATE", "Desk", "hit_by_hit", "loudness", "mix_choir", "mix_loop", "ring", "seconds_of", "untint"]

@@ -7,7 +7,14 @@ from typing import Any, Dict, List, Tuple
 
 import pytest
 
-from rob_box_voice.core.media_command_grammar import MORE_WORDS, SET_CONTINUE_WORDS, MediaIntent, parse_media_command
+from rob_box_voice.core.media_command_grammar import (
+    MORE_WORDS,
+    SET_CONTINUE_WORDS,
+    MediaIntent,
+    asks_back_to_set,
+    asks_for_set,
+    parse_media_command,
+)
 from rob_box_dialog_host.media_phrases import no_more_error, no_more_text
 from rob_box_voice.core.named_play import NamedPlayStatus, outcome_text, run_named_play
 
@@ -58,7 +65,7 @@ def test_more_skips_the_title_lookup_and_plays_via_request_music():
     out = _run(tools, "баха", True)
     assert out.status is NamedPlayStatus.PLAYED and out.hit.key == "jesujoyo" and out.tools_done == ("request_music",)
     assert tools.calls == [("request_music", {"intent": "melody", "text": "баха"})]
-    assert outcome_text(out, "Баха") == "Ставлю «Jesu Joy», Бах — мелодией, нот для полной аранжировки нет."
+    assert outcome_text(out, "Баха") == "Ставлю «Jesu Joy», Бах."
 
 
 def test_no_more_is_spoken_by_code_not_by_the_llm():
@@ -72,6 +79,14 @@ def test_no_more_is_spoken_by_code_not_by_the_llm():
 def test_any_other_failure_of_a_more_request_goes_to_the_llm():
     out = _run(_Tools((False, "мелодия не заиграла: not_found")), "вагнера", True)
     assert out.status is NamedPlayStatus.MISS
+
+
+def test_give_back_is_about_the_set_and_not_more_of_the_composer():
+    """«Вернись к сету» (#6949) — о том же сете; «верни Баха» — не «ещё Баха»."""
+    for text in ("вернись к сету", "верни сет", "хватит песни, возвращайся к сэту", "продолжай сет"):
+        assert asks_back_to_set(text) and asks_for_set(text), text
+    assert not parse_media_command("верни Баха").more
+    assert not asks_back_to_set("поставь сет про космос")
 
 
 def test_a_plain_order_does_not_set_more():

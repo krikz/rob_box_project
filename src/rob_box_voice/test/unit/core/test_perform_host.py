@@ -17,7 +17,7 @@ from rob_box_dialog import knowledge as kn
 from rob_box_dialog import phrases
 from rob_box_dialog.command import Performance
 from rob_box_llm.provider import ToolResult
-from rob_box_voice.core.perform_host import PerformHost
+from rob_box_voice.core.perform_host import RECITED_S, PerformHost, recited
 
 M = install_dialog_msgs_stub()
 #: Тип ``builtin_interfaces/Time`` той сборки сообщений, что под рукой (rosidl в CI, заглушка без ROS).
@@ -139,8 +139,9 @@ def test_start_presynthesizes_segments_and_orders_the_backing(loop):
     lead, *presynth = node.requests()  # бит встал — «Поехали!» и сегменты уходят в пред-синтез
     assert plain_text(lead.text) == phrases.text("perform.backing_started") and lead.commit is False
     assert lead.beat_s == 0.0  # фраза кода — без такта
-    assert [(plain_text(r.text), r.commit, r.boundary, r.beat_s) for r in presynth] == [
-        (RAP.segments[0], False, 1, 2.0), (RAP.segments[1], False, 1, 2.0)]  # граница предложения — для «хватит»
+    assert [(plain_text(r.text), r.commit, r.boundary, r.beat_s) for r in presynth] == [  # граница — для «хватит»
+        (RAP.segments[0], False, 1, 2.0),
+        ("Прячусь за шторой.\nЖду темноты.", False, 1, 2.0)]  # куплет сплошь уходит голосу строками (#5542)
     assert all(host.owns(r.speech_id) for r in presynth)
     assert events[0].kind == "block_start" and host.owns_backing
 
@@ -395,10 +396,18 @@ def test_3901_verses_go_to_presynth_as_plain_lines_with_the_beat_grid_bar(loop):
     assert any("perform: такт подложки 2.00 с" in line for line in node.logs)
 
 
-def test_3901_without_backing_reads_at_once_without_beat_and_says_why(loop):
+def test_3901_without_backing_the_rap_reads_at_once_keeps_its_own_beat_and_says_so(loop):
     host, node, _, _ = _host(loop, STARTED)
     host.start(Performance(kind="rap", segments=LINED_RAP.segments, backing="none"), "t1")
-    assert [(r.text, r.beat_s) for r in node.requests()] == [(seg, 0.0) for seg in LINED_RAP.segments]
+    bar = pytest.approx(4 * 60 / kn.RAP_BPM)  # акапелла: сетка своя, от первого слова (ядро 0.7.281, #5542)
+    assert [(r.text, r.beat_s) for r in node.requests()] == [(seg, bar) for seg in LINED_RAP.segments]
+    assert any("perform: нет подложки — рэп держит свой такт" in line for line in node.logs)
+
+
+def test_3901_a_tale_without_backing_has_no_beat(loop):
+    host, node, _, _ = _host(loop, STARTED)
+    host.start(Performance(kind="tale", segments=LINED_RAP.segments, backing="none"), "t1")
+    assert {r.beat_s for r in node.requests()} == {0.0}
     assert any("perform: без такта (нет подложки)" in line for line in node.logs)
 
 
@@ -580,3 +589,40 @@ def test_earlier_song_and_background_music_do_not_stop_the_reading(loop, ts, fie
     assert node.cancels() == [] and not host.block.ended
     _read_to_the_end(host, node)
     assert host.block.ended and host.block.end_reason == "done"
+
+
+# --- #5542: «хором спой эту песню» — о том, что робот читает или только что прочёл -------------------------------------
+
+VERSES = Performance(kind="rap", segments=("Шифу держит плату<br/>Я держу провода", "Мы собрали хату. И зажгли города."),
+                     backing="none")
+LINES = "Шифу держит плату\nЯ держу провода\nМы собрали хату.\nИ зажгли города."
+
+
+def test_what_is_read_is_told_by_lines(loop):
+    """Строки — те же, что звучат: по переводам строк, а без них — по предложениям; фразы кода («Поехали!») не в счёт."""
+    host, node, _, _ = _host(loop, STARTED)
+    assert recited(host) is None and recited(None) is None
+    host.start(VERSES, "t1")
+    assert recited(host) == LINES
+    host.start(RAP, "t2")  # другое выступление — о нём и речь
+    _settle(loop)
+    assert recited(host).startswith("Я комар, звеню всю ночь.")
+
+
+def test_the_last_reading_is_remembered_for_a_while(loop):
+    host, node, _, _ = _host(loop, STARTED)
+    host.start(VERSES, "t1")
+    _read_to_the_end(host, node)
+    assert host.block.ended
+    node.now_s += RECITED_S
+    assert recited(host) == LINES
+    node.now_s += 1.0
+    assert recited(host) is None
+
+
+def test_a_reading_cut_short_is_still_this_song(loop):
+    """Посреди рэпа «хватит» или другая песня: спеть просят весь текст, а не его начало."""
+    host, node, _, _ = _host(loop, STARTED)
+    host.start(VERSES, "t1")
+    assert host.halt() and host.block.ended
+    assert recited(host) == LINES

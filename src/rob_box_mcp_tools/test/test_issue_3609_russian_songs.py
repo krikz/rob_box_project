@@ -18,7 +18,8 @@ from rob_box_mcp_tools.engine.choir_order import asked_piece, piece_of
 from rob_box_mcp_tools.engine.known_piece import knows_order
 from rob_box_mcp_tools.engine.request_slots import Catalog
 from rob_box_mcp_tools.engine.search import find
-from rob_box_music.rtttl import parse_rtttl
+from rob_box_music.arrange.hook import from_rtttl
+from rob_box_music.rtttl import parse_rtttl, rtttl_meter
 
 from .test_issue_3609_title_by_words import Model, _order, _parse, _title, piece_chain, score_catalog, slot_parser
 
@@ -65,6 +66,19 @@ def test_every_song_has_its_own_record():
     assert len(records()) == len(songs())
 
 
+def test_the_notes_say_the_meter():
+    """По нему хук сета знает: пауза в начале записи — место первой ноты в такте."""
+    said = {name: rtttl_meter(record["rtttl"]) for name, record in records().items()}
+    assert said == {slug(song["names"][0]): tuple(map(int, song["meter"].split("/"))) for song in songs()}
+
+
+def test_a_set_puts_the_strong_beat_under_the_kick():
+    """«В ле-су ро-ди-лась»: на «раз» — «ле-», а не затакт «в». Раньше так сдвигались 49 песен из 101."""
+    hook, _key = from_rtttl(records()["v_lesu_rodilas_yolochka"]["rtttl"], "x", 100, 0, "major")
+    top = hook.notes[0].midi
+    assert [(note.beat, note.midi - top) for note in hook.notes[:4]] == [(0.0, 0), (0.5, 0), (1.0, -2), (1.5, 0)]
+
+
 # ── Имена ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 
@@ -94,6 +108,21 @@ def test_every_name_calls_its_song(spelled):
     ("лесу родилась елочка", "В лесу родилась ёлочка"),
     ("семь сорок", "Семь сорок"),
     ("песенку чебурашки", "Песенка Чебурашки"),
+    ("песенку про 5 минут", "Пять минут"),
+    ("если у вас нет тети", "Если у вас нету тёти"),
+    ("про белых медведей", "Песенка о медведях"),
+    ("ехали на тройке", "Дорогой длинною"),
+    ("миллион алых роз пугачевой", "Миллион алых роз"),
+    ("группу крови цоя", "Группа крови"),
+    ("марш прощание славянки", "Прощание славянки"),
+    ("матросский танец яблочко", "Яблочко"),
+    ("хэппи нью йер группы абба", "Happy New Year"),
+    ("happy new year abba", "Happy New Year"),
+    ("коня группы любэ", "Выйду ночью в поле с конём"),
+    ("зиму эдуарда хиля", "Потолок ледяной, дверь скрипучая"),
+    ("издалека долго течёт река волга", "Течёт река Волга"),
+    ("ветер перемен из мэри поппинс", "Ветер перемен"),
+    ("ухнем", "Эй, ухнем"),
 ])
 def test_a_name_is_heard_in_human_words(said, title):
     """Имя склоняют, договаривают строчку или называют половину."""
@@ -104,7 +133,13 @@ def test_a_name_is_heard_in_human_words(said, title):
     "в семь сорок",  # время
     "на день победы",  # повод
     "все равно",  # слова короткие и ходовые — не половина имени «А нам всё равно»
+    "на пять минут",  # срок
+    "вальс снежинок",  # Чайковский, а не «Песня о снежинке»
+    "к новому году",  # повод, а не «Новый год к нам мчится»
     "катюша маслова",  # не та Катюша
+    "кони привередливые",  # Высоцкий, а не «Конь»
+    "зима",  # Вивальди, а не Эдуард Хиль
+    "какой прекрасный мир",  # Армстронг, а не «Как прекрасен этот мир»
     "бродячие артисты группы веселые ребята",  # исполнитель, а не марш
     "песня",
     "вальс",

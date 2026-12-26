@@ -6,13 +6,13 @@
   "Сам архив и партитуры в git НЕ лежат (ADR-0154 В1, ADR-0155 В1). Новая версия = новый lock-файл."
  ],
  "title": "Библиотека партитур (ADR-0154)",
- "version": "2026.12.24.1",
+ "version": "2026.12.26.2",
  "registry": "http://192.168.2.122:5000",
  "repository": "krikz/rob_box_resources",
- "tag": "score-library-2026.12.24.1",
- "archive": "scores-2026.12.24.1.tar.gz",
- "sha256": "53f37424592e84008a5aa70dbbb544bf99b80df2e4e0e063b5fb25960ce4147f",
- "size": 235072862,
+ "tag": "score-library-2026.12.26.2",
+ "archive": "scores-2026.12.26.2.tar.gz",
+ "sha256": "93ee56345520d867627079c636d741c2d9152a16808218b3226db00d731ee015",
+ "size": 235842524,
  "scores": 139549,
  "licenses": {
   "cc-zero": 31007,

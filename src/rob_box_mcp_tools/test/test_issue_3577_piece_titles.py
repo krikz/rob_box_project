@@ -121,13 +121,10 @@ def test_known_work_by_views_and_by_hook_title():
 
 
 def test_meter_fit_follows_the_song_meter_rule():
-    """Размер, который ``song.score_song`` не переводит в 4/4, — ``fit`` 0 (прогон 13.10: «Jesu Joy» и «Goldberg» в
-    3/4 стояли первыми на «сыграй Баха» и отваливались на сборке)."""
-    from rob_box_music.material import meter_map
-
-    assert works.meter_fit("4/4") == 1.0
-    assert works.meter_fit("3/4") == (1.0 if meter_map((3, 4)) is not None else 0.0)
-    assert works.meter_fit(None) == 1.0
+    """Размер, который ``song.score_song`` не играет, — ``fit`` 0: такая партитура первой не встаёт. Вальс и 6/8 синт
+    играет с 0.7.262 (#3609), до этого «Jesu Joy» и «Goldberg» в 3/4 отваливались на сборке (прогон 13.10)."""
+    assert {meter: works.meter_fit(meter) for meter in ("4/4", "3/4", "6/8", "3/2", None, "3/32")} == {
+        "4/4": 1.0, "3/4": 1.0, "6/8": 1.0, "3/2": 1.0, None: 1.0, "3/32": 0.0}
 
 
 def test_form_beats_and_long_form():

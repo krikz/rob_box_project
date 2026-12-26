@@ -93,16 +93,10 @@ def _heard_sound(word: str) -> str:
 def phonetic_key(word: str) -> str:
     """Звучание слова для сверки с английским названием (#4016): звуковой ключ без гласных (гласная в начале — метка
     «a»), звонкие оглушены, повторы схлопнуты. «раннинг» и «running» — ``rnk``, «ап» и «up» — ``ap``, «дэд» и «that» —
-    ``t``, «хилл» и «hill» — ``hl``. Ключ грубый: одно слово по нему не опознаётся, только название подряд
-    (:func:`heard_title`)."""
+    ``t``, «хилл» и «hill» — ``hl``. Ключ грубый: одно слово по нему не опознаётся."""
     key = _heard_sound(word)
     body = re.sub(r"(.)\1+", r"\1", "".join(ch for ch in key if ch not in _VOWELS).translate(_DEVOICE))
     return ("a" if key[:1] in _VOWELS else "") + body
-
-
-def _strength(key: str) -> int:
-    """Сколько согласных в :func:`phonetic_key` — чем больше, тем реже совпадение случайно."""
-    return len(key) - key.startswith("a")
 
 
 _STOP = frozenset(stem(w.replace("ё", "е")) for w in kn.SEARCH_STOPWORDS) | frozenset(kn.SEARCH_STOPWORDS)
@@ -137,13 +131,13 @@ class _Vocab:
         self.by_key: Dict[str, List[str]] = {}
         for word in sorted(words):
             self.by_key.setdefault(sound_key(word), []).append(word)
-        self._sounds: Optional[Dict[str, List[str]]] = None  # по :func:`phonetic_key` — только для разбора на слух
+        self._sounds: Optional[Dict[str, List[str]]] = None  # по :func:`phonetic_key` (:func:`name_spellings`)
         self._terms: Dict[str, Optional[Term]] = {}
 
     def term(self, word: str) -> Optional[Term]:
         """Слово запроса → :class:`Term` (``None`` — служебное или короткое непонятое), один раз на слово: разбор
         слова зависит только от словаря и семян реестра, а в заказе его просят дважды — :func:`terms` фразы и
-        :func:`_title_span` по словам (ревью #4124: разбор на слух был в 3–15 раз медленнее develop)."""
+        :func:`title_span` по словам (ревью #4124: разбор на слух был в 3–15 раз медленнее develop)."""
         if word not in self._terms:
             if len(self._terms) >= _TERMS_CACHE:
                 self._terms.clear()
@@ -151,8 +145,7 @@ class _Vocab:
         return self._terms[word]
 
     def sounds(self) -> Dict[str, List[str]]:
-        """Указатель звучаний (:func:`phonetic_key` → слова архива) — строится один раз: прогревом при старте
-        (:func:`warm_heard`), а без него — первым разбором на слух (#4016), не со словарём."""
+        """Указатель звучаний (:func:`phonetic_key` → слова архива) — строится один раз и не со словарём."""
         if self._sounds is None:
             sounds: Dict[str, List[str]] = {}
             for words in self.by_key.values():
@@ -266,6 +259,20 @@ def _term(vocab: _Vocab, word: str) -> Optional[Term]:
     return Term(word, alts if cyrillic else alts or (word,), latin)
 
 
+def name_spellings(library: Any, word: str) -> Tuple[str, ...]:
+    """Как архив пишет имя ``word`` — только по звуку («космос» — тема, а не группа Space) и целиком, с точностью до
+    падежа: «стинга» — Sting, «мадонну» — Madonna, а «никель» — не Nickelback. Не нашлось — слова, которые звучат ровно
+    так же («квин» — Queen)."""
+    if not _CYR_RE.search(word):
+        return (word,)
+    vocab, base = _vocab(library), stem(word)
+    latin = transliterate_ru(base)
+    key, sound = sound_key(latin), _heard_sound(word)
+    exact = vocab.exact(transliterate_ru(word)) or (vocab.exact(latin) if len(base) >= _WORD_MIN else ())
+    cased = exact or tuple(near for near in vocab.prefix(latin) if _VOWELS.issuperset(sound_key(near)[len(key):]))
+    return (cased or tuple(near for near in vocab.sounding(word, _MAX_ALTS) if _heard_sound(near) == sound))[:_MAX_ALTS]
+
+
 def short_words(text: str) -> Tuple[str, ...]:
     """Русские слова запроса, которые :func:`terms` бросает за краткость («аве» из «аве мария»): не служебные и без
     семени реестра. Одно такое слово ничего не называет, а рядом с остальными словами названия — может (#3609)."""
@@ -331,7 +338,7 @@ RARE_MAX = 3
 def rarely_named(library: Any, known: List[Term]) -> List[Tuple[float, Dict[str, Any], str]]:
     """Записи (:func:`ranked`), где есть все слова ``known``, — если их не больше :data:`RARE_MAX`: тогда слова редкие
     и сами называют мелодию («валькирий» — две записи); иначе ``[]``. Одно правило редкости для :func:`find_rare` и
-    разбора на слух (:func:`heard_title`)."""
+    разбора на слух (:mod:`.heard_title`)."""
     full = [item for item in ranked(library, known, None, "") if item[0] >= 1.0]
     return full if len(full) <= RARE_MAX else []
 
@@ -355,86 +362,20 @@ def find_rare(library: Any, text: str) -> Found:
     return Found(True, round(len(known) / len(query_terms), 3), record, tuple(r for _c, r, _q in full[1:]), query)
 
 
+#: Основы (:func:`stem`) слов, которые называют род пьесы, а не пьесу: «вальс цветов» — не «Walls», «лунная соната» — не
+#: первая попавшаяся.
+FORMS = frozenset({"баллад", "вальс", "гимн", "каприз", "каприс", "концерт", "мазурк", "марш", "мелод", "менуэт",
+                   "ноктюрн", "полонез", "польк", "прелюд", "рапсод", "романс", "ронд", "серенад", "симфон", "сонат",
+                   "танец", "танц", "увертюр", "фуг", "этюд"})
 #: Слова просьбы, а не названия («спой», «исполни», «сочини», «сыграй») — таблицы знания пения.
-_ASK_WORDS = frozenset((*kn.SING_VERBS, *kn.SING_PERFORM_VERBS, *kn.SING_CREATE_VERBS, *kn.SING_PLAY_VERBS))
-#: Разбор на слух (:func:`heard_title`): слов архива на одно услышанное слово (ближайшие по звуку), строк поиска
-#: всего, согласных в ключе слова-опоры поиска («ты», «я» опорой не бывают: совпадений по звуку сотни), чужих слов
-#: между словами длинного названия («раннинг ап … хилл») и с какого числа значимых слов название длинное (у
-#: короткого чужое слово слышно только на месте его служебного: «кинг оф зе хилл» — «зе» вместо the; «си … хэлл» — не
-#: «Say Hello»), доля слов названия, которая должна прозвучать (больше половины: «ин блэк» — не «Yenny From The
-#: Block»), с какого числа значимых слов одно может прозвучать иначе («раннинг ап зэт хилл»: «зэт» — that) и каким
-#: коротким должно быть услышанное на его месте слово (служебное английское: that, the, it; «брейк» вместо «be» — уже
-#: другое название). Сила ключа (согласных в :func:`phonetic_key`), с которой значимые слова названия могут прозвучать
-#: через чужие слова (:data:`HEARD_FAR_MIN`, ревью #4124): ключ из одной согласной («си» — ``s``, «эту» — ``at``, «ап» —
-#: ``ap``) совпадает со словами фразы случайно — такое слово слышно только рядом с соседним словом названия.
-#: Сила совпадения (ревью #4124, круг 2: «уи вил рок ю» → «Rock With You», «ты ди си хэлл» → «Say Hello», «вот эту …
-#: та та та» → «Out Of Time»): название, которое звучит лишь частью услышанных слов, засчитывается, только если сумма
-#: согласных в разных ключах прозвучавших слов не меньше :data:`HEARD_EVIDENCE_MIN` («эй си ди си хайвэй ту хэлл»:
-#: h+t+hl; повтор слога — не довод, #4159: «та да да дам» против «Di Di Dam» — t+tm), а среди прозвучавших есть слово
-#: длиннее :data:`HEARD_SLACK_WORD` (из одних коротких — служебных слов речи и слогов напева — силы нет, #4159: «где
-#: там» в «ту самую там где там там там» — не «Good Time»);
-#: короткое слабое («хэй джуд», «ай гот ю бейб») — только когда услышанные слова и есть название целиком; исполнитель
-#: — только целиком («поле берёза стояла» — не Belle Perez). Слово-напарник опоры в строке поиска — не слабее
-#: :data:`HEARD_PARTNER_MIN` («рок» + «вил» → «rock will»: слово «rock» у сотен записей, «We Will Rock You» в первые
-#: полсотни по одному «rock» не попадает).
-HEARD_ALTS = 2
-HEARD_QUERIES = 4
-HEARD_ANCHOR_MIN = 2
-HEARD_PARTNER_MIN = 1
-HEARD_GAP = 2
-HEARD_GAP_FROM = 3
-HEARD_COVER_MIN = 0.6
-HEARD_SLACK_FROM = 4
-HEARD_SLACK_WORD = 3
-HEARD_FAR_MIN = 2
-HEARD_EVIDENCE_MIN = 4
-#: Жанровое слово в конце текста: грамматика снимает его перед названием как род музыки («сыграй рок эраунд зе
-#: клок» → название «эраунд зе клок»), а в звучании оно — первое слово названия (:func:`_sound_words`).
-_LEAD_STYLE_RE = re.compile(r"(?:" + "|".join(kn.SEARCH_STYLE_PATTERNS) + r")\s*$", re.IGNORECASE)
-
-
-@dataclass(frozen=True)
-class Heard:
-    """Название заказа на слух (#4016). ``words`` — слова названия так, как их записал STT (без служебных, слов просьбы
-    и инструмента: «раннинг ап дэд хилл»; жанровое слово — тоже слово названия: «рок эраунд зе клок»); ``known`` и
-    ``unknown`` — сколько слов названия архив знает и не знает (:func:`_title_span`: жанр — слот заказа, пояснение
-    после названия — не название); ``record`` — запись архива, чьё название (или исполнитель — ``field``) звучит
-    словами подряд; ``None`` — не нашлось или не искали (понятых не меньше непонятых); ``rare`` — понятые слова
-    редкие и сами называют мелодию (:func:`rarely_named`: «черная жемчужина пиратов» — Pirates Of The Caribbean);
-    ``named`` — понятое слово само называет мелодию или автора (:func:`names_itself`: «что-то похожее на марио»,
-    «без сета, просто Баха») — тогда непонятые слова перед ним — слова-связки, а не название (ревью #4124, круг 2)."""
-
-    words: Tuple[str, ...] = ()
-    known: int = 0
-    unknown: int = 0
-    record: Optional[Dict[str, Any]] = None
-    field: str = ""
-    rare: bool = False
-    named: bool = False
-
-    @property
-    def unclear(self) -> bool:
-        """Непонятых слов названия больше, чем понятых."""
-        return self.unknown > self.known
-
-    @property
-    def truncated(self) -> bool:
-        """Поиск по одним понятым словам молча потерял бы название: «раннинг ап дэд хилл» → «хилл» (слово полусотни
-        записей). Понятных нет — ищется фраза целиком; понятые редкие (``rare``) или сами называют мелодию или автора
-        (``named``) — они и есть название; урезания нет."""
-        return self.unclear and self.known > 0 and not (self.rare or self.named)
-
-    @property
-    def name(self) -> str:
-        """Название (или исполнитель) записи, как в каталоге; не нашлось — «»."""
-        return str(self.record.get(self.field) or "") if self.record else ""
+ASK_WORDS = frozenset((*kn.SING_VERBS, *kn.SING_PERFORM_VERBS, *kn.SING_CREATE_VERBS, *kn.SING_PLAY_VERBS))
 
 
 @functools.lru_cache(maxsize=4096)  # чистая функция слова над таблицами знания; опечатки инструмента — перебор форм
-def _title_word(word: str) -> bool:
+def title_word(word: str) -> bool:
     """Слово может быть словом названия: не служебное, не слово просьбы, не инструмент заказа («балалайке»,
     «гуслях»)."""
-    return not (word in _STOP or stem(word) in _STOP or word in _ASK_WORDS or instrument_word(word))
+    return not (word in _STOP or stem(word) in _STOP or word in ASK_WORDS or instrument_word(word))
 
 
 def names_itself(term: Term) -> bool:
@@ -470,18 +411,13 @@ def names_theme(term: Term) -> bool:
     return bool(word_links(term.word) or word_links(stem(term.word))) and not names_music(term)
 
 
-def _said_words(text: str) -> Tuple[str, ...]:
-    """Слова названия, как услышаны (:func:`_title_word`); жанровое слово — тоже слово названия («рок»)."""
-    return tuple(w for w in _WORD_RE.findall(text.lower().replace("ё", "е")) if _title_word(w))
-
-
 def said_title(text: str) -> str:
     """Название ``text`` для честной фразы «не уверен, что это за песня — «…»?»: как сказано, без слов просьбы («игорек
     спойте чижика» → «игорек чижика»), но со служебными — «зелёная кукушка на дереве», а не «зеленая кукушка дереве»."""
-    return " ".join(w for w in text.split() if title_key(w) not in _ASK_WORDS) or text
+    return " ".join(w for w in text.split() if title_key(w) not in ASK_WORDS) or text
 
 
-def _title_span(library: Any, text: str) -> List[List[Term]]:
+def title_span(library: Any, text: str) -> List[List[Term]]:
     """Слова названия с написаниями в архиве (``[]`` — слово архиву непонятно) до последнего понятого слова. Понятое —
     и алиас библиотеки целиком («имперский марш» → imperial march: поодиночке «имперский» непонятно). Жанр («рок») —
     слот заказа, не слово названия. Пояснение идёт после названия: «имперский марш дарта вейдера», «марио, только
@@ -489,149 +425,8 @@ def _title_span(library: Any, text: str) -> List[List[Term]]:
     понятых нет — в счёт все слова. Слова разбирает тот же словарь, что :func:`terms` (одна память на слово)."""
     vocab = _vocab(library)
     spelled = [[t] if (t := vocab.term(w)) is not None and t.alts else [] for w in _WORD_RE.findall(_normal(text))
-               if _title_word(w)]
+               if title_word(w)]
     return spelled[:max((i + 1 for i, found in enumerate(spelled) if found), default=len(spelled))]
-
-
-def _sound_words(text: str, said: str) -> Tuple[str, ...]:
-    """Слова, по звучанию которых ищется название: слова названия ``text`` и жанровое слово прямо перед ним в словах
-    человека ``said`` — грамматика снимает его как род музыки («сыграй рок эраунд зе клок» → «эраунд зе клок»), а в
-    звучании это первое слово названия («Rock Around The Clock»)."""
-    title = text.lower().replace("ё", "е")
-    before, found, _after = said.lower().replace("ё", "е").partition(title)
-    lead = _LEAD_STYLE_RE.search(before) if found and title.strip() else None
-    return _said_words(f"{lead.group(0) if lead else ''} {title}")
-
-
-def heard_title(library: Any, text: str, said: str = "") -> Heard:
-    """Название заказа на слух (#4016, живой прогон 24.10: STT записал «Running Up That Hill» как «раннинг ап дэд
-    хилл», код оставил одно понятое «хилл» и сыграл «King Of The Hill»). ``text`` — название от грамматики, ``said`` —
-    слова человека целиком (по умолчанию — ``text``). Слова названия и сколько из них архив знает
-    (:func:`_title_span`); непонятых больше, а понятое слово само ничего не называет (:func:`names_itself`), — запись
-    архива, чьё название звучит этими словами подряд (:func:`phonetic_key`, :func:`_sound_words`): слова названия —
-    все значимые, по порядку, между ними у длинного названия не больше :data:`HEARD_GAP` чужих (одно может прозвучать
-    иначе, :data:`HEARD_SLACK_FROM`), у короткого — только на месте служебного; прозвучать должна хотя бы
-    :data:`HEARD_COVER_MIN` всех слов названия, а совпадение — быть сильным или целым (:func:`_sure`); название из
-    одного значимого слова или одного звучания («Dam Dam», «Tick Tick», #4159) не опознаётся. Находка — догадка кода:
-    подтверждает её LLM или кэш разборов (``engine.request_slots``)."""
-    span = _title_span(library, text)
-    known = [t for found in span for t in found]
-    count = sum(1 for found in span if found)
-    heard = Heard(_said_words(text), count, len(span) - count, named=any(names_itself(t) for t in known))
-    if library is None or not heard.unclear or heard.named:
-        return heard
-    record, field = _sounding(library, _sound_words(text, said or text))
-    rare = record is None and bool(known) and bool(rarely_named(library, known))
-    return replace(heard, record=record, field=field, rare=rare)
-
-
-def warm_heard(library: Any) -> int:
-    """Прогрев разбора на слух (#4016): указатель звучаний архива (14 тыс. слов) строится при старте в фоне, а не в
-    первом заказе с непонятым названием; сколько разных звучаний."""
-    return len(_vocab(library).sounds())
-
-
-def _sounding(library: Any, words: Sequence[str]) -> Tuple[Optional[Dict[str, Any]], str]:
-    """Запись, чьё название (или исполнитель) звучит словами ``words``: по строкам :func:`_sound_queries` — лучшая
-    находка (доля названия, затем число значимых слов; при равных — первая), название целиком — без следующих
-    строк."""
-    keys = [phonetic_key(w) for w in words]
-    heard = [(key, len(word) <= HEARD_SLACK_WORD) for key, word in zip(keys, words)]
-    best: Tuple[Tuple[float, int], Optional[Dict[str, Any]], str] = ((0.0, 0), None, "")
-    for query in _sound_queries(_vocab(library), words, keys):
-        best = max([best, *_scored(library.search(query, limit=SEARCH_LIMIT), heard)], key=lambda hit: hit[0])
-        if best[0][0] >= 1.0:  # прозвучало всё название — лучше не будет
-            break
-    return best[1], best[2]
-
-
-def _sound_queries(vocab: _Vocab, words: Sequence[str], keys: Sequence[str]) -> List[str]:
-    """Строки поиска на слух: слова архива, звучащие как самое «согласное» услышанное слово (опора не слабее
-    :data:`HEARD_ANCHOR_MIN`), по одному, затем ближайшее из них в паре со словами следующего по силе услышанного
-    слова (напарник не слабее :data:`HEARD_PARTNER_MIN`: «rock will» — «We Will Rock You»)."""
-    order = sorted((i for i in range(len(words)) if _strength(keys[i]) >= HEARD_PARTNER_MIN),
-                   key=lambda i: (-_strength(keys[i]), i))
-    found = ((i, alts) for i in order if (alts := vocab.sounding(words[i], HEARD_ALTS)))
-    anchor, partner = next(found, (-1, ())), next(found, (-1, ()))
-    if anchor[0] < 0 or _strength(keys[anchor[0]]) < HEARD_ANCHOR_MIN:  # слабее — опоры нет (по силе — по убыванию)
-        return []
-    first = anchor[1]
-    return [*first, *(f"{first[0]} {alt}" for alt in partner[1])][:HEARD_QUERIES]
-
-
-def _scored(records: Iterable[Dict[str, Any]],
-            heard: Sequence[Tuple[str, bool]]) -> List[Tuple[Tuple[float, int], Dict[str, Any], str]]:
-    """``(оценка, запись, поле)`` записей, чьё название или исполнитель (только целиком) звучит услышанными словами
-    (:func:`_aligned`)."""
-    return [(score, record, field) for record in records for field in ("title", "artist")
-            if (score := _aligned(str(record.get(field) or ""), heard, field == "artist")) is not None]
-
-
-def _aligned(name: str, heard: Sequence[Tuple[str, bool]], whole: bool = False) -> Optional[Tuple[float, int]]:
-    """``(доля прозвучавших слов названия, значимых слов)``, если название ``name`` звучит подряд идущими услышанными
-    словами ``heard`` (``(ключ, короткое ли)``; условия — :func:`heard_title`, сила — :func:`_sure`; ``whole`` — имя
-    исполнителя: только целиком), иначе ``None``. Название, чьи значимые слова звучат одним ключом («Dam Dam», «Tick
-    Tick», «Boom Boom Boom»), на слух не опознаётся, как и название из одного слова: от напева и повтора слога («там там
-    там», «тико тико») его не отличить (#4159)."""
-    title = title_key(strip_version_tail(name)).split()
-    significant = [i for i, w in enumerate(title) if w not in _STOP]
-    tkeys = [phonetic_key(w) for w in title]
-    if len({tkeys[i] for i in significant}) < 2:  # одно звучание, хоть и повторено, — одно слово (#4159)
-        return None
-    room = (int(len(significant) >= HEARD_SLACK_FROM), HEARD_GAP if len(significant) >= HEARD_GAP_FROM else 0)
-    walks = (_walk(title, tkeys, heard, start, significant[0], room) for start, (key, _short) in enumerate(heard)
-             if key == tkeys[significant[0]])
-    matched, evidence = max((m for m in walks if m is not None), default=(0, 0))
-    cover = matched / len(title)
-    return (cover, len(significant)) if cover >= HEARD_COVER_MIN and _sure(matched, evidence, heard, whole) else None
-
-
-def _sure(matched: int, evidence: int, heard: Sequence[Any], whole: bool) -> bool:
-    """Совпадение на слух не случайно (ревью #4124, круг 2): услышанные слова и есть название целиком («хэй джуд»,
-    «ай гот ю бейб»: каждое услышанное слово прозвучало словом названия) или прозвучавшие слова сильные — согласных в
-    их РАЗНЫХ ключах (:func:`_walk`) не меньше :data:`HEARD_EVIDENCE_MIN` («эй си ди си хайвэй ту хэлл»: h+t+hl).
-    Иначе «рок» + «ю» — ещё не «Rock With You» в «уи вил рок ю», «си хэлл» — не «Say Hello» в «ты ди си хэлл», а
-    повтор слога — не довод (#4159: «та да да дам» — t+tm, не «Di Di Dam»). Исполнитель (``whole``) — только целиком:
-    «поле берёза» в «во поле берёза стояла» — не Belle Perez."""
-    return matched == len(heard) or (not whole and evidence >= HEARD_EVIDENCE_MIN)
-
-
-def _walk(title: Sequence[str], tkeys: Sequence[str], heard: Sequence[Tuple[str, bool]], start: int, first: int,
-          room: Tuple[int, int]) -> Optional[Tuple[int, int]]:
-    """``(сколько слов названия прозвучало, сила совпадения)``, если его первое значимое слово — услышанное ``start``.
-    Сила (:func:`_force`) — сумма согласных в разных ключах прозвучавших слов: повторенное звучание считается один раз
-    (#4159: «там там там» против «Dam Dam» — tm, а не tm+tm); прозвучали одни короткие слова (не длиннее
-    :data:`HEARD_SLACK_WORD`: «где там» — «Good Time») — силы нет. ``room`` — ``(slack, gap)``: значимое не
-    прозвучало — ``None``, кроме ``slack`` слов, на месте которых услышано другое короткое слово («зэт» вместо that);
-    между прозвучавшими — не больше ``gap`` чужих слов, а на месте непрозвучавших служебных («of», «the») — по одному
-    («кинг оф зе хилл»: «зе» вместо the). Через чужие слова — только между значимыми словами с сильными ключами (не
-    слабее :data:`HEARD_FAR_MIN`): слово со слабым ключом слышно лишь рядом с соседним словом названия — «эту как её
-    там» не «Out Of Time» («эту» — ``at``), «си … хэлл» не «Say Hello» (``s``)."""
-    (slack, gap), pos, matched, free = room, start + 1, 1, 0
-    sounded, spoken = {tkeys[first]}, [start]  # разные ключи прозвучавших слов; где они услышаны
-    strong = _strength(tkeys[first]) >= HEARD_FAR_MIN  # у последнего прозвучавшего значимого слова сильный ключ
-    for i in range(first + 1, len(title)):
-        stop = title[i] in _STOP
-        bridge = max(gap, free) if strong and (stop or _strength(tkeys[i]) >= HEARD_FAR_MIN) else 0
-        hit = next((p for p in range(pos, min(len(heard), pos + bridge + 1)) if heard[p][0] == tkeys[i]), None)
-        if hit is not None:
-            pos, matched, free = hit + 1, matched + 1, 0
-            sounded.add(tkeys[i])
-            spoken.append(hit)
-            strong = strong if stop else _strength(tkeys[i]) >= HEARD_FAR_MIN
-        elif stop:
-            free += 1
-        elif slack and pos < len(heard) and heard[pos][1]:
-            pos, slack = pos + 1, slack - 1
-        else:
-            return None
-    return matched, _force(sounded, spoken, heard)
-
-
-def _force(keys: Iterable[str], spoken: Iterable[int], heard: Sequence[Tuple[str, bool]]) -> int:
-    """Сила совпадения на слух (:func:`_walk`): согласные разных ключей ``keys`` прозвучавших слов; услышаны они
-    (позиции ``spoken`` в ``heard``) одними короткими словами — 0 (#4159)."""
-    return sum(_strength(key) for key in keys) if any(not heard[p][1] for p in spoken) else 0
 
 
 def _archive_words(query_terms: List[Term]) -> List[Term]:
@@ -996,12 +791,9 @@ def theme_hooks(library: Any, theme: str, limit: int = THEME_HOOKS) -> Tuple[str
     return theme_search(library, theme, limit).names
 
 
-__all__ = ["CONTOUR_NOTES", "FOUND_MIN", "Found", "HEARD_ALTS", "HEARD_ANCHOR_MIN", "HEARD_COVER_MIN", "HEARD_GAP",
-           "HEARD_EVIDENCE_MIN", "HEARD_FAR_MIN", "HEARD_GAP_FROM", "HEARD_PARTNER_MIN", "HEARD_QUERIES",
-           "HEARD_SLACK_FROM", "HEARD_SLACK_WORD", "Heard", "RARE_MAX", "heard_title", "names_alias", "names_itself",
-           "names_music", "names_theme", "phonetic_key", "rarely_named", "warm_heard", "PartQuery", "SEARCH_LIMIT",
-           "THEME_HOOKS", "THEME_LIST_HOOKS", "short_words",
-           "Term", "ThemeHits", "ThemeQuery", "blank_style", "by_part", "consensus_order", "coverage", "find",
-           "genre_hooks", "genre_of", "part_query", "ranked", "round_robin", "sound_key", "stem", "terms",
-           "theme_hooks",
-           "theme_parts", "theme_search", "title_key"]
+__all__ = ["ASK_WORDS", "CONTOUR_NOTES", "FORMS", "FOUND_MIN", "Found", "PartQuery", "RARE_MAX", "SEARCH_LIMIT",
+           "THEME_HOOKS", "THEME_LIST_HOOKS", "Term", "ThemeHits", "ThemeQuery", "blank_style", "by_part",
+           "consensus_order", "coverage", "find", "genre_hooks", "genre_of", "names_alias", "names_itself",
+           "names_music", "names_theme", "part_query", "phonetic_key", "ranked", "rarely_named", "round_robin",
+           "short_words", "sound_key", "stem", "terms", "theme_hooks", "theme_parts", "theme_search", "title_key",
+           "title_span", "title_word"]

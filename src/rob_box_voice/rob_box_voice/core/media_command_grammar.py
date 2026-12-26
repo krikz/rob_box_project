@@ -741,9 +741,11 @@ def _style_set_command(words: Sequence[str]) -> Optional[MediaCommand]:
     return MediaCommand(intent=MediaIntent.DJ, closed=True, style=style, set_theme=" ".join(theme))
 
 
-#: Слово «сет» без «диджей»: «сыграй интерстеллар сэт», «сэтик про космос» (#3455). STT пишет и «сэт».
+#: Слово «сет» без «диджей»: «сыграй интерстеллар сэт», «сэтик про космос» (#3455). STT пишет и «сэт», и слитно
+#: «лайвсет» (#6949: было «пьесой «лайвсет»»).
 _SET_WORDS: FrozenSet[str] = frozenset({
-    "сет", "сэт", "сета", "сэта", "сетик", "сэтик", "сетика", "сэтика", "set",
+    "сет", "сэт", "сета", "сэта", "сету", "сэту", "сетик", "сэтик", "сетика", "сэтика", "set",
+    "лайвсет", "лайвсэт", "лайвсета", "лайфсет", "лайфсэт", "liveset",
 })
 #: Они же - публично: слово сета названо - слова после него человек назвал темой (``theme_grounding.names_theme``).
 SET_WORDS: FrozenSet[str] = _SET_WORDS
@@ -818,6 +820,12 @@ SET_CONTINUE_WORDS: FrozenSet[str] = frozenset({
     "продолжай", "продолжайте", "продолжи", "продолжим", "продолжаем", "продолжить", "продолжение", "дальше",
     "ещё", "еще", "снова", "опять", "повтори",
 })
+#: «Вернись к сету», «верни сет» (#6949): тот же сет, а не новый на тему «верни». Отдельно от слов продолжения:
+#: «верни Баха» — не «ещё Баха» (:data:`MORE_WORDS`).
+SET_BACK_WORDS: FrozenSet[str] = frozenset({
+    "верни", "верните", "вернуть", "вернись", "вернитесь", "вернемся", "вернёмся", "вернуться", "возвращай",
+    "возвращайся", "возвращаемся", "обратно", "назад",
+})
 
 #: Смена стиля сета (#3593, живой сет 13.10: «переходим на Рок сэт тема таже» → тема «переходим таже» → Chicken Dance):
 #: глагол смены — просьба, не тема; без новой темы тема — тема последнего сета.
@@ -856,8 +864,8 @@ SET_ANNOUNCE_WORDS: FrozenSet[str] = frozenset({
 #: смена, «вместо него», вейк, связки - таблица ``rob_box_dialog.knowledge.MUSIC_SERVICE_WORDS`` (#4393: «останови
 #: этот сет и поставь вместо него ночной рок» - не тема «останови и вместо него ночной»).
 SET_REQUEST_WORDS: FrozenSet[str] = (
-    _ORDER_VERBS | _SET_WORDS | _DJ_FILLER | LENGTH_WORDS | SET_CONTINUE_WORDS | SET_SWITCH_WORDS | SET_ANNOUNCE_WORDS
-    | MUSIC_SERVICE_WORDS
+    _ORDER_VERBS | _SET_WORDS | _DJ_FILLER | LENGTH_WORDS | SET_CONTINUE_WORDS | SET_BACK_WORDS | SET_SWITCH_WORDS
+    | SET_ANNOUNCE_WORDS | MUSIC_SERVICE_WORDS
 ) | {
     "давай", "давайте", "робот", "робби", "будешь", "станешь", "побудь", "диджеем", "диджея", "сэту", "сету",
     "сеты", "замутим", "замутить", "замутишь", "сделаешь", "организуй", "забабахай", "дай", "пусть",
@@ -912,11 +920,16 @@ def asks_to_keep_theme(text: Optional[str]) -> bool:
 
 
 def asks_to_continue_set(text: Optional[str]) -> bool:
-    """В реплике просьба продолжить сет (слово :data:`SET_CONTINUE_WORDS`) или оставить тему прежней при смене
-    стиля (:func:`asks_to_keep_theme`). Новая тема в той же реплике важнее — это решает ``dj_set`` по теме из слов
+    """В реплике просьба продолжить сет (:func:`asks_back_to_set`) или оставить тему прежней при смене стиля
+    (:func:`asks_to_keep_theme`). Новая тема в той же реплике важнее — это решает ``dj_set`` по теме из слов
     реплики (``theme_grounding.heard_theme``)."""
+    return asks_back_to_set(text) or asks_to_keep_theme(text)
+
+
+def asks_back_to_set(text: Optional[str]) -> bool:
+    """Просьба о том же сете: продолжить (:data:`SET_CONTINUE_WORDS`) или вернуться (:data:`SET_BACK_WORDS`)."""
     words = _theme_words(extract_user_utterance(text or ""))
-    return any(w in SET_CONTINUE_WORDS for w in words) or asks_to_keep_theme(text)
+    return any(w in SET_CONTINUE_WORDS or w in SET_BACK_WORDS for w in words)
 
 
 def is_spoken_theme_set(text: str) -> bool:
@@ -1295,10 +1308,12 @@ __all__ = [
     "MediaIntent",
     "NO_COMMAND",
     "ORDER_WORDS",
+    "SET_BACK_WORDS",
     "SET_CONTINUE_WORDS",
     "SET_REQUEST_WORDS",
     "SET_SAME_WORDS",
     "SET_SWITCH_WORDS",
+    "asks_back_to_set",
     "asks_same_theme",
     "asks_to_keep_theme",
     "asks_to_continue_set",

@@ -44,6 +44,8 @@ _ros_stubs = _ros.fixture()
 pytestmark = pytest.mark.unit
 
 SHIFU = "Робот, сделай бит потяжелее, более металлический!"
+#: Реплика не о том, чем играть (``render_mode``): её правит редактор.
+NO_WAY = SimpleNamespace(hear=lambda _words: None)
 
 
 class LivePlayer(Player):
@@ -261,7 +263,7 @@ class Deck:
 )
 def test_speed_up_of_a_cached_track_is_an_honest_refusal_with_an_offer(snap, kind):
     editor = TrackEditor(Owner(**snap), Deck())
-    tool = EditMusicTool(None, SimpleNamespace(editor=editor))
+    tool = EditMusicTool(None, SimpleNamespace(editor=editor, render=NO_WAY))
     result = tool.execute(heard_text="Робот, ускорь")
     assert not result.success
     assert result.data["message"] == kn.EDIT_REFUSALS[kind] and result.data["reason"] == f"edit_{kind}"
@@ -270,7 +272,7 @@ def test_speed_up_of_a_cached_track_is_an_honest_refusal_with_an_offer(snap, kin
 
 def test_edit_music_is_one_narrow_tool_of_the_catalog():
     entry = get_tool("edit_music")
-    assert entry.parameters["properties"]["change"]["enum"] == list(kn.TRACK_EDITS)
+    assert entry.parameters["properties"]["change"]["enum"] == [*kn.TRACK_EDITS, kn.NEXT_TRACK]
     assert entry.parameters["required"] == [] and not entry.starts_music
     assert TURN_CONTEXT_ARGS["edit_music"] == ("turn_id", "heard_text")
     assert dkn.TOOL_CLASSES["edit_music"] == "action.media"
@@ -463,6 +465,6 @@ def test_n607_softer_under_a_running_set_closes_the_new_order_and_requires_the_e
 def test_softer_under_a_set_without_a_restyle_owner_is_an_honest_failure_not_a_claim():
     """Сменить стиль сета нечем (владельца сета нет) - честный отказ кодом, звук не тронут, «сделал» не говорим."""
     snap = {"playing": True, "track_id": "s7:03:B", "source": "synth", "enabled": True}
-    tool = EditMusicTool(None, SimpleNamespace(editor=TrackEditor(Owner(**snap), Deck())))
+    tool = EditMusicTool(None, SimpleNamespace(editor=TrackEditor(Owner(**snap), Deck()), render=NO_WAY))
     result = tool.execute(heard_text=N607)
     assert not result.success and result.data["message"] == kn.EDIT_REFUSALS["set_vibe_failed"]

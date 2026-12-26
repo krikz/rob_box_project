@@ -17,6 +17,7 @@ from rob_box_mcp_tools.engine import choir_order as co
 from rob_box_mcp_tools.engine.choir_find import NAME_WAIT_S
 from rob_box_mcp_tools.engine.engine_tools import SOURCE_DECLINED, DjSetTool, RequestMusicTool
 from rob_box_mcp_tools.engine.gen import choir as gc
+from rob_box_mcp_tools.engine.cut_in import CUT_IN_CUE_BEATS
 from rob_box_mcp_tools.engine.gen import gen_session as gs
 from rob_box_mcp_tools.engine.gen import library
 from rob_box_mcp_tools.engine.gen.library_play import play_library_track
@@ -149,7 +150,7 @@ def test_new_song_is_found_by_name_and_the_choir_replaces_the_synth_on_a_bar(sta
     stand.rig.clock.run_until(ready + 3 * bridge["form_beats"])
     live = _events(stand.rig, "started")[-1]
     assert live["track_id"] == stand.req.hold.live_id
-    assert live["start_beat"] - ready <= BAR + gs.CUT_IN_CUE_BEATS
+    assert live["start_beat"] - ready <= BAR + CUT_IN_CUE_BEATS
     assert stand.said == []  # голоса вошли сами: реплика поверх входа не нужна
     row = stand.maker.shelf()[0]
     assert row["kind"] == gc.KIND and row["title"] == f"{title} (хор)" and row["prompt"] == title
@@ -358,7 +359,7 @@ def test_ready_song_is_found_by_notes_and_by_work(stand):
 
 def test_choir_of_an_older_arrangement_is_not_ready(stand, monkeypatch):
     _choir(stand.lib, "Калинка", ["калинка"])
-    monkeypatch.setattr(gc, "_VERSION_MARK", ":v999")
+    monkeypatch.setattr(gc.ChoirMaker, "version_mark", ":v999")
     assert stand.maker.shelf() == []
 
 
@@ -382,6 +383,7 @@ def test_render_answer(stdout, stderr, expected):
 
 def test_order_names_the_notes_once():
     ringtone = gc.ChoirPiece("Ride", "rideofth", record=RIDE).order(Path("o.mp3"))
-    score = gc.ChoirPiece("Hey", "Qm1", score="/opt/x.json", genres="rock").order(Path("o.mp3"))
-    assert ringtone["record"] == RIDE and "score" not in ringtone
+    score = gc.ChoirPiece("Hey", "Qm1", score="/opt/x.json", genres="rock", theme=(RIDE["rtttl"],)).order(Path("o.mp3"))
+    assert ringtone["record"] == RIDE and not {"score", "theme"} & set(ringtone)
     assert score["score"] == "/opt/x.json" and score["genres"] == "rock" and "record" not in score
+    assert score["theme"] == [RIDE["rtttl"]]

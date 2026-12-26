@@ -47,6 +47,13 @@ def test_picks_first_approved_whose_time_has_come(queue):
     assert lib.pick_next(lib.load_queue(queue), T0).name == "003-p.md"
 
 
+def test_the_earliest_date_goes_first_whatever_the_number(queue):
+    """Очередь переставляют словами (#6310). Слот поста 9 пропал — в следующий выходит он, а не меньший номер."""
+    make_post(queue, 8, not_before="2026-11-12T10:00:00Z")
+    make_post(queue, 9)
+    assert lib.pick_next(lib.load_queue(queue), T0 + timedelta(days=2)).name == "009-p.md"
+
+
 def test_nothing_before_not_before(queue):
     make_post(queue, 1)
     assert lib.pick_next(lib.load_queue(queue), T0 - timedelta(minutes=1)) is None

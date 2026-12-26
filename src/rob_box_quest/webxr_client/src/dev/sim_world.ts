@@ -10,6 +10,7 @@
 // Никакого DOM и Three.js: модуль чистый, гоняется в vitest как есть.
 
 import { LIDAR_OFFSET_Z_M } from "../scene/lidar_payload";
+import type { MapItem } from "../nav/map_items";
 
 /** Отрезок стены/препятствия. `height` — для псевдо-3D камеры. */
 export interface SimSegment {
@@ -37,6 +38,8 @@ export interface SimWorld {
   ceilingHeight: number;
   /** Сохранённые точки навигации этого помещения, в `map` (issue #5698). */
   waypoints?: ReadonlyArray<SimWaypoint>;
+  /** Мебель этого помещения, какой её помнит слой карты робота (issue #5473). */
+  furniture?: ReadonlyArray<MapItem>;
 }
 
 /** Место с именем, как в реестре навигации робота. */
@@ -122,6 +125,12 @@ export function createDefaultWorld(): SimWorld {
       { name: "склад", x: 16.5, y: 3.2, yaw: 0 },
       { name: "стеллаж", x: 17.2, y: 4.3, yaw: Math.PI / 2 },
       { name: "выход", x: 18.2, y: -0.3, yaw: -Math.PI / 2 }
+    ],
+    // Стол и ящик — на своих коробках. Стула в мире нет: его унесли, а карта помнит.
+    furniture: [
+      { name: "обеденный стол", x: 2.8, y: 4.1, width: 1.6, stale: false },
+      { name: "стул Гоша", x: 4.4, y: 4.4, width: 0.5, stale: true },
+      { name: "скамейка Рыжик", x: 16.8, y: 0.8, width: 0.8, stale: false }
     ]
   };
 }

@@ -100,6 +100,11 @@
 // DJ-профиль выравнивателя (ADR-0147 §3.5) — те же ручки `lvlRatio`/`lvlUp`
 // через `/n_set` (`knowledge.DJ_LEVELER`), SynthDef для него не меняется.
 //
+// ЭКВАЛАЙЗЕР (#6949): «добавь баса», «потемнее» под готовой записью. Запись не пересобрать, как живой трек,
+// поэтому крутим ручки пульта: `low` и `high` — полки ниже `lowHz` и выше `highHz`, dB, 0 — ровно. Стоят ДО
+// динамики: потолок −1 dBFS держит лимитер, а выравниватель широкополосный и наклон спектра не съедает.
+// Движок выставляет их на старте каждого трека заново, как `trim`. NaN в `/n_set` → 0 dB (правило 1).
+//
 // РАЗМЕЩЕНИЕ: Synth в ХВОСТЕ RootNode (node 0), см. foxdot_init.sc.
 // Renardo играет в группе 1 и чистит только её, поэтому фильтр переживает
 // Clock.clear(), stop_music() и DJ-переходы. На шине только музыка: TTS и
@@ -118,8 +123,9 @@ SynthDef.new(\masterfilter, {
      cmpThresh = -20, cmpRatio = 4, cmpAttack = 0.005, cmpRelease = 0.2, makeup = 9,
      ceiling = -1, limLook = 0.002, limRelease = 0.06,
      trim = 0, trimLag = 0.5,
+     low = 0, lowHz = 250, high = 0, highHz = 2000, eqLag = 0.4,
      duck = 0, duckDb = -9, duckAttack = 0.08, duckRelease = 0.4|
-    var sig, bad, nyquist, cutoff, safe, trimDb, duckOn, duckAmp;
+    var sig, bad, nyquist, cutoff, safe, trimDb, duckOn, duckAmp, shelfDb;
     var pow, lvlDb, want, x, peak, cmpDb, ceilAmp, delayed, limGain, wet, wetBad, out;
     // Вход каждого элемента С СОСТОЯНИЕМ (Gate/LagUD/Amplitude) — через
     // clean: NaN/Inf → 0. Так порча (например, NaN в /n_set параметра)
@@ -142,6 +148,11 @@ SynthDef.new(\masterfilter, {
     nyquist = SampleRate.ir * 0.5;
     cutoff = min(lpf, nyquist * 0.55);
     sig = LPF.ar(sig, cutoff);
+
+    // ── Эквалайзер: полки низа и верха (см. шапку) ───────────────────────
+    shelfDb = { |db| Lag.kr(Select.kr(CheckBadValues.kr(db, 0, 0).min(1), [db, DC.kr(0)]).clip(-24, 12), eqLag) };
+    sig = BLowShelf.ar(sig, lowHz, 1, shelfDb.(low));
+    sig = BHiShelf.ar(sig, highHz, 1, shelfDb.(high));
 
     // ── Прежний путь без состояния: мягкий потолок tanh ─────────────────
     // Он же запасной выход динамики (правило 2) и вся цепочка при dyn=0.

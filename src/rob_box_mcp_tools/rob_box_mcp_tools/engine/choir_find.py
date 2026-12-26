@@ -18,6 +18,7 @@ from .choir_judge import Judge
 from .classic import ClassicPick
 from .gen.choir import ChoirPiece
 from .gen.choir_notes import carries_words
+from .gen.folk_words import FolkSong, folk_song
 from .theme_grounding import title_without_engine
 
 #: Сколько секунд ждать LLM, когда названия нет в архиве («щедрик», «лакримоза»): хор и так готовится минуту.
@@ -46,6 +47,14 @@ def spoken_name(text: str) -> str:
 
 
 def asked_piece(tool: Any, name: str, judge: Optional[Judge] = None) -> Optional[Found]:
+    """Ноты под названием. Поиск их не нашёл, а песня народная и слова её известны (:mod:`.gen.folk_words`) — её ноты
+    известны тоже, только синт их не сыграет."""
+    song = folk_song((name,))
+    known = (ClassicPick(name, False, "мелодия — из таблицы слов", song.source), {}) if song else None
+    return _searched(tool, name, judge) or known
+
+
+def _searched(tool: Any, name: str, judge: Optional[Judge]) -> Optional[Found]:
     """Пьеса названия — поиск, что у «сыграй …», но без подмены похожей (``PieceChain.asked``). Слова, которых архив не
     знает, разбирает LLM; не разобрала — ``None``. ``tool`` — ``RequestMusicTool``: поиск его.
     Находку проверяет ``judge``, если каталог не узнал названия сам. Не то — поиск ещё раз, по тому, что просили на
@@ -68,14 +77,30 @@ def asked_piece(tool: Any, name: str, judge: Optional[Judge] = None) -> Optional
 
 
 def piece_of(tool: Any, pick: ClassicPick, names: Sequence[str]) -> ChoirPiece:
-    """Ноты найденной пьесы (рингтон или партитура) и названия, по которым её найдут снова. «Новогодняя песня» — не
-    название: по нему готовой всегда бралась бы эта же."""
-    title, source_id = str(pick.title or ""), str(pick.melody_id)
+    """Ноты найденной пьесы (рингтон или партитура, лучше — со словами) и названия, по которым её найдут снова.
+    «Новогодняя песня» — не название: по нему готовой всегда бралась бы эта же. Народную хор поёт с её словами, по той
+    мелодии, под которую они записаны."""
+    title, source_id = str(pick.title or ""), pick.sung or str(pick.melody_id)
     known = tuple(dict.fromkeys(name for name in (*names, spoken_name(title)) if name and not group(name)))
-    if pick.source == SCORE:
+    song = folk_song(known, source_id)
+    if song is not None:
+        try:
+            return _folk_piece(tool, song, tuple(dict.fromkeys((*known, *song.names))), pick.work)
+        except KeyError:  # партитуры в этой библиотеке нет — хор споёт найденное без слов
+            pass
+    if pick.sung or pick.source == SCORE:
         path, genres = tool._dj._scores.source(source_id)  # noqa: SLF001
-        return ChoirPiece(title, source_id, known, score=str(path), genres=genres, work=pick.work)
+        return ChoirPiece(title, source_id, known, score=str(path), genres=genres, work=pick.work, theme=pick.theme)
     return ChoirPiece(title, source_id, known, record=tool._pieces.record(source_id), work=pick.work)  # noqa: SLF001
+
+
+def _folk_piece(tool: Any, song: FolkSong, names: Tuple[str, ...], work: str) -> ChoirPiece:
+    """Народная песня с её словами. Нет такой мелодии в библиотеке — ``KeyError``."""
+    if song.score:
+        path, genres = tool._dj._scores.source(song.score)  # noqa: SLF001 — библиотеки того же тула
+        return ChoirPiece(song.title, song.score, names, score=str(path), genres=genres, work=work, folk=song)
+    record = tool._pieces.record(song.record)  # noqa: SLF001
+    return ChoirPiece(str(record["title"]), song.record, names, record=record, work=work, folk=song)
 
 
 def known_tune(tool: Any, name: str, judge: Optional[Judge] = None) -> Tune:

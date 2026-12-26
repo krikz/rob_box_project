@@ -1,0 +1,14 @@
+# Ключи, которыми платы представляются по ssh (#5400). Одна строка — одна плата: имя, тип и открытый ключ из её файла
+# /etc/ssh/ssh_host_ed25519_key.pub. Закрытая часть с платы не уходит.
+#
+# Зачем: выкатка сверяет плату с этим списком до первой команды. За адресом чужая машина — ssh отказывает, и
+# пароль sudo ей не достаётся. Свой ключ плата сохраняет и при переустановке: его переносят со старой карты
+# (docs/runbooks/main-pi-reinstall.md, §4). Сменился — правят строку здесь: docs/runbooks/ssh-keys.md, раздел 7.
+#
+# robbox-katana — сборочная машина, не плата. Голосовая проверка (L: E2E Voice Test) отдаёт ей ключ выкатки и ключи
+# синтеза речи, поэтому сверяет и её.
+
+robbox-main ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICaW/C6s1cRucGhtMaZuPN8Wx0W508rF7Qv2CHgCcPpx
+robbox-vision ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOoAYnkeUyuMZ9msj4GO6tHWN2q/8tfKSXL6jDvNk519
+robbox-sound ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIC70Cy3Z4dqyQoSRlW5+fadztpORiaiLNdLShXZSMtPI
+robbox-katana ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEQzg75Tq1A9RP28pQRjrfiDSVO3P4NLJaNVDalFxAw3

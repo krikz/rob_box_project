@@ -12,24 +12,24 @@ import math
 from typing import Any, Dict, Optional, Tuple
 
 from rob_box_dialog.second_ask import ASK_JOINS
-from rob_box_music.model import BEATS_PER_BAR
 
 from .search import content_stems, stem
 
-#: Фраза — четыре такта: срок короче прохода формы кончается на ней, а не посреди мысли.
-PHRASE_BEATS = 4 * BEATS_PER_BAR
+#: Тактов музыки во фразе: срок короче прохода формы кончается на ней, а не посреди мысли.
+PHRASE_BARS = 4
 
 
 def play_beats(program: Any, seconds: Optional[float]) -> Optional[float]:
     """Сколько долей звучать программе, чтобы вышел срок человека: целые проходы формы, ближайшие к сроку, — пьеса
     кончается там, где кончается, а не обрывается; просили меньше одного прохода — до конца фразы, на которой срок
-    вышел. Срок не назван — ``None``."""
+    вышел (у вальса фраза — 12 долей, ``Program.bar_beats``). Срок не назван — ``None``."""
     if not seconds:
         return None
     form, asked = float(program.form_beats), seconds * program.bpm / 60.0
     if asked >= form:
         return form * math.floor(asked / form + 0.5)
-    return min(form, float(PHRASE_BEATS * math.ceil(asked / PHRASE_BEATS)))
+    phrase = PHRASE_BARS * float(program.bar_beats)
+    return min(form, phrase * math.ceil(asked / phrase))
 
 
 def play_length(program: Any, once: bool, seconds: Optional[float], log: Any) -> Dict[str, Any]:
@@ -74,4 +74,4 @@ def _of_another(order: str, heard_text: str) -> bool:
     return bool(apart) and all(ASK_JOINS.intersection(between) for between in apart)
 
 
-__all__ = ["PHRASE_BEATS", "asked_time", "play_beats", "play_length", "record_time"]
+__all__ = ["PHRASE_BARS", "asked_time", "play_beats", "play_length", "record_time"]

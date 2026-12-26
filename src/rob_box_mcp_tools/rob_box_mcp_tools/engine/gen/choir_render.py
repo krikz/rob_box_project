@@ -1,15 +1,18 @@
-"""Хор по нотам (#5542): заказ → готовый mp3. Отдельный процесс с низким приоритетом: ноду и звук робота не держит.
+"""Хор и битбокс (#5542): заказ → готовый mp3. Отдельный процесс с низким приоритетом: ноду и звук робота не держит.
 
     python3 -m rob_box_mcp_tools.engine.gen.choir_render заказ.json
 
 Заказ — JSON: ``title``; ноты — ``record`` (запись каталога рингтонов) или ``score`` (файл партитуры библиотеки), а у
 новой песни ``words`` (слова: ``arrange.new_song.SongText``), ``seed`` — зерно мелодии и, если просили, ``under`` — ноты
-известной мелодии, на которую лягут слова; ``out`` — куда писать mp3; необязательные ``genres``, ``style``, ``seconds``
-(сколько петь), ``threads``. Ответ — одна строка JSON в stdout: длина, темп, стиль, сколько записей спето и сколько
+известной мелодии, на которую лягут слова; у народной ``folk`` — её слова (:class:`.folk_words.FolkSong`); ``out`` —
+куда писать mp3; необязательные ``genres``, ``style``, ``seconds`` (сколько петь), ``threads``. Битбоксу ноты не нужны,
+вместо них ``beatbox``: ``style``, ``seed`` и ``seconds`` номера или ``loop`` — петля под рэп; ей ещё ``wav`` — тот же
+звук для деки, такты ровно, без долей, которые прибавляет mp3.
+Ответ — одна строка JSON в stdout: длина, темп, стиль, спеты ли слова партитуры, сколько записей спето и сколько
 секунд заняла каждая ступень.
 
 Ноты заказа читает :mod:`.choir_notes`, раскладывает на голоса ядро (``rob_box_music.arrange``), поёт движок Химеры,
-сводит :mod:`.choir_mix`.
+сводит :mod:`.choir_mix`. Слова под нотами партитуры читает тоже движок: слоги у него уже со звуками и ударениями.
 """
 
 from __future__ import annotations
@@ -21,19 +24,25 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Sequence
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 import numpy as np
 
+from rob_box_music import knowledge as kn
+from rob_box_music.arrange.beatbox import ROUTINE_SECONDS, rap_loop, routine
 from rob_box_music.arrange.choir import ChoirPlan
 from rob_box_music.arrange.choir_form import sing_form
 from rob_box_music.arrange.choir_parts import arrange_choir, choir_style
+from rob_box_music.arrange.score_words import worded
 from rob_box_music.render.chimera import VoiceJob, plan_jobs
 
 from ...chimera_host.invoke import FAST, ChimeraHost
-from .choir_mix import RATE, mix_choir
+from .choir_mix import RATE, mix_choir, mix_loop
 from .choir_notes import order_song, order_text, song_form
+from .folk_form import folk_form, tolled
+from .folk_words import FolkSong, laid
 
 SECONDS = 45.0  # длина песни хора: слушают целиком, счёт — около 20 с
 THREADS = 3  # одно ядро Pi остаётся звуку и речи
@@ -67,11 +76,40 @@ def song_plan(order: Mapping[str, Any], engine: str) -> ChoirPlan:
     return sing_form(song_form(order, syllables), style=str(order.get("style") or SONG_STYLE))
 
 
+def folk_plan(order: Mapping[str, Any], engine: str) -> Optional[ChoirPlan]:
+    """Народная песня с её словами; слова на эту мелодию не ложатся — ``None``: её споют без них."""
+    song = FolkSong(**order["folk"])
+    told = laid(order_song(order), song)
+    if told is None:
+        return None
+    sung = worded(told.song, lambda text: line_syllables(engine, text))
+    if not sung.words:
+        return None
+    plan = sing_form(folk_form(replace(told, song=sung), song), style=song.style)
+    return tolled(plan) if song.bell else plan
+
+
+def beatbox_plan(asked: Mapping[str, Any]) -> ChoirPlan:
+    """Номер битбокса или петля под рэп."""
+    style, seed = str(asked["style"]), int(asked.get("seed") or 0)
+    try:
+        if asked.get("loop"):
+            return rap_loop(style, seed)
+        return routine(style, float(asked.get("seconds") or ROUTINE_SECONDS), seed)
+    except ValueError as exc:
+        raise ChoirFailed(str(exc)) from exc
+
+
 def order_plan(order: Mapping[str, Any], engine: str = "") -> ChoirPlan:
     """Раскладка песни на голоса; мелодии нет — :class:`ChoirFailed`."""
+    if order.get("beatbox"):
+        return beatbox_plan(order["beatbox"])
     if order.get("words"):
         return song_plan(order, engine)
-    song = order_song(order)
+    folk = folk_plan(order, engine) if order.get("folk") else None
+    if folk is not None:
+        return folk
+    song = worded(order_song(order), lambda text: line_syllables(engine, text))
     style = str(order.get("style") or "") or choir_style(str(order.get("genres") or ""), song.bpm)
     try:
         return arrange_choir(song, style=style, seconds=float(order.get("seconds") or SECONDS))
@@ -122,6 +160,19 @@ def encode_mp3(sound: np.ndarray, out: Path) -> None:
         raise ChoirFailed(f"ffmpeg: {done.stderr.decode('utf-8', 'replace').strip()[-200:]}")
 
 
+def write_deck_wav(sound: np.ndarray, out: Path) -> None:
+    """Петля → wav деки (:data:`kn.SC_SERVER_RATE_HZ`, стерео): ровно её такты. Частота меняется по кругу, иначе у
+    фильтра на краях не хватит звука и на стыке будет провал."""
+    from scipy.io import wavfile
+    from scipy.signal import resample_poly
+
+    down = RATE // kn.SC_SERVER_RATE_HZ
+    edge = RATE // 10 // down * down
+    around = np.concatenate([sound[-edge:], sound, sound[:edge]])
+    low = resample_poly(around, 1, down, axis=0)[edge // down: (edge + len(sound)) // down]
+    wavfile.write(out, kn.SC_SERVER_RATE_HZ, (np.clip(low, -1, 1) * 32767).astype(np.int16))
+
+
 def render_order(order: Mapping[str, Any], *, engine: str = "", clock: Callable[[], float] = time.monotonic
                  ) -> Dict[str, Any]:
     """Весь путь заказа; ответ — факты записи и секунды по ступеням."""
@@ -134,14 +185,17 @@ def render_order(order: Mapping[str, Any], *, engine: str = "", clock: Callable[
     with tempfile.TemporaryDirectory(prefix="choir_", dir=base) as folder:
         take = sing(list(jobs.values()), Path(folder), engine, int(order.get("threads") or THREADS))
         marks.append(clock())
-        sound = mix_choir(plan, take)
+        sound = (mix_loop if order.get("wav") else mix_choir)(plan, take)
     marks.append(clock())
     encode_mp3(sound, Path(str(order["out"])))
+    if order.get("wav"):
+        write_deck_wav(sound, Path(str(order["wav"])))
     marks.append(clock())
     spent = {name: round(after - before, 1)
              for name, before, after in zip(("plan", "sing", "mix", "encode"), marks, marks[1:])}
     return {"ok": True, "seconds": round(len(sound) / RATE, 1), "bpm": round(plan.song.bpm), "bars": plan.bars,
-            "voices": len(plan.voices), "jobs": len(jobs), "spent": spent}
+            "voices": len(plan.voices), "words": bool(plan.song.words or order.get("folk") and plan.under_lead),
+            "jobs": len(jobs), "spent": spent}
 
 
 def main(argv: List[str]) -> int:
@@ -159,5 +213,5 @@ if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
 
 
-__all__ = ["ChoirFailed", "SECONDS", "THREADS", "encode_mp3", "line_syllables", "order_plan", "read_take",
-           "render_order", "sing", "song_plan"]
+__all__ = ["ChoirFailed", "SECONDS", "THREADS", "beatbox_plan", "encode_mp3", "line_syllables", "order_plan",
+           "read_take", "render_order", "sing", "song_plan", "write_deck_wav"]

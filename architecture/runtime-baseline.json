@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "source": "L: Architecture Audit run 50964920205 (2026-12-22, набор №7 `1eac5f32f`, Main Pi nav2 container)",
-  "note": "Known runtime findings. New ones are marked in runtime-findings.md; remove a key once it is fixed. Tracked in #3104-#3108. multiple_writers несут поле debt (PR, снимающий долг; гард scripts/lint/ownership_check.py). tools/architecture_runtime_findings.py --write-baseline пересобирает файл БЕЗ debt - после перезаписи верни поля. /voice/stt/result убран в PR-2 (#3687): топик заменён Utterance. /cmd_vel_smoothed убран в #5455: сглаживатель Nav2 встал в цепочку и пишет в /cmd_vel; multiple_writers|/cmd_vel_nav| добавлен там же, до первого аудита на роботе с цепочкой. 22.12.2026 (#6302, набор №7): файл пересобран с прогона 50964920205 — прежний снимок 28.09 устарел на 52 находки. /voice/speech/request и /voice/expression/request внесены после #6875 (писатель-клиент: client: true в ownership.yml). 23.12.2026 (набор №14, прогон 51415992830): /voice/music/code читает консоль на площадке (quest_node, панель «КОД») через zenoh-site-gateway - с робота этого читателя не видно.",
+  "note": "Known runtime findings. New ones are marked in runtime-findings.md; remove a key once it is fixed. Tracked in #3104-#3108. multiple_writers несут поле debt (PR, снимающий долг; гард scripts/lint/ownership_check.py). tools/architecture_runtime_findings.py --write-baseline пересобирает файл БЕЗ debt - после перезаписи верни поля. /voice/stt/result убран в PR-2 (#3687): топик заменён Utterance. /cmd_vel_smoothed убран в #5455: сглаживатель Nav2 встал в цепочку и пишет в /cmd_vel; multiple_writers|/cmd_vel_nav| добавлен там же, до первого аудита на роботе с цепочкой. 22.12.2026 (#6302, набор №7): файл пересобран с прогона 50964920205 — прежний снимок 28.09 устарел на 52 находки. /voice/speech/request и /voice/expression/request внесены после #6875 (писатель-клиент: client: true в ownership.yml). 23.12.2026 (набор №14, прогон 51415992830): /voice/music/code читает консоль на площадке (quest_node, панель «КОД») через zenoh-site-gateway - с робота этого читателя не видно. 25.12.2026 (набор №22, прогон 51834134449, три платы): внесены писатели /dialog/intent, /dialog/output и /voice/speech/cancel, появившиеся в наборах №14–№19. dead_input|/dialog/turn_event| оставлен: издатель появляется с первым ходом диалога, на молчащем роботе его нет.",
   "known": [
     {
       "key": "dead_input|/avatar/alone_mode|",
@@ -508,6 +508,16 @@
       "debt": "внешний долг (twist_mux/джойстик/Nav2 пишут по замыслу): вне эпика #3683"
     },
     {
+      "key": "multiple_writers|/dialog/intent|",
+      "scope": "repo",
+      "debt": "по замыслу, не снимается: dialog_node, «стой» ТАРС (supervisor_node), «СТОП» и «ОТМЕНА» мостика (quest_node, #7082); writers_allowed в ownership.yml"
+    },
+    {
+      "key": "multiple_writers|/dialog/output|",
+      "scope": "repo",
+      "debt": "по замыслу, не снимается: ответ чату пишет dialog_node, готовую песню хора и её исход - mcp_server (#7161); writers_allowed в ownership.yml"
+    },
+    {
       "key": "multiple_writers|/perception/observations|",
       "scope": "repo",
       "debt": "по замыслу, не снимается: два детектора, vision_hailo — люди и предметы, vision_face — лица (ADR-0138)"
@@ -541,6 +551,11 @@
       "key": "multiple_writers|/voice/sound/trigger|",
       "scope": "repo",
       "debt": "PR-3b (#3690): stt_node («boop») и dialogue_node (thinking, приветствие) переведены на ExpressionRequest.earcon; остаются play_sound (mcp_server) и health_monitor (Main Pi, звук статуса здоровья) - второго писателя снимет перевод health_monitor на earcon (в образе perception нет rob_box_core), номер PR уточнит координатор"
+    },
+    {
+      "key": "multiple_writers|/voice/speech/cancel|",
+      "scope": "repo",
+      "debt": "по замыслу: клиент speech_client (rob_box_core), публикатор на каждой ноде-пользователе; client: true в ownership.yml (#6875)"
     },
     {
       "key": "multiple_writers|/voice/stt/utterance|",

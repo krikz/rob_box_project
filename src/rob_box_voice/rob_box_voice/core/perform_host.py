@@ -34,6 +34,7 @@ from rob_box_dialog.plan.backing import Backing, MusicStop
 from rob_box_dialog.plan.perform import (AskReplace, Cancel, PerformBlock, Say, context_block, edit_asks_backing,
                                          repeats_said, repeats_whole)
 from rob_box_dialog.plan.plan_events import PlanEvent
+from rob_box_dialog.plan.rap_pauses import split_lines
 from rob_box_llm.provider import ToolCall, ToolResult
 
 _LOG = logging.getLogger(__name__)
@@ -41,6 +42,8 @@ AGENT = "personality"
 #: Шаг таймера выступления: граница сегмента (за 2 с до конца) и срок подложки. Таймер тикает, только пока идёт
 #: выступление (``core.demand_timer``, #6604): без него он будил исполнитель ``dialog_node`` 10 раз в секунду впустую.
 TICK_S = 0.1
+#: Столько секунд после конца выступления «эту песню» — ещё о нём.
+RECITED_S = 300.0
 REQUEST_MUSIC, STOP_MUSIC = "request_music", "stop_music"
 #: События плеера, которые блок узнаёт из топика. ``rejected`` подложки — только из ответа тула: второй экземпляр
 #: того же отказа «съел» бы вторую попытку. ``started`` из топика своей подложкой трек не делает (это — только ответ
@@ -344,4 +347,16 @@ def heard(host: "PerformHost", speech_id: str, spoken_chars: int) -> Optional[tu
         return str(block._ids.get("turn_id") or ""), text, chars
 
 
-__all__ = ["AGENT", "EffectRunner", "PerformHost", "TICK_S", "heard"]
+def recited(host: Optional["PerformHost"]) -> Optional[str]:
+    """Что робот читает или только что прочёл, строками: «спой хором эту песню» — об этом (#5542). Выступления не было
+    или оно кончилось давно (:data:`RECITED_S`) — ``None``."""
+    if host is None:
+        return None
+    with host._lock:
+        block = host.block
+        if block is None or (block.ended and host._clock() - block._last_event > RECITED_S):
+            return None
+        return "\n".join(row for line in block.lines.segments() for row in split_lines(line.text)) or None
+
+
+__all__ = ["AGENT", "EffectRunner", "PerformHost", "RECITED_S", "TICK_S", "heard", "recited"]

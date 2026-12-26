@@ -82,6 +82,22 @@ def test_the_words_of_the_person_decide_not_the_retelling():
     assert choir_request("спой хором калинку").names == ("калинку",)  # реплики нет: вызов не из хода
 
 
+@pytest.mark.parametrize("heard, recited", [
+    ("а теперь хором", True),
+    ("робот хором спой эту песню", True),
+    ("спой хором этот рэп на две минуты и пришли файл", True),
+    ("спой хором то же самое что ты сейчас читал", True),
+    ("спой хором эту калинку", False),
+    ("спой хором песню про кота", False),
+    ("спой хором то что гости пришли", False),
+    ("робот сочини и спой хором", False),  # просят новую
+])
+def test_this_song_is_what_the_robot_has_read(heard, recited):
+    """Название в просьбе — уже не «эта песня»; то, как её назвала модель, не решает."""
+    assert choir_request(heard, heard).recited is recited
+    assert choir_request("рэп про провода", heard).recited is recited
+
+
 @pytest.mark.parametrize("text, rest", [
     ("спой хором калинку и пришли сюда файл", "спой хором калинку"),
     ("спой хором калинку и пришли сюда", "спой хором калинку"),

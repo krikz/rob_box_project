@@ -59,7 +59,7 @@ def test_the_order_gets_the_song_and_the_rest_of_the_turn_untouched(stand, monke
     stand.req.execute(intent="melody", text="сыграй валькирии", turn_id="t7", mood="весело",
                       heard_text=f"сыграй валькирии и {GREETING}")
     assert orders == [(("melody", "сыграй валькирии", "весело", None, "t7", "сыграй валькирии"),
-                       {"engine": None, "chat": None})]
+                       {"engine": None, "chat": None, "recited": None})]
 
 
 class SpokenPorts(OrderPorts):

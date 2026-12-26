@@ -41,9 +41,10 @@ from dataclasses import replace
 from functools import partial
 from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
+from rob_box_dialog.knowledge import beatbox_asked
 from rob_box_music import knowledge as kn
 from rob_box_music.instruments import LeadChoice, lead_choice
-from rob_box_music.dj_line import now_playing_text, persona_title, set_not_found_text, tracks_word
+from rob_box_music.dj_line import persona_title, set_not_found_text, tracks_word
 from rob_box_music.track_brief import BRIEF_FACTS
 from rob_box_music.render.renardo import render
 from rob_box_music.set_plan import DEFAULT_TRACKS, MAX_TRACKS, seeded_plan, set_tracks
@@ -51,6 +52,7 @@ from rob_box_music.theme import (ThemeProfile, match_style_text, match_window_te
                                  style_for)
 
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
+from ..core.rtttl_library import db_path_of
 from ..core.ru_song_groups import set_group
 from rob_box_music.request_slots import RequestSlots
 from rob_box_music.source import (CACHE, COVER_AND_VOCAL, GEN_KINDS, GENERATE, SYNTH, Route, SourceAsk, ask_engine,
@@ -69,21 +71,25 @@ from .full_names import whole_order
 from .piece import COMPOSER_MISSING, PieceChain, RecordLookup, whole_title
 from .piece_cover import PieceCover, cover_work, theme_covers
 from .play_time import asked_time, play_length, record_time
-from .reasoner import SetPlanBox, SetReasoner
+from .reasoner import SetReasoner
 from .renardo_adapter import ENGINE_BOOTING, ENGINE_BOOTING_TEXT
 from .request_slots import Catalog, RequestSlotParser, doubt_text, missing_title
-from .score_library import ScoreLibrary, seed_plan, track_materials
+from .score_library import ScoreLibrary, track_materials
 from .search import ThemeHits, part_query, ThemeQuery, terms, theme_search
-from .live_set import LiveConductor, LiveOrder, live_theme_s
-from .session import SetMemory, SetSession, deck_program, plan_source, write_track_file
+from .live_set import LiveOrder
+from .next_track import next_asked, next_track
+from .session import SetMemory, SetSession, write_track_file
 from .instrumental_order import InstrumentalOrder
 from .known_piece import KNOWN_INTENT, known_answer
 from .order_level import LevelSetter, with_level
 from .source_route import SourceRouter
 from .recipe import LiveRecipe
-from .set_intro import begin_intro, bridge_source, opened
-from .set_look import (SetLook, asked_set, asked_sound, look_plan, order_styles, refinable, same_look,
-                       set_profile)
+from .render_mode import RenderSwitch, edit_or_switch
+from .set_break import SetBreak, set_status
+from .set_intro import begin_intro, bridge_source
+from .set_look import SetLook, asked_set, asked_sound, order_styles, refinable, same_look, set_profile
+from .set_sides import LIVE, MIX, READY, LiveSide, SetOrder, live_plan
+from .slot_memory import SlotMemory
 from .sung_order import choir_words, song_words
 from .track_edit import TrackEditor, synth_title
 from .theme_choice import dj_set_slots
@@ -121,7 +127,8 @@ DOUBT = "doubt"
 #: «не получилось включить музыку» звучит поломкой, хотя повтор заказа не поможет (#3609).
 UNBUILT_TEXT = "Ноты «{title}» есть, но сыграть их у меня не выходит. Назови другую пьесу."
 #: Код отказа ``dj_set(start)``: в реплике хода нет слова сета/диджея/вечеринки и стиля — человек просил одну пьесу
-#: (ADR-0157 §2.1, прогон 09.10: «сыграй баха на трамбоне» → LLM ``dj_set``). Решает код по ``heard_text``.
+#: (ADR-0157 §2.1, прогон 09.10: «сыграй баха на трамбоне» → LLM ``dj_set``). Решает код по ``heard_text``. Отказ —
+#: только когда заказать одну пьесу некому: иначе её и ставит (:func:`one_track`).
 NOT_A_SET_REQUEST = "not_a_set_request"
 #: Код отказа ``request_music``/``generate_music``: путь музыки не нашёл, чем играть просьбу (ADR-0158 PR-3); фразу
 #: строит ``rob_box_music.source.decline_text`` (``media_phrases.SOURCE_DECLINED_REASON``, равенство держит тест).
@@ -140,6 +147,20 @@ def set_refusal(heard_text: Optional[str], running: bool) -> Optional[Dict[str, 
         return None
     return {"ok": False, "reason": NOT_A_SET_REQUEST,
             "detail": "в реплике нет слова сет/диджей/вечеринка и стиля — это заказ одной пьесы: request_music"}
+
+
+def one_track(dj: Any, heard_text: str, theme: Optional[str], turn_id: Optional[str]) -> MCPToolResult:
+    """«Поставь что-нибудь весёлое», а модель позвала ``dj_set``: просили одну музыку — она и играет, заказом
+    ``request_music`` теми же словами. Отказ второй попытки не даёт: робот говорил «Не получилось включить музыку»
+    (26.12). Пьеса названа — по разбору реплики или модель назвала тему."""
+    from rob_box_voice.core.media_command_grammar import MediaIntent, parse_media_command
+
+    named = bool(theme) or parse_media_command(heard_text).intent is MediaIntent.PLAY_NAMED
+    played = dj.single(intent="melody" if named else "track", text=heard_text, turn_id=turn_id, heard_text=heard_text)
+    data = dict(played.data or {})
+    if data.get("source_message"):  # что ставим; у ``dj_set`` диалог говорит только ``source_note``
+        data["source_note"] = data.pop("source_message")
+    return replace(played, data=data)
 
 
 def lead_for(*texts: Optional[str]) -> Optional[LeadChoice]:
@@ -316,6 +337,11 @@ def theme_finders(library_factory: Callable[[], Any], links: Optional[ThemeLinks
     of_theme = partial(theme_finder, library_factory, links, groups=True)
     of_piece = whole_order(library_factory, theme_finder(library_factory, links, ask=False))
     return of_theme(), of_piece, of_theme(ask=False), of_theme(wait_s=kn.THEME_ASK_WAIT_TRACK_S)
+
+
+def known_mood(mood: Optional[str]) -> Optional[str]:
+    """Настроение трека из таблицы движка. Другого трек не знает — оно считается не названным."""
+    return mood if mood in kn.MOOD_ENERGY else None
 
 
 def single_track_find(dj: Any, theme: str, mood: Optional[str], find: Optional[ThemeFinder] = None) -> ThemeFinder:
@@ -542,7 +568,6 @@ class DjSetTool(MCPTool):
         self._session_turn: Optional[str] = None  # ход LLM, в котором сет ``self._session`` заиграл (``started``)
         self._last: Optional[SetSession] = None  # последний начатый сет (и доигравший сам): для ``status``
         self._last_dj: Optional[Tuple[str, Optional[str]]] = None  # (тема, персона) последнего сета: «продолжай сэт»
-        self._last_engine = ""  # движок, названный для него («на синтезаторе»): держится и в смене настроения
         # треки прошлых сетов (``history`` — music_history в БД): разнообразие между сетами (A13, I17)
         self._memory = SetMemory(store=history)
         #: Сет из кэша и генерации (ADR-0158 PR-8, ``engine.gen.gen_session.GenSetMaker``): любой сет (тема, стиль,
@@ -560,9 +585,15 @@ class DjSetTool(MCPTool):
         self.research: Any = None
         self.say: Optional[Callable[[str], Any]] = None
         self._last_look: Optional[SetLook] = None
+        #: Чем играть — живым кодом, готовыми записями или вперемешку (#6949): на вечер и у идущего сета.
+        self.render = RenderSwitch(self, partial(records_for, self))
         #: Правка играющего (#4029, #6949): рецепты своих синт-треков — сета, заказа и подложки — у одного редактора.
         self.editor = TrackEditor(owner, log=lambda: self.node.get_logger() if self.node is not None else _LOG,
                                   restyle=partial(restyle_set, self), follow=partial(follow_edit, self))
+        #: Отдельный заказ посреди сета: сет ждёт его конца и возвращается (#6949).
+        self.breaks = SetBreak(self)
+        #: Заказ одной музыки (``RequestMusicTool.execute``): сюда уходит ``dj_set``, когда сета не просили.
+        self.single: Optional[Callable[..., MCPToolResult]] = None
 
     @property
     def name(self) -> str:
@@ -616,14 +647,15 @@ class DjSetTool(MCPTool):
         человеком, важнее ``tracks`` от LLM (:func:`brief_args`); и тему: тема LLM не из реплики (взята из истории
         диалога, 06.10 18:04) — тема реплики (``theme_grounding``). ``styles``/``minutes`` LLM — подсказка: стили и
         время из слов человека решает код (``GenSetMaker.plan``)."""
-        refusal = set_refusal(heard_text, self.running) if action == "start" else None
-        if refusal is not None:
-            return tool_result(refusal, "сет не начался")
+        early = early_set_answer(self, action, heard_text, theme, turn_id)
+        if early is not None:
+            return early
         brief = split_brief(heard_text)
         heard_text, heard_length, style, styles, spec_note = brief_args(heard_text, style, styles)
         tracks = heard_length or tracks
-        free, theme_named, look = False, True, None
+        free, theme_named, look, mode = False, True, None, ""
         if action == "start":  # «диджей X» одним видом
+            mode, heard_text, theme = self.render.of_set(heard_text, theme)  # «чередуй…» — способ, а не тема
             slots, look = asked_set(self, theme, persona_title(persona) or None, heard_text, brief)
             theme, persona, free, theme_named = slots
         with self._lock:
@@ -637,8 +669,9 @@ class DjSetTool(MCPTool):
                     return MCPToolResult(success=False, error=str(exc))
                 # окно стиля словами человека («гранж» → rock/grunge, ADR-0153 S5); нет слов — окно выбирает план
                 window = match_window_text(key, heard_text, theme)
-                result = self._start(theme or "", persona, key, named, window, heard_text,
-                                     hints=(styles, minutes), free=free, theme_named=theme_named, look=look)
+                order = SetOrder(theme or "", persona, key, window, named, heard_text, styles, minutes, free,
+                                 theme_named, look, mode)
+                result = self.render.opening(order, self._start(order))
                 begin_intro(self, look, result)
             else:
                 return MCPToolResult(success=False, error=f"action={action!r}: есть только start и stop")
@@ -717,48 +750,31 @@ class DjSetTool(MCPTool):
             return max(1, session.tracks - session.track_no), f"остаток {session.set_id}"
         return DEFAULT_TRACKS, "по умолчанию"
 
-    def _start(self, theme: str, persona: Optional[str], style: str = kn.DEFAULT_STYLE,
-               tracks: Optional[int] = None, window: Optional[str] = None,
-               heard_text: Optional[str] = None,
-               hints: Tuple[Optional[List[str]], Optional[int]] = (None, None), free: bool = False,
-               theme_named: bool = True, engine: str = "", look: Optional[SetLook] = None) -> Dict[str, Any]:
-        """Сет: путь каждого трека — кэш, генерация (:func:`generated_set`); синтез-сет (ADR-0149) — только запас
-        (В13), тогда фраза кода ``source_note`` говорит почему. ``free`` — без платной генерации (смена настроения
-        сета, :func:`restyle_set`); ``theme_named`` — тему назвал человек (по ней в кэше ничего — заказ темы; иначе
-        сначала кэш стиля, решение Шифу 29.10 «давай В»); ``engine`` — движок, названный для идущего сета; ``look`` —
-        образ диджея (:mod:`set_look`)."""
-        length, why = self.set_length(tracks)
-        generated, fallback = generated_set(self, theme, (style, window), persona, (length, why), heard_text, hints,
-                                            free, theme_named, engine, look)
+    def _start(self, order: SetOrder) -> Dict[str, Any]:
+        """Сет: путь каждого трека — кэш, генерация (:func:`generated_set`); синтез-сет (ADR-0149) — по слову человека
+        («вживую») и запас (В13), тогда фраза кода ``source_note`` говорит почему."""
+        theme, persona, look = order.theme, order.persona, order.look
+        length, why = self.set_length(order.tracks)
+        generated, fallback = generated_set(self, order, (length, why))
         if generated is not None:
             return generated
-        style, window = fallback.style, fallback.window
+        played = replace(order, style=fallback.style, window=fallback.window)
         set_seed = self._seed()  # до профиля: сид сета выбирает и мелодии широкого пула (#6884 Б5)
-        profile = set_profile(self, theme, style, set_seed, look)
+        profile = set_profile(self, theme, played.style, set_seed, look)
         if self._not_found:  # названное не нашлось — не пул по хешу темы вместо него; идущий сет не трогаем
             return {"ok": False, "reason": NOT_FOUND, "theme": theme, "missing": list(self._not_found),
                     "message": set_not_found_text(self._not_found)}
         self._drop_session()
         set_id = f"set{set_seed % 100000:05d}"
         logger = self.node.get_logger() if self.node is not None else None
-        plan = seed_plan(self._scores, profile, set_seed, length, set_id, self._memory.peek(), logger or _LOG,
-                         genre=window, references=list(self._melodies(profile.theme_hooks).values()),
-                         ask=asked_sound(look))
-        plan = look_plan(plan, look)
+        plan = live_plan(self, profile, played, set_seed, length, set_id, logger or _LOG)
         (logger or _LOG).info(f"🎛️ [dj_set] {set_id} длина сета: {length} ({why}), "
                               f"энергия={[t.energy for t in plan.tracks]}")
-        materials = self.plan_materials(plan, logger)
         self._facts = self._transition_lines(persona, logger, self._missing)
-        box = SetPlanBox(plan, self._melodies, lines=self._facts, logger=logger)
-        base = plan_source(box.current, self._memory, materials, live_s=live_theme_s(self.adapter),  # #6949 Ж2
-                           # что человек поправил в сете, держится и в следующих треках
-                           build=opened(self.editor.recipes.build, look))
-        self._facts.forecast = getattr(base, "upcoming", None)  # «дальше будет» — из той же очереди, что компоновка
-        live = LiveConductor(self._owner, self.adapter, self.editor.recipes.variant,
-                             lambda track, deck: deck_program(track, deck, False), logger=logger,
-                             publish=self.publish_code, set_id=set_id)  # #6949: смены и код на мостик
-        session = SetSession(self._owner, live.source(lambda no, deck: box.compose_mark(base(no, deck), no)),
-                             set_id=set_id, bpm=plan.bpm, logger=logger, on_track_started=live.started(box.on_started),
+        live = LiveSide(self, plan, self._facts, logger, look=look)
+        self._facts.forecast = live.upcoming  # «дальше будет» — из той же очереди, что компоновка
+        session = SetSession(self._owner, live.source, set_id=set_id, bpm=plan.bpm, logger=logger,
+                             on_track_started=live.started,
                              dj={"theme": theme, "persona": persona, "style": plan.style, "source": SOURCE_SYNTH},
                              tracks_dir=self._tracks_dir, tracks=length)
         result = session.start()
@@ -766,16 +782,18 @@ class DjSetTool(MCPTool):
         self._last = self._session or self._last
         reasoner = None
         if self._session is not None:  # звук уже поставлен seeded-планом; LLM — в фоне (§4.8)
-            self._last_dj, self._last_engine, self.editor.live = (theme, persona), fallback.engine, live
-            self._last_look = look
+            self._last_dj, self.editor.live, self._last_look = (theme, persona), live.conductor, look
+            self.render.begin(order, session, LIVE, live)
             if refinable(look):
-                reasoner = self._reasoner.request(set_id, theme, plan, lambda ref: (box.apply(ref), session.replan()))
+                reasoner = self._reasoner.request(set_id, theme, plan,
+                                                  lambda ref: (live.box.apply(ref), session.replan()))
         return noted({**result, "theme": theme, "style": plan.style, "genre": plan.genre,
                       "theme_source": profile.source, "seed": set_seed, "tracks": length, "reasoner": reasoner},
                      fallback.note)
 
     def _drop_session(self) -> None:
-        """Новый сет снимает идущий (под замком ``execute``)."""
+        """Новый сет снимает идущий, а ждущий уже не вернётся (под замком ``execute``)."""
+        self.breaks.drop()
         self._session_turn = None
         if self._session is not None:
             self._session.stop("new_set")
@@ -785,24 +803,11 @@ class DjSetTool(MCPTool):
         """Сет из генерации заиграл (ADR-0158 PR-8): он — идущий сет (стоп, «что играет», «продолжай»); ``lines`` —
         его факты играющего трека (``status`` отвечает по ним, как у сета синтезом; #4006)."""
         self._session, self._last, self._facts, self._last_dj = session, session, lines, (theme, persona)
-        self._last_engine, self._last_look = "", look
+        self._last_look = look
 
     def status(self) -> Dict[str, Any]:
-        """Сет для ``get_music_state``: идёт (трек N из M), окончен сам или его нет; фразу строит код (ADR-0148)."""
-        session = self._last
-        if session is None:
-            return {"active": False, "message": "Диджей-сета не было."}
-        info = {"set_id": session.set_id, "tracks": session.tracks, "track_no": session.track_no}
-        now = self._facts.now() if self._facts is not None else {}
-        if session.active and now:  # описание трека - из фактов деки (название, стиль, темп) и сета (мелодия, план)
-            text = now_playing_text({**brief_facts(self._owner), **now})
-            return {**info, **now, "active": True, "message": f"Идёт диджей-сет. {text}"}
-        if session.active:
-            return {**info, "active": True, "message": f"Идёт диджей-сет: трек {session.track_no} из {session.tracks}."}
-        if session.ended:
-            return {**info, "active": False, "ended": True,
-                    "message": f"Диджей-сет закончился сам: сыграны все {session.tracks} из {session.tracks}."}
-        return {**info, "active": False, "ended": False, "message": "Диджей-сет остановлен."}
+        """Сет для ``get_music_state`` (:func:`set_break.set_status`)."""
+        return set_status(self)
 
     def _transition_lines(self, persona: Optional[str], logger: Any, missing: Tuple[str, ...] = ()) -> TransitionLines:
         """Факты и реплики сета — одни правила для сета синтезом и сета из генерации (#4006): факты (мелодия трека,
@@ -814,19 +819,46 @@ class DjSetTool(MCPTool):
                                publish=getattr(self._owner, "update_dj", None), fold=latin_fold, logger=logger)
 
     def close_set(self, reason: str) -> None:
-        """Закрыть идущий сет: деку занимает другой запрос (``request_music``)."""
+        """Закрыть сет — и идущий, и тот, что ждёт конца заказа: музыку выключают (``MCPServer._stop_deck``)."""
+        self.breaks.drop()
         with self._lock:
             session, self._session, self._session_turn = self._session, None, None
         if session is not None:
             session.stop(reason)
 
+    def give_way(self, reason: str) -> None:
+        """Деку занимает отдельный заказ (``request_music``, хор, трек кэша): идущий сет ждёт его конца и вернётся
+        (:mod:`set_break`)."""
+        with self._lock:
+            session, self._session, self._session_turn = self._session, None, None
+            if session is not None and session.active:
+                self.breaks.begin(session, reason)
+
     def _stop(self) -> MCPToolResult:
-        """Стоп сета, а без сета — деки v2 (одиночный трек ``request_music``)."""
+        """Стоп сета, а без сета — деки v2 (одиночный трек ``request_music``); ждущий сет не вернётся, а заказ,
+        который готовится, не зазвучит."""
+        self.breaks.drop()
+        self._owner.coming.drop()
         session, self._session = self._session, None
         if session is None or not session.active:  # сета нет или он доиграл сам — стоп деки v2
             result = self._owner.stop("user_stop")
             return MCPToolResult(success=True, data={**result, "was_playing": result.get("track_id") is not None})
         return MCPToolResult(success=True, data={**session.stop("user_stop"), "was_playing": True})
+
+
+def early_set_answer(dj: DjSetTool, action: str, heard_text: Optional[str], theme: Optional[str] = None,
+                     turn_id: Optional[str] = None) -> Optional[MCPToolResult]:
+    """Просьба о сете, для которой новый не нужен: «вернись к сету», пока он ждёт конца заказа
+    (``SetBreak.called_back``, #6949), — и заказ одной музыки, когда в реплике сета нет (:func:`set_refusal`)."""
+    back = dj.breaks.called_back(action, heard_text)
+    if back is not None:
+        return tool_result(confirmed(back, dj._confirm), "сет не вернулся")  # noqa: SLF001
+    refusal = set_refusal(heard_text, dj.running) if action == "start" else None
+    if refusal is None or heard_text is None:
+        return None
+    if dj.single is None:
+        return tool_result(refusal, "сет не начался")
+    return one_track(dj, heard_text, theme, turn_id)
 
 
 def restyle_set(dj: DjSetTool, style: str) -> Dict[str, Any]:
@@ -835,14 +867,14 @@ def restyle_set(dj: DjSetTool, style: str) -> Dict[str, Any]:
     Решает правка (``track_edit.plan_edit``, ``knowledge.SET_VIBES``), а не модель; реплики хода нет — её слова не
     становятся темой. Платной генерации смена настроения не заказывает (решение 29.10: иначе каждый прогон n607 —
     деньги): путь трека — кэш стиля, кэш не закрывает остаток — сет синтезом (``free``, :func:`synth_instead`);
-    сет просили «на синтезаторе» — синтезом и дальше. Темп — нового стиля, тональность человека остаётся. Сета нет —
-    ``ok: false``."""
+    сет просили «на синтезаторе», «дальше вживую» или вперемешку — так и дальше (``RenderSwitch.asked``). Темп —
+    нового стиля, тональность человека остаётся. Сета нет — ``ok: false``."""
     last = dj._last_dj  # noqa: SLF001 — тема и персона идущего сета
     if not dj.running or last is None:
         return {"ok": False, "reason": "no_set"}
     with dj._lock:  # noqa: SLF001 — как ``execute``: один сет за раз
-        result = dj._start(last[0], last[1], style, free=True, engine=dj._last_engine,  # noqa: SLF001
-                           look=same_look(dj, tempo=False))
+        order = SetOrder(last[0], last[1], style, free=True, look=same_look(dj, tempo=False), mode=dj.render.asked)
+        result = dj.render.opening(order, dj._start(order))  # noqa: SLF001
     result = confirmed(result, dj._confirm)  # noqa: SLF001 — ждём started вне замка
     dj._session_turn = None  # noqa: SLF001
     return {**result, "ok": bool(result.get("ok"))}
@@ -874,6 +906,7 @@ class RequestMusicTool(MCPTool):
         super().__init__(node)
         self._owner = owner
         self._dj = dj
+        dj.single = self.execute
         library = getattr(dj, "library", None) or _shared(_rtttl_library)  # та же, что у сета: открывается один раз
         self._melodies = melodies or library_melodies(library)
         self._seed = seed
@@ -897,10 +930,15 @@ class RequestMusicTool(MCPTool):
         self.backing: Optional[BackingDeck] = None
         #: «Спой хором …» (#5542): мелодия голосами Химеры — ``choir_order.ChoirOrder``, ставит ``mcp_server``.
         self.choir: Any = None
+        #: «Зачитай битбокс» (#5542) — ``beatbox_order.BeatboxOrder``, ставит ``mcp_server``.
+        self.beatbox: Any = None
         #: Громкость музыки по словам заказа («только негромко»): шаг мастер-фейдера ставит ``mcp_server`` (``order_level``).
         self.level: Optional[LevelSetter] = None
-        #: Правка играющего (#4029) — тул ``edit_music``: редактор один с сетом (#6949).
+        #: Правка играющего (#4029) — тул ``edit_music``: редактор один с сетом (#6949), как и способ играть, и
+        #: возвращение в сет после отдельного заказа.
         self.editor: TrackEditor = dj.editor
+        self.render: RenderSwitch = dj.render
+        self.breaks: SetBreak = dj.breaks
         #: Живой свой синт-трек заказа (#6949): вариации по фразам, правка человека держится и в них.
         self.live = LiveOrder(owner, dj, render, logger=self._log())
         # кавер пьесы (ADR-0158 PR-4): ``cover`` — gen.cover.CoverMaker; нет — кавер-кандидатов нет
@@ -910,7 +948,8 @@ class RequestMusicTool(MCPTool):
         # судить слова нечем, разбора нет (название как от грамматики), если разборщик не передан явно
         self._slots = slots or (None if words is not None else RequestSlotParser(
             lambda text: terms(library(), text), Catalog(library, getattr(dj, "_scores", None)), ask=slots_ask,
-            named=lambda work: whole_title(self._pieces, work), log=self._log))
+            named=lambda work: whole_title(self._pieces, work), log=self._log,
+            memory=SlotMemory(lambda: db_path_of(library()), log=self._log)))
 
     def warm(self) -> threading.Thread:
         """Прогреть путь одиночной пьесы в фоне (#3577: первый заказ после рестарта — 4.6 с при бюджете 2.5 с):
@@ -940,13 +979,14 @@ class RequestMusicTool(MCPTool):
         return [
             # Схема для LLM — только track/melody. ``backing`` (BACKING_INTENT) заказывает код выступления, ``known``
             # (KNOWN_INTENT) спрашивает код хода; enum не строгий, чтобы тул принял их от кода, а LLM-путь отказывает
-            # в ``PlanToolExecutor.execute`` (#3700).
+            # в ``PlanToolExecutor.execute`` (#3700). Так же и ``mood``: настроение подложки ``beatbox`` — не
+            # настроение синта, а петля робота (#5542).
             MCPToolParameter(name="intent", type="string",
                              description="track — трек, melody — мелодия по названию",
                              enum=["track", "melody"], enum_strict=False),
             MCPToolParameter(name="text", type="string", description="Слова человека дословно, без пересказа"),
             MCPToolParameter(name="mood", type="string", description="Настроение трека", required=False,
-                             enum=sorted(kn.MOOD_ENERGY)),
+                             enum=sorted(kn.MOOD_ENERGY), enum_strict=False),
             MCPToolParameter(name="genre", type="string", description="Жанр; auto — решает код", required=False,
                              enum=["auto", "club", "classical", "folk", "rock"]),
             MCPToolParameter(name="engine", type="string", required=False,
@@ -972,27 +1012,31 @@ class RequestMusicTool(MCPTool):
     def execute(self, intent: str = "track", text: str = "", mood: Optional[str] = None,
                 genre: Optional[str] = None, turn_id: Optional[str] = None,
                 heard_text: Optional[str] = None, min_seconds: Optional[float] = None,
-                engine: Optional[str] = None, chat: Optional[str] = None) -> MCPToolResult:
-        """``turn_id``, ``heard_text`` и ``chat`` — скрытые аргументы хода (``llm_adapter.TURN_CONTEXT_ARGS``): сет
-        этого хода не снимается; инструмент («на балалайке») — из реплики хода (:func:`lead_for`), LLM его не
-        выбирает; ``chat`` — чат Телеграма, откуда просят (туда уходит запись песни). ``backing`` и ``known`` —
-        вызовы кода, не модели (:func:`code_call`)."""
+                engine: Optional[str] = None, chat: Optional[str] = None,
+                recited: Optional[str] = None) -> MCPToolResult:
+        """``turn_id``, ``heard_text``, ``chat`` и ``recited`` — скрытые аргументы хода
+        (``llm_adapter.TURN_CONTEXT_ARGS``): сет этого хода не снимается; инструмент («на балалайке») — из реплики хода
+        (:func:`lead_for`), LLM его не выбирает; ``chat`` — чат Телеграма, откуда просят (туда уходит запись песни);
+        ``recited`` — что робот только что прочёл («спой хором эту песню»). ``backing`` и ``known`` — вызовы кода, не
+        модели (:func:`code_call`)."""
         asked = code_call(self, intent, text, mood, min_seconds)
         if asked is not None:
             return asked
         heard_text = song_words(heard_text)  # «…и поздравь всех» говорит ход, в названии его нет (#5542)
-        result = self.order(intent, text, mood, genre, turn_id, heard_text, engine=engine, chat=chat)
+        result = self.breaks.told(
+            self.order(intent, text, mood, genre, turn_id, heard_text, engine=engine, chat=chat, recited=recited))
         return with_level(result, heard_text or text, self.level, self._log())  # «негромко» в заказе - код, #4136
 
     def order(self, intent: str = "track", text: str = "", mood: Optional[str] = None, genre: Optional[str] = None,
               turn_id: Optional[str] = None, heard_text: Optional[str] = None,
               ask: Optional[SourceAsk] = None, gen_failed: str = "", engine: Optional[str] = None,
-              chat: Optional[str] = None) -> MCPToolResult:
+              chat: Optional[str] = None, recited: Optional[str] = None) -> MCPToolResult:
         """Заказ: путь музыки решает код (ADR-0158 PR-3) по просьбе ``ask`` (нет — слова реплики хода), затем
         синтез/пьеса как раньше, трек кэша (:meth:`_play_cache`) или честный отказ с фразой кода."""
-        early = early_answer(self, self._dj.started_in_turn(turn_id), intent, text, heard_text, turn_id, chat)
+        early = early_answer(self, self._dj.started_in_turn(turn_id), intent, text, heard_text, turn_id, chat, recited)
         if early is not None:
             return early
+        mood = known_mood(mood)
         said = (intent, text, mood, genre, turn_id, heard_text)  # песне и инструменталу срок нужен словами заказа
         seconds, text, heard_text = asked_time(text, heard_text)  # «на пять минут» — срок, а не название (#3609)
         classic = intent == "melody" or genre in CLASSIC_GENRES
@@ -1000,6 +1044,7 @@ class RequestMusicTool(MCPTool):
         # пьеса собирается до выбора пути: кавер (ADR-0158 PR-4) — по её произведению, мост и фолбэк — она сама
         ask = settled_ask(ask or source_ask(heard_text or text), engine, (text, heard_text), classic, self._owner,
                           self._log())
+        ask = self.render.for_order(ask, heard_text, text)  # «сегодня всё вживую» — и этот заказ (#6949)
         piece = self._stage_piece(text, heard_text) if classic else None
         if _asked_back(piece):  # непонятно, что названо (#4016): переспрос, а не песня или пьеса по обрывку
             return tool_result(piece, what)
@@ -1016,7 +1061,6 @@ class RequestMusicTool(MCPTool):
             return tool_result(staged, what)
         staged.update(engine_facts(ask))  # движок трека — в снимок плеера: «ускорь» под ним наследует его (#4013)
         program, once, row, model = unstage(staged)
-        self._dj.close_set("request_music")  # деку снимаем только под собранный заказ
         held = bridge or gen_failed == "pending"
         live = live_candidate(program, staged, piece, held)  # #6949: свой синт-трек живёт
         # мост ожидания генерации (кавер — PR-4, песня — PR-7) держит звук до результата (BridgeHold, PR-8)
@@ -1204,16 +1248,23 @@ def code_call(tool: RequestMusicTool, intent: str, text: str, mood: Optional[str
 
 
 def early_answer(tool: RequestMusicTool, set_id: Optional[str], intent: str, text: str, heard_text: Optional[str],
-                 turn_id: Optional[str], chat: Optional[str] = None) -> Optional[MCPToolResult]:
-    """Заказ, который до выбора пути не доходит: в этом ходе уже запущен сет ``set_id`` или просили хор — «спой хором
-    X», «сочини и спой хором» (#5542), «сыграй X и спой» (#4014). Хора нет (``tool.choir``) — путь прежний, с честным
-    отказом."""
+                 turn_id: Optional[str], chat: Optional[str] = None,
+                 recited: Optional[str] = None) -> Optional[MCPToolResult]:
+    """Заказ, который до выбора пути не доходит: в этом ходе уже запущен сет ``set_id``, просили битбокс (#5542) или
+    хор — «спой хором X», «сочини и спой хором» (#5542), «сыграй X и спой» (#4014). Хора нет (``tool.choir``) — путь
+    прежний, с честным отказом. «Сыграй вживую» под сетом меняет, чем он играет, а не ставит вместо него трек
+    (#6949)."""
     if set_id is not None:
         return tool_result({"ok": False, "reason": SET_PLAYING, "set_id": set_id,
                             "detail": "сет запущен в этом ходе и играет — заказ его не заменяет"},
                            "музыка не заменена")
+    if tool.beatbox is not None and beatbox_asked(text):
+        return tool.beatbox.start(tool, text, turn_id, chat=chat)
+    turned = tool.render.instead_of_order(heard_text or text)
+    if turned is not None:
+        return MCPToolResult(success=True, data=turned)
     asked = choir_words(intent, text, heard_text) if tool.choir is not None else None
-    return tool.choir.start(tool, *asked, turn_id, chat=chat) if asked is not None else None
+    return tool.choir.start(tool, *asked, turn_id, chat=chat, recited=recited or "") if asked is not None else None
 
 
 def classic_outcome(owner: Any, work: str, chosen: Tuple[Any, Dict[str, Any], List[str], int],
@@ -1335,16 +1386,18 @@ class GenerateMusicTool(MCPTool):
         ask = replace(heard, generated=True, vocal=heard.vocal or kind != "instrumental",
                       robot_voice=heard.robot_voice or kind == "robot_song", genre=heard.genre or style or "",
                       engine=ask_engine(heard_text or theme or "", by_meaning=False))
-        return self._request.order("track", theme or heard_text or "", turn_id=turn_id, heard_text=heard_text,
-                                   ask=ask)
+        return self._request.breaks.told(self._request.order(
+            "track", theme or heard_text or "", turn_id=turn_id, heard_text=heard_text, ask=ask))
 
 
 class EditMusicTool(MCPTool):
     """«Сделай бит потяжелее», «ускорь», «убери бас», «верни всё» (#4029, #6949): правка ИГРАЮЩЕЙ музыки, а не заказ
     новой. Виды правки решает код по словам реплики хода (``knowledge.TRACK_EDITS``), слот ``change`` — только когда
     слова их не называют; свой синт-трек, трек синтез-сета (#6949) и бит выступления меняются на ближайшем такте
-    (``engine.track_edit``), готовая запись, пьеса и сет из записей — честный отказ кодом с предложением. Фраза
-    исхода — ``message`` результата."""
+    (``engine.track_edit``); готовой записи, пьесе и сету из записей крутят бас и тон (:mod:`record_eq`), остальное —
+    честный отказ кодом с предложением. «Дальше вживую», «верни готовые», «чередуй» — чем играть дальше
+    (:mod:`render_mode`), «следующий трек» — уйти на него сейчас (:mod:`next_track`). Фраза исхода — ``message``
+    результата."""
 
     event_source = "inproc:player_owner"
 
@@ -1361,14 +1414,17 @@ class EditMusicTool(MCPTool):
         return ("Поменять ИГРАЮЩУЮ музыку на ходу, не заказывая новую: быстрее/медленнее, тяжелее (металличнее), "
                 "мрачнее, светлее, мягче, больше или меньше баса; убрать, оставить одни или вернуть слой — бас, "
                 "барабаны, бочку, хэты, мелодию, аккорды; развить тему, «играй дальше в том же духе». Свой бит и бит "
-                "выступления меняются на ближайшем такте, выступление не прерывается; готовую запись так не "
-                "изменить — тул честно скажет, что может. Что сказать, вернёт тул.")
+                "выступления меняются на ближайшем такте, выступление не прерывается; у готовой записи и пьесы "
+                "меняются бас и тон, а темп и инструменты — нет: тул честно скажет. Здесь же — чем играть дальше: "
+                "«дальше вживую», «верни готовые», «чередуй живые и готовые»; и следующий трек сета, когда просят "
+                "переключить: change=next_track. Что сказать, вернёт тул.")
 
     @property
     def parameters(self) -> List[MCPToolParameter]:
         return [
-            MCPToolParameter(name="change", type="string", required=False, enum=list(kn.TRACK_EDITS),
-                             description="Что поменять, если человек сказал это не прямыми словами"),
+            MCPToolParameter(name="change", type="string", required=False, enum=[*kn.TRACK_EDITS, kn.NEXT_TRACK],
+                             description="Что поменять, если человек сказал это не прямыми словами; "
+                                         "next_track — следующий трек сета"),
         ]
 
     @property
@@ -1387,20 +1443,21 @@ class EditMusicTool(MCPTool):
                 heard_text: Optional[str] = None) -> MCPToolResult:
         """``heard_text`` — скрытый аргумент хода (``llm_adapter.TURN_CONTEXT_ARGS``): виды правки — из него."""
         slot = (change,) if change in kn.TRACK_EDITS else ()
-        data = self._request.editor.edit(slot, heard_text)
+        if next_asked(self._request, change, heard_text):
+            data = next_track(self._request._dj)  # noqa: SLF001 — тул сета: он у заказа музыки один
+        else:
+            data = edit_or_switch(self._request, slot, heard_text)
         if data.get("ok"):
             return MCPToolResult(success=True, data=data)
         return MCPToolResult(success=False, data=data, error=str(data.get("message") or "музыка не изменилась"))
 
 
 class SynthFallback(NamedTuple):
-    """Синтез-сет запасом (В13): стиль, окно, фраза кода, почему не кэш и не генерация («» — молчать), и движок,
-    которым просили играть («» — не назван)."""
+    """Синтез-сет запасом (В13): стиль, окно и фраза кода, почему не кэш и не генерация («» — молчать)."""
 
     style: str
     window: Optional[str]
     note: str = ""
-    engine: str = ""
 
 
 def noted(result: Dict[str, Any], note: str) -> Dict[str, Any]:
@@ -1424,44 +1481,63 @@ def synth_instead(plan: Any, key: str, window: Optional[str], free: bool) -> Opt
     return SynthFallback(fallback, window if fallback == key else None, synth_set_note(plan.gen_reason(), fallback))
 
 
-def generated_set(dj: DjSetTool, theme: str, style: Tuple[str, Optional[str]], persona: Optional[str],
-                  length: Tuple[int, str], heard_text: Optional[str],
-                  hints: Tuple[Optional[List[str]], Optional[int]] = (None, None), free: bool = False,
-                  theme_named: bool = True, engine: str = "",
-                  look: Optional[SetLook] = None) -> Tuple[Optional[Dict[str, Any]], SynthFallback]:
+def records_plan(dj: DjSetTool, order: SetOrder, tracks: int, named: bool) -> Any:
+    """Чем закрыть ``tracks`` треков заказа готовым — кэш, генерация или ничем (``GenSetMaker.plan``); ``named`` — число
+    треков точное. У сета в образе диджея каверы — только по его словам, стили треков — его; ``order.free`` — без
+    платной генерации (смена настроения сета, #4173: путь трека — только кэш)."""
+    makers, look = dj.gen_sets, order.look
+    genre, styles = order_styles(look, order.genre, order.styles or ())
+    topic = order.theme if look is None else look.topic
+    log = dj.node.get_logger() if dj.node is not None else _LOG
+    covers = (theme_covers(dj, topic, dj._seed(), log,  # noqa: SLF001 — В14/В16: каверы произведений темы
+                           library_records(dj.library)) if topic and makers.cover_ready() else [])
+    return makers.plan(order.theme, genre, order.heard_text, tracks, named=named, styles=styles,
+                       minutes=order.minutes, covers=covers, gen_failed=kn.SET_VIBE_NO_GEN if order.free else "",
+                       theme_named=order.theme_named, engine=order.engine, sound=asked_sound(look))
+
+
+def records_for(dj: DjSetTool, order: SetOrder, tracks: int) -> Any:
+    """Записи на ``tracks`` следующих треков сета, который играл вживую («верни готовые», #6949): тема и стили — его
+    заказа, длина уже решена. Ни кэша, ни генерации — ``None``."""
+    from .gen.gen_session import slot_genres
+
+    if dj.gen_sets is None:
+        return None
+    genre, hints = order_styles(order.look, order.genre, order.styles or ())
+    styles, _unknown = slot_genres(order.heard_text, hints, genre)
+    rest = replace(order, style=AUTO_STYLE, window=None, heard_text=None, styles=styles, minutes=None, mode="")
+    plan = records_plan(dj, rest, tracks, True)
+    return plan if plan.played() else None
+
+
+def generated_set(dj: DjSetTool, order: SetOrder,
+                  length: Tuple[int, str]) -> Tuple[Optional[Dict[str, Any]], SynthFallback]:
     """Сет из кэша и генерации (ADR-0158 PR-8, решение Шифу 14.10 — любой сет: тема, стиль, auto) →
     ``(результат, …)``; ни у одного трека нет пути кэша/генерации — ``(None, запас)``: синтез-сет первым стилем,
     который синтез играет, с фразой почему; исполнителя нет — ``(None, запас)`` стилем сета без фразы, как раньше.
     Синтез стили сета не играет (джаз, рок без денег и кэша) — отказ с фразой кода, идущий сет не снят.
-    ``style`` — ``(стиль сета, окно)``, ``length`` — ``(длина, откуда)``; ``free`` — без платной генерации
-    (смена настроения сета, #4173: путь трека — только кэш, иначе синтез, :func:`synth_instead`); ``engine`` —
-    движок, названный для идущего сета; ``look`` — образ диджея (:mod:`set_look`): каверы — только по его словам,
-    стили треков — его."""
-    key, window = style
+    ``length`` — ``(длина, откуда)``. Сет вперемешку заказывает записи только на половину треков."""
+    theme, look = order.theme, order.look
     makers = dj.gen_sets
     if makers is None:
-        return None, SynthFallback(key, window)
-    genre, styles = order_styles(look, window if window in kn.GEN_STYLES else key, hints[0] or ())
-    log = dj.node.get_logger() if dj.node is not None else _LOG
-    topic = theme if look is None else look.topic
-    covers = (theme_covers(dj, topic, dj._seed(), log,  # noqa: SLF001 — В14/В16: каверы произведений темы
-                           library_records(dj.library)) if topic and makers.cover_ready() else [])
-    plan = makers.plan(theme, genre, heard_text, length[0], named=length[1] == "названо", styles=styles,
-                       minutes=hints[1], covers=covers, gen_failed=kn.SET_VIBE_NO_GEN if free else "",
-                       theme_named=theme_named, engine=engine, sound=asked_sound(look))
-    instead = synth_instead(plan, key, window, free)  # окно — у стиля сета, не у стиля запаса
+        return None, SynthFallback(order.style, order.window)
+    plan = records_plan(dj, order, length[0], length[1] == "названо")
+    instead = synth_instead(plan, order.style, order.window, order.free)  # окно — у стиля сета, не у стиля запаса
     if instead is not None:
-        return None, instead._replace(engine=plan.engine)
+        return None, instead
     seed = dj._seed()  # noqa: SLF001 — тот же сид, что у сета синтезом
     set_id = f"gen{seed % 100000:05d}"
-    lines = dj._transition_lines(persona, log)  # noqa: SLF001 — реплика на каждом переходе, как у сета синтезом
-    result = makers.start(plan, dj._owner, theme=theme, persona=persona, set_id=set_id,  # noqa: SLF001
+    lines = dj._transition_lines(order.persona,  # noqa: SLF001 — реплика на каждом переходе, как у сета синтезом
+                                 dj.node.get_logger() if dj.node is not None else _LOG)
+    result = makers.start(plan, dj._owner, theme=theme, persona=order.persona, set_id=set_id,  # noqa: SLF001
                           bridge=bridge_source(dj, theme, set_id, seed, look), speak=dj._speak,  # noqa: SLF001
-                          replace_set=dj._drop_session, lines=lines, look=look)  # noqa: SLF001
-    session = result.pop("session", None)
+                          replace_set=dj._drop_session, lines=lines, look=look,  # noqa: SLF001
+                          records=(len(plan.played()) + 1) // 2 if order.mode == MIX else None)
+    session, records = result.pop("session", None), result.pop("records", None)
     if session is not None:
-        dj.adopt(session, theme, persona, lines, look)
-    return {**result, "seed": seed}, SynthFallback(key, window)
+        dj.adopt(session, theme, order.persona, lines, look)
+        dj.render.begin(order, session, READY, records)
+    return {**result, "seed": seed}, SynthFallback(order.style, order.window)
 
 
 def bridge_find(dj: Any, gen_failed: str) -> Optional[ThemeFinder]:
@@ -1472,13 +1548,15 @@ def bridge_find(dj: Any, gen_failed: str) -> Optional[ThemeFinder]:
 
 def play_bridged(req: RequestMusicTool, program: Any, staged: Dict[str, Any], played: Tuple[Any, bool],
                  held: bool, seconds: Optional[float] = None) -> Tuple[Dict[str, Any], Any]:
-    """Запуск собранного заказа: ``(результат, мост ожидания | None)``. Мост ожидания генерации (``held``) — сет из
-    двух треков ``BridgeHold``: мост держит звук до результата/провала, результат входит кроссфейдом (ADR-0158 PR-8).
+    """Запуск собранного заказа: ``(результат, мост ожидания | None)``; идущий сет уступает ему деку. Мост ожидания
+    генерации (``held``) — сет из двух треков ``BridgeHold``: мост держит звук до результата/провала, результат
+    входит кроссфейдом (ADR-0158 PR-8).
     Человек назвал срок (``seconds``, #3609) — трек звучит столько и кончается, и пьеса, и трек стиля; мосту конец —
     то, чего он ждёт."""
+    req._dj.give_way("request_music")  # noqa: SLF001 — деку снимаем только под собранный заказ
     facts, bridge_model = track_facts(staged), staged.pop("bridge_model", None) or played[0]
     if not held or bridge_model is None:
-        length = play_length(program, played[1], seconds, req._log())  # noqa: SLF001
+        length = play_length(program, played[1], req.breaks.length(played[1], seconds), req._log())  # noqa: SLF001
         return confirmed({**req._owner.play(program, dj=facts, **length), **staged}, req._confirm), None  # noqa: SLF001
     result = confirmed({**hold_start(req)(bridge_model, program, facts), **staged}, req._confirm)  # noqa: SLF001
     if not result.get("ok"):
@@ -1503,7 +1581,7 @@ def hold_start(req: RequestMusicTool) -> Callable[[Any, Any, Mapping[str, Any]],
 def play_cache(play: Callable[..., MCPToolResult], route: Route, what: str,
                hold: Optional[Callable[..., Dict[str, Any]]] = None,
                seconds: Optional[float] = None) -> MCPToolResult:
-    """Трек кэша — ``play_library_track`` на деке владельца (ADR-0158 PR-2): сет закрывает и деку заменяет он
+    """Трек кэша — ``play_library_track`` на деке владельца (ADR-0158 PR-2): сет уступает деку и трек ставит он
     сам, ``ok`` — только по ``started`` запуска; ``track_id`` результата — id запуска на деке. ``hold``
     (:func:`hold_start`) — трек кэша мостом ожидания песни: петля с кроссфейдом, пока песня пишется, а не один
     проход и тишина. ``seconds`` — срок человека: у моста его нет, срок отзвучит то, что он ждёт."""
@@ -1531,12 +1609,13 @@ def live_candidate(program: Any, staged: Mapping[str, Any], piece: Any, held: bo
 
 def unstage(staged: Dict[str, Any]) -> Tuple[Any, bool, Dict[str, Any], Any]:
     """Снять с собранного заказа ``(программа, once, строка истории, модель трека)``; у пьесы — фраза кода о ней
-    из результата (ADR-0157 R6), её же скажет голос."""
+    из результата (ADR-0157 R6), её же скажет голос: ход диалога читает ``source_message``
+    (``rob_box_dialog.knowledge.OUTCOME_OWNER_TEXT``), без неё — общее «Включаю музыку.»."""
     program, once, row = staged.pop("program"), staged.pop("once"), staged.pop("history", {})
     model = staged.pop("track", None)
     if "played" in staged:
         from rob_box_dialog_host.media_phrases import launch_text
-        staged["message"] = launch_text("", staged)
+        staged["message"] = staged["source_message"] = launch_text("", staged)
     return program, once, row, model
 
 

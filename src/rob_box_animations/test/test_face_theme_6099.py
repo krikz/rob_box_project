@@ -29,11 +29,17 @@ MUSIC = '{"state": "playing", "track_id": "t1", "dj": {"bpm": %s, "started_at": 
 STOPPED = '{"state": "idle"}'
 
 
+def seen(d: FaceDirector, now: float) -> None:
+    """Кто-то в кадре: одинокий кадр директор за человека не считает."""
+    d.note_frame(False, now - 0.5)
+    d.note_frame(False, now)
+
+
 def awake(t0: float, **kw) -> FaceDirector:
     d = FaceDirector(t0 - 8.0, voice_timeout_s=3 * VIBE_DECAY_S, **kw)
     d.voice_seen(t0)
     d._wake_until = t0
-    d.note_frame(False, t0)  # кто-то в кадре: не «никого»
+    seen(d, t0)  # не «никого»
     d.theme_at(t0)  # первый кадр: дальше уровень считается от него (у робота — 25 раз в секунду)
     return d
 
@@ -41,7 +47,7 @@ def awake(t0: float, **kw) -> FaceDirector:
 def theme(d: FaceDirector, now: float):
     """(стиль темы, уровень) после того, как директор посмотрел на обстановку."""
     d.voice_seen(now)
-    d.note_frame(False, now)
+    seen(d, now)
     return d.theme_at(now)
 
 

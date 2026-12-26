@@ -21,8 +21,9 @@ PR-5: очередь из одного подготовленного трека
 PR-11: конечный трек (``play(..., once=True)``, classic-песня) — один проход формы, на её конце дека
 снимается, событие ``finished`` и снимок ``idle`` с ``finished_track_id`` (как v1 ``repeat=False``). Последний трек
 сета — тот же конечный трек, только из очереди (``advance(..., once=True)``); о ``finished`` узнаёт ``SetSession``
-(``on_finished``) и закрывает сет. Человек назвал срок («сыграй чардаш на пять минут», #3609) — конец не через
-проход, а через столько долей, сколько дал ``play_time.play_beats`` (``play(..., beats=...)``).
+(``on_finished``) и закрывает сет, а о том, что дека освободилась сама, — ``set_break.SetBreak`` (``on_free``):
+отдельный заказ доиграл, сет продолжается. Человек назвал срок («сыграй чардаш на пять минут», #3609) — конец не
+через проход, а через столько долей, сколько дал ``play_time.play_beats`` (``play(..., beats=...)``).
 """
 
 from __future__ import annotations
@@ -39,6 +40,8 @@ from rob_box_music.model import BEATS_PER_BAR
 from rob_box_music.track_brief import track_brief
 from rob_box_dialog_host.music_player_state import build_music_event_payload, build_music_state_payload
 
+from .coming_order import ComingOrders
+
 _LOG = logging.getLogger(__name__)
 
 #: Источники названной пьесы в фактах заказа (``engine_tools.SOURCE_PIECE``, ``SOURCE_MELODY``).
@@ -47,13 +50,13 @@ PIECE_SOURCES = ("piece", "melody")
 
 def beat_fields(snap: Mapping[str, Any], ts: float) -> Dict[str, Any]:
     """Сетка тактов для ``started`` (ADR-0150 §5.6.3, PR-7c ч.2): когда доля старта трека **звучит** (``beat_at``,
-    одна формула — :func:`rob_box_dialog.plan.sync.beat_heard_at`) и длина такта в долях. Темпа нет — пусто:
-    выступление честно читает без тактов."""
+    одна формула — :func:`rob_box_dialog.plan.sync.beat_heard_at`) и длина такта в долях (у вальса — три, #3609). Темпа
+    нет — пусто: выступление честно читает без тактов."""
     bpm = float(snap.get("bpm") or 0.0)
     if bpm <= 0:
         return {}
     heard = beat_heard_at(ts, float(snap.get("late_beats") or 0.0), bpm, float(snap.get("latency_s") or 0.0))
-    return {"beat_at": round(heard, 4), "bar_beats": float(BEATS_PER_BAR)}
+    return {"beat_at": round(heard, 4), "bar_beats": float(snap.get("bar_beats") or BEATS_PER_BAR)}
 
 
 def content_field(dj: Mapping[str, Any]) -> Dict[str, str]:
@@ -76,6 +79,12 @@ def _choir_fields(once: bool, levels: str, beat: Mapping[str, Any]) -> Dict[str,
     if once and levels and "beat_at" in beat:
         return {"choir_levels": levels, "choir_at": beat["beat_at"]}
     return {}
+
+
+def _tell(listener: Optional[Callable[[Any], None]], what: Any) -> None:
+    """Сказать слушателю события деки, если он есть."""
+    if listener is not None:
+        listener(what)
 
 
 def _length_beats(snap: Mapping[str, Any], beats: Optional[float]) -> float:
@@ -156,6 +165,12 @@ class PlayerOwner:
         self.on_started: Optional[Callable[[Dict[str, Any]], None]] = None
         #: Слушатель ``finished`` конечного трека (``SetSession``: последний трек сета): ``track_id``.
         self.on_finished: Optional[Callable[[str], None]] = None
+        #: Дека освободилась сама — доиграл ``track_id`` (не стоп): сет, который ей уступил, возвращается.
+        self.on_free: Optional[Callable[[str], None]] = None
+        #: Что ещё сказать в снимке, полями ``dj``: чем играть вечер, знает не дека (``evening.Evening.facts``).
+        self.extra: Callable[[], Mapping[str, Any]] = dict
+        #: Заказы, которые готовятся и встанут на деку сами: их видно в снимке, и стоп их отменяет.
+        self.coming = ComingOrders(self.publish_state)
 
     def play(self, program: Any, dj: Optional[Mapping[str, Any]] = None, *, once: bool = False,
              choir_levels: str = "", beats: Optional[float] = None) -> Dict[str, Any]:
@@ -208,9 +223,7 @@ class PlayerOwner:
                      + " ".join(f"{k}={v}" for k, v in fields.items()))
         self._publish_event(build_music_event_payload("started", track_id, ts=now, **fields))
         self.publish_state()
-        listener = self.on_started
-        if listener is not None:
-            listener(dict(snap))
+        _tell(self.on_started, dict(snap))
         if track_id == self._once:
             self._adapter.at(float(snap["start_beat"]) + length, lambda: self.finish(track_id))
 
@@ -227,9 +240,8 @@ class PlayerOwner:
         self._log.info(f"🎵 [music] finished track_id={track_id}")
         self._publish_event(build_music_event_payload("finished", track_id, ts=self._clock()))
         self.publish_state(finished_track_id=track_id)
-        listener = self.on_finished
-        if listener is not None:
-            listener(track_id)
+        _tell(self.on_finished, track_id)
+        _tell(self.on_free, track_id)
 
     def enqueue(self, program: Any, expected_previous: str) -> None:
         """Трек N+1 отрендерен и проверен — в очередь (одно место), событие ``queued``."""
@@ -240,13 +252,15 @@ class PlayerOwner:
             "queued", program.track_id, ts=self._clock(), expected_previous=expected_previous))
 
     def advance(self, at_beat: float, dj: Optional[Mapping[str, Any]] = None, *,
-                leave_at: Optional[float] = None, once: bool = False, fade_beats: float = 0.0) -> bool:
+                leave_at: Optional[float] = None, once: bool = False, fade_beats: float = 0.0,
+                tempo: Optional[float] = None) -> bool:
         """Поставить трек из очереди на долю ``at_beat``. ``False`` — ставить нечего.
 
         ``leave_at`` — блэнд: играющий трек звучит до этой доли (граница его формы), потом его
         дека свободна; без него — стык встык на ``at_beat``. ``once`` — конечный трек (последний трек
         сета): один проход формы, потом ``finished`` и ``idle``, как у ``play(..., once=True)``. ``fade_beats`` — ноты
-        файла уходящей деки гаснут за столько долей с ``at_beat`` (вход посреди прохода моста-файла).
+        файла уходящей деки гаснут за столько долей с ``at_beat`` (вход посреди прохода моста-файла). ``tempo`` —
+        темп, на который клок переходит с ``at_beat`` (``None`` — прежний).
 
         Исполняется только артефакт, у которого ``expected_previous`` = играющий трек (I4);
         иначе ``WARNING artifact_stale`` и очередь пуста. Ресурс не прошёл проверку → ``rejected``.
@@ -274,7 +288,7 @@ class PlayerOwner:
         self._adapter.cue(program, at_beat, self.track_started,
                           lambda reason, detail: self._reject(program.track_id, reason, detail), leave_at=leave_at,
                           on_left=lambda: self._log.info(f"🎵 [music] deck {leaving_deck} free track_id={current}"),
-                          fade=(leaving_deck, fade_beats))
+                          fade=(leaving_deck, fade_beats), tempo=tempo)
         self._log.info(f"🎵 [music] cue track_id={program.track_id} deck={program.deck} at_beat={at_beat} "
                        f"leave_at={leave_at} fade={fade_beats:g}" + (" once" if once else ""))
         return True
@@ -385,6 +399,7 @@ class PlayerOwner:
             passes = int(max(0.0, now - current["started_at"]) // pass_s) + 1
             form_ends_at = current["started_at"] + passes * pass_s
             dj.update(choir)
+        dj.update({**self.extra(), **self.coming.facts()})
         self._publish_state(build_music_state_payload(
             playing=current is not None, track_id=(current or {}).get("track_id"),
             form_ends_at=form_ends_at, dj=dj, finished_track_id=finished_track_id, ts=now))

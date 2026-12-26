@@ -511,6 +511,7 @@ def test_music_state_goes_to_session_snapshot(node):
     music = node._session.snapshot.music
     assert (music.state, music.track_id) == ("playing", "t9")
     assert node._session.snapshot.top("DJ") is not None
+    assert music.dj and node._session.snapshot.set_playing  # «играй вживую» под сетом меняет сет (#6949)
 
 
 def test_clear_stop_interrupt_cancels_speech_of_epoch(node):
@@ -828,6 +829,39 @@ def test_the_sing_route_asks_the_music_process_whether_the_piece_is_known_3609(m
     )
     host = dn.build_sing(node, lambda: [])
     assert host("сыграй калинку", (), False) == "play:named" and asked == [(node, "сыграй калинку")]
+
+
+def test_in_a_live_evening_the_sing_route_leaves_out_the_generation_6949():
+    """«Сегодня всё играем вживую» хост читает из последнего снимка плеера ноды: песню поёт сам робот."""
+    import logging
+
+    node = types.SimpleNamespace(
+        get_parameter=lambda name: types.SimpleNamespace(value="deterministic"),
+        get_logger=lambda: logging.getLogger("dialog_node_test"),
+        _music_player_state=None,
+    )
+    host = dn.build_sing(node, lambda: [])
+    metal = "Робот, спой метал про енота"  # синт метал не играет: обычным вечером перевес у генерации
+    assert host(metal, (), False) == "generate:song:V6"
+    node._music_player_state = types.SimpleNamespace(dj_info={"live_until": time.time() + 60})
+    assert host(metal, (), False) == "live:song"
+    node._music_player_state = types.SimpleNamespace(dj_info={"enabled": False})
+    assert host(metal, (), False) == "generate:song:V6"
+
+
+def test_next_track_calls_back_the_set_that_waits_for_a_song_6949():
+    """Что сет ждёт конца заказанной песни, хост читает из последнего снимка плеера ноды: «следующий трек» — кодом."""
+    import logging
+
+    node = types.SimpleNamespace(
+        get_parameter=lambda name: types.SimpleNamespace(value="deterministic"),
+        get_logger=lambda: logging.getLogger("dialog_node_test"),
+        _music_player_state=types.SimpleNamespace(dj_info={"set_waits": True}),
+    )
+    host = dn.build_sing(node, lambda: [])
+    assert host("Робот, следующий трек", (), True) == "next:track"
+    node._music_player_state = types.SimpleNamespace(dj_info={"enabled": False})
+    assert host("Робот, следующий трек", (), True) == ""
 
 
 def test_dialog_node_declares_the_music_chooser_parameter(node):
@@ -1211,9 +1245,9 @@ def _music_node(monkeypatch, delay, tool="request_music", args=None):
     llm = _LLM([_reply(order)])
     monkeypatch.setattr(dn, "build_llm", lambda node, counter, agent="personality": (llm, "Ты робот."))
     made = dn.DialogNode()
-    stamp = TIME(sec=1, nanosec=0)
-    made.get_clock = lambda: types.SimpleNamespace(now=lambda: types.SimpleNamespace(to_msg=lambda: stamp))
-    made.test_bridge = bridges[0]  # первый - Личности (build_tools), второй - чата
+    now = types.SimpleNamespace(nanoseconds=10**9, to_msg=lambda: TIME(sec=1, nanosec=0))
+    made.get_clock = lambda: types.SimpleNamespace(now=lambda: now)
+    made.test_bridge, made.test_bridges = bridges[0], bridges  # первый - Личности (build_tools), второй - чата
     return made
 
 
@@ -1261,6 +1295,33 @@ def test_chat_tool_call_gets_the_chat_text_not_the_voice_turn(monkeypatch):
         made._on_utterance(_chat_utterance("сыграй Running Up That Hill на балалайке"))
         made.last_chat_turn.result(timeout=10)
         assert seen == [{"heard_text": "сыграй Running Up That Hill на балалайке", "chat": "telegram:42"}]
+    finally:
+        made.shutdown()
+
+
+SING_THIS = "хором спой эту песню"
+
+
+@pytest.mark.parametrize(
+    "said, turn, about",
+    [
+        (lambda: _said(f"Робот, {SING_THIS}", "u5542"), "last_turn", {"utterance_id": "u5542"}),
+        (lambda: _chat_utterance(SING_THIS), "last_chat_turn", {"chat": "telegram:42"}),
+    ],
+    ids=["voice", "chat"],
+)
+def test_the_tool_gets_what_the_robot_has_just_read_5542(monkeypatch, said, turn, about):
+    """«Хором спой эту песню» после рэпа: его слова едут в тул с ходом - голосом и из чата."""
+    from rob_box_dialog.command import Performance
+
+    made = _music_node(monkeypatch, delay=0.0, args={"intent": "melody", "text": SING_THIS})
+    try:
+        rap = Performance(kind="rap", segments=("Шифу держит плату\nЯ держу провода",), backing="none")
+        made._tool_executor.performer.start(rap, "t0")
+        made._on_utterance(said())
+        getattr(made, turn).result(timeout=10)
+        [context] = [call[3] for bridge in made.test_bridges for call in bridge.calls if call[0] == "request_music"]
+        assert context == {**about, "heard_text": SING_THIS, "recited": "Шифу держит плату\nЯ держу провода"}
     finally:
         made.shutdown()
 

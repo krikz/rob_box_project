@@ -17,7 +17,7 @@ from rob_box_music.arrange.choir import ChoirSong, song_of_score, song_of_theme
 from rob_box_music.arrange.choir_form import Form
 from rob_box_music.arrange.new_song import SongText, new_form
 from rob_box_music.arrange.under_song import carries, under_form
-from rob_box_music.material import bar_beats, from_json
+from rob_box_music.material import from_json
 
 from .choir import ChoirPiece
 
@@ -32,18 +32,15 @@ Syllables = Mapping[str, Sequence[Mapping[str, Any]]]
 
 
 def order_song(notes: Mapping[str, Any]) -> ChoirSong:
-    """Пьеса библиотеки: ``record`` — рингтон каталога, ``score`` — файл партитуры.
-
-    Размер ``meter`` записан у русских песен (``core.rtttl_ru``); рингтон архива его не знает — он на 4/4."""
+    """Пьеса библиотеки: ``record`` — рингтон каталога, ``score`` — файл партитуры; размер — их же. ``theme`` —
+    рингтоны того же произведения: ведёт песню голос, в котором ядро узнало тему."""
     if notes.get("record"):
         from ..classic import song_material
 
-        record = dict(notes["record"])
-        count, unit = str(record.get("meter") or "4/4").split("/")
-        per_bar = bar_beats((int(count), int(unit)))
-        return song_of_theme(song_material(record, str(notes.get("title") or ""), per_bar))
+        return song_of_theme(song_material(dict(notes["record"]), str(notes.get("title") or "")))
     if notes.get("score"):
-        return song_of_score(from_json(Path(str(notes["score"])).read_text(encoding="utf-8")))
+        material = from_json(Path(str(notes["score"])).read_text(encoding="utf-8"))
+        return song_of_score(material, references=notes.get("theme") or ())
     raise ValueError("в заказе нет ни рингтона, ни партитуры")
 
 
