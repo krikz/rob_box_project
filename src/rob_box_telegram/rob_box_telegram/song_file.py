@@ -2,15 +2,19 @@
 
 Песню сочиняет и считает владелец музыки (``mcp_server``) на том же Sound Pi и кладёт в кэш музыки. Когда она готова или
 её просят прислать, он шлёт ``DialogOutput(kind=song)`` с текстом JSON ``{"id", "title", "performer"}``. Кэш смонтирован
-боту на чтение (``docker/sound/docker-compose.yaml``), поэтому байты берём с диска, а не гоняем по zenoh.
+боту на чтение (``docker/sound/docker-compose.yaml``), поэтому байты берём с диска, а не гоняем по zenoh. Там же,
+в ``meta.json`` записи, слова песни: они едут подписью к файлу - в пении слова на слух разобрать трудно.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import re
 from pathlib import Path
 from typing import Any, Optional, Tuple
+
+from .chat_render import split
 
 #: ``DialogOutput.kind`` готовой песни. Шлёт её ``rob_box_mcp_tools`` (``engine/gen/song_post.py``: ``SONG_FILE``).
 SONG_KIND = "song"
@@ -27,6 +31,11 @@ PERFORMER_DEFAULT = "Роббокс"
 #: Песня - 2-3 МБ, а библиотека ждёт ответа Telegram 5 с: на медленной сети выгрузка ещё идёт, срок выходит, повтор
 #: шлёт ту же песню второй раз.
 SEND_TIMEOUT_S = 60.0
+#: Подпись к файлу в Telegram - до 1024 знаков (Bot API, sendAudio); слова длиннее едут сообщением следом.
+CAPTION_MAX = 1024
+#: Строка из одной скобки - «[Припев]» - пометка для певца, а не слова песни.
+_FOR_THE_SINGER = re.compile(r"^[ \t]*\[[^\]\n]*\][ \t]*(\n|$)", re.MULTILINE)
+_STRESS_MARK = "\u0301"
 NO_FILE = "Файл песни не нашёлся."
 SEND_FAILED = "Песню файлом отправить не вышло: Telegram не принял."
 
@@ -57,6 +66,19 @@ def _audio(track_id: str) -> bytes:
         return b""
 
 
+def song_words(track_id: str) -> str:
+    """Слова песни из записи кэша, как их пишут: без знаков ударения и пометок для певца. Слов нет - пусто."""
+    try:
+        meta = json.loads((LIBRARY / track_id / "meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    words = meta.get("lyrics") if isinstance(meta, dict) else None
+    if not isinstance(words, str):
+        return ""
+    plain = _FOR_THE_SINGER.sub("", words.replace(_STRESS_MARK, ""))
+    return re.sub(r"\n{3,}", "\n\n", plain).strip()
+
+
 async def deliver(sender: Any, chat_id: int, payload: str) -> None:
     """Песня аудиофайлом в чат через отправщик чата (``ChatSender``). Файла нет или Telegram отказал - честная строка.
 
@@ -70,10 +92,13 @@ async def deliver(sender: Any, chat_id: int, payload: str) -> None:
         await sender._say_plain(chat_id, NO_FILE)
         return
     track_id, title, performer = parsed
+    words = await asyncio.to_thread(song_words, track_id)
+    beside = len(words.encode("utf-16-le")) // 2 <= CAPTION_MAX  # Telegram считает знаки в UTF-16
 
     def send() -> Any:
         return sender.bot.send_audio(
             chat_id=chat_id, audio=data, filename=f"{title}.mp3", title=title, performer=performer,
+            caption=words if words and beside else None,
             read_timeout=SEND_TIMEOUT_S, write_timeout=SEND_TIMEOUT_S,
         )
 
@@ -84,3 +109,5 @@ async def deliver(sender: Any, chat_id: int, payload: str) -> None:
         await sender._say_plain(chat_id, SEND_FAILED)
         return
     sender._log.info("песня отправлена chat=%s id=%s «%s»", chat_id, track_id, title)
+    for piece in () if beside else split(words):
+        await sender._say_plain(chat_id, piece)

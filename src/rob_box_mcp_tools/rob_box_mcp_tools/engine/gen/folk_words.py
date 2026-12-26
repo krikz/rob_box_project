@@ -28,6 +28,10 @@ GAP_BEATS = 0.5
 _VOWEL = re.compile("[аеёиоуыэюя]", re.IGNORECASE)
 _NOT_WRITTEN = re.compile(r"[^\w=-]")
 _CHOIR = "|"
+#: Знаки таблицы, которых в словах нет; дефис самих слов они съедают вместе с делением на слоги.
+_SYLLABLE_MARKS = str.maketrans("", "", "-_=")
+_OWN_HYPHENS = {"Изза": "Из-за", "изза": "из-за"}
+_SENTENCE_END = re.compile(r"(?<=[.!?]) +(?=[А-ЯЁ«])")
 
 
 @dataclass(frozen=True)
@@ -56,6 +60,15 @@ class FolkSong:
     @property
     def source(self) -> str:
         return self.record or self.score
+
+    @property
+    def text(self) -> str:
+        """Слова, как их пишут: без слогов и нот, предложение и вступление хора — с новой строки."""
+        plain = "\n\n".join(re.sub(rf"\s*\{_CHOIR}\s*", "\n", verse.translate(_SYLLABLE_MARKS)).strip()
+                            for verse in self.verses)
+        for joined, written in _OWN_HYPHENS.items():
+            plain = plain.replace(joined, written)
+        return _SENTENCE_END.sub("\n", plain)
 
 
 @dataclass
