@@ -365,8 +365,9 @@ class RequestSlotParser:
             yield other
 
     def own(self, work: str) -> bool:
-        """Заказ назвал русскую песню библиотеки: слова его разбирать незачем, архив их и не знает."""
-        return self._catalog.own(work)
+        """Заказ назвал русскую песню библиотеки: слова его разбирать незачем, архив их и не знает. Готовый ответ на
+        всю фразу важнее: «ветер перемен скорпионс» — «Wind of Change», а не песня из «Мэри Поппинс»."""
+        return self._catalog.own(work) and not self.ready(work)
 
     def group(self, work: str) -> bool:
         """Заказ просит любую песню группы — разбирать в нём тоже нечего (:meth:`Catalog.group`)."""
