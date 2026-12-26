@@ -127,7 +127,8 @@ DOUBT = "doubt"
 #: «не получилось включить музыку» звучит поломкой, хотя повтор заказа не поможет (#3609).
 UNBUILT_TEXT = "Ноты «{title}» есть, но сыграть их у меня не выходит. Назови другую пьесу."
 #: Код отказа ``dj_set(start)``: в реплике хода нет слова сета/диджея/вечеринки и стиля — человек просил одну пьесу
-#: (ADR-0157 §2.1, прогон 09.10: «сыграй баха на трамбоне» → LLM ``dj_set``). Решает код по ``heard_text``.
+#: (ADR-0157 §2.1, прогон 09.10: «сыграй баха на трамбоне» → LLM ``dj_set``). Решает код по ``heard_text``. Отказ —
+#: только когда заказать одну пьесу некому: иначе её и ставит (:func:`one_track`).
 NOT_A_SET_REQUEST = "not_a_set_request"
 #: Код отказа ``request_music``/``generate_music``: путь музыки не нашёл, чем играть просьбу (ADR-0158 PR-3); фразу
 #: строит ``rob_box_music.source.decline_text`` (``media_phrases.SOURCE_DECLINED_REASON``, равенство держит тест).
@@ -146,6 +147,20 @@ def set_refusal(heard_text: Optional[str], running: bool) -> Optional[Dict[str, 
         return None
     return {"ok": False, "reason": NOT_A_SET_REQUEST,
             "detail": "в реплике нет слова сет/диджей/вечеринка и стиля — это заказ одной пьесы: request_music"}
+
+
+def one_track(dj: Any, heard_text: str, theme: Optional[str], turn_id: Optional[str]) -> MCPToolResult:
+    """«Поставь что-нибудь весёлое», а модель позвала ``dj_set``: просили одну музыку — она и играет, заказом
+    ``request_music`` теми же словами. Отказ второй попытки не даёт: робот говорил «Не получилось включить музыку»
+    (26.12). Пьеса названа — по разбору реплики или модель назвала тему."""
+    from rob_box_voice.core.media_command_grammar import MediaIntent, parse_media_command
+
+    named = bool(theme) or parse_media_command(heard_text).intent is MediaIntent.PLAY_NAMED
+    played = dj.single(intent="melody" if named else "track", text=heard_text, turn_id=turn_id, heard_text=heard_text)
+    data = dict(played.data or {})
+    if data.get("source_message"):  # что ставим; у ``dj_set`` диалог говорит только ``source_note``
+        data["source_note"] = data.pop("source_message")
+    return replace(played, data=data)
 
 
 def lead_for(*texts: Optional[str]) -> Optional[LeadChoice]:
@@ -572,6 +587,8 @@ class DjSetTool(MCPTool):
                                   restyle=partial(restyle_set, self), follow=partial(follow_edit, self))
         #: Отдельный заказ посреди сета: сет ждёт его конца и возвращается (#6949).
         self.breaks = SetBreak(self)
+        #: Заказ одной музыки (``RequestMusicTool.execute``): сюда уходит ``dj_set``, когда сета не просили.
+        self.single: Optional[Callable[..., MCPToolResult]] = None
 
     @property
     def name(self) -> str:
@@ -625,7 +642,7 @@ class DjSetTool(MCPTool):
         человеком, важнее ``tracks`` от LLM (:func:`brief_args`); и тему: тема LLM не из реплики (взята из истории
         диалога, 06.10 18:04) — тема реплики (``theme_grounding``). ``styles``/``minutes`` LLM — подсказка: стили и
         время из слов человека решает код (``GenSetMaker.plan``)."""
-        early = early_set_answer(self, action, heard_text)
+        early = early_set_answer(self, action, heard_text, theme, turn_id)
         if early is not None:
             return early
         brief = split_brief(heard_text)
@@ -824,14 +841,19 @@ class DjSetTool(MCPTool):
         return MCPToolResult(success=True, data={**session.stop("user_stop"), "was_playing": True})
 
 
-def early_set_answer(dj: DjSetTool, action: str, heard_text: Optional[str]) -> Optional[MCPToolResult]:
+def early_set_answer(dj: DjSetTool, action: str, heard_text: Optional[str], theme: Optional[str] = None,
+                     turn_id: Optional[str] = None) -> Optional[MCPToolResult]:
     """Просьба о сете, для которой новый не нужен: «вернись к сету», пока он ждёт конца заказа
-    (``SetBreak.called_back``, #6949), — и отказ, когда в реплике сета нет (:func:`set_refusal`)."""
+    (``SetBreak.called_back``, #6949), — и заказ одной музыки, когда в реплике сета нет (:func:`set_refusal`)."""
     back = dj.breaks.called_back(action, heard_text)
     if back is not None:
         return tool_result(confirmed(back, dj._confirm), "сет не вернулся")  # noqa: SLF001
     refusal = set_refusal(heard_text, dj.running) if action == "start" else None
-    return None if refusal is None else tool_result(refusal, "сет не начался")
+    if refusal is None or heard_text is None:
+        return None
+    if dj.single is None:
+        return tool_result(refusal, "сет не начался")
+    return one_track(dj, heard_text, theme, turn_id)
 
 
 def restyle_set(dj: DjSetTool, style: str) -> Dict[str, Any]:
@@ -879,6 +901,7 @@ class RequestMusicTool(MCPTool):
         super().__init__(node)
         self._owner = owner
         self._dj = dj
+        dj.single = self.execute
         library = getattr(dj, "library", None) or _shared(_rtttl_library)  # та же, что у сета: открывается один раз
         self._melodies = melodies or library_melodies(library)
         self._seed = seed
