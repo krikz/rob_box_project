@@ -213,3 +213,56 @@ def test_barge_in_or_ongoing_voice_keeps_the_entire_phrase_across_playback(audio
     published_at, buf = _greeting_capture(audio_module, more_vad, active_at_start=active_at_start)
     assert published_at == (6.8 if active_at_start else 7.5)
     assert buf == _HEARD * 31 + _PLAYBACK * 27 + _HEARD * (5 if active_at_start else 12)
+
+
+def _noisy_room(module, *, background: int, voice_ticks, seconds: float):
+    """Просьба с 2,0 до 3,4 с на громкости 8000, вокруг — всплески VAD громкости ``background`` каждую секунду."""
+    clock, delivered = _Clock(), []
+    node = _segmenter(module, clock, [])
+    node.speech_continuation = 3.0
+    node.speech_audio_pub.publish.side_effect = lambda msg: delivered.append((clock.t, len(msg.data) / 2 / RATE))
+    frames = len(CHUNK) // 2
+    for step in range(int(seconds / TICK_S)):
+        clock.t = round(step * TICK_S, 6)
+        speaking, noise = step in voice_ticks, step >= 35 and step % 10 < 2
+        level = 8000 if speaking else background if noise else 10
+        block = level.to_bytes(2, "little", signed=True) * frames
+        node.respeaker.get_vad.return_value = speaking or noise
+        node.audio_callback(block, frames, None, 0)
+        node.check_vad_and_doa()
+    return delivered
+
+
+def test_background_quieter_than_the_request_does_not_keep_it_open(audio_module):
+    """Робот, 26.12 15:37Z: «который сейчас час» распознано сразу, а ответ — через 80 с: рядом шумели, VAD давал всплеск
+    каждые 1–2 с, и трёх секунд тишины не было. Просьба звучала на −3…−20 дБ, фон — на −30…−45 дБ."""
+    delivered = _noisy_room(audio_module, background=300, voice_ticks=set(range(20, 34)), seconds=20.0)
+    assert delivered, "в шуме фраза всё равно кончается"
+    at, seconds = delivered[0]
+    assert at == pytest.approx(3.3 + 3.0, abs=0.35), "через 3 с после последнего слова, а не когда стихнет вокруг"
+    assert seconds < 6.5
+
+
+def test_a_voice_as_loud_as_the_request_goes_on_with_it(audio_module):
+    """Человек думает вслух или говорит вдвоём с соседом одинаково громко — это одна речь, как раньше."""
+    delivered = _noisy_room(audio_module, background=6000, voice_ticks=set(range(20, 34)), seconds=14.0)
+    assert delivered == [], "речь продолжается"
+
+
+def test_a_slammed_door_does_not_make_the_words_after_it_background(audio_module):
+    """Хлопок 0,2 с в 8 раз громче голоса: мерой фразы он не становится, слова после него её продлевают."""
+    clock, delivered = _Clock(), []
+    node = _segmenter(audio_module, clock, [])
+    node.speech_continuation = 3.0
+    node.speech_audio_pub.publish.side_effect = lambda msg: delivered.append((clock.t, len(msg.data) / 2 / RATE))
+    frames = len(CHUNK) // 2
+    for step in range(120):
+        clock.t = round(step * TICK_S, 6)
+        door, talking = step in (20, 21), 24 <= step < 74
+        level = 30000 if door else 3000 if talking else 10
+        block = level.to_bytes(2, "little", signed=True) * frames
+        node.respeaker.get_vad.return_value = door or talking
+        node.audio_callback(block, frames, None, 0)
+        node.check_vad_and_doa()
+    assert len(delivered) == 1, "пять секунд речи не разрезаны"
+    assert delivered[0][0] == pytest.approx(7.3 + 3.0, abs=0.35)

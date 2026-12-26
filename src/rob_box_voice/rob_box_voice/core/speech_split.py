@@ -26,6 +26,10 @@
 (:func:`emit_pause_chunk`), а отвечать ли сразу, решает ``stt_node`` по словам (``core/phrase_end.py``). Человек
 продолжил — его слова придут следующим куском той же речи; промолчал — в конце паузы уходит одна метка конца, без
 повторного распознавания тишины.
+
+Фон фразу не продлевает (:func:`hears_phrase`). Чужой разговор и шум дают всплеск VAD каждые 1–2 с, и трёх секунд тишины
+не наступало вовсе: на роботе 26.12 15:37Z «который сейчас час» распознано сразу, а ответ пришёл через 80 с. Фон слышен
+издалека — он тише самой фразы, и по громкости это видно.
 """
 from __future__ import annotations
 
@@ -57,6 +61,13 @@ PAUSE_KEEP_S: float = 0.2
 PAUSE_DROP_DB: float = 9.0
 #: Начало паузы в счёт не идёт: последний слог ещё затихает, с.
 PAUSE_SETTLE_S: float = 0.3
+#: Громкость фразы — та, что звучала в ней хотя бы столько, с: хлопок двери короче слова, и мерой фразы он не станет.
+LOUD_FOR_S: float = 0.5
+#: Всплеск VAD тише фразы на столько дБ — фон, а не её продолжение. Робот, 26.12: фраза в метре −3…−20 дБ, речь поодаль
+#: −30…−45 дБ, тишина −66…−76 дБ. Слабые слоги самой фразы внутри :data:`BURST_S` отстают от сильных на 6–8 дБ.
+BACKGROUND_DROP_DB: float = 12.0
+#: Громкость всплеска — самый громкий кадр за последние столько, с.
+BURST_S: float = 0.3
 
 
 def _quietest_offset(buf: bytes, sample_rate: int, lo: int, hi: int) -> int:
@@ -72,20 +83,24 @@ def _quietest_offset(buf: bytes, sample_rate: int, lo: int, hi: int) -> int:
     return best_off
 
 
-def _loudness(buf: bytes, sample_rate: int, percent: float) -> Optional[float]:
-    """Уровень (дБ), тише которого ``percent`` процентов кадров :data:`FRAME_S`; короче кадра — ``None``."""
+def _levels(buf: bytes, sample_rate: int) -> Any:
+    """Громкости кадров :data:`FRAME_S`, дБ, по возрастанию."""
     frame = max(1, int(sample_rate * FRAME_S))
     samples = np.frombuffer(buf[:len(buf) - len(buf) % 2], dtype="<i2").astype(np.float32)
     frames = samples[:len(samples) // frame * frame].reshape(-1, frame)
-    if not len(frames):
-        return None
-    return float(np.percentile(10.0 * np.log10((frames ** 2).mean(axis=1) + 1.0), percent))
+    return np.sort(10.0 * np.log10((frames ** 2).mean(axis=1) + 1.0)) if len(frames) else np.empty(0)
+
+
+def phrase_loudness(buf: bytes, sample_rate: int) -> Optional[float]:
+    """Громкость фразы: громче этого в ней звучало :data:`LOUD_FOR_S`; фраза короче — ``None``."""
+    levels, count = _levels(buf, sample_rate), int(LOUD_FOR_S / FRAME_S)
+    return float(levels[-count]) if len(levels) >= count else None
 
 
 def _quiet_beside(loud: Optional[float], pause: bytes, sample_rate: int) -> bool:
     """Тихо ли в паузе рядом с речью громкости ``loud``: громкие кадры паузы (80 %) ниже на :data:`PAUSE_DROP_DB`."""
-    rest = _loudness(pause, sample_rate, 80.0)
-    return loud is not None and rest is not None and loud - rest >= PAUSE_DROP_DB
+    rest = _levels(pause, sample_rate)
+    return loud is not None and len(rest) > 0 and loud - float(np.percentile(rest, 80.0)) >= PAUSE_DROP_DB
 
 
 def split_long_speech(
@@ -158,6 +173,8 @@ class RunningSpeech:
         self.playback_from: Optional[int] = None
         # На этой паузе кусок уже ушёл в STT (:func:`emit_pause_chunk`): громкость его речи, дБ. Новый голос снимает.
         self.paused_loud: Optional[float] = None
+        # Громкость идущей фразы, дБ (:func:`hears_phrase`): только растёт, конец фразы снимает.
+        self.loud: Optional[float] = None
 
 
 def attach(node: Any, marks_pub: Any, msg_cls: Any, mark_cls: Any) -> None:
@@ -221,6 +238,21 @@ def running_cut(buf: bytes, sample_rate: int, max_s: float) -> int:
     return cut if cut > 0 else max_bytes
 
 
+def hears_phrase(node: Any, vad: bool) -> bool:
+    """Продолжает ли всплеск VAD эту фразу. Нет фразы — любой голос её начинает; есть — всплеск тише неё на
+    :data:`BACKGROUND_DROP_DB` считается фоном: пауза идёт дальше, и фраза кончается, хотя вокруг шумно."""
+    if not vad:
+        return False
+    running, rate = _state(node), node.sample_rate
+    with running.lock:
+        buf = node.speech_audio_buffer
+    heard = phrase_loudness(buf, rate)
+    if heard is not None:
+        running.loud = heard if running.loud is None else max(running.loud, heard)
+    burst = _levels(buf[-int(BURST_S * rate) * 2:], rate)
+    return running.loud is None or not len(burst) or float(burst[-1]) > running.loud - BACKGROUND_DROP_DB
+
+
 def emit_running_chunk(node: Any) -> Optional[bytes]:
     """Человек ещё говорит (VAD), а речи набралось ``speech_max_duration`` — отрезать кусок и отправить сейчас, с
     меткой «не последний» (#6125). Остаток остаётся в буфере и копится дальше. Вернуть отправленный кусок или
@@ -261,7 +293,7 @@ def emit_pause_chunk(node: Any, silence_s: float) -> Optional[bytes]:
             return None
         if spoken < node.speech_min_duration * second:
             return None
-        loud = _loudness(buf[:spoken], node.sample_rate, 90.0)
+        loud = phrase_loudness(buf[:spoken], node.sample_rate)
         if not _quiet_beside(loud, buf[spoken + int(PAUSE_SETTLE_S * node.sample_rate) * 2:], node.sample_rate):
             return None
         cut = len(buf) - int(PAUSE_KEEP_S * node.sample_rate) * 2
@@ -286,7 +318,7 @@ def take_speech_buffer(node: Any) -> Optional[bytes]:
     with running.lock:
         buf, node.speech_audio_buffer = node.speech_audio_buffer, b""
         start, running.playback_from = running.playback_from, None
-        loud, running.paused_loud = running.paused_loud, None
+        loud, running.paused_loud, running.loud = running.paused_loud, None, None
     if start is not None and start < len(buf):
         # Ни одного положительного VAD с начала воспроизведения. Тишина той же длины сохраняет
         # время начала фразы для STT и общую запись для STT и биометрии (#6515).

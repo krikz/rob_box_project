@@ -998,8 +998,8 @@ class AudioNode(Node):
                 self.get_logger().info(f'🎙️  VAD: {"речь" if vad_eff else "тишина"}')
                 self.prev_vad = vad_eff
 
-            # Обработка состояния речи
-            if vad_eff:
+            # Обработка состояния речи: фон, который тише идущей фразы, её не продлевает (#6125)
+            if speech_split.hears_phrase(self, vad_eff):
                 # Речь обнаружена - обновляем время остановки
                 self.speech_stopped_time = now
                 # Длинная речь - кусок в STT по ходу, не после паузы (#6125)
