@@ -13,6 +13,7 @@ import pytest
 
 from rob_box_core import speech_client
 from rob_box_core.msg_stub import install_dialog_msgs_stub
+from rob_box_voice.core import speech_owner as so
 from rob_box_voice.core.speech_owner import (
     FRAME_MS,
     SpeechLedger,
@@ -236,7 +237,32 @@ def test_lifecycle_events_and_envelope(setup):
     (env,) = node.pubs["/voice/speech/envelope"].sent
     assert env.speech_id == "s1" and len(env.levels) * env.frame_ms == evs["started"].duration_ms
     assert (env.t0.sec, env.t0.nanosec) == (1000, 120_000_000)  # now + output_latency_ms
+    assert len(env.vowel_hint) == len(env.levels)  # гласная каждого окна - губам лица (#5542)
     assert owner.ledger.get("s1") is None
+
+
+def test_5542_lips_know_the_text_with_numbers_in_words_and_whose_voice_it_is(setup, monkeypatch):
+    """Число голос читает словами, и губам нужны эти слова; у Химеры модель губ своя. Поток продолжает реплику."""
+    node, owner, _clock = setup
+    asked = []
+    monkeypatch.setattr(so, "lip_model", lambda provider: provider)
+    monkeypatch.setattr(so, "Lips", lambda text, model: asked.append((text, model)) or types.SimpleNamespace(
+        codes=lambda audio, rate, window_ms: [len(asked)] * (len(audio) * 1000 // rate // window_ms)))
+    owner.admit(_chunk(text="Мне 5 лет"), "s1")
+    owner.synthesized("s1", 1.0, {"used_provider": "chimera", "used_voice": "male"}, None)
+    owner.started("s1", np.full((8000, 2), 0.25, dtype=np.float32), 16000, 0.0)
+    owner.streamed("s1", np.full(3200, 0.25, dtype=np.float32), 16000, 0.5)
+    assert asked == [("Мне пять лет", "chimera")]
+    assert [list(env.vowel_hint) for env in node.pubs["/voice/speech/envelope"].sent] == [[1] * 12, [1] * 5]
+
+
+def test_5542_broken_lips_do_not_hold_the_voice(setup, monkeypatch):
+    node, owner, _clock = setup
+    monkeypatch.setattr(so, "Lips", lambda *_args: 1 / 0)
+    owner.admit(_chunk(), "s1")
+    assert owner.started("s1", np.full((16000, 2), 0.25, dtype=np.float32), 16000)
+    (env,) = node.pubs["/voice/speech/envelope"].sent
+    assert list(env.levels) == [0.25] * 25 and list(env.vowel_hint) == []
 
 
 def test_cancel_by_epoch_spares_newer_epoch_and_other_agents(setup):
