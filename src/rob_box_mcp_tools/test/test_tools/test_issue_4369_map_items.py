@@ -7,7 +7,8 @@
   4. Точки чужой карты местом не служат; нет позы робота — сказано и это.
   5. Пропавший предмет не называется, но спросили про него по кличке — сказано, что пропал. Тот, что потом не нашёлся,
      — с оговоркой.
-  6. Предмет у стены так и назван, а «что у стены» — только такие. Стен слой ещё не нашёл — сказано и это.
+  6. Предмет у стены так и назван, а «что у стены» — только такие. Стен слой ещё не нашёл — сказано и это. От точки за
+     стеной места не называем: она в другой комнате, и «диван у кухни» — не тот, что за стеной.
   7. Слой молчит — отказ, а не «ничего нет».
 
 Здесь же — какому предмету дают кличку (``pointed``): «этот» — тому, что перед роботом, остальное — как в вопросе.
@@ -263,10 +264,10 @@ def test_by_a_wall_is_within_a_metre_of_it(x, y, by_wall):
 
 @pytest.mark.parametrize("near", ["стена", "у стены", "к стенке"])
 def test_near_a_wall_lists_only_what_stands_there_nearest_to_the_robot_first(near):
-    items = [an_item("couch", 7.5, 0.0), an_item("chair", 6.5, -2.0), an_item("bed", 1.0, 0.0)]
+    items = [an_item("couch", 6.9, 1.9), an_item("chair", 6.5, -2.0), an_item("bed", 1.0, 0.0)]
     message, data = ask(items, near=near, walls=[WALL])
     assert [item["name"] for item in data["items"]] == ["стул", "диван"]
-    assert "диван — у стены, 2.5 м от точки «кухня», от меня 7.5 м впереди" in message
+    assert "диван — у стены, 2.7 м от точки «кухня», от меня 7.2 м впереди" in message
     assert ask(items, near=near, walls=[WALL], points=())[1] == data  # точек на карте может и не быть
 
 
@@ -281,6 +282,36 @@ def test_near_a_wall_lists_only_what_stands_there_nearest_to_the_robot_first(nea
 def test_nothing_by_a_wall_and_no_walls_yet_are_different_answers(target, walls, expected):
     message, data = ask([an_item("chair", 1.0, 0.0)], target=target, near="стены", walls=walls)
     assert (message, data["total"]) == (expected, 0)
+
+
+def test_item_behind_the_wall_is_not_beside_the_point():
+    """По прямой до дивана за стеной 2,8 м, но он в соседней комнате: «диван у кухни» - не он."""
+    items = [an_item("couch", 7.8, 0.0), an_item("couch", 3.0, 1.0)]
+    assert ask(items, target="диван", near="кухни", walls=[WALL])[1]["items"][0]["x"] == 3.0
+    assert ask(items, target="диван", near="кухни", walls=[WALL])[1]["total"] == 1
+    assert ask(items, target="диван", near="кухни")[1]["total"] == 2  # стен слой ещё не нашёл - судим по прямой
+    assert "диван — у стены, от меня 7.8 м впереди" in told(items, walls=[WALL])
+
+
+@pytest.mark.parametrize(
+    ("walls", "beside"),
+    [
+        ([WALL], False),
+        ([{**WALL, "y1": 1.0}, {**WALL, "y2": -1.0}], True),
+        ([{**WALL, "x1": 7.6, "x2": 7.6}], True),
+        ([{**WALL, "x1": 5.2, "x2": 5.2}], True),
+        ([{"x1": 5.0, "y1": 0.0, "x2": 9.0, "y2": 0.0}], True),
+    ],
+    ids=["стена", "дверь в стене", "лицо самого предмета", "точка у стены", "стена вдоль прямой"],
+)
+def test_only_a_wall_between_them_parts_the_item_from_the_point(walls, beside):
+    items = [an_item("refrigerator", 7.8, 0.0)]
+    assert ask(items, near="кухни", walls=walls)[1]["total"] == int(beside)
+
+
+def test_items_on_both_sides_of_a_wall_are_not_beside_each_other():
+    items = [an_item("couch", 6.4, 0.0), an_item("chair", 7.6, 0.0), an_item("chair", 6.2, 1.0)]
+    assert [item["x"] for item in ask(items, near="дивана", walls=[WALL])[1]["items"]] == [6.2]
 
 
 @pytest.mark.parametrize("near", ["стены славы", "Стенки"])
