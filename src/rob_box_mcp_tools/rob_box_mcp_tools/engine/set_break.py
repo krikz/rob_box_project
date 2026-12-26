@@ -9,7 +9,7 @@
 * Заказ не заиграл — сет возвращается сразу.
 * Не возвращается: сказали «стоп», начали новый сет, играл последний трек.
 * Свой синт-трек сам не кончается — посреди сета он звучит, сколько трек сета (:meth:`SetBreak.length`).
-* «Вернись к сету», не дослушав заказ, — :meth:`SetBreak.called_back`.
+* «Вернись к сету», не дослушав заказ, — :meth:`SetBreak.called_back`; «следующий трек» — :meth:`SetBreak.back_now`.
 
 Песня, которую пишет генерация, — такой же заказ: мост ожидания, песня, потом сет.
 """
@@ -129,8 +129,14 @@ class SetBreak:
 
     def called_back(self, action: str, heard_text: Optional[str]) -> Optional[Dict[str, Any]]:
         """«Вернись к сету», «продолжай сет», пока он ждёт: заказ — вон, сет — дальше; иначе ``None``."""
+        if action != "start" or not asks_back(heard_text, self._dj._last_dj):  # noqa: SLF001
+            return None
+        return self.back_now()
+
+    def back_now(self) -> Optional[Dict[str, Any]]:
+        """Сет, который ждёт, — на деку, не дослушав заказ; не ждёт никакой — ``None``."""
         dj = self._dj
-        if action != "start" or self.session is None or not asks_back(heard_text, dj._last_dj):  # noqa: SLF001
+        if self.session is None:
             return None
         dj.render.hurry()
         self._built.wait(BUILD_WAIT_S)

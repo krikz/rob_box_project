@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from rob_box_mcp_tools.engine.cut_in import CUT_IN_CUE_BEATS
 from rob_box_mcp_tools.engine.gen import gen_session as gs
 from rob_box_mcp_tools.engine.gen.budget import BudgetPolicy
 from rob_box_mcp_tools.engine.gen.library import GeneratedMusicLibrary
@@ -369,7 +370,7 @@ def test_bridge_hold_keeps_sound_until_result_then_crossfades(tmp_path, monkeypa
     started = [e for e in rig.events if e["event"] == "started"]
     assert started[-1]["track_id"] == hold.live_id and started[-1]["deck"] == "B" and said == ["live"]
     # вход на ближайшем такте (мост-файл гаснет огибающей деки), а не на конце прохода моста (14.10: 52 с ожидания)
-    assert started[-1]["start_beat"] - ready <= 4 + gs.CUT_IN_CUE_BEATS
+    assert started[-1]["start_beat"] - ready <= 4 + CUT_IN_CUE_BEATS
 
 
 def _wait_pending(rig, timeout=5.0):

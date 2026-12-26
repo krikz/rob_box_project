@@ -399,8 +399,9 @@ def _engine_values() -> list[str]:
 
 
 def _edit_values() -> list[str]:
-    """``edit_music.change`` enum — ключи ``knowledge.TRACK_EDITS`` (одна таблица правок играющего, #4029)."""
-    return list(_knowledge().TRACK_EDITS)
+    """``edit_music.change`` enum — ключи ``knowledge.TRACK_EDITS`` (одна таблица правок играющего, #4029) и следующий
+    трек сета (``knowledge.NEXT_TRACK``, #6949)."""
+    return [*_knowledge().TRACK_EDITS, _knowledge().NEXT_TRACK]
 
 
 def _style_values() -> list[str]:

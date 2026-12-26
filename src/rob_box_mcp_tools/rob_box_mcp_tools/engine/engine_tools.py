@@ -76,6 +76,7 @@ from .request_slots import Catalog, RequestSlotParser, doubt_text, missing_title
 from .score_library import ScoreLibrary, track_materials
 from .search import ThemeHits, part_query, ThemeQuery, terms, theme_search
 from .live_set import LiveOrder
+from .next_track import next_asked, next_track
 from .session import SetMemory, SetSession, write_track_file
 from .instrumental_order import InstrumentalOrder
 from .known_piece import KNOWN_INTENT, known_answer
@@ -1354,7 +1355,8 @@ class EditMusicTool(MCPTool):
     слова их не называют; свой синт-трек, трек синтез-сета (#6949) и бит выступления меняются на ближайшем такте
     (``engine.track_edit``); готовой записи, пьесе и сету из записей крутят бас и тон (:mod:`record_eq`), остальное —
     честный отказ кодом с предложением. «Дальше вживую», «верни готовые», «чередуй» — чем играть дальше
-    (:mod:`render_mode`). Фраза исхода — ``message`` результата."""
+    (:mod:`render_mode`), «следующий трек» — уйти на него сейчас (:mod:`next_track`). Фраза исхода — ``message``
+    результата."""
 
     event_source = "inproc:player_owner"
 
@@ -1373,13 +1375,15 @@ class EditMusicTool(MCPTool):
                 "барабаны, бочку, хэты, мелодию, аккорды; развить тему, «играй дальше в том же духе». Свой бит и бит "
                 "выступления меняются на ближайшем такте, выступление не прерывается; у готовой записи и пьесы "
                 "меняются бас и тон, а темп и инструменты — нет: тул честно скажет. Здесь же — чем играть дальше: "
-                "«дальше вживую», «верни готовые», «чередуй живые и готовые». Что сказать, вернёт тул.")
+                "«дальше вживую», «верни готовые», «чередуй живые и готовые»; и следующий трек сета, когда просят "
+                "переключить: change=next_track. Что сказать, вернёт тул.")
 
     @property
     def parameters(self) -> List[MCPToolParameter]:
         return [
-            MCPToolParameter(name="change", type="string", required=False, enum=list(kn.TRACK_EDITS),
-                             description="Что поменять, если человек сказал это не прямыми словами"),
+            MCPToolParameter(name="change", type="string", required=False, enum=[*kn.TRACK_EDITS, kn.NEXT_TRACK],
+                             description="Что поменять, если человек сказал это не прямыми словами; "
+                                         "next_track — следующий трек сета"),
         ]
 
     @property
@@ -1398,7 +1402,10 @@ class EditMusicTool(MCPTool):
                 heard_text: Optional[str] = None) -> MCPToolResult:
         """``heard_text`` — скрытый аргумент хода (``llm_adapter.TURN_CONTEXT_ARGS``): виды правки — из него."""
         slot = (change,) if change in kn.TRACK_EDITS else ()
-        data = edit_or_switch(self._request, slot, heard_text)
+        if next_asked(change, heard_text):
+            data = next_track(self._request._dj)  # noqa: SLF001 — тул сета: он у заказа музыки один
+        else:
+            data = edit_or_switch(self._request, slot, heard_text)
         if data.get("ok"):
             return MCPToolResult(success=True, data=data)
         return MCPToolResult(success=False, data=data, error=str(data.get("message") or "музыка не изменилась"))

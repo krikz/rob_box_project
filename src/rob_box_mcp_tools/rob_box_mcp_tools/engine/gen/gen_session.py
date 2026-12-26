@@ -45,14 +45,13 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, 
 
 from rob_box_music import knowledge as kn
 from rob_box_music.dj_line import tracks_word
-from rob_box_music.render.audio import xfade_beats
 from rob_box_music.sound_ask import SoundAsk
 from rob_box_music.source import (CACHE, COVER_SLOT, GENERATE, REASON_WORDS, SYNTH, CacheTrack, CoverWork, SourceAsk,
                                   cover_rejected_text, cover_slot, engine_route, gen_kind, order_tags, slot_style,
                                   synth_key, theme_fit, theme_title)
 from rob_box_music.works import norm
 
-from ..renardo_adapter import ALIGN_LEAD_BEATS
+from ..cut_in import cut_in_beat, cut_in_leave
 from ..session import NEARLY_LEAD_BEATS
 from .audio import AudioUnavailable, audio_track, play_seconds, repeated
 from .budget import Budget
@@ -494,6 +493,10 @@ class SetPool:
         self.ready.append(self.ready.pop(self.ready.index(played[0])))
         return played[0], "repeat"
 
+    def unheard(self) -> bool:
+        """Есть что поставить, кроме сыгранного: своё, другого слота или из запаса."""
+        return bool(self._reserve) or any(item.id not in self.used for item in self.ready)
+
     def take(self, item: SetItem, how: str, why: str = "") -> bool:
         """Трек взят: сыгран, сосед следующего. ``True`` — повтор с причиной, не названной в этой серии повторов:
         фраза кода нужна (серия кончается любым не-повтором)."""
@@ -542,6 +545,22 @@ class Patience:
         return seconds
 
 
+@dataclass(frozen=True)
+class Haste:
+    """Не ждать запись, которую ещё пишут. ``now`` — трек нужен сейчас, хоть сыгранный: заказ посреди сета кончился, на
+    деке тишина (``set_break``). ``track_no`` — трек с этим номером просит человек, а музыка на деке есть
+    (:mod:`next_track`, #6949): запись не ждём, только если её есть чем заменить, — другая несыгранная, а рядом с живой
+    стороной живой трек."""
+
+    now: bool = False
+    track_no: int = 0
+
+    def waits(self, pool: SetPool, track_no: int) -> bool:
+        """Ждать ли запись для трека ``track_no``."""
+        asked = track_no <= self.track_no and (pool.unheard() or not pool.repeats)
+        return not (self.now or asked)
+
+
 class GenSet:
     """Источник треков одного сета из генерации. ``bridge`` — ``deck -> Track`` синтеза-моста (первый трек) или
     None; ``gen_reason`` — почему генерировать нельзя («» — можно); ``speak`` — фразы провала генерации и повтора;
@@ -575,7 +594,7 @@ class GenSet:
         self._taken, self._inflight, self.ordered, self.spent = 0, 0, 0, 0.0
         self._inflight_genre = ""
         self._until: Optional[int] = None  # до какого места плана нужны записи; None — до конца (:meth:`expect`)
-        self._patience, self._hurry = Patience(), False
+        self._patience, self._haste = Patience(), Haste()
         self._items: Dict[str, Tuple[SetItem, str]] = {}  # track_id деки → (трек, как выбран)
         self.task_ids: List[str] = []
         self._cond = threading.Condition()
@@ -610,11 +629,10 @@ class GenSet:
             self._patience, self._pool.repeats = patience, False
             self._cond.notify_all()
 
-    def hurry(self, now: bool = True) -> None:
-        """Трек нужен сейчас: запись, которую ещё пишут, не ждать (заказ посреди сета кончился, на деке тишина —
-        ``set_break``); ``now=False`` — ждать, как обычно."""
+    def hurry(self, now: bool = True, track_no: int = 0) -> None:
+        """Как спешить с записью, которую ещё пишут (:class:`Haste`); ``now=False`` — ждать, как обычно."""
         with self._cond:
-            self._hurry = now
+            self._haste = Haste(now, track_no)
             self._cond.notify_all()
 
     def give_back(self, track_no: int, deck: str) -> None:
@@ -635,7 +653,7 @@ class GenSet:
         if track_no == 1 and self._bridge is not None:
             return self._bridge(deck)
         for _ in range(3):  # файл не декодировался — следующий трек, а не отказ сета
-            take = self._take(self._patience.limit_s(self.bpm))
+            take = self._take(self._patience.limit_s(self.bpm), track_no)
             if take.item is None:
                 raise RuntimeError(f"сет {self.set_id}: нечего ставить треком {track_no}")
             try:
@@ -657,7 +675,7 @@ class GenSet:
         line = self.talk.started(track_id, item)
         return f"gen={item.id} {item.origin} {how} «{item.title}» {line}".rstrip()
 
-    def _take(self, wait_s: float) -> Take:
+    def _take(self, wait_s: float, track_no: int) -> Take:
         """Трек стиля этого слота; пишется его задача — ждать до срока; иначе (и когда свой — та же мелодия, что
         сейчас звучит) лестница :meth:`SetPool.spare` (другой слот, запас библиотеки, повтор — последним). Повтор — с
         причиной (:func:`repeat_why`) и фразой кода в начале серии повторов или при новой причине (#4009: не молча)."""
@@ -666,7 +684,8 @@ class GenSet:
             while True:
                 genre = self._slot_genre()  # план меняется, когда произведение выходит из сета (В17)
                 item, how = self._pool.own(genre)
-                left = 0.0 if self._hurry else self._patience.left(end - self._clock())
+                waits = self._haste.waits(self._pool, track_no)
+                left = self._patience.left(end - self._clock()) if waits else 0.0
                 if how == "ok" or not (self._inflight and self._inflight_genre == genre) or left <= 0:
                     break
                 self._cond.wait(left)
@@ -771,34 +790,6 @@ class GenSet:
 
 #: Сколько мост ждёт результат генерации (кавер, песня: TTS + загрузка + Suno) до финала без него.
 HOLD_WAIT_S = GEN_TIMEOUT_S + 120.0
-#: Запас до доли входа результата: cue исполняет программу за ``ALIGN_LEAD_BEATS`` до неё, плюс доля на поток клока.
-CUT_IN_CUE_BEATS = ALIGN_LEAD_BEATS + 1.0
-_BAR = 4.0  # доли такта (``model.BEATS_PER_BAR``)
-
-
-def cut_in_beat(position: Optional[Tuple[float, float, float]], cue: float = CUT_IN_CUE_BEATS) -> Optional[float]:
-    """Доля входа готового результата поверх моста: ближайший такт, до которого успевает cue, — а не граница прохода
-    формы моста (13.10: песня после клуба вставала до ~2 мин после готовности; 14.10: после моста-файла — 52 с).
-    ``position`` — ``PlayerOwner.position`` моста: ``(доля клока, доля старта, форма)``; ``None`` — мост не играет.
-    Штатный ``nearly_finished`` моста, попавший между постановкой и входом, видит поставленный результат и ничего не
-    продлевает (``SetSession._on_nearly_finished``)."""
-    if position is None:
-        return None
-    now = position[0]
-    return (math.floor((now + cue) / _BAR) + 1) * _BAR
-
-
-def cut_in_leave(position: Tuple[float, float, float], at: float, file: bool, bpm: int) -> Tuple[float, float]:
-    """``(leave_at, fade)`` входа на доле ``at``: мост уходит через кроссфейд. Мост-файл: его нота звучит всю ``sus`` и
-    после снятия плеера — её гасит огибающая деки (``fade`` долей, ``render.audio.deck_fade_args``), а плеер снимается
-    до начала следующего прохода (новая нота прохода звучала бы полностью поверх результата); вход ровно на границе
-    прохода — нота уже гаснет своим хвостом, огибающая деки не нужна."""
-    xfade = xfade_beats(bpm)
-    if not file:
-        return at + xfade, 0.0
-    _, start, form = position
-    boundary = start + math.ceil((at - start) / form) * form
-    return min(at + xfade, boundary), (xfade if boundary > at else 0.0)
 
 
 class BridgeHold:

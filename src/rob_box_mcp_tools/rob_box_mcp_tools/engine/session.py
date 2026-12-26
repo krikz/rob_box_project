@@ -25,6 +25,8 @@
   прежние, следующий приходит из другого источника (``set_sides``).
 * Отдельный заказ посреди сета («сыграй Катюшу») его не кончает: сет уступает деку (:meth:`SetSession.step_aside`)
   и после заказа продолжает со следующего трека (``set_break``).
+* Человек просит следующий трек сейчас — N+1 входит на ближайшей фразе (``SetSession.asked``, :class:`cut_in.NextNow`,
+  #6949); прерванный трек считается сыгранным.
 
 Источник следующего трека — шов ``TrackSource``: ``(track_no, deck) -> Track``. По умолчанию
 :func:`compose_source` — ``arrange.compose`` по плану сета (``set_plan.seeded_plan``, PR-3b: темп,
@@ -61,6 +63,7 @@ from rob_box_music.render.program import Program
 from rob_box_music.render.renardo import render
 from rob_box_music.set_plan import DEFAULT_TRACKS, SetPlan
 
+from .cut_in import NextNow
 from .recipe import LiveRecipe
 from .renardo_adapter import compiled
 
@@ -299,6 +302,7 @@ class SetSession:
         self._energy_wave = bool(energy_wave)
         self._next_id: Optional[str] = None  # что последним поставлено в очередь
         self._current: Optional[Dict[str, Any]] = None  # {track_id, no, deck, form_beats}
+        self.asked = NextNow(self)  # «следующий трек»: N+1 входит по просьбе человека
         self._ended = False  # последний трек доиграл: сет окончен сам, не стопом
         self._fields = fields  # факты снимка по номеру трека вместо фактов сета (мост ожидания генерации)
 
@@ -473,6 +477,7 @@ class SetSession:
                 return
             self._next_id = program.track_id
         self._owner.enqueue(program, playing["track_id"])
+        self.asked.built(playing)
 
     def _on_nearly_finished(self, track_id: str, form_end: float) -> None:
         """Поток клока: N+1 готов — блэнд до ``form_end`` (или стык на ней); нет — ещё проход формы N (I1)."""

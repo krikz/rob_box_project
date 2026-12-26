@@ -272,7 +272,7 @@ def test_speed_up_of_a_cached_track_is_an_honest_refusal_with_an_offer(snap, kin
 
 def test_edit_music_is_one_narrow_tool_of_the_catalog():
     entry = get_tool("edit_music")
-    assert entry.parameters["properties"]["change"]["enum"] == list(kn.TRACK_EDITS)
+    assert entry.parameters["properties"]["change"]["enum"] == [*kn.TRACK_EDITS, kn.NEXT_TRACK]
     assert entry.parameters["required"] == [] and not entry.starts_music
     assert TURN_CONTEXT_ARGS["edit_music"] == ("turn_id", "heard_text")
     assert dkn.TOOL_CLASSES["edit_music"] == "action.media"
