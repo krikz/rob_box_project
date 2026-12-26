@@ -17,6 +17,7 @@ import pytest
 
 from rob_box_mcp_tools.engine import choir_order as co
 from rob_box_mcp_tools.engine.choir_find import said_title
+from rob_box_mcp_tools.engine.choir_group import solemn
 from rob_box_mcp_tools.engine.choir_request import FIND, choir_request
 from rob_box_mcp_tools.engine.gen import beasts
 from rob_box_mcp_tools.engine.gen import choir as gc
@@ -100,6 +101,13 @@ def test_a_usual_song_gets_a_guest_and_it_is_not_the_last_one(stand, monkeypatch
     stand.jobs.pop()()
     assert stand.render.orders[0]["guest"] == "seal" and "singer" not in stand.render.orders[0]
     assert stand.maker.shelf()[0]["title"].endswith("(хор)")
+
+
+@pytest.mark.parametrize("names, quiet", [
+    (("темная ночь",), True), (("смуглянку", "smuglyanka"), True), (("гимн ссср",), True), (("калинка",), False),
+    ((), False)])
+def test_no_beast_drops_in_on_a_war_song_or_an_anthem(names, quiet):
+    assert solemn(names) is quiet
 
 
 def test_guests_change_and_sometimes_nobody_comes():

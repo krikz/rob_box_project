@@ -33,6 +33,7 @@ from rob_box_music.arrange.song_words import AskAll, write_song
 from rob_box_music.source import CACHE
 
 from .choir_find import Found, Tune, asked_piece, known_tune, piece_of, said_title, spoken_name
+from .choir_group import solemn
 from .choir_judge import Judge
 from .choir_pick import pick, recital_name, sings_recited
 from .choir_request import EITHER, NEW, TITLE_WORDS_MAX, TOPIC, ChoirRequest, choir_request
@@ -197,7 +198,7 @@ class ChoirOrder:
         if asked.singer:  # у зверя — своя фраза, а не общая про хор
             answer = {"pending": NEW_SONG, "title": piece.title,
                       "source_message": beasts.wait_text(asked.singer, said, found[0].found)}
-        else:
+        elif not solemn(piece.names):
             piece = replace(piece, guest=self._guests.next())
         return self._launch(tool, said, lambda _order: piece, turn, found, to, answer,
                             f"Ещё раскладываю на голоса «{said}»")
