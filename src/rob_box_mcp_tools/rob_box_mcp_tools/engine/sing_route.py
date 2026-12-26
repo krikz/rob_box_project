@@ -20,7 +20,7 @@
 ход (``in_set``): под ним «играй вживую» меняет сет, без него — заказывает музыку. Так же и «следующий трек» под сетом
 (``rob_box_music.next_track.next_route``, id ``next:track``): модель обещала переключить и не звала ничего. Сет, который
 ждёт конца заказанной песни (``set_break``), — тоже сет: на «следующий трек» посреди неё модель заказала ту же песню ещё
-раз, да с платной генерацией (26.12).
+раз, да с платной генерацией, а на «вернись к сету» сказала, что он вернётся сам (26.12). Обе просьбы — один путь.
 
 Третий путь — «заказ пьесы по имени» (#3609): вся реплика — «сыграй калинку» (:func:`.known_piece.named_order`), и пьеса
 с этим именем есть в библиотеках робота. Есть ли она, знает процесс музыки: его спрашивает порт ``known``. Id
@@ -101,10 +101,12 @@ class SingRouteHost:
 
     def __call__(self, text: str, recent: Sequence[str], playing: bool, voiced: bool = False,
                  in_set: bool = False) -> str:
-        in_set = in_set or self._waits()
-        skip = next_route(text, in_set)
+        waits = self._waits()
+        in_set = in_set or waits
+        skip = next_route(text, in_set, waits)
         if skip:
-            self._log(f"{self._mark} [next] путь хода {skip}: идёт сет, просят следующий трек, заказ — кодом")
+            what = "сет ждёт конца заказа, зовут обратно" if waits else "идёт сет, просят следующий трек"
+            self._log(f"{self._mark} [next] путь хода {skip}: {what}, заказ — кодом")
             return skip
         way = render_route(text, in_set)
         if way:
