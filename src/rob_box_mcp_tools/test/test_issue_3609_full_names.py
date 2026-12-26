@@ -231,15 +231,6 @@ def test_the_model_is_asked_about_an_order_with_an_address(parser_of):
     assert model.calls[0] == (text, False)
 
 
-def test_a_short_name_said_in_russian_letters(parser_of, pieces):
-    """«Сам 41» и «мистер вэйн» раньше переспрашивались: понятым был один обрывок. Целиком они звучат как Sum 41 и
-    «Mr. Vain»."""
-    model = Model()
-    assert _played(_order(parser_of(model), pieces, "сыграй сам 41"))[1] == "Sum 41"
-    assert _played(_order(parser_of(model), pieces, "сыграй мистер вэйн"))[0] == "Mr. Vain"
-    assert model.calls == []
-
-
 # ── Переспрос вместо чужой пьесы ──────────────────────────────────────────────────────────────────────────────────
 
 
@@ -248,11 +239,16 @@ def _no_answer(*_question, think=True):
 
 
 @pytest.mark.parametrize("ask", [Model, lambda: _no_answer, lambda: None], ids=["не узнала", "молчит", "модели нет"])
-def test_the_rest_of_the_order_does_not_play(parser_of, pieces, ask):
-    """Понятого слова мало, чтобы назвать пьесу: «карлу» сыграл бы чужую (Черни — тоже Карл)."""
-    result = _order(parser_of(ask()), pieces, "сыграй карлу збл")
+@pytest.mark.parametrize(("text", "heard"), [
+    ("сыграй сам 41", "сам 41"),
+    ("сыграй мистер вэйн", "мистер вэйн"),
+    ("сыграй карлу збл", "карлу збл"),
+])
+def test_the_rest_of_the_order_does_not_play(parser_of, pieces, text, heard, ask):
+    """Понятого слова мало, чтобы назвать пьесу: «41», «мистер» и «карлу» сыграли бы чужую (Черни — тоже Карл)."""
+    result = _order(parser_of(ask()), pieces, text)
     assert (result.success, result.data["reason"]) == (False, "not_found")
-    assert result.data["message"] == doubt_text("карлу збл")
+    assert result.data["message"] == doubt_text(heard)
 
 
 @pytest.mark.parametrize(("text", "limit_s"), [

@@ -37,10 +37,10 @@ _VERSION_MARK = f":v{VERSION}"
 
 @dataclass(frozen=True)
 class ChoirPiece:
-    """Что петь: ноты — ``record`` (запись каталога рингтонов) или ``score`` (файл партитуры). У новой песни — слова
-    ``song``, зерно мелодии ``seed``, ``seconds`` — сколько ей звучать, и ``under`` — пьеса, на мелодию которой лягут
-    слова. ``names`` — названия, по которым готовый хор найдут снова; ``work`` — произведение каталога: у него бывает
-    несколько записей."""
+    """Что петь: ноты — ``record`` (запись каталога рингтонов) или ``score`` (файл партитуры) и ``theme`` — рингтоны
+    того же произведения: по ним в партитуре узнают тему. У новой песни — слова ``song``, зерно мелодии ``seed``,
+    ``seconds`` — сколько ей звучать, и ``under`` — пьеса, на мелодию которой лягут слова. ``names`` — названия, по
+    которым готовый хор найдут снова; ``work`` — произведение каталога: у него бывает несколько записей."""
 
     title: str
     source_id: str
@@ -53,6 +53,7 @@ class ChoirPiece:
     seed: int = 0
     seconds: Optional[float] = None
     under: Optional["ChoirPiece"] = None
+    theme: Tuple[str, ...] = ()
 
     @property
     def request_key(self) -> str:
@@ -66,8 +67,10 @@ class ChoirPiece:
 
     @property
     def notes(self) -> Dict[str, Any]:
-        """Ноты пьесы: ключ заказа и значение."""
-        return {"record": dict(self.record)} if self.record is not None else {"score": self.score}
+        """Ноты пьесы для заказа: запись каталога или партитура с рингтонами её темы."""
+        if self.record is not None:
+            return {"record": dict(self.record)}
+        return {"score": self.score, "theme": list(self.theme)}
 
     def order(self, out: Path) -> Dict[str, Any]:
         """Заказ для :mod:`.choir_render`."""
@@ -182,8 +185,8 @@ class ChoirMaker:
         library.generated.note(track_id)  # «этот трек» (#4216): сделанный сейчас
         enforce_quota(library, protect=[track_id])
         self._log().info(f"🎶 [choir] «{piece.title}» {piece.source_id}: {answer['seconds']} с песни за "
-                         f"{self._clock() - started:.0f} с ({answer.get('voices')} партий, {answer.get('spent')}) "
-                         f"→ {track_id}")
+                         f"{self._clock() - started:.0f} с ({answer.get('voices')} партий, {answer.get('spent')}, "
+                         f"рингтонов темы {len(piece.theme)}) → {track_id}")
         return ChoirTrack(track_id, piece.title)
 
     def _render(self, piece: ChoirPiece, order: Path, out: Path) -> Dict[str, Any]:

@@ -32,13 +32,15 @@ Syllables = Mapping[str, Sequence[Mapping[str, Any]]]
 
 
 def order_song(notes: Mapping[str, Any]) -> ChoirSong:
-    """Пьеса библиотеки: ``record`` — рингтон каталога, ``score`` — файл партитуры. Размер — их же."""
+    """Пьеса библиотеки: ``record`` — рингтон каталога, ``score`` — файл партитуры; размер — их же. ``theme`` —
+    рингтоны того же произведения: ведёт песню голос, в котором ядро узнало тему."""
     if notes.get("record"):
         from ..classic import song_material
 
         return song_of_theme(song_material(dict(notes["record"]), str(notes.get("title") or "")))
     if notes.get("score"):
-        return song_of_score(from_json(Path(str(notes["score"])).read_text(encoding="utf-8")))
+        material = from_json(Path(str(notes["score"])).read_text(encoding="utf-8"))
+        return song_of_score(material, references=notes.get("theme") or ())
     raise ValueError("в заказе нет ни рингтона, ни партитуры")
 
 

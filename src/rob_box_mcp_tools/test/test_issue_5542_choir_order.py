@@ -382,6 +382,7 @@ def test_render_answer(stdout, stderr, expected):
 
 def test_order_names_the_notes_once():
     ringtone = gc.ChoirPiece("Ride", "rideofth", record=RIDE).order(Path("o.mp3"))
-    score = gc.ChoirPiece("Hey", "Qm1", score="/opt/x.json", genres="rock").order(Path("o.mp3"))
-    assert ringtone["record"] == RIDE and "score" not in ringtone
+    score = gc.ChoirPiece("Hey", "Qm1", score="/opt/x.json", genres="rock", theme=(RIDE["rtttl"],)).order(Path("o.mp3"))
+    assert ringtone["record"] == RIDE and not {"score", "theme"} & set(ringtone)
     assert score["score"] == "/opt/x.json" and score["genres"] == "rock" and "record" not in score
+    assert score["theme"] == [RIDE["rtttl"]]

@@ -10,6 +10,7 @@ import importlib.util
 import json
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -82,6 +83,20 @@ def test_a_part_sounds_on_its_beat(group, at):
 def test_the_beatbox_bar_sounds_on_the_bar_line():
     sound = cm.mix_choir(_plan(beats=(Beat("kit", 1, "B . . .", 4),), levels=((0, 0.0, 0.0),)), _sung)
     assert _onset(sound) == pytest.approx(cm.START_S + 4 * BEAT_S, abs=0.004)
+
+
+def test_the_pickup_opens_the_recording_and_everything_else_waits_for_the_first_bar():
+    """Затакт в полторы доли: солист начинает запись, а битбокс, его громкость и конец песни сдвинуты на столько же."""
+    beats = tuple(Beat("kit", bar, "B . . .", 4) for bar in (0, 1))
+    levels = ((0, 0.0, 0.0), (1, -20.0, -20.0))
+    plan = replace(_plan(_voice("lead", -1.5)), lead_in=1.5)
+    assert _onset(cm.mix_choir(plan, _sung)) == pytest.approx(cm.START_S + cm.NUDGE_S["lead"], abs=0.004)
+    assert cm.seconds_of(plan) == cm.seconds_of(_plan(_voice("lead"))) + 1.5 * BEAT_S
+
+    beatbox = cm.mix_choir(replace(_plan(beats=beats, levels=levels), lead_in=1.5), _sung)
+    first = cm.START_S + 1.5 * BEAT_S
+    assert _onset(beatbox) == pytest.approx(first, abs=0.004)
+    assert _louder_db(beatbox, (first, first + 0.4), (first + 2.0, first + 2.4)) == pytest.approx(20, abs=3)
 
 
 @pytest.mark.parametrize("tint", [3.0, -4.0])

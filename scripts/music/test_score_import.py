@@ -148,11 +148,59 @@ def test_c_major_44_gives_valid_material_with_authors_chords_bass_and_key(tmp_pa
     assert material.phrases and material.phrases[0].relation == "new" and material.stats.key_fit == 1.0
 
 
-def test_pickup_bar_is_dropped_and_bars_start_on_the_first_full_bar(tmp_path):
+def test_pickup_goes_before_the_bars_and_bars_start_on_the_first_full_bar(tmp_path):
     material, info = _build(a_minor_34_with_pickup(tmp_path))
     assert material.meter == (3, 4) and info["bars_used"] == 8 and info["bars_total"] == 9
     assert material.melody[0].beat == 0.0 and material.melody[0].midi == 69  # A4, не затакт E4
+    assert _pickup(material) == {"melody": [(64, -1.0, 1.0)]}  # #5542: он — отдельно
     assert material.key.mode == "minor" and material.key.root == 9
+    assert mt.from_json(mt.to_json(material)) == material
+
+
+def _pickup(material):
+    return {voice.name: [(e.midi, e.beat, e.dur_beats) for e in voice.events] for voice in material.pickup}
+
+
+def _opening(tmp_path, *before, middle=("E4", "D4")):
+    """8 тактов 4/4 в три партии с затактом в две четверти: ``before`` — его ноты у каждой, сверху вниз, ``middle`` —
+    первый такт средней."""
+    parts = []
+    for pick, names in zip(before, (("C5", "G4"), ("E4", "D4"), ("C3", "G3"))):
+        part = stream.Part()
+        for number, row in enumerate([pick, middle if names[0] == "E4" else names, *[names] * 7]):
+            bar = stream.Measure(number=number)
+            if not number:
+                bar.append(meter.TimeSignature("4/4"))
+                bar.paddingLeft = 2.0
+            length = (4.0 if number else 2.0) / len(row)
+            bar.append([note.Rest(quarterLength=length) if name is None else note.Note(name, quarterLength=length)
+                        for name in row])
+            part.append(bar)
+        parts.append(part)
+    return _build(_write(tmp_path, "opening.musicxml", parts))[0]
+
+
+REST, TOP, MIDDLE = [None], [(64, -2.0, 1.0), (67, -1.0, 1.0)], [(60, -2.0, 1.0), (62, -1.0, 1.0)]
+
+
+@pytest.mark.parametrize("before, middle, heard", [
+    ((["E4", "G4"], REST, REST), ("E4", "D4"), {"melody": TOP}),
+    ((["E4", "G4"], REST, ["C3", "E3"]), ("E4", "D4"), {"melody": TOP}),  # бас затакту мелодии не мешает
+    (([None, "G4"], REST, REST), ("E4", "D4"), {"melody": TOP[1:]}),
+    ((["E4", "G4"], ["C4", "D4"], REST), ("E4", "D4"), {"melody": TOP, "part:1": MIDDLE}),  # у каждого голоса свой
+    ((["E4", "G4"], ["C4", "D4"], REST), REST, {"melody": TOP}),  # партия дальше молчит: это не её затакт
+    ((REST, REST, ["C3", "G3"]), ("E4", "D4"), {}),  # затакт играет бас: мелодия вступает с такта
+    ((REST, REST, REST), ("E4", "D4"), {}),
+])
+def test_every_voice_that_sings_the_first_bar_has_its_own_pickup(tmp_path, before, middle, heard):
+    material = _opening(tmp_path, *before, middle=middle)
+    assert [voice.name for voice in material.voices] == ["part:1"]
+    assert _pickup(material) == heard
+
+
+def test_a_score_without_a_pickup_keeps_its_json(tmp_path):
+    material, _info = _build(c_major_44(tmp_path))
+    assert material.pickup == () and "pickup" not in mt.to_dict(material)
 
 
 def test_mixed_meters_keep_the_longest_run(tmp_path):

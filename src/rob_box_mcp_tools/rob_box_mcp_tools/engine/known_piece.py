@@ -8,8 +8,8 @@
    генерация, правка играющего — не сюда.
 2. **Каталог** (``RequestSlotParser.plain``): архив знает каждое слово названия, и на слух оно не спорно. Понятие
    («космос», :func:`.search.names_theme`) — тема, а не пьеса. Слово архиву не знакомо («ласт кристмас») — решает
-   разбор заказа: подтвердил он произведение за :data:`_ASK_S` или узнал на слух исполнителя — заказ известен, а
-   ответ остаётся в его кэше (на частые заказы он готов заранее: «полёт шмеля»). Русская
+   разбор заказа: подтвердил он произведение за :data:`_ASK_S` — заказ известен, а ответ остаётся в его кэше (на
+   частые заказы он готов заранее: «полёт шмеля»). Русская
    песня библиотеки (``own``: «голубой вагон») и любая из группы (``group``: «новогоднюю песню») известны сразу,
    если речь о музыке (:func:`_ours`): «включи облака» и «включи детскую» — ещё не о песнях.
 3. **О музыке ли речь**: назван инструмент или слово, которым называют только музыку (:func:`.search.names_music`:
@@ -110,12 +110,7 @@ def knows_order(slots: Any, pieces: Any, text: str) -> bool:
         return False
     if plain and not slots.ready(work):
         return _named(slots, pieces, work, plain, key, music)
-    return _settled(slots.parse(text, work, order, wait_s=_ASK_S, think=False))
-
-
-def _settled(found: Any) -> bool:
-    """Разбор заказа подтвердил произведение — или узнал на слух исполнителя («зе битлз»): играет его песня."""
-    return found.work_confirmed or found.by_sound and found.query == found.composer
+    return slots.parse(text, work, order, wait_s=_ASK_S, think=False).work_confirmed
 
 
 def known_answer(slots: Any, pieces: Any, text: str) -> Dict[str, Any]:
