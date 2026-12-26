@@ -239,7 +239,8 @@ def test_master_gain_survives_a_dead_socket():
 
 def _fake_renardo(monkeypatch, tmp_path, synthdefs):
     rt = SimpleNamespace(Server=SimpleNamespace(booted=True), effect_manager=SimpleNamespace(reload=lambda: None),
-                         SynthDefs=synthdefs, SynthDef=lambda name: SimpleNamespace(name=name, add=Mock()))
+                         SynthDefs=synthdefs, SynthDef=lambda name: SimpleNamespace(name=name, add=Mock()),
+                         Player=type("Player", (), {"count": lambda self, time=None, event_after=False: (0, time)}))
     module = types.ModuleType("renardo_lib")
     module.runtime = rt
     monkeypatch.setitem(sys.modules, "renardo_lib", module)
@@ -260,6 +261,15 @@ def test_boot_brings_renardo_up_and_is_idempotent(monkeypatch, tmp_path):
     runtime._available = False  # как после сбоя: context() поднимает снова
     runtime.context()
     assert all(sdef.add.call_count == 1 for sdef in rt.SynthDefs.values())
+
+
+def test_boot_teaches_the_players_to_count_from_the_start_of_their_track(monkeypatch, tmp_path):
+    """Без этого второй трек сета начинал рисунки с середины (#6949, ``test_pattern_start_6949``)."""
+    rt = _fake_renardo(monkeypatch, tmp_path, {})
+    counted = rt.Player.count
+    runtime, _ = _runtime(sclang_log_path=str(tmp_path / "absent.log"))
+    assert runtime.boot() and runtime.context()[rr.renardo_adapter.PATTERN_STARTS] == {}
+    assert rt.Player.count is not counted
 
 
 def test_failed_boot_is_reported_and_retried_on_next_use(monkeypatch, tmp_path):

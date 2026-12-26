@@ -10,6 +10,9 @@
 Здесь же живут разбор ответа scsynth ``/fail`` (#1808), спуск группы (#3137), загрузка буферов
 сэмплов (#1815).
 
+Рисунки плееров (ноты, акценты, удары) идут от начала своего трека, где бы он ни встал (:func:`count_from_start`,
+#6949): сам Renardo считает их от нулевой доли клока.
+
 Темп: ``Clock.update_tempo_now(bpm)``. Пара ``Clock.bpm = N`` + ``Clock.set_time`` теряет
 смену темпа: ``update_tempo`` откладывает её на следующий такт, а ``set_time`` сбрасывает
 ``bpm_start_time`` (``renardo_lib/TempoClock.py:218,420``; найдено в PR-2, #3329).
@@ -67,6 +70,9 @@ HANDOFF_STOP_BEATS = 0.125
 #: с новыми атрибутами, а прошлый такт доигрывает как был.
 RETUNE_LEAD_BEATS = 0.125
 
+#: Ключ контекста Renardo: ``{плеер: доля, с которой начался его рисунок}`` (:func:`count_from_start`).
+PATTERN_STARTS = "rbx_pattern_starts"
+
 #: Проблема с ресурсом до exec: ``(reason, detail)``.
 Problem = Tuple[str, str]
 
@@ -77,6 +83,28 @@ ENGINE_BOOTING = "renardo_booting"
 #: говорит его как есть, ``music.edit_said``) и хвост ``get_music_state``. Фраза живёт в хосте, как ``BUSY_TEXT``
 #: генерации: таблица фраз ядра приезжает в образ пином, а не из ``src/``.
 ENGINE_BOOTING_TEXT = "Музыка ещё поднимается после запуска. Попроси через полминуты."
+
+
+def count_from_start(player_class: Any) -> Dict[str, float]:
+    """Плееры Renardo играют свой рисунок с начала трека; вернуть ``{плеер: доля начала}`` — его ведёт
+    :class:`RenardoAdapter` (:data:`PATTERN_STARTS`).
+
+    ``Player.count`` считает номер события от нулевой доли клока, как будто плеер играл всегда. Первый трек встаёт на
+    долю, кратную своей форме, и начинает с первой ноты. Следующий трек сета встаёт за блэнд до конца прежнего: форма
+    160 тактов, стык на доле 1696 — рисунок длиной в форму начинался с 104-го такта, а секции (``var(start=…)``) — с
+    первого. Бас, пэд и тема молчали там, где форма их открывала, и играли там, где закрывала (#6949, проба на
+    ``renardo_lib`` 0.9.13)."""
+    starts: Dict[str, float] = {}
+    count = player_class.count
+
+    def counted(self: Any, time: Optional[float] = None, event_after: bool = False) -> Tuple[int, float]:
+        start = starts.get(self.id, 0.0)
+        now = self.metro.now() if time is None else time
+        number, beat = count(self, now - start, event_after)
+        return number, beat + start
+
+    player_class.count = counted
+    return starts
 
 
 def split_osc_address(data: bytes) -> Tuple[Optional[str], bytes]:
@@ -323,7 +351,9 @@ class RenardoAdapter:
         now = float(clock.now())
         lead = start_lead_beats(program.bpm, self._lead_beats)
         code = compiled(program.code)  # до set_time: в запас до первой доли — только exec (#6949 Ж2)
-        clock.set_time(((now + lead) // form + 1) * form - lead)
+        first = ((now + lead) // form + 1) * form
+        clock.set_time(first - lead)
+        self._from_start(ns, program, first)
         exec(code, ns)  # noqa: S102 — программа v2 = вывод render(), не текст LLM
         self._live_slots, self._audio = tuple(program.slots.values()), audio_files(program)
         return self._arm_started(ns, program, on_started, origin=None, lag_s=kn.TRIM_LAG_S)
@@ -359,6 +389,7 @@ class RenardoAdapter:
             leaving = tuple(s for s in self._live_slots if s not in program.slots.values())
             try:
                 self._stop_slots(ns, program.slots.values())
+                self._from_start(ns, program, float(at_beat))
                 exec(compiled(program.code), ns)  # noqa: S102 — программа v2 = вывод render(), не текст LLM
             except Exception as exc:  # noqa: BLE001 — отказ громкий, уходящий трек играет дальше
                 on_failed("exec_error", f"{type(exc).__name__}: {exc}")
@@ -530,6 +561,11 @@ class RenardoAdapter:
 
         clock.schedule(_rbx_track_started, start_beat)
         return info
+
+    @staticmethod
+    def _from_start(ns: Mapping[str, Any], program: Any, beat: float) -> None:
+        """Рисунки плееров программы начинаются с доли ``beat`` (:func:`count_from_start`); звать до exec."""
+        ns.get(PATTERN_STARTS, {}).update(dict.fromkeys(program.slots.values(), float(beat)))
 
     @staticmethod
     def _stop_slots(ns: Mapping[str, Any], slots: Iterable[str]) -> None:
