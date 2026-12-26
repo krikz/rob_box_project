@@ -3,10 +3,14 @@
 ``audio_node`` считает фразу законченной после 3 с тишины: раньше ставили 1,5 с, и людей резало на полуслове. Эти 3 с —
 половина всей задержки ответа (25–26.12.2026: от конца фразы до первого звука 6,4–6,9 с по медиане, 26 ходов).
 
-Здесь правило кода по словам: фраза, где робота зовут и которая не обрывается на служебном слове, на глаголе без
+Здесь правило кода по словам: фраза, где робота зовут и которая не обрывается на служебном слове, глаголе без
 дополнения или на согласованном слове без существительного, закончена. Ответ «нет» ничего не портит: фраза ждёт те же
 3 с, что и раньше. Ошибка «да» дороже — робот начнёт раньше, чем человек договорил, — поэтому сомнение читается как
 «нет». Смысл просьбы правило не разбирает и команду не выбирает: это дело хода.
+
+Зов здесь строже, чем у хода (``words.wake_addresses``): имя — в начале фразы или последним словом. Кусок чужого
+рассказа короток, и правило хода «в короткой фразе имя где угодно» приняло бы «…и робот впервые испытал одиночество»
+за просьбу (#6124); целиком рассказ длинный, и ход отличает его сам.
 """
 
 from __future__ import annotations
@@ -14,7 +18,7 @@ from __future__ import annotations
 import re
 from typing import FrozenSet, Sequence, Tuple
 
-from rob_box_dialog.words import strip_wake_word, wake_addresses
+from rob_box_dialog.words import has_wake_word, strip_wake_word
 
 _WORD = re.compile(r"[\w-]+")
 
@@ -49,6 +53,10 @@ OPENERS = _words(
     "слушай послушай слушайте слышишь смотри посмотри привет здравствуй здравствуйте эй так вот кстати пожалуйста друг "
     "дружище братан алло кто где куда откуда сколько почему зачем чей чья чьё да нет ладно окей хорошо"
 )
+#: С этих слов начинают, прежде чем позвать: «эй, робокс», «ну ладно, робот».
+CALL_LEADS = _words("эй ну а так вот да нет ладно окей слушай послушай алло всё все привет здравствуй хорошо")
+#: Сколько первых слов смотреть в поисках имени.
+CALL_WORDS = 3
 #: Прилагательное в винительном без существительного: «включи весёлую …». Эти говорят и сами по себе.
 STANDALONE_ADJECTIVES = _words("любую другую следующую предыдущую новую первую вторую третью последнюю")
 _ADJECTIVE_TAIL = ("ую", "юю")
@@ -65,6 +73,19 @@ def _tokens(text: str, wake_words: Sequence[str]) -> Tuple[str, ...]:
     return tuple(word.lower() for word in _WORD.findall(strip_wake_word(text, wake_words)))
 
 
+def is_called(text: str, wake_words: Sequence[str]) -> bool:
+    """Позвали ли робота этой фразой: имя первым (после слов из :data:`CALL_LEADS`) или последним."""
+    words = [word.lower() for word in _WORD.findall(text)]
+    if not words:
+        return False
+    if has_wake_word(words[-1], wake_words):
+        return True
+    for count in range(1, CALL_WORDS + 1):
+        if has_wake_word(" ".join(words[:count]), wake_words):
+            return all(word in CALL_LEADS for word in words[: count - 1])
+    return False
+
+
 def _dangles(tokens: Tuple[str, ...]) -> bool:
     """Обрывается ли фраза на слове, за которым должно идти ещё одно."""
     last = tokens[-1]
@@ -77,7 +98,7 @@ def _dangles(tokens: Tuple[str, ...]) -> bool:
 
 def is_finished(text: str, wake_words: Sequence[str]) -> bool:
     """Робота позвали, и просьба сказана целиком. Голый зов и сомнение — «нет»: фраза ждёт полную паузу."""
-    if not wake_addresses(text, wake_words):
+    if not is_called(text, wake_words):
         return False
     tokens = _tokens(text, wake_words)
     if not tokens or _dangles(tokens):

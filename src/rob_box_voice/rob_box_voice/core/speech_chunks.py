@@ -20,8 +20,10 @@
 
 Ранний ответ (шаг 4). Кусок с меткой ``pause`` пришёл посреди паузы: речь, может быть, уже закончена. Просьба к роботу
 сказана целиком (:func:`rob_box_voice.core.phrase_end.is_finished`) — реплика уходит сразу, не дожидаясь 3 с тишины;
-нет — ждём, как раньше. Человек всё-таки продолжил — в конце речи уходит вся она с начала, и диалог отвечает на неё
-вместо начатого (``core/early_answer.py``); промолчал — второй раз не уходит ничего.
+нет — ждём, как раньше. Просьбу ищем с конца речи (:meth:`SpeechChunks.answer`): рядом с роботом могут говорить без
+остановки, и его зовут посреди чужого разговора. В диалог уходят только слова просьбы; остальное — в конце речи, само
+по себе. Договорить («робокс, включи музыку… погромче») может тот, кто просил: коротко, сразу следом и с той же
+стороны. Проба 26.12 17:15Z: без этого робот принял за продолжение просьбы подкаст с колонки рядом и отвечал ему.
 """
 
 from __future__ import annotations
@@ -30,7 +32,9 @@ import json
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+
+from rob_box_dialog.backlog import same_direction
 
 from rob_box_voice.core.phrase_end import is_finished
 from rob_box_voice.core.speech_split import CHUNK_MARK_TOPIC
@@ -43,6 +47,12 @@ PENDING_TIMEOUT_S = 45.0
 MARKS_KEPT = 128
 #: Как часто узел проверяет просроченные речи.
 TICK_S = 1.0
+#: Сколько последних кусков речи складывать в поисках просьбы: «робокс… | включи… | рок».
+REQUEST_CHUNKS_MAX = 3
+#: Договорить просьбу можно не больше чем столькими словами и не позже стольких секунд после ответа на неё: ещё 2 с
+#: паузы, сами слова, секунда тишины и распознавание.
+ADDED_WORDS_MAX = 6
+ADDED_WITHIN_S = 6.0
 #: Текст идущей длинной речи с её начала (``std_msgs/String``, JSON :func:`partial_payload`): после каждого куска,
 #: за которым речь продолжается. Читает ``dialog_node`` (``core.long_speech_face``, #6125 шаг 5).
 PARTIAL_TOPIC = "/voice/stt/partial"
@@ -77,16 +87,40 @@ def parse_mark(data: str) -> Optional[ChunkMark]:
 
 @dataclass
 class _Phrase:
-    """Речь, чьи куски ещё идут: тексты по номерам кусков, когда пришёл последний и что из неё уже ушло в диалог
-    (``said``). ``source`` — id и провайдер последнего куска, ушедшего на паузе: конец такой речи приходит без звука,
-    а у реплики должен остаться её голос."""
+    """Речь, чьи куски ещё идут: тексты по номерам кусков, когда пришёл последний, какие куски уже ушли в диалог
+    (``given``) и последняя просьба из них (``asked``). ``source`` — id и провайдер последнего куска, ушедшего на
+    паузе: конец такой речи приходит без звука, а у реплики должен остаться её голос."""
 
     texts: Dict[int, str] = field(default_factory=dict)
     seconds: float = 0.0
     touched: float = 0.0
     ended: bool = False
-    said: str = ""
+    given: Set[int] = field(default_factory=set)
+    asked: Optional["_Asked"] = None
     source: Optional[Tuple[str, str]] = None
+
+    def fresh(self) -> List[int]:
+        """Номера кусков с текстом, которые в диалог ещё не уходили."""
+        return [index for index in sorted(self.texts) if index not in self.given]
+
+    def words(self, indexes: List[int]) -> str:
+        return " ".join(self.texts[index] for index in indexes).strip()
+
+
+@dataclass(frozen=True)
+class _Asked:
+    """Просьба, отданная на паузе: последний её кусок, текст, когда и с какой стороны (``None`` — неизвестно)."""
+
+    index: int
+    text: str
+    at: float
+    deg: Optional[float]
+
+    def goes_on(self, index: int, text: str, at: float, deg: Optional[float]) -> bool:
+        """Договаривает ли кусок ``index`` эту просьбу: следующий за ней, короткий, сразу и не с другой стороны."""
+        elsewhere = self.deg is not None and deg is not None and not same_direction(self.deg, deg)
+        return (index == self.index + 1 and len(text.split()) <= ADDED_WORDS_MAX
+                and at - self.at <= ADDED_WITHIN_S and not elsewhere)
 
 
 #: Решения :meth:`SpeechChunks.take`.
@@ -133,9 +167,10 @@ class SpeechChunks:
 
         * :data:`SOLO` — кусок не из длинной речи: реплика — сам текст, как раньше;
         * :data:`HOLD` — за куском речь продолжается: текст ждёт, в диалог ничего;
-        * :data:`PAUSE` — кусок ушёл на паузе: текст — вся речь до неё, отдавать ли сейчас, решает :func:`publish`;
-        * :data:`WHOLE` — последний кусок: реплика — вся речь по порядку кусков (пусто — слов не было);
-        * :data:`SAID` — последний кусок ничего не добавил к тому, что уже ушло на паузе: молчать.
+        * :data:`PAUSE` — кусок ушёл на паузе: отдавать ли что-то сейчас, решает :meth:`answer`;
+        * :data:`WHOLE` — последний кусок: реплика — вся речь по порядку кусков, кроме того, что уже ушло на паузах
+          (пусто — слов не было);
+        * :data:`SAID` — всё сказанное уже ушло: молчать.
         """
         with self._lock:
             mark = self._marks.pop(chunk_id, None)
@@ -148,18 +183,33 @@ class SpeechChunks:
             phrase.touched = self._clock()
             if mark.pause:
                 phrase.source = (chunk_id, provider)
-                return PAUSE, _joined(phrase)
+                return PAUSE, ""
             if not mark.final:
                 return HOLD, ""
             del self._phrases[mark.phrase]
         whole = _joined(phrase)
-        return (SAID, "") if phrase.said and phrase.said == whole else (WHOLE, whole)
+        return (SAID, "") if phrase.given and not whole else (WHOLE, whole)
 
-    def give(self, phrase_id: str, text: str) -> None:
-        """Запомнить, что речь ``phrase_id`` с этим текстом уже ушла в диалог (ранний ответ)."""
+    def answer(self, mark: ChunkMark, finished: Callable[[str], bool], deg: Optional[float] = None) -> str:
+        """Что отдать в диалог на паузе после куска ``mark``; пусто — ждать. Просьба — самые последние куски, которые
+        вместе её составляют (``finished``); её добавка (:meth:`_Asked.goes_on`) уходит вместе с самой просьбой —
+        диалог узнаёт её по началу. ``deg`` — откуда говорили."""
         with self._lock:
-            if phrase_id in self._phrases:
-                self._phrases[phrase_id].said = text
+            phrase = self._phrases.get(mark.phrase)
+            fresh = phrase.fresh() if phrase is not None else []
+            if not fresh or fresh[-1] != mark.index:  # в этом куске слов не было
+                return ""
+            tails = (fresh[-count:] for count in range(1, min(len(fresh), REQUEST_CHUNKS_MAX) + 1))
+            used = next((tail for tail in tails if finished(phrase.words(tail))), [])
+            text, now = phrase.words(used), self._clock()
+            if not used and phrase.asked is not None:
+                added = phrase.texts[mark.index]
+                if phrase.asked.goes_on(mark.index, added, now, deg):
+                    used, text = [mark.index], f"{phrase.asked.text} {added}"
+            if used:
+                phrase.given.update(used)
+                phrase.asked = _Asked(mark.index, text, now, deg)
+            return text
 
     def mark_of(self, chunk_id: str) -> Optional[ChunkMark]:
         """Метка куска ``chunk_id``, не снимая её (снимает :meth:`take`); метки нет — ``None``."""
@@ -179,16 +229,16 @@ class SpeechChunks:
         if phrase is None:
             return Ended()
         whole = _joined(phrase)
-        return Ended(whole, phrase.seconds, phrase.source, said=bool(phrase.said) and phrase.said == whole)
+        return Ended(whole, phrase.seconds, phrase.source, said=bool(phrase.given) and not whole)
 
     def expired(self) -> List[Tuple[str, str, float]]:
-        """Речи без последнего куска дольше срока: (id, текст, секунды) — их отдают, не дожидаясь. Уже отданная на паузе
-        целиком второй раз не уходит."""
+        """Речи без последнего куска дольше срока: (id, текст, секунды) — их отдают, не дожидаясь. Отданное на паузах
+        второй раз не уходит."""
         now = self._clock()
         with self._lock:
             due = [pid for pid, p in self._phrases.items() if now - p.touched >= self.timeout_s]
             gone = [(pid, self._phrases.pop(pid)) for pid in due]
-        return [(pid, _joined(phrase), phrase.seconds) for pid, phrase in gone if phrase.said != _joined(phrase)]
+        return [(pid, _joined(phrase), phrase.seconds) for pid, phrase in gone if phrase.fresh()]
 
     def pending(self) -> int:
         """Сколько речей ждут своего конца."""
@@ -197,7 +247,8 @@ class SpeechChunks:
 
 
 def _joined(phrase: _Phrase) -> str:
-    return " ".join(phrase.texts[index] for index in sorted(phrase.texts)).strip()
+    """Речь по порядку кусков, без уже отданных."""
+    return phrase.words(phrase.fresh())
 
 
 # --- stt_node: исполнение (вынесено из класса ради бюджета, ADR-0145) ----------------------------------------------
@@ -224,7 +275,9 @@ def publish(node: Any, text: str, utterance_id: str, duration_s: float, provider
     chunks = _chunks_of(node)
     mark = None if chunks is None else chunks.mark_of(utterance_id)
     verdict, whole = (SOLO, text) if chunks is None else chunks.take(utterance_id, text, duration_s, provider)
-    if verdict == SAID or (verdict == PAUSE and not _answer_now(node, mark, whole, chunks)):
+    if verdict == PAUSE:
+        whole = _answer_now(node, mark, chunks)
+    if verdict == SAID or (verdict == PAUSE and not whole):
         return
     if verdict == HOLD:
         node.get_logger().info(f"🧵 [#6125] кусок речи принят, речь продолжается — жду конец ({len(text)} знаков)")
@@ -235,14 +288,16 @@ def publish(node: Any, text: str, utterance_id: str, duration_s: float, provider
     node.publish_result(whole, utterance_id=utterance_id, duration_s=duration_s, provider=provider)
 
 
-def _answer_now(node: Any, mark: ChunkMark, so_far: str, chunks: SpeechChunks) -> bool:
-    """Пауза посреди речи: просьба уже сказана целиком — отдать её сейчас; нет — ждать конца."""
-    if not is_finished(so_far, node.wake_words):
-        node.get_logger().info(f"⏸️ [#6125] пауза, просьбы пока нет — жду конец речи ({len(so_far)} знаков)")
-        return False
-    chunks.give(mark.phrase, so_far)
-    node.get_logger().info(f"⏩ [#6125] просьба сказана целиком — отвечаю на паузе ({len(so_far)} знаков)")
-    return True
+def _answer_now(node: Any, mark: ChunkMark, chunks: SpeechChunks) -> str:
+    """Пауза посреди речи: просьба уже сказана целиком — её слова; нет — пусто, ждать конца."""
+    doa = getattr(node, "_doa", None)
+    deg = doa.during(*node._phrase_window).usable_deg if doa is not None else None
+    text = chunks.answer(mark, lambda words: is_finished(words, node.wake_words), deg)
+    if text:
+        node.get_logger().info(f"⏩ [#6125] просьба сказана целиком — отвечаю на паузе ({len(text)} знаков)")
+    else:
+        node.get_logger().info("⏸️ [#6125] пауза, просьбы пока нет — жду конец речи")
+    return text
 
 
 def _send_partial(node: Any, mark: Optional[ChunkMark], chunks: SpeechChunks) -> None:

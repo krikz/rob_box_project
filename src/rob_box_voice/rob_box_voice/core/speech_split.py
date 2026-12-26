@@ -59,6 +59,9 @@ PAUSE_KEEP_S: float = 0.2
 #: Пауза настоящая, если её звук тише речи хотя бы на столько дБ. VAD ReSpeaker «рвётся» посреди слов (#6125, замер
 #: 17.12: медиана паузы внутри фразы 0,21 с), и одному ему здесь верить нельзя: кусок разрезал бы слово.
 PAUSE_DROP_DB: float = 9.0
+#: Сколько кусков одной речи может уйти на паузах: дальше это чей-то рассказ, а каждый кусок — оплаченный запрос
+#: распознавания.
+PAUSE_CHUNKS_MAX: int = 4
 #: Начало паузы в счёт не идёт: последний слог ещё затихает, с.
 PAUSE_SETTLE_S: float = 0.3
 #: Громкость фразы — та, что звучала в ней хотя бы столько, с: хлопок двери короче слова, и мерой фразы он не станет.
@@ -291,7 +294,7 @@ def emit_pause_chunk(node: Any, silence_s: float) -> Optional[bytes]:
         spoken = len(buf) - int(silence_s * node.sample_rate) * 2
         if running.paused_loud is not None or running.playback_from is not None:
             return None
-        if spoken < node.speech_min_duration * second:
+        if spoken < node.speech_min_duration * second or running.index >= PAUSE_CHUNKS_MAX:
             return None
         loud = phrase_loudness(buf[:spoken], node.sample_rate)
         if not _quiet_beside(loud, buf[spoken + int(PAUSE_SETTLE_S * node.sample_rate) * 2:], node.sample_rate):
