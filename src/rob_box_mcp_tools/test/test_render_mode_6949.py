@@ -336,6 +336,37 @@ def test_a_set_ordered_to_take_turns_begins_with_a_record(tmp_path):
     assert _sides(rig, 4) == [READY, LIVE, READY, LIVE] and not rig.kie.jobs and _clean(rig)
 
 
+@pytest.mark.parametrize("words", ["Робот, продолжай сет", "переходим на рок, тема та же"])
+@pytest.mark.parametrize("order,told", [
+    ("поставь сет про космос на синтезаторе", ()),
+    ("поставь сет про космос", ("дальше вживую",)),
+])
+def test_the_set_that_goes_on_after_a_stop_is_played_the_same_way(tmp_path, order, told, words):
+    """Живой прогон 26.12: сет начали «на синтезаторе», после стопа сказали «продолжай сет» — и он заказал платную
+    генерацию. Тема, темп и образ у продолжения прежние, значит, и способ играть — тот, что просили."""
+    rig = _studio(tmp_path, cached=0)
+    _start(rig, order)
+    for said in told:
+        _hear(rig, said)
+    rig.dj.execute(action="stop")
+    paid = len(rig.kie.jobs)
+
+    _start(rig, words)
+
+    assert _sides(rig, 3) == [LIVE] * 3 and len(rig.kie.jobs) == paid and _clean(rig)
+
+
+def test_a_set_about_something_else_is_played_as_usual(tmp_path):
+    """Новая тема — новый сет: «на синтезаторе» прошлого сета к нему не относится. Названное сейчас — важнее."""
+    rig = _studio(tmp_path, style="club")
+    _start(rig, "поставь клубный сет на синтезаторе")
+    _start(rig, "поставь клубный сет на четыре трека")
+    assert _side(rig) == READY
+    _start(rig, "поставь клубный сет на синтезаторе")
+    _start(rig, "продолжай сет из готовых треков")
+    assert _side(rig) == READY
+
+
 # --- записей нет или их ещё пишут ------------------------------------------------------------------------------------
 
 
