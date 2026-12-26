@@ -13,10 +13,11 @@ from rob_box_dialog import knowledge as dkn
 from rob_box_dialog.address import VOICE, Addressed
 from rob_box_dialog.session import MusicStateRef, Session
 from rob_box_dialog.turn import TurnEngine
+from rob_box_dialog_host.music_player_state import parse_music_state
 from rob_box_mcp_tools.engine.cut_in import CUT_IN_CUE_BEATS, PHRASE_BARS, cut_in_leave, phrase_beat
 from rob_box_mcp_tools.engine.gen import gen_session as gs
 from rob_box_mcp_tools.engine.session import NEARLY_LEAD_BEATS, SetSession, _start_thread
-from rob_box_mcp_tools.engine.set_break import NOW_TEXT
+from rob_box_mcp_tools.engine.set_break import NOW_TEXT, set_waits
 from rob_box_mcp_tools.engine.sing_route import SingRouteHost
 from rob_box_music import knowledge as kn
 from rob_box_music.choice import DeterministicChooser
@@ -274,6 +275,26 @@ def test_the_next_track_calls_the_waiting_set_back(tmp_path):
     assert _ask(rig) == (True, "back", NOW_TEXT)
     assert _snap(rig, "set_id") == set_id and _snap(rig, "track_no", "tracks") == (3, 4)
     assert not _events(rig, "finished")  # песню не дослушали
+
+
+def test_the_host_knows_that_a_set_waits_for_the_song(tmp_path):
+    """Живой прогон 26.12: сет ждал конца «Калинки», на «следующий трек» модель заказала её ещё раз — с платной
+    генерацией. На деке в это время песня, и о сете процесс диалога узнаёт из снимка плеера."""
+    rig = _show(tmp_path)
+    host = SingRouteHost(DeterministicChooser(NoModel()), lambda: [], lambda _line: None,
+                         waits=lambda: set_waits(parse_music_state(rig.states[-1])))
+    words = "Робот, следующий трек"
+    assert host(words, (), True) == ""  # играет сет: о нём хосту говорит ход (``in_set``)
+    _order(rig)
+    assert host(words, (), True) == host.for_log("чат")(words, (), True) == NEXT_ROUTE
+    assert host("Робот, дальше вживую", (), True) == "render:live"
+    assert _ask(rig) == (True, "back", NOW_TEXT)
+    _next(rig)  # трек сета вступил — сет больше не ждёт
+    assert not set_waits(parse_music_state(rig.states[-1]))
+    _order(rig)
+    assert set_waits(parse_music_state(rig.states[-1]))
+    rig.dj.execute(action="stop")
+    assert not set_waits(parse_music_state(rig.states[-1])) and not set_waits(None)
 
 
 def test_without_a_set_there_is_nothing_to_switch(tmp_path):

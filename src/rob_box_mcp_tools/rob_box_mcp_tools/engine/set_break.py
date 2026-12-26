@@ -12,6 +12,9 @@
 * «Вернись к сету», не дослушав заказ, — :meth:`SetBreak.called_back`; «следующий трек» — :meth:`SetBreak.back_now`.
 
 Песня, которую пишет генерация, — такой же заказ: мост ожидания, песня, потом сет.
+
+Что сет ждёт, знает и процесс диалога — из снимка плеера (:func:`snapshot_facts`, :func:`set_waits`): «следующий трек»
+посреди песни — просьба вернуться к сету, а не заказ ещё одной.
 """
 
 from __future__ import annotations
@@ -36,6 +39,8 @@ BACK_TEXT = "Потом вернусь к сету."
 NOW_TEXT = "Возвращаюсь к сету."
 #: Сколько ждать сборку следующего трека, если позвали обратно раньше, чем он собран.
 BUILD_WAIT_S = 3.0
+#: Поле ``dj`` снимка плеера: сет ждёт конца отдельного заказа. Не ждёт — поля нет.
+SET_WAITS = "set_waits"
 
 
 def _start_thread(fn: Any) -> None:
@@ -175,6 +180,19 @@ class SetBreak:
         return node.get_logger() if node is not None else _LOG
 
 
+def snapshot_facts(dj: Any) -> Dict[str, Any]:
+    """Что ещё сказать в снимке плеера (``PlayerOwner.extra``): вечер вживую (``evening``) и сет, который ждёт конца
+    заказа. На деке в это время песня, и по ней одной сета не видно."""
+    waits = {SET_WAITS: True} if dj.breaks.session is not None else {}
+    return {**dj.render.evening.facts(), **waits}
+
+
+def set_waits(state: Any) -> bool:
+    """Ждёт ли сет конца отдельного заказа — по снимку плеера ``state`` (``MusicPlayerState``; ``None`` — снимка ещё не
+    было)."""
+    return bool((getattr(state, "dj_info", None) or {}).get(SET_WAITS))
+
+
 def set_status(dj: Any) -> Dict[str, Any]:
     """Сет для ``get_music_state``: идёт (трек N из M), ждёт конца заказа, окончен сам или его нет; фразу строит код
     (ADR-0148)."""
@@ -199,4 +217,4 @@ def set_status(dj: Any) -> Dict[str, Any]:
     return {**info, "ended": False, "message": "Диджей-сет остановлен."}
 
 
-__all__ = ["BACK_TEXT", "NOW_TEXT", "SetBreak", "asks_back", "set_status"]
+__all__ = ["BACK_TEXT", "NOW_TEXT", "SET_WAITS", "SetBreak", "asks_back", "set_status", "set_waits", "snapshot_facts"]

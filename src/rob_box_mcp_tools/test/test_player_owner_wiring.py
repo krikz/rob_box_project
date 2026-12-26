@@ -15,6 +15,7 @@ import yaml
 
 from rob_box_dialog_host.music_player_state import parse_music_state
 from rob_box_mcp_tools.engine.evening import live_evening
+from rob_box_mcp_tools.engine.set_break import set_waits
 
 from .test_mcp_server import _FakeLogger, _FakePublisher, _load_mcp_server_module
 
@@ -95,6 +96,9 @@ def test_v2_owner_is_the_only_state_writer(monkeypatch):
     assert owner._adapter.eq("rec1") == {"low": 4.0, "high": 0.0} and owner._adapter.eq("rec2") == {}
     node._dj_set_tool.render.evening.turn("live")  # «сегодня всё вживую» (#6949) — в снимке, его читает диалог
     assert live_evening(parse_music_state(state_pub.published[-1])) and len(state_pub.published) == 2
+    node._dj_set_tool.breaks.session = object()  # сет ждёт конца заказанной песни — тоже в снимке
+    owner.publish_state()
+    assert set_waits(parse_music_state(state_pub.published[-1]))
 
 
 def test_the_speech_of_a_set_start_is_spoken_by_speak_text_and_can_be_cut(monkeypatch):

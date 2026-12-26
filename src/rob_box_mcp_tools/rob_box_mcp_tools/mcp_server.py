@@ -73,6 +73,7 @@ from .engine.speech_duck import TICK_S, SpeechDuck, VoiceSource, duck_controls
 from .engine.reasoner import DEADLINE_S as V2_REASONER_DEADLINE_S, SetReasoner
 from .engine.request_slots import harness_ask
 from .engine.engine_tools import DjSetTool, EditMusicTool, GenerateMusicTool, RequestMusicTool, music_busy
+from .engine.set_break import snapshot_facts
 from .engine.set_intro import Spoken
 from .engine.set_research import build_research
 from .registry import MCPToolRegistry
@@ -461,7 +462,7 @@ def _attach_player_owner(node: Any, runtime: Any) -> Optional[PlayerOwner]:
     node.registry.register(EditMusicTool(node, request))  # #4029: правка играющего на такте, не новый трек
     request.warm()  # #3577: индекс партитур и каталог — в фоне до первого заказа (бюджет старта 2.5 с)
     request.beatbox.warm(BEATBOX_WARM_S)  # петли под рэп должны лежать готовыми до просьбы
-    owner.extra = dj_set.render.evening.facts  # #6949: «сегодня всё вживую» — и диалогу: песню тогда поёт робот
+    owner.extra = partial(snapshot_facts, dj_set)  # #6949: диалогу — «сегодня всё вживую» и сет, что ждёт песни
     owner.publish_state()
     node.get_logger().info(
         f"🎵 движок v2: владелец плеера — единственный писатель {MUSIC_STATE_TOPIC} и "
