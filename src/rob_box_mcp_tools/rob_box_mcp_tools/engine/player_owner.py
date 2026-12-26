@@ -48,13 +48,13 @@ PIECE_SOURCES = ("piece", "melody")
 
 def beat_fields(snap: Mapping[str, Any], ts: float) -> Dict[str, Any]:
     """Сетка тактов для ``started`` (ADR-0150 §5.6.3, PR-7c ч.2): когда доля старта трека **звучит** (``beat_at``,
-    одна формула — :func:`rob_box_dialog.plan.sync.beat_heard_at`) и длина такта в долях. Темпа нет — пусто:
-    выступление честно читает без тактов."""
+    одна формула — :func:`rob_box_dialog.plan.sync.beat_heard_at`) и длина такта в долях (у вальса — три, #3609). Темпа
+    нет — пусто: выступление честно читает без тактов."""
     bpm = float(snap.get("bpm") or 0.0)
     if bpm <= 0:
         return {}
     heard = beat_heard_at(ts, float(snap.get("late_beats") or 0.0), bpm, float(snap.get("latency_s") or 0.0))
-    return {"beat_at": round(heard, 4), "bar_beats": float(BEATS_PER_BAR)}
+    return {"beat_at": round(heard, 4), "bar_beats": float(snap.get("bar_beats") or BEATS_PER_BAR)}
 
 
 def content_field(dj: Mapping[str, Any]) -> Dict[str, str]:

@@ -23,7 +23,8 @@ from rob_box_mcp_tools.engine.piece import work_ref
 from rob_box_mcp_tools.engine.request_slots import Catalog, doubt_text
 from rob_box_mcp_tools.engine.search import terms
 
-from .test_issue_3609_title_by_words import Model, _order, _parse, _title, piece_chain, score_catalog, slot_parser
+from .test_issue_3609_title_by_words import (UNPLAYED, Model, _order, _parse, _title, piece_chain, score_catalog,
+                                             slot_parser)
 
 pytestmark = pytest.mark.unit
 
@@ -33,7 +34,7 @@ NOTES = (
     ("pdmx:velocity", "School Of Velocity", "Carl Czerny", (4, 4)),
     ("pdmx:carol", "Carol of the Bells", "Mykola Leontovych", (4, 4)),
     ("pdmx:bluesky", "Mr. Blue Sky", "Electric Light Orchestra", (4, 4)),
-    ("pdmx:macabre", "Danse Macabre", "Camille Saint-Saens", (3, 4)),
+    ("pdmx:macabre", "Danse Macabre", "Camille Saint-Saens", UNPLAYED),
     ("pdmx:aquarium", "Aquarium", "Camille Saint-Saens", (4, 4)),
     ("pdmx:reel", "Saint Anne's Reel", "", (4, 4)),
     ("pdmx:james", "Saint James Infirmary", "", (4, 4)),
@@ -205,8 +206,8 @@ def test_the_author_is_the_whole_name(archive, scores, name, letters):
 
 
 def test_a_double_surname_does_not_get_into_the_title(parser_of, pieces):
-    """«Saint» чаще стоит в названиях и искалось в них: «Aquarium» Сен-Санса сходил за «Danse Macabre». Та на 3/4 и не
-    собирается — играет другая пьеса автора, но замена названа."""
+    """«Saint» чаще стоит в названиях и искалось в них: «Aquarium» Сен-Санса сходил за «Danse Macabre». Её ноты не
+    собираются — играет другая пьеса автора, но замена названа."""
     text = "сыграй пляску смерти"
     told = {text: {"composer": "Camille Saint-Saens", "work": "Danse Macabre"}}
     parser = parser_of(Model(told, told))

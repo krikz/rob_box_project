@@ -27,6 +27,7 @@ from types import CodeType
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from rob_box_music import knowledge as kn
+from rob_box_music.model import BEATS_PER_BAR
 
 from .record_eq import FLAT
 
@@ -213,6 +214,11 @@ def load_sample_buffers(samples: Any, symbols: Iterable[str]) -> List[str]:
 def audio_files(program: Any) -> Tuple[str, ...]:
     """Файлы целых треков программы (абсолютные пути ``sample_files``, ``render.audio``): их буферы — десятки МБ."""
     return tuple(sorted(f for f in getattr(program, "sample_files", ()) if os.path.isabs(f)))
+
+
+def _bar_of(program: Any) -> float:
+    """Такт музыки в долях: у вальса — три (``Program.bar_beats``, #3609)."""
+    return float(getattr(program, "bar_beats", BEATS_PER_BAR))
 
 
 def free_buffers(samples: Any, files: Iterable[str]) -> None:
@@ -409,14 +415,13 @@ class RenardoAdapter:
         трек не перезапускается, сетка тактов та же. Возвращает долю правки; исход — ``on_done`` из потока клока.
         ``guard`` — играет ли ещё тот трек (стык сета, стоп): нет — правка холостая. Код компилируется здесь, до
         расчёта такта: правку человека (#4029) никто заранее не прогрел, а ``compile`` в клоке — задержка нот."""
-        from rob_box_music.model import BEATS_PER_BAR
         from rob_box_music.render.renardo import at_form_start
 
         ns = self._namespace()
         clock = ns["Clock"]
         generation = self._generation
         code = compiled(at_form_start(program.code, start_beat))
-        bar = float(BEATS_PER_BAR)
+        bar = _bar_of(program)
         ahead = float(clock.now()) + RETUNE_LEAD_BEATS - float(start_beat)
         at = float(start_beat) + max(0, math.ceil(ahead / bar - 1e-9)) * bar
 
@@ -482,6 +487,7 @@ class RenardoAdapter:
         start_beat = min(starts.values())
         phase = start_beat % form if origin is None else start_beat - origin
         info = {"track_id": program.track_id, "deck": program.deck, "form_beats": form,
+                "bar_beats": _bar_of(program),
                 "start_beat": start_beat, "players_aligned": len(set(starts.values())) == 1,
                 "phase_in_form": round(phase, 3)}
 
