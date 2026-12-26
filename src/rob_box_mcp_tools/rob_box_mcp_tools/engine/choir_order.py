@@ -227,7 +227,7 @@ class ChoirOrder:
                 return None
             piece = song_piece(song, topic, to.seconds, tune.piece, known_as(asked, tune, given))
             self._tell(to, written_text(piece.title, bool(given), asked.rap))
-            return replace(piece, rap=asked.rap, guest="" if asked.rap else self._guests.next())
+            return replace(piece, rap=asked.rap, guest=self._guests.next())
 
         about = f"«{topic}»" if topic and len(topic.split()) <= TITLE_WORDS_MAX else "песню"
         return self._launch(tool, topic or "новая песня", source, turn, tune.found, to, {

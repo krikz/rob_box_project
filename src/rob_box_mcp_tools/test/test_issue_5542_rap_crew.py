@@ -42,7 +42,8 @@ def _ask(studio, text, recited=""):  # noqa: F811
     return studio.req.execute(intent="melody", text=text, heard_text=text, recited=recited)
 
 
-def test_a_rap_is_written_and_read_not_the_verses_heard_before(studio):  # noqa: F811
+def test_a_rap_is_written_and_read_not_the_verses_heard_before(studio, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(studio.req.choir._guests, "next", lambda: "elephant")  # noqa: SLF001
     result = _ask(studio, "робот зачитай рэпчик хором", READ)
     assert result.data["pending"] == co.NEW_SONG
     assert result.data["source_message"] == "Сочиняю рэп — через минуту-другую зачитаем хором."
@@ -50,7 +51,7 @@ def test_a_rap_is_written_and_read_not_the_verses_heard_before(studio):  # noqa:
     assert studio.wrote == [("робот зачитай рэпчик хором", "")]
     assert studio.said == ["Придумал: «Снег во дворе». Раздаём строчки."]
     order = studio.render.orders[0]
-    assert order["rap"] is True and order["words"]["verse"] == list(SONG.verse) and "guest" not in order
+    assert order["rap"] is True and order["words"]["verse"] == list(SONG.verse) and order["guest"] == "elephant"
 
 
 def test_the_rap_is_on_the_shelf_but_not_among_the_songs(studio):  # noqa: F811
@@ -84,7 +85,9 @@ def test_the_order_becomes_verses_and_a_hook(monkeypatch):
     monkeypatch.setattr(cr, "line_syllables", syllables)
     lines = {"verse": ["раз два три четыре"] * 4, "chorus": ["эй давай вставай"] * 4, "second": ["пять шесть семь"] * 4}
     words = {**lines, "title": "Счёт", "mood": "major", "pace": "medium"}
-    plan = cr.order_plan(json.loads(json.dumps({"title": "Счёт", "words": words, "seed": 1, "rap": True})), "движок")
+    order = {"title": "Счёт", "words": words, "seed": 1, "rap": True, "guest": "seal"}
+    plan = cr.order_plan(json.loads(json.dumps(order)), "движок")
     read = [voice for voice in plan.voices if voice.name.startswith("mc")]
     assert len(read) == 16 and plan.beats  # два куплета и припев после каждого, под битбокс
     assert [note[3].text for note in read[0].clip.notes] == lines["verse"][0].split()
+    assert sum(voice.clip.body == "seal" for voice in plan.voices) >= 2  # гость — до первой строки и после последней
