@@ -46,7 +46,8 @@
   новейший `rob_box_sim:hil-lyrical-3f7ddb0`. Сверить с тем, кто поднимал стенд последним (Кузнец, №15).
 - Ступени: `scripts/hil/turns/run_table.sh` (turn90, turn_out, back_in, spin, open_spin, door_turn, back_up),
   `scripts/hil/checks/run_checks.sh host_cancel`, `scripts/hil/repeat/run_m1_repeat.sh` (Depot: честная M1; «за стеной»
-  — `M1_REPEAT_GOALS_FILE=scripts/hil/video/depot_behind_wall.goals.yaml`), `scripts/hil/blind/run_blind_step.sh`.
+  — `M1_REPEAT_GOALS_FILE=scripts/hil/video/depot_behind_wall.goals.yaml`), `scripts/hil/blind/run_blind_step.sh`,
+  `scripts/hil/ladder/run_nav_steps.sh` (ступени 4–7).
   Под Git Bash `M1_REPEAT_OUT` — путь вида `D:/…` (`cygpath -m`).
 - 4.2 Vision: `bash docker/vision/scripts/trial_checks.sh` на Vision Pi, только чтение.
 - Нагрузка узлов: `scripts/diagnostics/pyspy_profile.sh` (#6930), `docs/runbooks/python-node-profiling.md`.
@@ -55,13 +56,10 @@
 
 1. **«На полу» с владельцем** — §4.5 runbook + #5396: пункт 0 — опыт батареи без провода (Мотор), ось разворота, первый
    разворот ICP, новая карта, цели Nav2 в ней (Кузнец). С пути убрать всё ниже 0,6 м — лидар низкое не видит (#6972).
-2. Мелочь из ревью #7003: `main_hil_overlay` ищет секцию сервиса в `docker/main/compose.hil.yaml` по отступу. Нет секции у
-   кандидата — сейчас ловит только `check_candidate_up` с сообщением «поднялся из боевого образа». Лучше отказать до
-   замка: «у сервиса нет секции в compose.hil.yaml».
-3. Ступени 4–7 §4.5 (две прямые цели, пропуски такта, доля ядра `controller_server`) не оформлены скриптом. Есть только
-   одноразовый `ladder_steps_4_7.sh` на ПК (см. «Местное»). Кандидат в `scripts/hil/` по образцу `run_blind_step.sh`.
-4. shellcheck 0.9.0 даёт в `hil.sh` три заметки (SC1091, SC2153, SC2015 у `[ -n "${id:-}" ] && [ -n "${name:-}" ] || continue`).
-   CI их не видит — у него другая версия. Выровнять версию в CI или погасить явно.
+2. **Сделано** (#7008): нет секции сервиса-кандидата в `docker/main/compose.hil.yaml` — отказ до замка.
+3. **Сделано** (#7221): ступени 4–7 §4.5 — `scripts/hil/ladder/run_nav_steps.sh`, вердикт — `nav_steps_verdict.py`. На
+   живом стенде ещё не гонялось: проверить на ближайшем подъёме.
+4. **Сделано** (#7221): заметки shellcheck в `hil.sh` погашены явно, в CI проверяется и `scripts/hil/lib`.
 5. Ветки `trial/*` копятся с каждым набором — решение о старых за тем, кто ведёт выкатки.
 
 ## Местное (ПК владельца, не в репо)

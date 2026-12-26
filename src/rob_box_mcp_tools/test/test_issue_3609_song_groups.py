@@ -90,6 +90,7 @@ def test_a_russian_song_is_a_song_for_grown_ups():
     ("дунаевского", {"Максим Дунаевский", "Исаак Дунаевский"}),
     ("листова", {"Константин Листов"}),
     ("песню пахмутовой", {"Александра Пахмутова"}),
+    ("цоя", {"Виктор Цой"}),
 ])
 def test_an_author_calls_his_songs(said, artists):
     assert set(group(said)) == {name for name, song in SONGS.items() if song["artist"] in artists}
