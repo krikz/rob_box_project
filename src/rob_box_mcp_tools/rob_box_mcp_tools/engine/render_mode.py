@@ -25,6 +25,7 @@ from rob_box_music.track_edit import music_edits
 from .evening import Evening
 from .set_look import set_profile
 from .set_sides import LIVE, LIVE_ENGINE, MIX, READY, LiveSide, ReadySide, SetOrder, SetSides, live_plan
+from .theme_grounding import continued
 
 _LOG = logging.getLogger(__name__)
 
@@ -85,16 +86,25 @@ class RenderSwitch:
 
     def of_set(self, heard_text: Optional[str], theme: Optional[str]) -> Way:
         """Чем играть сет, который заказали репликой ``heard_text`` (``theme`` — тема от модели): способ из неё, иначе
-        названный на вечер. «Сгенерируй сет» называет путь сам."""
+        названный на вечер, а у продолжения прошлого сета — его (:meth:`_same`). «Сгенерируй сет» называет путь сам."""
         ask = source_ask(heard_text or "")
         if ask.generated:
             return Way(LIVE if ask.engine else "", heard_text, theme)
         said = render_ask(heard_text or "")
         if said is None:
-            return Way(self.evening.mode, heard_text, theme)
+            return Way(self.evening.mode or self._same(heard_text), heard_text, theme)
         if said.wide:
             self.evening.turn(said.mode)
         return Way(said.mode, blank_render(heard_text or ""), theme and blank_render(theme).strip(" ,"))
+
+    def _same(self, heard_text: Optional[str]) -> str:
+        """Чем просили играть прошлый сет, если реплика его продолжает («продолжай сет», «переходим на рок, тема та
+        же»): тема, темп и образ у продолжения прежние — и способ тоже. Начат он «на синтезаторе», а после стопа
+        «продолжай сет» заказывал генерацию (живой прогон 26.12, #6949). «» — не продолжение."""
+        going = self._last
+        if going is None or continued(heard_text, self._dj._last_dj) is None:  # noqa: SLF001
+            return ""
+        return going.asked
 
     def begin(self, order: SetOrder, session: Any, born: str, side: Any) -> None:
         """Сет по заказу ``order`` заиграл стороной ``born``: ``side`` — ``LiveSide`` или ``GenSet``."""
