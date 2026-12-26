@@ -76,7 +76,7 @@ def main() -> None:
     for line in source.read_text(encoding="utf-8").splitlines():
         record = json.loads(line)
         voices.setdefault(record["voice"], []).append(frames(source.parent, record))
-    target.write_text(as_text({name: model(parts) for name, parts in voices.items()}), encoding="utf-8")
+    target.write_text(as_text({name: model(parts) for name, parts in voices.items()}), encoding="utf-8", newline="\n")
 
 
 if __name__ == "__main__":
