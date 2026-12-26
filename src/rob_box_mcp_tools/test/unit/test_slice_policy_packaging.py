@@ -140,6 +140,12 @@ class TestSlicePolicyPackaging:
         patterns = ast.literal_eval(_setup_kwargs()["package_data"])["rob_box_mcp_tools.data"]
         assert any(pathlib.PurePath("rtttl_ru.jsonl").match(p) for p in patterns)
 
+    def test_chord_tables_exist_and_are_packaged(self):
+        """Без таблиц (#5542) под мелодию рингтона и русской песни не подобрать аккорды: ни синт, ни хор её не споёт."""
+        assert (_DATA_DIR / "chord_tables.json").is_file()
+        patterns = ast.literal_eval(_setup_kwargs()["package_data"])["rob_box_mcp_tools.data"]
+        assert any(pathlib.PurePath("chord_tables.json").match(p) for p in patterns)
+
     def test_not_zip_safe(self):
         """zip-egg ломает чтение ресурсов с диска на части путей установки."""
         kwargs = _setup_kwargs()

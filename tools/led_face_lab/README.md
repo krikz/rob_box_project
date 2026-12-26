@@ -14,7 +14,7 @@ GIF для документации и интерактивную страниц
 
 ```bash
 python tools/led_face_lab/render_gifs.py docs/assets/animations --gallery src/rob_box_animations/docs/ANIMATIONS.md
-python tools/led_face_lab/review.py /tmp/review talk_jaw music_groove
+python tools/led_face_lab/review.py /tmp/review talk music_groove
 python -m pytest tests/unit/docker/test_animation_assets.py -o addopts="" -p no:cacheprovider
 ```
 

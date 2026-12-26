@@ -6,6 +6,8 @@ import gzip
 import json
 from pathlib import Path
 
+import pytest
+
 from rob_box_mcp_tools.core.rtttl_library import (
     RtttlLibrary,
     covers_tokens,
@@ -678,6 +680,16 @@ def test_human_track_title_strips_technical_suffixes(tmp_path):
     lib = _make_lib(tmp_path)
     rec = {"name": "hallofth_2", "title": "Hall Of The Mountain King (Alton Towers Theme) 2"}
     assert human_track_title(lib, rec) == "Hall Of The Mountain King"
+
+
+@pytest.mark.parametrize("title, artist, said", [
+    ("Theme", "South Park", "South Park"), ("Main Theme", "Gladiator", "Gladiator"),
+    ("Theme V2.0", "Terminator v2.0", "Terminator"), ("Theme Song", "Baywatch", "Baywatch"),
+    ("Love Theme", "Romeo And Juliet", "Love Theme"), ("Music", "Madonna", "Music"), ("Theme", "", "Theme"),
+])
+def test_human_track_title_names_whose_theme_it_is(tmp_path, title, artist, said):
+    """«Сыграй музыку из южного парка» — «Ставлю «Theme», South Park.»: так назывались 230 записей архива."""
+    assert human_track_title(_make_lib(tmp_path), {"name": "x_key", "title": title, "artist": artist}) == said
 
 
 def test_human_track_title_keeps_the_number_of_a_numbered_work(tmp_path):

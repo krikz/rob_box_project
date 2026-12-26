@@ -5,6 +5,8 @@
 запись ``db6b4334`` (#5842) - снимок 32-39 при пороге 20, само лицо 4-8, 97 встреч. Резкость меряется на снимке, а
 кроп, отбитый ею, смотрится второй раз - по «детали» входа сети (#5828).
 
+Раньше ворот стоит ``unlit``: снимок чёрный вместе с фоном - лица там нет, и события тоже (#3780).
+
 Слои: ``judge`` на настоящих пикселях (нужен cv2); порядок и пороги на подменённых мерах; выборки и строка сводки;
 ``FaceRecognizer`` - в сеть уходит то, что измерено. Сама «деталь» - ``test_face_aligned_detail_5828.py``; строка в
 журнале ноды - ``test_vision_face_log_stats.py`` (ему нужен ``std_msgs``); фолбек без точек лица -
@@ -85,6 +87,19 @@ def test_light_is_judged_on_the_face_and_not_on_the_background(background, face,
     snapshot, aligned = _crops(_frame(background, face))
     assert quality.judge(snapshot, aligned, LIGHT_ONLY).reason == reason
     assert quality.judge(snapshot, None, LIGHT_ONLY).reason != reason
+
+
+@pytest.mark.parametrize('background,face,unlit', [
+    (_chequer(0, 14), 0, True),
+    (200, _chequer(0, 12), False),
+    (0, _chequer(10, 50), False),
+    (_chequer(0, 60), 0, False),
+], ids=['силуэт предмета в тёмной комнате', 'чёрный силуэт у светлого окна', 'лицо в свете экрана робота',
+        'за чёрным лицом что-то видно'])
+def test_a_black_spot_is_not_a_face_and_a_silhouette_against_the_light_is(background, face, unlit):
+    """Мутация: мерить без фона - пропал бы человек у окна; хватило бы одной яркости - пропало бы лицо в полумраке."""
+    snapshot, _aligned = _crops(_frame(background, face))
+    assert quality.unlit(snapshot, LIGHT_ONLY) is unlit
 
 
 # ============================================================================
@@ -277,12 +292,15 @@ class _Store:
         return None
 
 
+def _face(landmarks: Any = LANDMARKS) -> dict:
+    return dict(zip(('bbox_cx', 'bbox_cy', 'bbox_w', 'bbox_h'), BBOX), confidence=0.9, landmarks=landmarks)
+
+
 def _recognize(frame: np.ndarray, landmarks: Any = LANDMARKS, **thresholds: float) -> Tuple[dict, List[Any]]:
     """Один кадр с одним лицом через настоящий ``FaceRecognizer``: его ``stats()`` и что дошло до сети."""
     embedder = _Embedder()
     recognizer = FaceRecognizer(embedder=embedder, store=_Store(), **thresholds)
-    detection = dict(zip(('bbox_cx', 'bbox_cy', 'bbox_w', 'bbox_h'), BBOX), confidence=0.9, landmarks=landmarks)
-    recognizer.process([detection], frame, now=0.0)
+    recognizer.process([_face(landmarks)], frame, now=0.0)
     return recognizer.stats(), embedder.seen
 
 
@@ -308,11 +326,25 @@ def test_silhouette_by_the_window_never_reaches_the_network():
     assert sample.aligned and sample.mean < 12.0
 
 
+@pytest.mark.parametrize('embedder', [_Embedder(), None], ids=['узнаём', 'узнавание выключено'])
+def test_a_face_in_the_black_is_not_told_to_anyone(embedder):
+    """#3780 целиком: события нет - робот не просыпается; трека нет - Встреча не наступит, сколько бы кадров ни шло."""
+    pytest.importorskip('cv2')
+    recognizer = FaceRecognizer(embedder=embedder, store=_Store())
+    black = _frame(_chequer(0, 14), 0)
+    assert [recognizer.process([_face()], black, now=0.5 * tick) for tick in range(20)] == [[]] * 20
+    stats = recognizer.stats()
+    assert stats['crop_rejected_by_reason']['unlit'] == stats['crop_rejected_total'] == 20
+    assert stats['encounters_total'] == 0 and stats['crop_samples'] == {}
+    silhouette = _face()
+    assert recognizer.process([silhouette], _frame(200, _chequer(0, 12)), now=11.0) == [silhouette]
+
+
 def test_the_network_gets_the_very_crop_the_gates_measured(measures, aligned_calls):
     measured = measures()
     stats, seen = _recognize(_frame(200, 120))
     assert len(seen) == 1 and seen[0] is ALIGNED
-    assert measured == ['свет: вход сети', 'резкость: снимок', 'деталь: вход сети']
+    assert measured == ['свет: снимок', 'свет: вход сети', 'резкость: снимок', 'деталь: вход сети']
     assert aligned_calls == [LANDMARKS], 'ради ворот лицо второй раз не выравнивается'
     assert stats['crop_rejected_total'] == 0 and stats['align_used_total'] == 1
     assert set(stats['crop_samples']) == {'ok'}

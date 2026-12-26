@@ -491,7 +491,8 @@ describe("placePanelLabels", () => {
   const HEIGHT = 0.1;
   const OFFSET = 0.09;
   const GAP = 0.01;
-  const place = (points: Array<{ u: number; v: number; width: number }>) => placePanelLabels(points, PANEL, HEIGHT, OFFSET, GAP);
+  const place = (points: Array<{ u: number; v: number; width: number; offset?: number }>) =>
+    placePanelLabels(points.map((point) => ({ offset: OFFSET, ...point })), PANEL, HEIGHT, GAP);
 
   it("a lone label stands above its point", () => {
     const [label] = place([{ u: 0.1, v: 0, width: 0.3 }]);
@@ -509,6 +510,15 @@ describe("placePanelLabels", () => {
     expect(labels[1].labelVisible).toBe(true);
     expect(labels[1].v).toBeCloseTo(-OFFSET, 9);
     expect(labels[2]).toEqual({ markerVisible: true, labelVisible: false, u: 0.05, v: 0 });
+  });
+
+  it("a bigger mark pushes its label further away", () => {
+    const [plain, wide] = place([
+      { u: -0.4, v: 0, width: 0.3 },
+      { u: 0.4, v: 0, width: 0.3, offset: 0.2 }
+    ]);
+    expect(plain.v).toBeCloseTo(OFFSET, 9);
+    expect(wide.v).toBeCloseTo(0.2, 9);
   });
 
   it("labels far enough apart all stand above", () => {

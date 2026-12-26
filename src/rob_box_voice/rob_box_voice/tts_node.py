@@ -725,8 +725,12 @@ def _chimera_audio(node, chimera, prepared: str, used_voice: str, ctx: Dict[str,
 
     В динамик - по предложениям (``ctx["stream_ok"]``, :mod:`.core.tts_pieces`): первая фраза звучит, пока движок
     читает следующие; в ``ctx["audio_np"]`` - поток, куски уже в топике речи. Пред-синтез, шлем и «бурундук» -
-    одним рендером, как раньше.
+    одним рендером, как раньше. Куплет рэпа (такт подложки ``ctx["beat_s"]``) - целиком и на сетке тактов (#5542).
     """
+    if ctx.get("beat_s", 0.0) > 0:
+        ctx["audio_np"] = chimera.verse_np(prepared, ctx["beat_s"], voice=used_voice)
+        ctx["sample_rate"] = chimera.sample_rate
+        return "в такт"
     if not ctx.get("stream_ok"):
         ctx["audio_np"] = chimera.synthesize_np(prepared, voice=used_voice)
         ctx["sample_rate"] = chimera.sample_rate
@@ -816,6 +820,13 @@ def chain_for_requested(provider: str, current_chain: list[str]) -> list[str]:
         return ["silero"]
     rest = [p for p in list(current_chain) + TTSNode._default_provider_chain() if p != provider]
     return TTSNode._normalize_provider_chain([provider] + rest)
+
+
+def chain_for_line(voice: Optional[str], chain: list[str]) -> list[str]:
+    """Цепочка одной реплики. Голос провайдера «только по просьбе» (Химера) читает он сам, кто бы ни звучал сейчас:
+    рэп просят «химерой» на один раз, и голос робота от этого не меняется (#5542). Отказал - дальше обычная цепочка."""
+    guest = next((name for name in sorted(ON_REQUEST_PROVIDERS) if voice in PROVIDER_VOICES[name]), None)
+    return [guest, *(name for name in chain if name != guest)] if guest else chain
 
 
 def refuse_unsupported_script(node, text: str, speech_id: str, chunk_data: dict, dialogue_id) -> bool:
@@ -1329,6 +1340,7 @@ class TTSNode(Node):
             default_voice=self.chimera_voice,
             accent=self._silero_tts.accent,
             warm_accent=self._start_silero_warm_load,
+            load_accent=self._silero_tts.load,
             warm=self.chimera_accent_warm,
         )
 
@@ -3818,7 +3830,7 @@ class TTSNode(Node):
         )
         cloud_deadline = time.monotonic() + cloud_budget_s
         # #3728: фолбек не читает то, что отказался бы читать гард (иероглифы Yandex/Silero бормочут).
-        provider_chain = _tts_guard_readable_chain(provider_chain, text)
+        provider_chain = _tts_guard_readable_chain(chain_for_line(voice, provider_chain), text)
         for provider_name in provider_chain:
             # Кэш «мёртвых» (issue #1083): не долбим провайдера, который
             # недавно упал (квота/сеть/таймаут) — пропускаем до TTL.

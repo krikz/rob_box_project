@@ -190,7 +190,7 @@ def test_instrument_order_bridges_with_our_synth_then_the_cover_takes_the_deck(t
     assert result.success, result.error
     data = result.data
     assert data["melody_id"] == "rideofth" and data["instrument"] == "guitar" and rig.owner.is_playing()
-    assert launch_text("", data).startswith("Живую версию на гитаре готовлю — секунд через 50, а пока своя. Ставлю")
+    assert launch_text("", data).startswith("Готовлю кавер на гитаре — секунд через 50, а пока играю сам. Ставлю")
     order = maker.orders[0]
     work = CoverWork("Ride Of The Valkyries", "rideofth", "guitar", data["title"], named=True)  # назвали (#4015)
     assert order.work == work and order.track is not None
@@ -206,7 +206,7 @@ def test_instrument_order_bridges_with_our_synth_then_the_cover_takes_the_deck(t
     live = [e for e in rig.events if e["event"] == "started"][-1]
     assert live["track_id"] == req.hold.live_id and live["deck"] == "B" and live["start_beat"] - ready <= 8
     assert bridge["content"] == live["content"] == "piece"  # названная пьеса - и наша версия, и кавер
-    assert said == [f"А вот живая версия «{data['title']}» на гитаре."]
+    assert said == [f"А вот и кавер «{data['title']}» на гитаре."]
 
 
 def test_cover_does_not_barge_in_after_stop_and_failure_is_spoken_only_over_the_bridge(tmp_path):
@@ -216,7 +216,7 @@ def test_cover_does_not_barge_in_after_stop_and_failure_is_spoken_only_over_the_
     rig.clock.run_until(rig.clock.beat + 2)
     first = maker.orders[0]
     first.done(CoverResult(reason="timeout"))  # мост звучит — фраза о провале, мост доиграет финальным проходом
-    assert said == [f"Живой версии «{first.work.spoken}» не будет: генерация не уложилась по времени."]
+    assert said == [f"Кавера «{first.work.spoken}» не будет: генерация не уложилась по времени."]
     finale, _prev = _queued(rig)
     assert finale.deck == "B" and "loop(" not in finale.code  # мост ещё раз, не файл
     rig.owner.stop("user_stop")
@@ -232,7 +232,7 @@ def test_without_money_the_piece_plays_our_synth_and_says_why(tmp_path):
     result = req.execute(intent="melody", text="сыграй валькирии на гитаре", heard_text="сыграй валькирии на гитаре")
     assert result.success and maker.orders == []
     assert launch_text("", result.data).startswith(
-        "Живую версию на гитаре сейчас не сделаю: на счёте генерации нет кредитов. Ставлю")
+        "Кавер на гитаре сейчас не сделаю: на счёте генерации нет кредитов. Ставлю")
 
 
 def test_cover_material_is_the_bridge_melody_itself_without_public_domain_swap():

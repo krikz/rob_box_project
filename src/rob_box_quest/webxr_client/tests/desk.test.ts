@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_STREAMS, MockRobot } from "../src/dev/mock_robot";
 import { simCameraLayout } from "../src/dev/sim_camera";
+import { encodeMap2d } from "../src/dev/sim_encoders";
 import { stampJpeg } from "../src/state/frame_stamp";
 import { createDesk } from "../src/desk";
 import { parseFaceList } from "../src/state/faces";
@@ -51,7 +52,7 @@ describe("одностраничное представление", () => {
   function mount() {
     // The test only needs DOM semantics. Allow the shared navigation and
     // faces models to allocate their internal 2D text labels.
-    const context = new Proxy({ measureText: () => ({ width: 10 }), drawImage: vi.fn() }, {
+    const context = new Proxy({ measureText: () => ({ width: 10 }), drawImage: vi.fn(), fillText: vi.fn() }, {
       get: (target, key) => Reflect.get(target, key) ?? (() => {})
     });
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
@@ -65,7 +66,7 @@ describe("одностраничное представление", () => {
     const desk = createDesk({ canvas: document.createElement("canvas"), onNavCommand }, {
       state: () => state, drive, release, floor: vi.fn(), microphone: async () => {}, wake: vi.fn(), talk: () => true
     });
-    return { desk, state, drive, release, onNavCommand, drawImage: context.drawImage };
+    return { desk, state, drive, release, onNavCommand, drawImage: context.drawImage, fillText: context.fillText };
   }
 
   it("samples both desk sensors at the same pose even when the robot is turning", async () => {
@@ -253,6 +254,29 @@ describe("одностраничное представление", () => {
       desk.nav.cancel();
       expect(onNavCommand).toHaveBeenCalledWith(expect.objectContaining({ cmd: "nav_cancel" }));
     } finally { desk.dispose(); vi.restoreAllMocks(); }
+  });
+
+  it("names remembered furniture on the plan until the operator hides it", async () => {
+    const { desk, fillText } = mount();
+    vi.stubGlobal("createImageBitmap", async () => ({ close: vi.fn() }));
+    const canvas = document.getElementById("d-map")!;
+    Object.defineProperties(canvas, { clientWidth: { value: 900 }, clientHeight: { value: 400 } });
+    const robot = new MockRobot();
+    function names() {
+      fillText.mockClear();
+      desk.draw();
+      return fillText.mock.calls.map(([text]) => text);
+    }
+    try {
+      desk.wallPlan.setOpen(true);
+      desk.ingestMapFrame(encodeMap2d({ grid: robot.grid, robot: robot.state, tsMs: 1, png: new Uint8Array([1]) }));
+      await Promise.resolve();
+      expect(names()).not.toContain("обеденный стол");
+      desk.nav.handleEvent(robot.mapItemsEvent(1));
+      expect(names()).toEqual(expect.arrayContaining(["обеденный стол", "стул Гоша", "скамейка Рыжик"]));
+      document.getElementById("d-items")!.click();
+      expect(names()).not.toContain("обеденный стол");
+    } finally { desk.dispose(); vi.unstubAllGlobals(); vi.restoreAllMocks(); }
   });
 
   it("room reset removes private data, pending merges, and the previous task", () => {

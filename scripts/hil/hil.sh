@@ -1093,7 +1093,7 @@ sim_check_expect_world() {
 created_containers_to_rm() {
     local id name status cand tail svc
     while read -r id name status _; do
-        [ -n "${id:-}" ] && [ -n "${name:-}" ] || continue
+        if [ -z "${id:-}" ] || [ -z "${name:-}" ]; then continue; fi
         case "$status" in
             Created | created) ;;
             *) continue ;;

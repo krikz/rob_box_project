@@ -36,7 +36,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
-from . import chat_refs, chat_render, person_photo
+from . import bot_errors, chat_refs, chat_render, person_photo
 
 _LOG = logging.getLogger(__name__)
 
@@ -168,16 +168,6 @@ def _is_private(chat_id: int) -> bool:
     return chat_id > 0
 
 
-def _is_transient(exc: Exception) -> bool:
-    """Сетевой сбой (таймаут, обрыв связи), а не отказ Telegram по существу: повтор имеет смысл. ``telegram.error``
-    не импортируем (тесты идут без библиотеки): смотрим имена в MRO - ``BadRequest`` наследует ``NetworkError`` в
-    python-telegram-bot, но это отказ сервера (битая разметка, чужое сообщение), его повторять нечего."""
-    names = {cls.__name__ for cls in type(exc).__mro__}
-    if "BadRequest" in names:
-        return False
-    return bool(names & {"TimedOut", "NetworkError", "TimeoutError", "ConnectionError"})
-
-
 def _is_markup_error(exc: Exception) -> bool:
     return "parse entities" in str(exc).lower() or "can't parse" in str(exc).lower()
 
@@ -188,7 +178,7 @@ _RECIPIENT_REFUSALS = ("chat not found", "bot was blocked", "bot was kicked", "u
 
 def _is_recipient_error(exc: Exception) -> bool:
     """Telegram отказал из-за адресата (чата нет, бот заблокирован или выгнан): про сам вид сообщения такой
-    отказ ничего не говорит. ``Forbidden`` - имя класса python-telegram-bot, как в :func:`_is_transient`."""
+    отказ ничего не говорит. ``Forbidden`` - имя класса python-telegram-bot, как в ``bot_errors``."""
     names = {cls.__name__ for cls in type(exc).__mro__}
     return "Forbidden" in names or any(mark in str(exc).lower() for mark in _RECIPIENT_REFUSALS)
 
@@ -328,7 +318,7 @@ class ChatSender:
             try:
                 return await call()
             except Exception as exc:  # noqa: BLE001
-                if attempt == RETRY_ATTEMPTS or not _is_transient(exc):
+                if attempt == RETRY_ATTEMPTS or not bot_errors.is_network_trouble(exc):
                     raise
                 self._log.warning("%s: сеть (%s), повтор %s из %s", what, type(exc).__name__, attempt + 1,
                                   RETRY_ATTEMPTS)
@@ -351,7 +341,7 @@ class ChatSender:
                                   lambda: self.bot.do_api_request("sendMessageDraft", api_kwargs=kwargs))
                 return
             except Exception as exc:  # noqa: BLE001 - черновик недоступен: один правимый индикатор сообщением
-                if _is_transient(exc):  # сеть моргнула: этот шаг пропущен, на следующем тике попробуем снова
+                if bot_errors.is_network_trouble(exc):  # сеть моргнула: этот шаг пропущен, следующий тик повторит
                     return
                 turn.draft_ok = False
                 self._log.info("sendMessageDraft chat=%s отвергнут (%r): индикатор - правимое сообщение", chat_id, exc)
@@ -412,7 +402,7 @@ class ChatSender:
                 # один ответ в несуществующий чат выключил rich всем до перезапуска бота).
                 self._log.warning("sendRichMessage chat=%s: отказ по адресату (%r), rich остаётся", chat_id, exc)
                 return False
-            self._rich_ok = _is_transient(exc)  # сеть моргнула - rich остаётся; отказ сервера - выключаем
+            self._rich_ok = bot_errors.is_network_trouble(exc)  # сеть моргнула - rich остаётся; отказ - выключаем
             self._log.warning("sendRichMessage отвергнут (%r): ответы идут обычным HTML, chat=%s", exc, chat_id)
             return False
 

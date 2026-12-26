@@ -160,9 +160,10 @@ def test_without_deck_backing_is_an_honest_refusal():
 
 
 def test_dialog_backing_moods_exist_in_the_music_engine():
-    """Настроения подложки знает диалог (PERFORM_BACKING_MOODS), играет — движок: одна таблица настроений."""
+    """Настроения подложки знает диалог (PERFORM_BACKING_MOODS), играет — движок: одна таблица настроений. Битбокс —
+    не настроение синта, а петля робота (``beatbox_order``)."""
     moods = {m for chain in dkn.PERFORM_BACKING_MOODS.values() for m in chain}
-    assert moods <= set(kn.MOOD_ENERGY)
+    assert moods - {dkn.BEATBOX_MOOD} <= set(kn.MOOD_ENERGY)
 
 
 def test_passes_cover_need_exactly_by_form_boundaries():

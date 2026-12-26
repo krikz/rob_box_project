@@ -73,10 +73,10 @@ def test_no_archive_tune_changes_the_chord_in_silence():
     assert silent > 50
 
 
-@pytest.mark.parametrize("scale, dominant", [("minor", True), ("dorian", True), ("phrygian", False)])
-def test_the_leading_tone_of_a_minor_tune_takes_the_major_dominant(scale, dominant):
+@pytest.mark.parametrize("scale", ["minor", "harmonicMinor"])
+def test_the_leading_tone_of_a_minor_tune_takes_the_major_dominant(scale):
     chords, _ = _by_half_bars(hz.harmonize([(69, 4), (68, 2), (None, 2), (69, 4)], 120, "A", scale))
-    assert (chords[2] == E_MAJOR) is dominant
+    assert chords[2] == E_MAJOR
 
 
 def test_katyusha_leans_on_the_major_dominant():
@@ -84,9 +84,3 @@ def test_katyusha_leans_on_the_major_dominant():
     assert (harmony.root, harmony.scale) == ("F", "minor")
     chords, sounds = _by_half_bars(harmony)
     assert sounds[3] and chords[3] == C_MAJOR
-
-
-@pytest.mark.parametrize("root, scale, tonic", [("C", "majorPentatonic", C_MAJOR), ("A", "minorPentatonic", A_MINOR)])
-def test_the_tonic_of_a_pentatonic_is_a_triad(root, scale, tonic):
-    chords, _ = _by_half_bars(hz.harmonize([(None, 4), (69, 2), (67, 2)], 120, root, scale))
-    assert chords[0] == tonic

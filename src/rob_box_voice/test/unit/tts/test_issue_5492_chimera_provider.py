@@ -58,13 +58,19 @@ LONG = [_syllable("ва́н", ["v"], "a", stress=1), _syllable("на", [("n", 0.
 
 
 def test_ipa_keeps_stress_softness_words_and_phrase_pauses():
-    assert ipa_of(PRIVET) == "pɾʲivʲˈet, jˈa ɾˈobot"
-    assert ipa_of(BATTERY) == "bataɾʲˈeja vˈosʲemʲdʲesʲat sʲˈemʲ pɾotsˈentof"
+    assert ipa_of(PRIVET) == "prʲivʲˈet, jˈa rˈobot"
+    assert ipa_of(BATTERY) == "batarʲˈeja vˈosʲemʲdʲesʲat sʲˈemʲ protsˈentof"
 
 
 def test_long_consonant_is_marked_long_and_a_real_yot_stays_a_yot():
     assert ipa_of(LONG) == "vˈanːa"
     assert ipa_of([_syllable("я", ["j"], "a", stress=1, word_end=True)]) == "jˈa"
+
+
+def test_russian_r_is_a_trill():
+    """Фронт-энд отдаёт «р» одним ударом языка (25 мс), и в речи он пропадает: «построил карту» — «поставил четыре»."""
+    assert ipa_of([_syllable("рак", ["ɾ"], "a", stress=1, coda=["k"], word_end=True)]) == "rˈak"
+    assert "ɾ" not in ipa_of(PRIVET + BATTERY)
 
 
 def test_ipa_of_nothing_is_empty():
@@ -202,7 +208,7 @@ def test_synthesis_asks_syllables_per_sentence_and_renders_once_with_the_voice_b
     assert engine.calls[1] == ["syllables", "Батарея восемьдесят семь процентов"]
     render = engine.calls[2]
     assert render[:2] == ["render", "speech"] and len(engine.calls) == 3
-    assert render[3] == "pɾʲivʲˈet, jˈa ɾˈobot / bataɾʲˈeja vˈosʲemʲdʲesʲat sʲˈemʲ pɾotsˈentof"
+    assert render[3] == "prʲivʲˈet, jˈa rˈobot / batarʲˈeja vˈosʲemʲdʲesʲat sʲˈemʲ protsˈentof"
     assert render[4:] == ["child", FAST]
     assert audio.dtype == np.float32 and audio.ndim == 1 and len(audio) == 4800
 
@@ -297,12 +303,12 @@ def test_pieces_render_each_sentence_on_its_own_and_only_when_asked():
 
     first = next(pieces)
     assert [call[0] for call in engine.calls] == ["syllables", "render"]
-    assert engine.calls[1][3:5] == ["pɾʲivʲˈet, jˈa ɾˈobot", "child"]
+    assert engine.calls[1][3:5] == ["prʲivʲˈet, jˈa rˈobot", "child"]
     assert first.dtype == np.float32 and len(first) == 4800
 
     second = next(pieces)
     assert engine.calls[2] == ["syllables", "Батарея восемьдесят семь процентов"]
-    assert engine.calls[3][3:5] == ["bataɾʲˈeja vˈosʲemʲdʲesʲat sʲˈemʲ pɾotsˈentof", "child"]
+    assert engine.calls[3][3:5] == ["batarʲˈeja vˈosʲemʲdʲesʲat sʲˈemʲ protsˈentof", "child"]
     assert len(second) == 4800 and next(pieces, None) is None and len(engine.calls) == 4
 
 
@@ -384,10 +390,11 @@ def test_chosen_voice_asks_to_warm_the_accent_and_the_parameter_turns_it_off():
     assert asked == ["warm"]
 
 
-def test_prepare_says_rap_without_beat_in_the_log():
+def test_prepare_leaves_the_beat_of_rap_to_the_verse():
+    """#5542: такт в текст не пишется, строки куплета доходят до :meth:`verse_np` строками."""
     provider = _provider(_Engine())
-    assert provider.prepare("раз два", beat_s=0.5) == "раз два"
-    assert any("без такта" in line for line in provider._logger.lines)
+    assert provider.prepare("раз два\nтри четыре", beat_s=0.5) == "раз два\nтри четыре"
+    assert not provider._logger.lines
 
 
 def test_capabilities_are_honest():

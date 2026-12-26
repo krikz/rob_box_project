@@ -45,14 +45,13 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, 
 
 from rob_box_music import knowledge as kn
 from rob_box_music.dj_line import tracks_word
-from rob_box_music.render.audio import xfade_beats
 from rob_box_music.sound_ask import SoundAsk
 from rob_box_music.source import (CACHE, COVER_SLOT, GENERATE, REASON_WORDS, SYNTH, CacheTrack, CoverWork, SourceAsk,
                                   cover_rejected_text, cover_slot, engine_route, gen_kind, order_tags, slot_style,
                                   synth_key, theme_fit, theme_title)
 from rob_box_music.works import norm
 
-from ..renardo_adapter import ALIGN_LEAD_BEATS
+from ..cut_in import cut_in_beat, cut_in_leave
 from ..session import NEARLY_LEAD_BEATS
 from .audio import AudioUnavailable, audio_track, play_seconds, repeated
 from .budget import Budget
@@ -405,11 +404,12 @@ class SetTalk:
     пока пишется первый трек (его фразу говорит запуск), «трек 1 из N» — первый файл. Название и номер играющего
     трека — в снимок плеера (``publish`` = ``PlayerOwner.update_dj``); факты трека и реплика на переходе —
     ``lines`` (``engine.dj_lines.TransitionLines``: тот же объект и те же правила, что у сета синтезом, одна фраза на
-    ``started``, LLM только красит); ``None`` — ни реплик, ни фактов."""
+    ``started``, LLM только красит); ``None`` — ни реплик, ни фактов. ``slots`` — сколько треков во всём сете: записи
+    могут быть его частью (``set_sides``)."""
 
     def __init__(self, lines: Any, publish: Optional[Callable[[str, Dict[str, Any]], Any]], *, label: str, slots: int,
                  bridged: bool, seed: int) -> None:
-        self._lines, self._publish, self.label, self._slots = lines, publish, label, slots
+        self._lines, self._publish, self.label, self.slots = lines, publish, label, slots
         self._bridge, self._seed = int(bridged), seed  # мост — трек 1 сессии, не трек сета
         self._numbers: Dict[str, int] = {}  # track_id деки → номер трека в сете
 
@@ -417,7 +417,7 @@ class SetTalk:
         """Трек ``track_no`` сессии собран: его факты и фраза LLM готовятся в фоне к его ``started``."""
         no = self._numbers[track_id] = track_no - self._bridge
         if self._lines is not None:
-            self._lines.prepare_item(track_id, no, tracks=self._slots, theme=self.label, hook=item.hook or None,
+            self._lines.prepare_item(track_id, no, tracks=self.slots, theme=self.label, hook=item.hook or None,
                                      seed=self._seed, title=item.title)
 
     def started(self, track_id: str, item: SetItem) -> str:
@@ -425,8 +425,8 @@ class SetTalk:
         no = self._numbers[track_id]
         if self._publish is not None:
             self._publish(track_id, {"name": item.title, "source": "generated", "library_id": item.id,
-                                     "track_no": no, "tracks": self._slots,
-                                     "title": f"{self.label} · трек {no} из {self._slots}", **item_facts(item)})
+                                     "track_no": no, "tracks": self.slots,
+                                     "title": f"{self.label} · трек {no} из {self.slots}", **item_facts(item)})
         return self._lines.on_started(track_id) if self._lines is not None else ""
 
 
@@ -445,13 +445,15 @@ class SetPool:
     """Треки сета и выбор следующего — кодом, по лестнице (#4009): свой слот (:func:`pick_item`) → готовый трек другого
     слота → запас библиотеки (:func:`set_reserve`, сначала свой ключ слота) → повтор сыгранного — последним. Сосед с
     той же мелодией — после всех чужих (Шифу 23.12: «Марио» и сразу «Марио»). ``ready`` — готовые (кэш плана и
-    сгенерированные; взятый запас переходит сюда), ``used`` — сыгранные."""
+    сгенерированные; взятый запас переходит сюда), ``used`` — сыгранные. ``repeats`` — сыгранное можно поставить ещё
+    раз; нет — новые кончились, и место займёт живой трек (``set_sides``)."""
 
     def __init__(self, ready: Sequence[SetItem] = (), reserve: Sequence[SetItem] = ()) -> None:
         self.ready: List[SetItem] = list(ready)
         self._reserve: List[SetItem] = list(reserve)
         self.used: Set[str] = set()
-        self._last = NOTHING  # предыдущий трек
+        self.repeats = True
+        self._last = self._before = NOTHING  # предыдущий трек и тот, что был до него
         self._plays: Dict[str, int] = {}  # произведение → сколько раз звучало в этом сете
         self._said = ""  # причина повтора, уже названная в этой серии повторов
 
@@ -479,7 +481,7 @@ class SetPool:
                         self._reserve.remove(item)
                         self.ready.append(item)
                     return item, how
-        return self._repeat()
+        return self._repeat() if self.repeats else (None, "")
 
     def _repeat(self) -> Tuple[Optional[SetItem], str]:
         """Нового нет и не будет к сроку: давнее сыгранное (не сосед по мелодии и задаче) — в конец очереди."""
@@ -491,16 +493,72 @@ class SetPool:
         self.ready.append(self.ready.pop(self.ready.index(played[0])))
         return played[0], "repeat"
 
+    def unheard(self) -> bool:
+        """Есть что поставить, кроме сыгранного: своё, другого слота или из запаса."""
+        return bool(self._reserve) or any(item.id not in self.used for item in self.ready)
+
     def take(self, item: SetItem, how: str, why: str = "") -> bool:
         """Трек взят: сыгран, сосед следующего. ``True`` — повтор с причиной, не названной в этой серии повторов:
         фраза кода нужна (серия кончается любым не-повтором)."""
         self.used.add(item.id)
-        self._last = item
+        self._before, self._last = self._last, item
         if item.piece:
             self._plays[item.piece] = self._plays.get(item.piece, 0) + 1
         say = how == "repeat" and why != self._said
         self._said = why if how == "repeat" else ""
         return say
+
+    def give_back(self, item: SetItem) -> None:
+        """Взятый последним трек так и не прозвучал (сет переключили, #6949): он снова свободен."""
+        self.used.discard(item.id)
+        self._last = self._before
+        if item.piece:
+            self._plays[item.piece] -= 1
+
+
+def short_genre(upcoming: Sequence[str], pool: SetPool, single: bool, ordered: int) -> Optional[str]:
+    """Стиль ближайшего трека из ``upcoming``, которому не хватает готового; сет одним стилем (``single``) — с учётом
+    вариантов-соседей. Хватает всем или задачи сета кончились — ``None``."""
+    for genre in dict.fromkeys(upcoming):
+        ready = [item for item in pool.ready if item.genre == genre]
+        supply = supply_of(ready, pool.used, 0) if single else sum(item.id not in pool.used for item in ready)
+        if tasks_needed(upcoming.count(genre), supply, ordered):
+            return genre
+    return None
+
+
+class Patience:
+    """Сколько сет ждёт запись, которую ещё пишут: пока играет файл — чтобы следующий успел встать, пока мост (он
+    продлевается проходами) — до таймаута генерации. У сета с живой стороной срок свой (``set_sides.TillTheSeam``)."""
+
+    def __init__(self) -> None:
+        self.playing_s: Optional[float] = None  # длина играющего файла; None — играет мост
+
+    def limit_s(self, bpm: int) -> float:
+        """Срок ожидания в сете темпа ``bpm``."""
+        if self.playing_s is None:
+            return GEN_TIMEOUT_S
+        return max(1.0, self.playing_s - NEARLY_LEAD_BEATS * 60.0 / bpm - WAIT_MARGIN_S)
+
+    def left(self, seconds: float) -> float:
+        """Сколько ждать ещё, если до срока ``seconds``."""
+        return seconds
+
+
+@dataclass(frozen=True)
+class Haste:
+    """Не ждать запись, которую ещё пишут. ``now`` — трек нужен сейчас, хоть сыгранный: заказ посреди сета кончился, на
+    деке тишина (``set_break``). ``track_no`` — трек с этим номером просит человек, а музыка на деке есть
+    (:mod:`next_track`, #6949): запись не ждём, только если её есть чем заменить, — другая несыгранная, а рядом с живой
+    стороной живой трек."""
+
+    now: bool = False
+    track_no: int = 0
+
+    def waits(self, pool: SetPool, track_no: int) -> bool:
+        """Ждать ли запись для трека ``track_no``."""
+        asked = track_no <= self.track_no and (pool.unheard() or not pool.repeats)
+        return not (self.now or asked)
 
 
 class GenSet:
@@ -509,7 +567,8 @@ class GenSet:
     ``lines`` — реплики диджея на переходах и факты играющего трека (``engine.dj_lines.TransitionLines``, тот же
     объект, что у сета синтезом; ``None`` — ни реплик, ни фактов); ``reserve`` — запас библиотеки (:func:`set_reserve`):
     им сет добирает до повтора сыгранного (#4009); ``look`` — образ диджея (``engine.set_look.SetLook``): звук и тема
-    заказов, название сета; ``named`` — тему назвал человек: только такая пишется в кэш темой трека."""
+    заказов, название сета; ``named`` — тему назвал человек: только такая пишется в кэш темой трека. Записи могут
+    быть и частью сета, рядом с живыми треками (``set_sides``): :meth:`share`, :meth:`expect`, :meth:`give_back`."""
 
     def __init__(self, *, provider: Any, library: Any, ask: SourceAsk, genre: str, theme: str, set_id: str, bpm: int,
                  tracks: int, cache: Sequence[CacheTrack], bridge: Optional[Callable[[str], Any]] = None,
@@ -534,7 +593,8 @@ class GenSet:
                              [cache_item(t, self._genre_of(t)) for t in reserve])
         self._taken, self._inflight, self.ordered, self.spent = 0, 0, 0, 0.0
         self._inflight_genre = ""
-        self._playing_s: Optional[float] = None  # длина играющего файла; None — играет мост (продлевается)
+        self._until: Optional[int] = None  # до какого места плана нужны записи; None — до конца (:meth:`expect`)
+        self._patience, self._haste = Patience(), Haste()
         self._items: Dict[str, Tuple[SetItem, str]] = {}  # track_id деки → (трек, как выбран)
         self.task_ids: List[str] = []
         self._cond = threading.Condition()
@@ -557,13 +617,43 @@ class GenSet:
     def _slot_genre(self) -> str:
         return self._plan[min(self._taken, len(self._plan) - 1)]
 
+    def expect(self, count: int) -> None:
+        """Записей в сете будет ещё ``count``: остальные места — у живых треков, заказывать для них нечего (#6949)."""
+        with self._cond:
+            self._until = self._taken + count
+
+    def share(self, patience: Patience) -> None:
+        """Рядом есть живая сторона: пишущуюся запись ждать по ``patience`` (кто ждёт — посмотрит на срок сейчас), а
+        сыгранное не повторять — лучше живой трек."""
+        with self._cond:
+            self._patience, self._pool.repeats = patience, False
+            self._cond.notify_all()
+
+    def hurry(self, now: bool = True, track_no: int = 0) -> None:
+        """Как спешить с записью, которую ещё пишут (:class:`Haste`); ``now=False`` — ждать, как обычно."""
+        with self._cond:
+            self._haste = Haste(now, track_no)
+            self._cond.notify_all()
+
+    def give_back(self, track_no: int, deck: str) -> None:
+        """Трек ``track_no`` прозвучит живым: запись, взятая на его место, снова свободна."""
+        taken = self._items.pop(f"{self.set_id}:{track_no:02d}:{deck}", None)
+        if taken is not None:
+            with self._cond:
+                self._pool.give_back(taken[0])
+                self._taken -= 1
+
     def next_track(self, track_no: int, deck: str) -> Any:
-        """Шов ``TrackSource``: мост (трек 1, кэш пуст) или файл кэша; заказ недостающего — здесь же."""
+        """Шов ``TrackSource``: мост (трек 1, кэш пуст) или файл кэша; заказ недостающего — здесь же. Трек того же
+        места ещё раз (темп сета сменили, пока он ждал) — та же запись."""
+        taken = self._items.get(f"{self.set_id}:{track_no:02d}:{deck}")
+        if taken is not None:
+            return self._audio(*taken, track_no, deck)
         self.order_more()
         if track_no == 1 and self._bridge is not None:
             return self._bridge(deck)
         for _ in range(3):  # файл не декодировался — следующий трек, а не отказ сета
-            take = self._take(self._wait_s())
+            take = self._take(self._patience.limit_s(self.bpm), track_no)
             if take.item is None:
                 raise RuntimeError(f"сет {self.set_id}: нечего ставить треком {track_no}")
             try:
@@ -571,6 +661,7 @@ class GenSet:
             except AudioUnavailable as exc:
                 self._log.warning(f"⚠️ [gen set] {self.set_id} трек {take.item.id} не звучит: {exc}")
                 continue
+            self._library.increment_play_count(take.item.id)
             self.order_more()
             return track
         raise RuntimeError(f"сет {self.set_id}: файлы треков не декодируются")
@@ -584,13 +675,7 @@ class GenSet:
         line = self.talk.started(track_id, item)
         return f"gen={item.id} {item.origin} {how} «{item.title}» {line}".rstrip()
 
-    def _wait_s(self) -> float:
-        if self._playing_s is None:  # играет мост: он продлевается проходами — ждать генерацию до таймаута
-            return GEN_TIMEOUT_S
-        lead_s = NEARLY_LEAD_BEATS * 60.0 / self.bpm
-        return max(1.0, self._playing_s - lead_s - WAIT_MARGIN_S)
-
-    def _take(self, wait_s: float) -> Take:
+    def _take(self, wait_s: float, track_no: int) -> Take:
         """Трек стиля этого слота; пишется его задача — ждать до срока; иначе (и когда свой — та же мелодия, что
         сейчас звучит) лестница :meth:`SetPool.spare` (другой слот, запас библиотеки, повтор — последним). Повтор — с
         причиной (:func:`repeat_why`) и фразой кода в начале серии повторов или при новой причине (#4009: не молча)."""
@@ -599,7 +684,8 @@ class GenSet:
             while True:
                 genre = self._slot_genre()  # план меняется, когда произведение выходит из сета (В17)
                 item, how = self._pool.own(genre)
-                left = end - self._clock()
+                waits = self._haste.waits(self._pool, track_no)
+                left = self._patience.left(end - self._clock()) if waits else 0.0
                 if how == "ok" or not (self._inflight and self._inflight_genre == genre) or left <= 0:
                     break
                 self._cond.wait(left)
@@ -621,8 +707,7 @@ class GenSet:
             raise AudioUnavailable("no_row", str(info.get("error")))
         track_id = f"{self.set_id}:{track_no:02d}:{deck}"
         track = replace(audio_track(info, track_id, run=self._run), bpm_nominal=self.bpm)
-        self._library.increment_play_count(item.id)
-        self._playing_s = track.duration_s
+        self._patience.playing_s = track.duration_s
         self._items[track_id] = (item, how)
         self._log.info(f"🎧 [gen set] {self.set_id} трек {track_no}: {item.genre} {item.origin} {item.id} "
                        f"«{item.title}» ({how}, задача {item.group}) {track.duration_s:.0f} с")
@@ -631,22 +716,12 @@ class GenSet:
         self.talk.prepared(track_id, item, track_no)
         return track
 
-    def _short_genre(self) -> Optional[str]:
-        """Стиль ближайшего трека, которому не хватает готового (одним стилем — с учётом вариантов-соседей)."""
-        upcoming = self._plan[self._taken:]
-        used = self._pool.used
-        for genre in dict.fromkeys(upcoming):
-            ready = [i for i in self._pool.ready if i.genre == genre]
-            supply = (supply_of(ready, used, 0) if len(set(self._plan)) == 1
-                      else sum(i.id not in used for i in ready))
-            if tasks_needed(upcoming.count(genre), supply, self.ordered):
-                return genre
-        return None
-
     def order_more(self) -> None:
         """Заказать следующую задачу, если недостающих треков больше, чем готовых и заказанных (одна за раз)."""
         with self._cond:
-            genre = None if self.gen_reason or self._inflight else self._short_genre()
+            upcoming = self._plan[self._taken:self._until]
+            genre = (None if self.gen_reason or self._inflight else
+                     short_genre(upcoming, self._pool, len(set(self._plan)) == 1, self.ordered))
             if genre is None:
                 return
             cover = genre.startswith(COVER_SLOT)
@@ -715,34 +790,6 @@ class GenSet:
 
 #: Сколько мост ждёт результат генерации (кавер, песня: TTS + загрузка + Suno) до финала без него.
 HOLD_WAIT_S = GEN_TIMEOUT_S + 120.0
-#: Запас до доли входа результата: cue исполняет программу за ``ALIGN_LEAD_BEATS`` до неё, плюс доля на поток клока.
-CUT_IN_CUE_BEATS = ALIGN_LEAD_BEATS + 1.0
-_BAR = 4.0  # доли такта (``model.BEATS_PER_BAR``)
-
-
-def cut_in_beat(position: Optional[Tuple[float, float, float]], cue: float = CUT_IN_CUE_BEATS) -> Optional[float]:
-    """Доля входа готового результата поверх моста: ближайший такт, до которого успевает cue, — а не граница прохода
-    формы моста (13.10: песня после клуба вставала до ~2 мин после готовности; 14.10: после моста-файла — 52 с).
-    ``position`` — ``PlayerOwner.position`` моста: ``(доля клока, доля старта, форма)``; ``None`` — мост не играет.
-    Штатный ``nearly_finished`` моста, попавший между постановкой и входом, видит поставленный результат и ничего не
-    продлевает (``SetSession._on_nearly_finished``)."""
-    if position is None:
-        return None
-    now = position[0]
-    return (math.floor((now + cue) / _BAR) + 1) * _BAR
-
-
-def cut_in_leave(position: Tuple[float, float, float], at: float, file: bool, bpm: int) -> Tuple[float, float]:
-    """``(leave_at, fade)`` входа на доле ``at``: мост уходит через кроссфейд. Мост-файл: его нота звучит всю ``sus`` и
-    после снятия плеера — её гасит огибающая деки (``fade`` долей, ``render.audio.deck_fade_args``), а плеер снимается
-    до начала следующего прохода (новая нота прохода звучала бы полностью поверх результата); вход ровно на границе
-    прохода — нота уже гаснет своим хвостом, огибающая деки не нужна."""
-    xfade = xfade_beats(bpm)
-    if not file:
-        return at + xfade, 0.0
-    _, start, form = position
-    boundary = start + math.ceil((at - start) / form) * form
-    return min(at + xfade, boundary), (xfade if boundary > at else 0.0)
 
 
 class BridgeHold:
@@ -943,12 +990,14 @@ class GenSetMaker:
 
     def start(self, plan: "SetRoutes", owner: Any, *, theme: str, persona: Optional[str], set_id: str,
               bridge: Bridge, speak: Optional[Callable[[str], Any]] = None,
-              replace_set: Callable[[], None] = lambda: None, lines: Any = None, look: Any = None) -> Dict[str, Any]:
+              replace_set: Callable[[], None] = lambda: None, lines: Any = None, look: Any = None,
+              records: Optional[int] = None) -> Dict[str, Any]:
         """Запустить сет по путям треков ``plan`` (кэш и генерация): ``{ok, …, source_message, session}`` — фраза от
         кода (:func:`start_words`). Треков с путём нет — отказ с фразой кода, идущий сет не трогается (синтез-запас
         решает ``dj_set``); иначе ``replace_set`` снимает идущий сет до старта нового. ``lines`` — реплики диджея на
         переходах и факты трека (``TransitionLines`` от ``DjSetTool``, те же правила, что у сета синтезом; #4006);
-        ``look`` — образ диджея (``engine.set_look``)."""
+        ``look`` — образ диджея (``engine.set_look``); ``records`` — сколько треков сыграют записями, если не все:
+        остальные — живые (``set_sides``). Поля ``session`` и ``records`` исхода — для ``dj_set``, не для голоса."""
         from rob_box_music.source import decline_text
 
         played = plan.played()
@@ -959,24 +1008,34 @@ class GenSetMaker:
         first = plan.routes[played[0]]
         logger = self._log()
         made, wait = self._waiting(plan, first.kind != CACHE and not reason, bridge, genres[0], set_id, logger, look)
-        keys, reserve = plan.keys(), self._reserve(plan, genres, len(played), logger)
-        gen = GenSet(provider=self._provider, library=self._library(), ask=first.ask, genre=genres[0], theme=theme,
-                     set_id=set_id, bpm=made[1] if made else first.ask.sound.bpm or kn.AUDIO_DEFAULT_BPM,
-                     tracks=len(played), cache=cache,
-                     bridge=made[0] if made else None, gen_reason=reason, speak=speak, log=logger,
-                     publish=getattr(owner, "update_dj", None), genres=genres, named=plan.named,
-                     keys=[keys[i] for i in played], reserve=reserve,
-                     covers=SetCovers(plan.covers(), self._set_cover(plan), plan.pieces()), lines=lines, look=look)
+        first_track, bpm = made or (None, first.ask.sound.bpm or kn.AUDIO_DEFAULT_BPM)
+        gen = self.records(plan, set_id, bpm, theme=theme, bridge=first_track, speak=speak, lines=lines, look=look,
+                           publish=getattr(owner, "update_dj", None))
+        if records is not None:
+            gen.expect(records)
         session = _gen_session(owner, gen, persona, logger)
         result = session.start()
         cached = min(len(cache), gen.slots)
         logger.info(f"🎛️ [gen set] {set_id} {[r.id for r in plan.routes]}: {genres} {gen.slots} "
-                    f"{tracks_word(gen.slots)}, кэш {len(cache)}, запас {len(reserve)}, мост={wait} "
+                    f"{tracks_word(gen.slots)}, кэш {len(cache)}, мост={wait} "
                     f"gen={reason or 'ok'} → {result.get('ok')}")
         return {**result, "theme": theme, "style": genres[0], "styles": list(gen.genres), "source": "generated",
                 "tracks": gen.slots, "cached": cached, "route": first.id, "routes": [r.id for r in plan.routes],
-                "session": session if result.get("ok") else None,
+                "session": session if result.get("ok") else None, "records": gen,
                 **start_words(plan, wait, theme, genres, gen.slots, cached, reason)}
+
+    def records(self, plan: "SetRoutes", set_id: str, bpm: int, *, theme: str,
+                bridge: Optional[Callable[[str], Any]] = None, **voice: Any) -> GenSet:
+        """Записи плана ``plan`` источником сета ``set_id`` в темпе деки ``bpm``: сету целиком (:meth:`start`) и готовой
+        стороне сета, где есть и живые треки (``set_sides``). ``voice`` — реплики, снимок и образ сета
+        (:class:`GenSet`)."""
+        played, keys, logger = plan.played(), plan.keys(), self._log()
+        genres = [plan.genres[i] for i in played]
+        return GenSet(provider=self._provider, library=self._library(), ask=plan.routes[played[0]].ask, genre=genres[0],
+                      theme=theme, set_id=set_id, bpm=bpm, tracks=len(played), cache=plan.cache(), bridge=bridge,
+                      gen_reason=plan.gen_reason(), log=logger, genres=genres, named=plan.named,
+                      keys=[keys[i] for i in played], reserve=self._reserve(plan, genres, len(played), logger),
+                      covers=SetCovers(plan.covers(), self._set_cover(plan), plan.pieces()), **voice)
 
     def _reserve(self, plan: "SetRoutes", genres: Sequence[str], slots: int, log: Any) -> List[CacheTrack]:
         """Запас сета из библиотеки (:func:`set_reserve`, #4009); библиотека не читается — без запаса (повтор

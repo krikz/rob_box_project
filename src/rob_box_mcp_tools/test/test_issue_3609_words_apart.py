@@ -1,7 +1,8 @@
 """#3609 — слова заказа стоят в каталоге только порознь: одно из них пьесу не назовёт, название узнаёт LLM.
 
 Пробы 25.12: «сыграй мэри поппинс» → «Merry Christmas», «massive attack» → «Massive» чужой группы, «my name is jonas» →
-песня Йонаса Мюрина. Архив рингтонов здесь настоящий, каталог партитур — свой, LLM — фейковая.
+песня Йонаса Мюрина. У «Мэри Поппинс» теперь свои песни (:mod:`rob_box_mcp_tools.core.rtttl_ru`), здесь вместо неё
+«марш империи» и «клан сопрано». Архив рингтонов настоящий, каталог партитур — свой, LLM — фейковая.
 """
 
 from __future__ import annotations
@@ -13,7 +14,8 @@ from rob_box_music.request_slots import RequestSlots
 
 from rob_box_mcp_tools.core.rtttl_library import RtttlLibrary, _default_archive
 from rob_box_mcp_tools.engine.engine_tools import instead_of
-from rob_box_mcp_tools.engine.request_slots import doubt_text, missing_title
+from rob_box_mcp_tools.engine.request_slots import Catalog, doubt_text, missing_title
+from rob_box_mcp_tools.engine.search import terms
 
 from .test_issue_3609_title_by_words import Model, _order, _parse, _title, piece_chain, score_catalog, slot_parser
 
@@ -51,19 +53,19 @@ def parser_of(archive, scores, pieces):
 
 
 def test_the_model_names_the_piece(parser_of, pieces):
-    """«Мэри» архив слышит как «merry» и «meri», «поппинс» — как «poppins»: вместе их называет LLM."""
-    text = "сыграй мэри поппинс"
-    model = Model({text: {"work": "Mary Poppins"}})
-    assert _title(_order(parser_of(model), pieces, text)) == "Supercalifragilistic"
+    """«Марш» архив слышит как «marsh», «империи» — как «imperial»: вместе их называет LLM."""
+    text = "сыграй марш империи"
+    model = Model({text: {"work": "Imperial March"}})
+    assert _title(_order(parser_of(model), pieces, text)) == "Имперский марш"
     assert model.calls == [(text, False)]
 
 
 @pytest.mark.parametrize(("heard", "answer"), [
-    ("мэри поппинс", {}),
+    ("клан сопрано", {}),
     ("massive attack", {"composer": "Massive Attack"}),  # группу архив не знает
 ])
 def test_one_word_of_the_order_is_not_the_piece(parser_of, pieces, heard, answer):
-    """LLM не помогла: «Merry Christmas» вместо «Мэри Поппинс» не играет — переспрос словами человека."""
+    """LLM не помогла: пьеса с одним словом из двух не играет — переспрос словами человека."""
     text = f"сыграй {heard}"
     result = _order(parser_of(Model({text: answer}, {text: answer})), pieces, text)
     assert (result.success, result.data["reason"]) == (False, "not_found")
@@ -99,6 +101,28 @@ def test_a_missing_song_of_a_known_group(parser_of, pieces):
     result = _order(parser, pieces, text)
     assert result.success, result.message
     assert result.data["played"]["replacement_for"] == JONAS
+
+
+@pytest.mark.parametrize(("heard", "title", "group"), [
+    ("дон ти стоп ми нау", "Don't Stop Me Now", "Queen"),  # «стоп» рядом с Queen — «Ice Queen» и «Stop That Time»
+    ("киллер квин", "Killer Queen", "Queen"),
+    ("хардор бета фастер стронгор", "Harder Better Faster Stronger", "Daft Punk"),
+])
+def test_words_of_a_missing_title_do_not_find_a_stranger(parser_of, pieces, heard, title, group):
+    """Песни в архиве нет, а слова её названия стоят у чужих: играет другая песня той же группы, и голос так и
+    скажет."""
+    text = f"сыграй {heard}"
+    told = {text: {"work": title, "composer": group}}
+    result = _order(parser_of(Model(told, told)), pieces, text)
+    assert result.success, result.message
+    played = result.data["played"]
+    assert (played["composer"], played["replacement_for"]) == (group, heard)
+
+
+def test_words_that_the_author_has_are_searched_beside_him(archive):
+    """«Токката» у Баха есть, и без точного названия от LLM она остаётся в поиске."""
+    said = terms(archive, "токкату стоп")
+    assert Catalog(lambda: archive, None).beside("Bach", said) == ("токкату",)
 
 
 @pytest.mark.parametrize(("slots", "missing"), [

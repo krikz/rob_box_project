@@ -170,9 +170,9 @@ def test_anacrusis_pad_puts_first_strong_note_on_bar_downbeat():
     assert strong_midi % 12 == 0  # C
     assert strong_onset % BEATS_PER_BAR == 0
 
-    # Смена аккорда пэда совпадает с онсетом сильной ноты.
-    chord_starts = {c.start for c in params["harmony"].chords}
-    assert strong_onset in chord_starts
+    # Под сильной нотой, с начала такта, — тоника.
+    (under,) = [c for c in params["harmony"].chords if c.start <= strong_onset < c.start + c.beats]
+    assert under.pitch_classes == (0, 4, 7) and strong_onset % 2 == under.start % 2
 
 
 # ---------------------------------------------------------------------------

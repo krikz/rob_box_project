@@ -14,6 +14,8 @@
      (studio_intent.target); черновиков несколько и неясно, над каким, → кнопки «к какому черновику?»;
   5. правило к постам («в постах не пиши про …», studio_rules) → код сохраняет его в состояние,
      сам отвечает, что записал, и переписывает по нему черновик на обсуждении;
+  5а. порядок очереди канала («хор поставь первым», «что в очереди?», studio_queue) → код переставляет посты и
+     отвечает новым порядком; просьба, в которой понято не каждое слово, идёт дальше;
   6. reply на черновик (или на его ролик) без слова-действия → правка текста по его словам;
   7. остальное — вопрос: отвечает модель-мост (channel_studio.reply_to_shifu).
 
@@ -35,6 +37,7 @@ import studio_file_post as file_post
 import studio_inbox as inbox
 import studio_intent as intent
 import studio_library_intake as intake
+import studio_queue as queue
 import studio_rules as rules
 
 CAN_DO = "текст, фото, видео, GIF и документы (до 20 МБ)"
@@ -58,6 +61,8 @@ def route(bot, state_path: Path, state: Optional[dict], update_id: int, message:
         runner.submit("reply", cs._say, bot, decision["answer"])
     elif kind == "ask":
         runner.submit("reply", _ask, bot, decision)
+    elif kind == "queue":
+        runner.submit("queue", queue.job, bot, state_path, decision["request"], out)
     elif kind == "pack":
         import studio_pack  # здесь: он тянет studio_agent
 
@@ -166,6 +171,9 @@ def decide(state: dict, update_id: int, message: dict) -> dict:
         return dict(base, kind="unsupported", note=what, answer=answer)
     if rules.is_rule(note):
         return _decide_rule(state, base, reply_to)
+    about_queue = _about_queue(state, base, message)
+    if about_queue:
+        return about_queue
     about_file = _to_pack(state, base, None, reply_to) or _about_file(state, base, reply_to)
     if about_file:
         return about_file
@@ -194,6 +202,16 @@ def _to_pack(state: dict, base: dict, media: Optional[dict], reply_to: Optional[
         return None  # трек без пачки — музыка под ролик, его принимает studio_inbox
     studio_pack.add(state, media, base["message_id"], base["note"], reply_to)
     return dict(base, kind="pack", note=base["note"] or media.get("name") or media["kind"])
+
+
+def _about_queue(state: dict, base: dict, message: dict) -> Optional[dict]:
+    """Просьба о порядке очереди канала (studio_queue). None — слова о другом."""
+    try:
+        request = queue.hears(state, base["note"], message)
+    except Exception as exc:  # noqa: BLE001 — нечитаемая очередь не оставляет сообщение без ответа
+        print(f"[studio-queue] слова не разобраны, иду обычным путём: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return None
+    return dict(base, kind="queue", request=request) if request else None
 
 
 def _about_file(state: dict, base: dict, reply_to: Optional[int]) -> Optional[dict]:

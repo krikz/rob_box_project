@@ -20,6 +20,10 @@ audio_node:
     device_index: -1
     device_name: ReSpeaker 4 Mic Array
     speech_continuation: 3.0
+    # Ранний ответ (#6125, шаг 4): на такой паузе сказанное уходит в STT, и на понятную целиком просьбу робот отвечает
+    # сразу, а не через speech_continuation. 0 - выключен, каждая фраза ждёт все 3 с. Включён с 26.12.2026 на пробу:
+    # товарищ Шифу хочет сам проверить, удобно ли.
+    early_answer_s: 1.0
     speech_prefetch: 1.5
     speech_min_duration: 0.3
     speech_max_duration: 15.0

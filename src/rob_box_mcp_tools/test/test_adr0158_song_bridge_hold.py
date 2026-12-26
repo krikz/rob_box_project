@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from rob_box_mcp_tools.engine.cut_in import CUT_IN_CUE_BEATS
 from rob_box_mcp_tools.engine.gen import gen_session as gs
 from rob_box_mcp_tools.engine.gen.library_play import play_library_track
 from rob_box_mcp_tools.engine.session import NEARLY_LEAD_BEATS, compose_source
@@ -51,7 +52,7 @@ def test_cut_in_beat_is_the_next_bar_the_cue_still_makes():
     form = 256.0  # 64 такта синтеза
     assert gs.cut_in_beat(None) is None  # мост не играет
     at = gs.cut_in_beat((137.3, 100.0, form))
-    assert at % BAR == 0 and 137.3 + gs.CUT_IN_CUE_BEATS < at <= 137.3 + gs.CUT_IN_CUE_BEATS + BAR
+    assert at % BAR == 0 and 137.3 + CUT_IN_CUE_BEATS < at <= 137.3 + CUT_IN_CUE_BEATS + BAR
     # последние ``lead`` долей прохода — тоже ближайший такт: nearly_finished моста видит поставленный результат
     assert gs.cut_in_beat((100.0 + form - NEARLY_LEAD_BEATS - 2.0, 100.0, form)) == 100.0 + form - NEARLY_LEAD_BEATS + 4.0
     # nearly_finished этого прохода уже был (результата не было — мост продлён): вход на такте, не через проход
@@ -87,7 +88,7 @@ def test_song_over_a_long_synth_bridge_enters_on_the_next_bar_with_a_crossfade(t
     rig.clock.run_until(ready + 3 * BAR)
     live = _events(rig, "started")[-1]
     assert live["track_id"] == hold.live_id and live["deck"] == "B"
-    assert live["start_beat"] % BAR == 0 and live["start_beat"] - ready <= BAR + gs.CUT_IN_CUE_BEATS  # ≤ 1 такт
+    assert live["start_beat"] % BAR == 0 and live["start_beat"] - ready <= BAR + CUT_IN_CUE_BEATS  # ≤ 1 такт
     assert live["start_beat"] < bridge["start_beat"] + bridge["form_beats"] - XFADE  # не на границе формы моста
     assert "content" not in live  # запись без голоса - фон: чтение вслух ей не уступает
     rig.clock.run_until(ready + bridge["form_beats"])
@@ -109,7 +110,7 @@ def test_ready_inside_the_last_lead_of_a_pass_cuts_in_on_the_next_bar(tmp_path, 
     _wait(lambda: rig.owner._pending is not None)  # noqa: SLF001
     rig.clock.run_until(end + 2 * BAR)
     live = _events(rig, "started")[-1]
-    assert live["track_id"] == hold.live_id and live["start_beat"] - ready <= BAR + gs.CUT_IN_CUE_BEATS
+    assert live["track_id"] == hold.live_id and live["start_beat"] - ready <= BAR + CUT_IN_CUE_BEATS
     assert len(_events(rig, "queued")) == 1 and not [m for m in rig.log.warnings() if "не готов" in m]
 
 
@@ -168,6 +169,6 @@ def test_cache_bridge_of_a_song_loops_until_the_song_then_crossfades(tmp_path, m
     assert live["track_id"] == hold.live_id and live["deck"] == "B"
     assert "content" not in bridge and live["content"] == "song"  # чтение уступает песне, а не её мосту
     # мост — файл: вход на ближайшем такте, мост гаснет огибающей деки (14.10: ждал конца прохода файла, 52 с)
-    assert live["start_beat"] - ready <= BAR + gs.CUT_IN_CUE_BEATS
+    assert live["start_beat"] - ready <= BAR + CUT_IN_CUE_BEATS
     finished = _events(rig, "finished")
     assert not finished or finished[0]["track_id"] == hold.live_id

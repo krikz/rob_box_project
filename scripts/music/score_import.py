@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Офлайн-импортёр партитур MusicXML/MXL → ``ScoreMaterial`` (ADR-0154 §3.2, PR-2).
 
-Партитура → skyline-мелодия, аккорды полутакта (24 трезвучия, как ``core/harmonize._best_chord``), басовый голос,
+Партитура → skyline-мелодия и её затакт, аккорды полутакта (24 трезвучия, :func:`best_triad`), басовый голос,
 голоса партий (skyline партии, где может быть тема, #3526), фразы/секции, тональность и размер из партитуры →
 ``rob_box_music.material.ScoreMaterial`` (модель, валидатор и JSON — оттуда, здесь их нет). Результат:
 
@@ -20,7 +20,8 @@
 Файл из ``--pdmx-csv`` берётся как ``pdmx:<имя файла без расширения>`` с лицензией/рейтингом из CSV; строка с
 ``license_conflict=True`` отклоняется до разбора. Файл вне CSV — локальный, ``local:<sha8>``, лицензию обязан указать
 ``--license``: без неё он отклонён, а не принят «как есть». Размер: берётся самый длинный участок одного размера из
-полных тактов (затакт и участки другого размера отбрасываются; см. «bars_used» в отчёте).
+полных тактов (участки другого размера отбрасываются; см. «bars_used» в отчёте), затакт перед ним — отдельно, в
+``ScoreMaterial.pickup``.
 """
 
 from __future__ import annotations
@@ -260,6 +261,26 @@ def part_voices(notes, mel, bass, offs: Sequence[float]) -> Tuple[mt.PartVoice, 
                  for _distinct, part, sky in kept)
 
 
+def pickup_voices(notes, mel, voices: Sequence[mt.PartVoice], frame: Frame) -> Tuple[mt.PartVoice, ...]:
+    """Затакт мелодии и голосов партий ``voices``: верхняя линия неполного такта перед участком, на долях меньше нуля.
+    Поёт его та партия, что поёт и первый такт, а у мелодии — та, что её там ведёт: затакт одного баса или ударных к
+    мелодии не относится."""
+    size = frame.lens[0] - 1e-6
+    opening = collections.Counter(part for q, _dur, _midi, part in mel if q < size)
+    singers = {"melody": (opening.most_common(1)[0][0], mel[0][0])} if opening else {}
+    singers.update({voice.name: (int(voice.name.split(":")[1]), voice.events[0].beat) for voice in voices
+                    if voice.events[0].beat < size})
+    before = [(off - frame.origin, dur, midi, part) for off, dur, midi, part in notes
+              if frame.origin - frame.pickup - 1e-6 <= off < frame.origin - 1e-6]
+    out = []
+    for name, (singer, first) in singers.items():
+        line = skyline([note for note in before if note[3] == singer])
+        if line:
+            out.append(mt.PartVoice(name, _events(((q, min(dur, first - q), midi) for q, dur, midi, _part in line),
+                                                  frame.offs)))
+    return tuple(out)
+
+
 def _same_line(own, line) -> bool:
     """Голос партии повторяет линию ``line`` (мелодию или бас): общих нот не меньше :data:`VOICE_REDUNDANT_SHARE` и от
     его нот, и от её."""
@@ -336,7 +357,7 @@ class Frame:
     lens: Tuple[float, ...]
     meter: Tuple[int, int]
     bars_total: int
-    pickup: float = 0.0  # длина затакта прямо перед участком; его поют, но в мелодию и такты он не входит
+    pickup: float = 0.0  # длина затакта прямо перед участком; в такты он не входит (``ScoreMaterial.pickup``, ``sung``)
 
     @property
     def end(self) -> float:
@@ -480,7 +501,8 @@ def build_material(score, meta: Mapping[str, Any]) -> Tuple[mt.ScoreMaterial, Di
     if not score.parts:
         raise Refusal("no_parts", "в партитуре нет партий")
     frame = pick_frame(score)
-    notes = _in_frame(load_notes(score), frame)
+    every = load_notes(score)
+    notes = _in_frame(every, frame)
     mel = skyline(notes)
     if len(mel) < MIN_MELODY_NOTES:
         raise Refusal("melody_too_short", f"в мелодии {len(mel)} нот (< {MIN_MELODY_NOTES})")
@@ -503,6 +525,7 @@ def build_material(score, meta: Mapping[str, Any]) -> Tuple[mt.ScoreMaterial, Di
         unique_bar_share=round(len(set(filled)) / max(1, len(filled)), 3),
         textures={k: round(v / len(offs), 3) for k, v in sorted(textures.items()) if k != "none"})
     bass = bass_line(notes)
+    voices = part_voices(notes, mel, bass, offs)
     chords = chords_per_half_bar(notes, offs, lens, tonic, [(tonic + step) % 12 for step in kn.SCALES[mode]])
     try:
         material = mt.ScoreMaterial(
@@ -512,9 +535,10 @@ def build_material(score, meta: Mapping[str, Any]) -> Tuple[mt.ScoreMaterial, Di
             melody=_events(((q, d, m) for q, d, m, _pi in mel), offs),
             chords=_chord_spans(chords, offs, lens, tonic, mode),
             bass=_events(bass, offs), phrases=phrases, sections=_sections(score, frame), stats=stats,
-            voices=part_voices(notes, mel, bass, offs),
+            voices=voices,
             sung=score_sung.sung_parts(score, frame.origin, frame.origin + frame.end, frame.pickup,
-                                       lambda rows: _events(rows, offs)))
+                                       lambda rows: _events(rows, offs)),
+            pickup=pickup_voices(every, mel, voices, frame))
         mt.validate_material(material)
     except mt.MaterialError as exc:
         raise Refusal("license" if exc.path == "license" else "invalid_material", str(exc)) from exc

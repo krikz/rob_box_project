@@ -34,7 +34,7 @@ pytestmark = pytest.mark.skipif(BASH is None, reason="нужен bash")
 def _hosts_step_script() -> str:
     """Тело ``run:`` шага «E2E hosts» — как его исполнит раннер."""
     start = WORKFLOW.index("      - name: E2E hosts (#5411)")
-    end = WORKFLOW.index("      - name: Pre-flight check")
+    end = WORKFLOW.index("      # #5400:", start)
     block = WORKFLOW[start:end]
     run_at = block.index("        run: |\n") + len("        run: |\n")
     lines = block[run_at:].splitlines()
@@ -141,7 +141,7 @@ def _harness_address_block() -> str:
 )
 def test_harness_ssh_command_carries_the_port(variables, expected):
     script = _harness_address_block() + '\nprintf "%s\\n" "$ROBOT_SSH"\n'
-    environment = {"PATH": os.environ["PATH"], "SSHPASS": "x", **variables}
+    environment = {"PATH": os.environ["PATH"], **variables}
     result = subprocess.run([BASH, "-c", "set -u\n" + script], env=environment, capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip().endswith(expected), result.stdout

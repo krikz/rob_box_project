@@ -169,7 +169,7 @@ SPIN_HZ = 1.2                 # turns per second
 SPIN_TAIL = 6                 # LEDs of the spinner's tail
 
 
-def loading_eyes(t: float, f: Frame) -> None:
+def loading_eyes(t: float, f: Frame, beats: Optional[float] = None) -> None:
     """Spinners in place of the eyes: a comet runs round the rim, the eyes turn mirror-wise (to the mouth on top)."""
     n = len(SPIN_RING)
     head = int(t * SPIN_HZ * n)
@@ -181,24 +181,25 @@ def loading_eyes(t: float, f: Frame) -> None:
         setattr(f, p, a)
 
 
-#: Slot ``feat`` -> feature swap (draws into the frame in place).
-FEATURES: Mapping[str, Callable[[float, Frame], None]] = {
+#: Slot ``feat`` -> feature swap (draws into the frame in place; the last argument is the beat clock of the track).
+FEATURES: Mapping[str, Callable[[float, Frame, Optional[float]], None]] = {
     'loading_eyes': loading_eyes, 'pixel_eyes': eye_effects.pixel_eyes, 'spiral_eyes': eye_effects.spiral_eyes,
     'heart_eyes': eye_effects.heart_eyes, 'star_eyes': eye_effects.star_eyes, 'dollar_eyes': eye_effects.dollar_eyes,
-    'tear': eye_effects.tear,
+    'flower_eyes': eye_effects.flower_eyes, 'crying_eyes': eye_effects.crying_eyes,
+    'squeezed_eyes': eye_effects.squeezed_eyes, 'tear': eye_effects.tear,
 }
 
 
-def features(f: Frame, t: float, slots: Optional[Mapping[str, str]]) -> None:
+def features(f: Frame, t: float, slots: Optional[Mapping[str, str]], beats: Optional[float] = None) -> None:
     """Slot ``feat``: before the tint, so a tinted scene tints the spinners too."""
     fn = FEATURES.get((slots or {}).get('feat') or '')
     if fn is not None:
-        fn(t, f)
+        fn(t, f, beats)
 
 
 def layers(f: Frame, t: float, slots: Optional[Mapping[str, str]], *,
            beats: Optional[float] = None, level: Optional[float] = None, gain: Optional[float] = None,
-           music: bool = False) -> Frame:
+           music: bool = False, bands: Optional[Tuple[float, ...]] = None) -> Frame:
     """Slots ``bg`` and ``fx`` over a finished (tinted) frame: background under (at ``gain`` of its level), then
     the pulse."""
     slots = slots or {}
@@ -207,7 +208,7 @@ def layers(f: Frame, t: float, slots: Optional[Mapping[str, str]], *,
     if name == 'heartbeat':
         bg = _sky.heartbeat(t, beats)
     elif name == 'equalizer':
-        bg = _sky.equalizer(t, beats, level)
+        bg = _sky.equalizer(t, beats, level, bands)
     elif name in BACKGROUNDS:
         bg = BACKGROUNDS[name](t)
     if bg is not None:

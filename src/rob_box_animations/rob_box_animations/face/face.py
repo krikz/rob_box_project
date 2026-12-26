@@ -1,4 +1,4 @@
-"""Procedural LED face for rob_box: models, palette, current budget (boards and canvas — ``layout``).
+"""Procedural LED face for rob_box: eye, mouth, palette, current budget (boards — ``layout``, forms — ``shapes``).
 
 All colours are in *LED levels* 0..25: the driver runs at brightness 25/255,
 so a channel value v becomes v*25//255 on the wire. Designing in levels keeps
@@ -16,25 +16,27 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from led_matrix_effects import BLACK, Strip, clamp, col
+from led_matrix_effects import Strip, clamp, col
 from led_matrix_effects import Frame as _Frame
 
+from . import shapes as S
 from .layout import N_LEDS, ROVER
 
 FPS = 25
 DT = 1.0 / FPS
 
 # ---------------------------------------------------------------- palette
-EYE = col(25, 21, 9)        # Bender's warm visor-white
-EYE_RIM = col(13, 10, 3)
-LID = col(2, 2, 2)          # metal shutter, barely lit
-LID_EDGE = col(7, 6, 4)
+EYE = col(25, 21, 9)        # warm white of the eyes and the lips
+TONGUE = col(25, 6, 10)
 TEETH = col(17, 17, 13)
-TEETH_RIM = col(11, 11, 8)
 TEETH_HI = col(25, 25, 21)
+HEART = col(25, 3, 5)
+PETAL, POLLEN = col(25, 21, 21), col(25, 16, 1)
+TEAR = col(3, 11, 25)
 
 # ---------------------------------------------------------------- geometry
 _YY, _XX = np.mgrid[0:8, 0:8]
+#: The round of an eye for the scenes that draw their own picture in it (hypnotoad, the loading spinner).
 EYE_MASK = np.hypot(_XX - 3.5, _YY - 3.5) <= 3.95
 
 
@@ -54,8 +56,6 @@ def _rim(mask):
 
 
 EYE_RIM_MASK = _rim(EYE_MASK)
-DIVIDERS = (4, 8, 12, 16, 20)
-TOOTH_CELLS = [(1, 3), (5, 7), (9, 11), (13, 15), (17, 19), (21, 23)]
 
 
 def lerp(a, b, t):
@@ -79,20 +79,18 @@ class Frame(_Frame):
 # ---------------------------------------------------------------- eyes
 @dataclass
 class Eye:
-    top: float = 1.0          # rows above are covered by the upper lid
+    top: float = 0.0          # rows above are covered by the upper lid
     slant: float = 0.0        # +: inner corner lower (angry), -: outer lower (sad)
-    bot: float = 7.0          # rows below are covered by the lower lid
-    bot_arc: float = 0.0      # >0 lifts the lower lid in the middle (happy ^^)
-    gx: float = 0.0           # pupil offset, viewer space (+ = viewer's right)
+    bot: float = 8.0          # rows below are covered by the lower lid
+    bot_arc: float = 0.0      # >0 lifts the lower lid in the middle (a smiling squint)
+    gx: float = 0.0           # gaze in LEDs, viewer space (+ = viewer's right)
     gy: float = 0.0
-    pupil: int = 2            # pupil size in px (1..3)
+    pupil: int = 2            # 0 none, 1 a point, 2 usual, 3 large
     color: np.ndarray = field(default_factory=lambda: EYE.copy())
-    rim: np.ndarray = field(default_factory=lambda: EYE_RIM.copy())
     bright: float = 1.0
-    lid_color: np.ndarray = field(default_factory=lambda: LID.copy())
+    arc: float = 0.0          # closed to an arc: 1 is «^», -1 is «︶»; between — on the way there
     shades: float = 0.0       # 0..1 sunglasses drop-in
     glint: float = -1.0       # sunglasses glint position (-1 = none)
-    bot_lid_dark: bool = False   # happy ^^: lower lid black so the crescent pops
 
 
 SHADES_L = [
@@ -105,10 +103,6 @@ SHADES_L = [
     "..FFFF..",
     "........",
 ]
-
-
-_RIM3 = EYE_RIM_MASK[..., None]
-_MASK3 = EYE_MASK[..., None]
 #: Sunglasses sprite cells per side: (y, x, is_lens), and their colours (built once, not per pixel - #3733).
 _SHADES_CELLS = {
     s: tuple((y, x, ch == 'L') for y, row in enumerate(SHADES_L if s == 'l' else [r[::-1] for r in SHADES_L])
@@ -117,14 +111,15 @@ _SHADES_CELLS = {
 SHADES_FRAME, SHADES_LENS_HI, SHADES_LENS = col(14, 14, 15), col(3, 3, 9), col(1, 1, 4)
 GLINT, GLINT_HALO = col(25, 25, 25), col(5, 5, 6)
 #: Memo of drawn eyes / mouths by their inputs: a scene holds its eyes still most frames, so an unchanged eye is
-#: copied, not redrawn (#3733: the per-pixel loops were half of face_node's CPU on the robot).
-_MEMO_MAX = 512
+#: copied, not redrawn (#3733: the per-pixel loops were half of face_node's CPU on the robot). Inputs are rounded to
+#: a step the eye cannot see on 8 LEDs, so a slow glance is a few pictures, not one per frame.
+_MEMO_MAX = 1024
 _EYE_MEMO: dict = {}
 _MOUTH_MEMO: dict = {}
 
 
-def _arr_key(a):
-    return None if a is None else np.asarray(a, dtype=float).tobytes()
+def _step(value: float, parts: int) -> float:
+    return round(value * parts) / parts
 
 
 def _memo_put(memo: dict, key, out):
@@ -136,199 +131,86 @@ def _memo_put(memo: dict, key, out):
 
 def draw_eye(arr, e: Eye, side: str):
     """side: 'l' or 'r' in viewer space; inner corner faces the mouth."""
-    key = (side, e.top, e.slant, e.bot, e.bot_arc, e.gx, e.gy, e.pupil, _arr_key(e.color), _arr_key(e.rim),
-           e.bright, _arr_key(e.lid_color), e.shades, e.glint, e.bot_lid_dark)
+    lids = tuple(_step(v, 8) for v in (e.top, e.slant, e.bot, e.bot_arc, e.gx, e.gy))
+    key = (side, lids, e.pupil, np.asarray(e.color, dtype=float).tobytes(), _step(e.bright, 25), _step(e.arc, 16),
+           e.shades, e.glint)
     out = _EYE_MEMO.get(key)
     if out is None:
-        out = _memo_put(_EYE_MEMO, key, _draw_eye(e, side))
+        out = _memo_put(_EYE_MEMO, key, _draw_eye(e, side, lids, key[4], key[5]))
     arr[:] = out
 
 
-def _eye_body(e: Eye, side: str):
-    """Iris, rim and anti-aliased lids, vectorised over the 8x8 board (same arithmetic per pixel as a loop)."""
-    inner_dir = 1.0 if side == 'l' else -1.0
-    tops, bots = [], []
-    for x in range(8):
-        u = (x - 3.5) / 3.5 * inner_dir          # -1 outer .. +1 inner
-        tops.append(e.top + e.slant * (u + 1) / 2 * 2.2 - (e.slant * 0.6 if e.slant else 0))
-        bots.append(e.bot - e.bot_arc * (1 - ((x - 3.5) / 3.5) ** 2))
-    top, bot = np.array(tops)[None, :], np.array(bots)[None, :]
-    # anti-aliased lids: fractional coverage of the boundary row
-    ct = np.clip(top - _YY, 0.0, 1.0)
-    cb = np.clip(_YY - bot, 0.0, 1.0)
-    c = np.maximum(ct, cb)
-    cover = np.where(EYE_MASK, c, 0.0)
-    dark_bot = (cb > ct) & bool(e.bot_lid_dark)
-    lid = np.where(dark_bot[..., None], BLACK, np.asarray(e.lid_color, dtype=float))
-    iris = np.where(_RIM3, np.asarray(e.rim, dtype=float), np.asarray(e.color, dtype=float)) * e.bright
-    c3 = c[..., None]
-    partial = iris * (1 - c3) + lid * c3
-    edge = (((ct >= 1) & (np.clip(top - (_YY + 1), 0, 1) < 1)) | ((cb >= 1) & (np.clip((_YY - 1) - bot, 0, 1) < 1)))
-    closed = np.where((edge & ~dark_bot)[..., None], LID_EDGE, lid)
-    out = np.where(_MASK3, np.where((c >= 1.0)[..., None], closed, partial), 0.0)
-    return out, cover
-
-
-def _draw_eye(e: Eye, side: str):
+def _draw_eye(e: Eye, side: str, lids, bright: float, arc: float):
     if e.shades >= 1:
-        # opaque sunglasses: the eye under them is black whatever it was (the pupil is skipped too)
-        out = np.zeros((8, 8, 3))
+        out = np.zeros((8, 8, 3))           # opaque sunglasses: the eye under them is black whatever it was
     else:
-        out, cover = _eye_body(e, side)
-    # pupil
-    if e.pupil > 0 and e.shades < 0.99:
-        p = e.pupil
-        cx = 3.5 + e.gx
-        cy = 3.5 + e.gy
-        x0 = math.floor(cx - p / 2 + 0.5)
-        y0 = math.floor(cy - p / 2 + 0.5)
-        for _ in range(4):
-            cells = [(y, x) for y in range(y0, y0 + p) for x in range(x0, x0 + p)]
-            if all(0 <= x < 8 and 0 <= y < 8 and EYE_MASK[y, x] for y, x in cells):
-                break
-            x0 += 1 if x0 + p / 2 < 4 else -1 if x0 + p / 2 > 4 else 0
-            y0 += 1 if y0 + p / 2 < 4 else -1 if y0 + p / 2 > 4 else 0
-        for y in range(y0, y0 + p):
-            for x in range(x0, x0 + p):
-                if 0 <= x < 8 and 0 <= y < 8 and EYE_MASK[y, x]:
-                    # only paint pupil on the open part of the eye
-                    if cover[y, x] < 0.5:
-                        out[y, x] = out[y, x] * cover[y, x]
-    # sunglasses ("deal with it"): slide down from above, glint sweeps the lens
-    if e.shades > 0:
-        drop = int(round((1 - ease_io(e.shades)) * -7))
-        if e.shades < 1:
-            out = out * (1 - e.shades)
-        for y, x, lens in _SHADES_CELLS[side]:
-            yy = y + drop
-            if not 0 <= yy < 8:
-                continue
-            if not lens:
-                out[yy, x] = SHADES_FRAME
-            else:
-                # mirrored lens: dark blue with a lighter band near the top
-                out[yy, x] = SHADES_LENS_HI if y == 3 else SHADES_LENS
-                if e.glint >= 0:
-                    gx_ = x if side == 'l' else 7 - x
-                    d = (gx_ + (y - 3)) - e.glint
-                    if abs(d) < 0.6:
-                        out[yy, x] = GLINT
-                    elif abs(d) < 1.6:
-                        out[yy, x] = GLINT_HALO
+        light = S.eyeball(*lids, e.pupil, side)
+        if arc:
+            k = ease_io(abs(arc))
+            light = light * (1.0 - k) + S.eye_arc(math.copysign(1.0, arc)) * k
+        out = light[..., None] * np.asarray(e.color, dtype=float) * bright
+    return _put_on_shades(out, e, side) if e.shades > 0 else out
+
+
+def _put_on_shades(out, e: Eye, side: str):
+    """Sunglasses ("deal with it"): slide down from above, a glint sweeps the lens."""
+    drop = int(round((1 - ease_io(e.shades)) * -7))
+    if e.shades < 1:
+        out = out * (1 - e.shades)
+    for y, x, lens in _SHADES_CELLS[side]:
+        yy = y + drop
+        if not 0 <= yy < 8:
+            continue
+        if not lens:
+            out[yy, x] = SHADES_FRAME
+            continue
+        # mirrored lens: dark blue with a lighter band near the top
+        out[yy, x] = SHADES_LENS_HI if y == 3 else SHADES_LENS
+        if e.glint >= 0:
+            far = abs((x if side == 'l' else 7 - x) + (y - 3) - e.glint)
+            if far < 1.6:
+                out[yy, x] = GLINT if far < 0.6 else GLINT_HALO
     return out
 
 
 # ---------------------------------------------------------------- mouth
-# Bender's grille: 6 cells x (upper, lower) teeth, 1px grid lines between.
-# Shapes are hand-drawn per cell as (rows opened above the bite line,
-# rows opened below it). Cells: 0..5 left to right.
-MOUTH_SHAPES = {
-    'C':  [(0, 0)] * 6,
-    'A1': [(0, 0), (0, 1), (0, 1), (0, 1), (0, 1), (0, 0)],
-    'A2': [(0, 0), (0, 1), (1, 1), (1, 1), (0, 1), (0, 0)],
-    'A3': [(0, 1), (1, 1), (1, 1), (1, 1), (1, 1), (0, 1)],
-    'O1': [(0, 0), (0, 0), (1, 1), (1, 1), (0, 0), (0, 0)],
-    'O2': [(0, 0), (0, 1), (1, 1), (1, 1), (0, 1), (0, 0)],
-    'E1': [(0, 1), (0, 1), (0, 1), (0, 1), (0, 1), (0, 1)],
-    'E2': [(0, 1), (0, 1), (1, 1), (1, 1), (0, 1), (0, 1)],
-}
-VOWEL_LEVELS = {'A': ['C', 'A1', 'A2', 'A3'], 'O': ['C', 'O1', 'O1', 'O2'], 'E': ['C', 'E1', 'E1', 'E2']}
-
-
-def seam_cells(curve=0.0, tilt=0.0, smirk=0.0):
-    """Bite line row per cell. curve>0 smiles (corners up); tilt>0 slopes the
-    line up to the viewer's right ("hmm"); smirk>0 lifts only the viewer-right
-    corner, smirk<0 only the left one."""
-    out = []
-    for k in range(6):
-        u = (k - 2.5) / 2.5
-        s = 2 - curve * (u * u - 0.36) - tilt * u * 1.2
-        s -= abs(smirk) * max(0.0, u if smirk > 0 else -u) * 1.25
-        out.append(int(clamp(math.floor(s + 0.5), 1, 3)))
-    return out
-
-
 @dataclass
 class Mouth:
-    curve: float = 0.0
-    tilt: float = 0.0
-    smirk: float = 0.0
-    shape: str = 'C'
-    open: list = None          # explicit per-cell (up, dn) overrides shape
+    """Lips (``shapes.lips``). At rest — a short calm line; the voice opens and stretches them (``talk.VOWELS``)."""
+    open: float = 0.0          # 0 a line .. 1 all five rows
+    wide: float = 0.42         # 0 «у» .. 1 a stretched «и»
+    smile: float = 0.5         # corners: 1 up, -1 down
+    tilt: float = 0.0          # the line slopes up to the viewer's right ("hmm")
+    smirk: float = 0.0         # one corner up: >0 the viewer's right, <0 the left
+    teeth: bool = False        # bared teeth in the open mouth instead of the tongue
     bright: float = 1.0
-    grid: float = 0.22         # brightness of the grille lines relative to teeth
-    color: np.ndarray = field(default_factory=lambda: TEETH.copy())
-    x_shift: int = 0
+    color: np.ndarray = field(default_factory=lambda: EYE.copy())
 
 
-def _cell_of(x):
-    for k, (a, b) in enumerate(TOOTH_CELLS):
-        if a <= x <= b:
-            return k, False
-    for k, d in enumerate(DIVIDERS):
-        if x == d:
-            return k, True      # divider between cell k and k+1
-    return None, False
+#: Bared teeth: dark gaps between them and the line of the bite.
+_GRILLE = np.where(np.arange(25)[None, :] % 4 == 0, 0.3, 1.0) * np.where(np.arange(5)[:, None] == 2, 0.35, 1.0)
 
 
-def draw_mouth(arr, m: Mouth, highlight=None, tint=None):
-    key = (m.curve, m.tilt, m.smirk, m.shape, None if m.open is None else tuple(map(tuple, m.open)), m.bright,
-           m.grid, _arr_key(m.color), m.x_shift, _arr_key(tint),
-           None if highlight is None else tuple((p, _arr_key(c)) for p, c in highlight.items()))
+def draw_mouth(arr, m: Mouth):
+    form = (_step(m.open, 25), _step(m.wide, 25), _step(m.smile, 20), _step(m.tilt, 20), _step(m.smirk, 20))
+    key = (form, m.teeth, _step(m.bright, 25), np.asarray(m.color, dtype=float).tobytes())
     out = _MOUTH_MEMO.get(key)
     if out is None:
-        out = _memo_put(_MOUTH_MEMO, key, _draw_mouth(m, highlight, tint))
+        light, inside = S.lips(*form)
+        within = TEETH_HI * _GRILLE[..., None] if m.teeth else TONGUE
+        lips = np.asarray(m.color, dtype=float)
+        out = light[..., None] * (lips + (within - lips) * inside[..., None]) * key[2]
+        _memo_put(_MOUTH_MEMO, key, out)
     arr[:] = out
 
 
-def _draw_mouth(m: Mouth, highlight, tint):
-    out = np.zeros((5, 25, 3))
-    seams = seam_cells(m.curve, m.tilt, m.smirk)
-    opens = m.open or MOUTH_SHAPES[m.shape]
-    base = (m.color if tint is None else tint) * m.bright
-    for x in range(1, 24):
-        k, is_div = _cell_of(x)
-        if is_div:
-            s = (seams[k] + seams[k + 1]) / 2
-            s_lo, s_hi = min(seams[k], seams[k + 1]), max(seams[k], seams[k + 1])
-            up = min(opens[k][0], opens[k + 1][0])
-            dn = min(opens[k][1], opens[k + 1][1])
-            dark = set(range(s_lo - up, s_hi + dn + 1))
-            c = base * m.grid
-        else:
-            s = seams[k]
-            up, dn = opens[k]
-            dark = set(range(s - up, s + dn + 1))
-            c = base
-        for y in range(5):
-            if y in dark:
-                continue
-            if x in (1, 23) and y in (0, 4):
-                continue        # rounded corners
-            out[y, x] = c
-    if highlight is not None:
-        for (y, x), c in highlight.items():
-            if out[y, x].sum() > 0 and x not in DIVIDERS:
-                out[y, x] = c
-    if m.x_shift:
-        out = np.roll(out, m.x_shift, axis=1)
-    return out
+#: Bars light up to all 125 LEDs of the mouth: a little dimmer than the lips, to stay in the current budget.
+BARS_BRIGHT = 0.8
 
 
-def tooth_ring():
-    """12 teeth in a loop: upper row left->right, lower row right->left."""
-    ring = []
-    for k in range(6):
-        ring.append(('u', k))
-    for k in reversed(range(6)):
-        ring.append(('d', k))
-    return ring
-
-
-def tooth_pixels(which, k, seam=2):
-    x0, x1 = TOOTH_CELLS[k]
-    rows = range(0, seam) if which == 'u' else range(seam + 1, 5)
-    return [(y, x) for y in rows for x in range(x0, x1 + 1)]
+def draw_bars(arr, levels, accent=TONGUE, color=EYE):
+    """Equaliser of the mouth (``shapes.bars``): bass in the middle, the tips of the bars take ``accent``."""
+    arr[:] = S.bars(levels)[..., None] * (color + (accent - color) * S.BAR_ACCENT[..., None]) * BARS_BRIGHT
 
 
 # ---------------------------------------------------------------- tweens
@@ -381,11 +263,15 @@ def schedule_blinks(rng, T, lo=2.2, hi=5.5, double=0.18):
     return out
 
 
+#: Where the upper lid lands in a blink: a thin line of light is left under it, the eye does not go out.
+LID_DOWN = 6.5
+
+
 def apply_blink(e: Eye, k: float):
     if k <= 0:
         return e
-    mid = 3.5
-    return replace(e, top=lerp(e.top, mid, k), bot=lerp(e.bot - e.bot_arc * 0.5, mid, k), bot_arc=e.bot_arc * (1 - k))
+    return replace(e, top=lerp(e.top, LID_DOWN, k), slant=e.slant * (1 - k), bot=lerp(e.bot, 8.0, k),
+                   bot_arc=e.bot_arc * (1 - k))
 
 
 def schedule_saccades(rng, T, every=(0.9, 2.8), rx=2.0, ry=1.0):

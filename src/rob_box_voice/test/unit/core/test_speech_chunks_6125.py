@@ -66,7 +66,7 @@ def test_end_mark_without_sound_releases_what_was_heard():
     chunks.take("c1", STORY[1], 15.0)
     phrase = chunks.on_mark(mark_payload("", "c0", 2, True))
     assert phrase == "c0"
-    assert chunks.flush("c0") == (f"{STORY[0]} {STORY[1]}", 30.0)
+    assert chunks.flush("c0") == sc.Ended(f"{STORY[0]} {STORY[1]}", 30.0)
 
 
 def test_speech_without_its_last_chunk_is_released_after_the_timeout():

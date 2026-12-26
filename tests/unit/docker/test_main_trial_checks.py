@@ -459,6 +459,19 @@ def test_set_from_develop_with_dev_tags_passes_row_1(board):
         assert "12 служб на *-lyrical-*-0f996a7" in details and "nav2:f067df2" in details
 
 
+def test_set_that_changed_nothing_on_main_passes_row_1(board):
+    # Набор №30, 26.12 (пины dev-d1c2622): на Main не сменилось ни одного образа, все службы под прежними тегами — часть
+    # под dev-, часть под test-. Канал набора взять было не у кого, строка искала test-<набор> и давала FAIL.
+    for name, image in IMAGES.items():
+        channel = "dev" if image in ("teleop", "perception") else "test"
+        previous = f"{REGISTRY}:{image}-lyrical-{channel}-f067df2"
+        board.inspect(name, previous)
+        board.image(f"{REGISTRY}:{image}-lyrical-dev-{COMMIT}", same_as=previous)
+    level, details = verdicts(board("--commit", COMMIT, "--seconds", "1"))["1"]
+    assert level == "PASS", details
+    assert "12 служб на *-lyrical-*-0f996a7" in details and "rtabmap:f067df2" in details
+
+
 def test_previous_tag_with_another_image_or_without_the_set_tag_fails_row_1(board):
     board.inspect("nav2", f"{REGISTRY}:nav2-lyrical-test-f067df2")
     level, details = verdicts(board())["1"]

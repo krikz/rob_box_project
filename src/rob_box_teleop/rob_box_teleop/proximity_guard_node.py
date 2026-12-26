@@ -206,7 +206,9 @@ class ProximityGuardNode(Node):
         self._scan_at = -math.inf
         self._vel = (0.0, 0.0)
         self._odom_at = -math.inf
-        self._blind_logged = False
+        #: О чём журнал уже знает: слеп сторож или нет. ``None`` — ещё не сказано: состояние пишет и первый такт, а не
+        #: только смена — иначе запуск при идущих скане и одометрии молчит, и по журналу не видно, работает ли сторож.
+        self._blind_logged: Optional[bool] = None
         self.floor = floor_points.connect(self, os.environ.get("TOF_SENSORS", ""), self.base_frame, self.body)
 
         # Статический TF издан заново после того, как поза лидара взята (#6715): перечитать её на следующем скане.

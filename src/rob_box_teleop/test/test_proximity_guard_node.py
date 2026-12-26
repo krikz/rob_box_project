@@ -633,6 +633,22 @@ def test_blind_counts_from_when_the_last_odometry_message_was_received(tapped):
     assert "#6456" in str(tapped.get_logger().error.call_args)
 
 
+@pytest.mark.parametrize("scan_first", [True, False])
+def test_the_first_tick_says_whether_the_zone_is_guarded(tapped, scan_first):
+    """Набор №22: скан и одометрия пришли раньше первого такта, смены состояния не было — и журнал молчал. Дальше, как
+    раньше, пишется только смена."""
+    log = tapped.get_logger()
+    log.info.reset_mock()
+    log.error.reset_mock()
+    if not scan_first:
+        tapped._on_tick()
+        assert "НЕ контролируется" in str(log.error.call_args)
+    for _ in range(5):
+        tapped_tick(tapped, gap=2.0, v=0.0)
+    said = [str(call) for call in log.info.call_args_list if "зона под контролем" in str(call)]
+    assert len(said) == 1 and log.error.call_count == (0 if scan_first else 1)
+
+
 def test_an_old_message_taken_by_the_tick_is_not_fresh(tapped):
     # Сообщение пришло за 0,4 с до такта (такт простоял): через 0,15 с без новых — уже вслепую. По времени такта
     # (0,15 с) узел считал бы одометрию свежей ещё 0,35 с.

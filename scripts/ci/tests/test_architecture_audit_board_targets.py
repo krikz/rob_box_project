@@ -7,7 +7,11 @@
 из файла настроек ssh, который пишет scripts/ci/board_ssh_targets.sh. Аудит теперь делает то же.
 
 Шаг «Board ssh targets» идёт по-настоящему, через bash, из корня репозитория; файлы шага (GITHUB_ENV, RUNNER_TEMP) —
-в каталоге теста. Остальные шаги проверяются по тексту: ssh по ним в тесте не ходит.
+в каталоге теста.
+
+Входит аудит ключом выкатки, как она сама (#5400). Шаг «Check Pi SSH access» тоже идёт по-настоящему: ssh подменён
+записью своих параметров, а список ключей — каталогом теста, закрытой части настоящего ключа здесь нет. Остальные
+шаги проверяются по тексту.
 """
 
 from __future__ import annotations
@@ -34,6 +38,11 @@ FORWARDED = {
     "ROBBOX_SOUND_SSH_PORT": "2222",
 }
 ROBBOX_NAMES = (*FORWARDED, "MAIN_HOST_INPUT", "VISION_HOST_INPUT", "SOUND_HOST_INPUT")
+SECRET = "ROBBOX_DEPLOY_SSH_KEY"
+# В CI ssh-keygen обязан быть: пропуск там означал бы, что вход аудита никто не проверил.
+needs_ssh_keygen = pytest.mark.skipif(
+    shutil.which("ssh-keygen") is None and "GITHUB_ACTIONS" not in os.environ, reason="нужен ssh-keygen"
+)
 
 
 def _workflow() -> dict:
@@ -121,15 +130,113 @@ def test_targets_step_runs_before_the_first_ssh():
     )
 
 
-def test_ssh_check_uses_the_names_the_config_and_unmarked_packets():
-    run = _step("Check Pi SSH access")["run"]
-    assert 'targets=("$RUNTIME_USER@$main_pi_ip")' in run
-    assert "$RUNTIME_USER@$vision_pi_ip" in run and "$RUNTIME_USER@$sound_pi_ip" in run
-    ssh_lines = [line.strip() for line in run.splitlines() if line.strip().startswith("sshpass -e ssh")]
-    assert len(ssh_lines) == 1
-    assert ssh_lines[0].startswith("sshpass -e ssh $ssh_target_opts "), "файл настроек ssh идёт первым"
-    assert "-o IPQoS=none" in ssh_lines[0], "ssh не метит пакеты классом обслуживания (#5535)"
-    assert not re.search(r"\$(MAIN|VISION|SOUND)_HOST\b", run)
+class _Runner:
+    """Каталог раннера и чекаут, в списке ключей которого стоит ``listed``; ``ssh`` пишет свои параметры в файл."""
+
+    def __init__(self, tmp_path: Path, listed: str):
+        self.temp = tmp_path / "runner_temp"
+        self.temp.mkdir()
+        self.env_file = tmp_path / "github_env"
+        self.calls_file = tmp_path / "ssh_calls"
+        self.checkout = tmp_path / "checkout"
+        keys = self.checkout / "host" / "common" / "ssh"
+        keys.mkdir(parents=True)
+        (keys / "authorized_keys").write_text(listed, encoding="utf-8")
+        (self.checkout / "scripts").symlink_to(ROOT / "scripts")
+        self.bin = tmp_path / "bin"
+        self.bin.mkdir()
+        fake = self.bin / "ssh"
+        fake.write_text('#!/bin/sh\nprintf "%s\\t" "$@" >> "$SSH_CALLS"\necho >> "$SSH_CALLS"\n', encoding="utf-8")
+        fake.chmod(0o755)
+
+    def do(self, step: dict, private: str = "", **env: str) -> subprocess.CompletedProcess:
+        boards = {"main_pi": "robbox-main", "vision_pi": "robbox-vision", "sound_pi": "robbox-sound"}
+        full_env = {f"{board}_ip": name for board, name in boards.items()}
+        full_env.update({f"{board}_addr": "192.168.2.121" for board in boards})
+        full_env.update({f"{board}_ssh_port": "2220" for board in boards})
+        full_env.update(
+            PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+            HOME=str(self.checkout),
+            RUNNER_TEMP=str(self.temp),
+            GITHUB_ENV=str(self.env_file),
+            SSH_CALLS=str(self.calls_file),
+            RUNTIME_USER="ros2",
+            ssh_target_opts="-F /tmp/config ",
+            CAPTURE_VISION="false",
+            CAPTURE_SOUND="false",
+        )
+        full_env[SECRET] = private
+        full_env.update(env)
+        return subprocess.run(
+            ["bash", "-e", "-c", step["run"]],
+            cwd=self.checkout,
+            stdin=subprocess.DEVNULL,
+            env=full_env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+        )
+
+    def ssh_calls(self) -> list[list[str]]:
+        if not self.calls_file.exists():
+            return []
+        return [line.rstrip("\t").split("\t") for line in self.calls_file.read_text(encoding="utf-8").splitlines()]
+
+
+def _new_key(directory: Path, name: str) -> tuple[str, str]:
+    """Свежая пара: закрытая часть и строка открытой с подписью ``name``."""
+    directory.mkdir(exist_ok=True)
+    subprocess.run(
+        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", name, "-f", str(directory / name)],
+        stdin=subprocess.DEVNULL,
+        timeout=30,
+        check=True,
+    )
+    return (directory / name).read_text(encoding="utf-8"), (directory / f"{name}.pub").read_text(encoding="utf-8")
+
+
+@needs_ssh_keygen
+def test_audit_logs_in_by_the_deploy_key_and_removes_it_in_the_last_step(tmp_path):
+    private, public = _new_key(tmp_path / "keys", "deploy-runner")
+    runner = _Runner(tmp_path, public)
+
+    result = runner.do(_step("Check Pi SSH access"), private, CAPTURE_SOUND="true")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    (key,) = runner.temp.iterdir()
+    assert runner.env_file.read_text(encoding="utf-8").splitlines() == [f"audit_ssh_key={key}"]
+    printed = result.stdout + result.stderr
+    assert [line for line in private.splitlines() if line in printed] == [], "закрытая часть ключа в журнале"
+
+    calls = runner.ssh_calls()
+    assert [call[-2:] for call in calls] == [["ros2@robbox-main", "hostname"], ["ros2@robbox-sound", "hostname"]]
+    for call in calls:
+        assert call[:6] == ["-F", "/tmp/config", "-i", str(key), "-o", "IdentitiesOnly=yes"]
+        assert "BatchMode=yes" in call, "плата не приняла ключ — отказ сразу, пароль ssh не спрашивает"
+        assert "IPQoS=none" in call, "ssh не метит пакеты классом обслуживания (#5535)"
+
+    last = _steps()[-1]
+    assert last["if"] == "always()", "ключ стирается и после отказа"
+    assert runner.do(last).returncode == 0
+    assert list(runner.temp.iterdir()) == []
+
+
+@needs_ssh_keygen
+def test_audit_stops_before_the_first_login_when_boards_do_not_know_the_key(tmp_path):
+    private, _ = _new_key(tmp_path / "keys", "deploy-runner")
+    runner = _Runner(tmp_path, _new_key(tmp_path / "keys", "other")[1])
+
+    result = runner.do(_step("Check Pi SSH access"), private)
+
+    assert result.returncode != 0
+    assert "::error title=Deploy key (#5400)::" in result.stdout
+    assert runner.ssh_calls() == []
+    assert list(runner.temp.iterdir()) == []
+
+
+def test_audit_has_no_password_to_fall_back_to():
+    assert not re.search(r"(?i)sshpass|ssh_pass", WORKFLOW.read_text(encoding="utf-8"))
 
 
 def test_capture_passes_the_names_and_the_ssh_config_to_the_tool():
@@ -138,6 +245,7 @@ def test_capture_passes_the_names_and_the_ssh_config_to_the_tool():
     assert 'capture "$vision_pi_ip" "$VISION_CONTAINER"' in run and 'capture "$sound_pi_ip" "$SOUND_CONTAINER"' in run
     assert 'if [ -n "$audit_ssh_config" ]; then' in run
     assert 'args+=(--ssh-config "$audit_ssh_config")' in run
+    assert '--ssh-key "$audit_ssh_key"' in run
     assert not re.search(r"\$(MAIN|VISION|SOUND)_HOST\b", run)
 
 

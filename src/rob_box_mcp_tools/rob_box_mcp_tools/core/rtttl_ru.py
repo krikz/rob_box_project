@@ -11,7 +11,9 @@
 * ``from`` — фильм или мультфильм, как его называют; нет его — нет и поля;
 * ``tags`` — к каким заказам песня подходит: ``christmas``, ``kids``, ``war``, ``folk``, ``movie``, ``tv`` (мультфильм);
   ``world`` — не русская («Утиные истории»);
-* ``meter`` — размер нот, 4/4 или 3/4: по нему хор кладёт песню в такт (``gen.choir_notes.order_song``).
+* ``meter`` — размер нот, 4/4 или 3/4: по нему хор кладёт песню в такт (``gen.choir_notes.order_song``);
+* ``notes`` — RTTTL с начала такта: затакт пишется паузой перед ним (``2p.,g,4e`` — «в» на четвёртой доле, «ле-» на
+  первой), и сет ставит его на место.
 
 Песня — такая же запись, как у архива (:func:`records`), но живёт она в памяти, а не в базе: слова русских названий не
 попадают в словарь архива и не меняют разбор чужих заказов. Узнаёт песню указатель имён (:mod:`.ru_song_names`),
@@ -60,9 +62,12 @@ def slug(name: str) -> str:
 
 
 def _record(song: Dict[str, Any]) -> Dict[str, Any]:
+    """Запись архива; размер сказан и в заголовке нот (``m=4/4``): по нему хук сета знает, что пауза в начале — это место
+    первой ноты в такте (``hook.from_rtttl`` ядра)."""
     title = song["names"][0]
+    settings, notes = song["notes"].split(":", 1)
     return {"name": slug(title), "title": title, "artist": song["artist"], "source": SOURCE, "tags": song["tags"],
-            "rtttl_name": title, "rtttl": f"{title}:{song['notes']}", "meter": song["meter"]}
+            "rtttl_name": title, "rtttl": f"{title}:{settings},m={song['meter']}:{notes}", "meter": song["meter"]}
 
 
 def records() -> Dict[str, Dict[str, Any]]:

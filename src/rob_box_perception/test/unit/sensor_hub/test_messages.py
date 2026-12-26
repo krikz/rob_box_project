@@ -42,7 +42,7 @@ def test_status():
 
 
 def test_error_names_keep_bits_this_host_does_not_know():
-    assert m.error_names(m.ERR_ADC_REFERENCE) == ['adc_reference']
+    assert m.error_names(m.ERR_ADC_REFERENCE | m.ERR_TOF_SENSOR) == ['adc_reference', 'tof_sensor']
     assert m.error_names(m.ERR_TEMP_MUX | (1 << 15)) == ['temp_mux', 'bit15']
     assert m.error_names(0) == []
 

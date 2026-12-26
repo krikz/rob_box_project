@@ -1,12 +1,14 @@
-"""ADR-0157 PR-1 (#3558): ``dj_set(start)`` без слова сета в реплике хода — отказ кодом ``not_a_set_request``;
+"""ADR-0157 PR-1 (#3558): ``dj_set(start)`` без слова сета в реплике хода — заказ одной музыки, а не сет;
 ``request_music`` берёт инструмент из реплики хода и играет лид его синтом (или синтом соседа той же семьи).
 
 Прогон 09.10 07:52: «сыграй баха на трамбоне» → LLM ``dj_set(theme='Бах на трамбоне')`` → сет с «Mundian To Bach
-Ke». Режим решает код по ``heard_text`` (скрытый аргумент хода), LLM в сет по инерции контекста не уводит.
+Ke». Режим решает код по ``heard_text`` (скрытый аргумент хода), LLM в сет по инерции контекста не уводит. Прогон 26.12
+08:25: на «поставь что-нибудь весёлое» такой вызов отвергался, и робот говорил «Не получилось включить музыку».
 """
 
 import pytest
 
+from rob_box_mcp_tools.base import MCPToolResult
 from rob_box_mcp_tools.engine.classic import ClassicPick
 from rob_box_mcp_tools.engine.engine_tools import NOT_A_SET_REQUEST, club_theme, lead_for, set_refusal
 
@@ -22,12 +24,35 @@ with _ros:
 _ros_stubs = _ros.fixture()
 
 
-@pytest.mark.parametrize("heard", ["сыграй баха на трамбоне", "Сыграй на балалайке",
-                                   "не еби голову сыграй Баха на балалайке какой нахуй сэт"])
-def test_dj_set_refuses_a_piece_request(heard):
+@pytest.mark.parametrize("heard, theme, intent", [
+    ("сыграй баха на трамбоне", None, "melody"),
+    ("не еби голову сыграй Баха на балалайке какой нахуй сэт", "Бах на балалайке", "melody"),  # пьесу назвала модель
+    ("Сыграй на балалайке", None, "track"),
+    ("поставь что-нибудь весёлое", None, "track"),
+])
+def test_dj_set_without_the_word_of_a_set_orders_one_piece(heard, theme, intent):
+    dj, _req = _tools(_rig())
+    asked = []
+    dj.single = lambda **order: asked.append(order) or MCPToolResult(
+        success=True, data={"ok": True, "source_message": "Ставлю «Токкату»."})
+    result = dj.execute(action="start", theme=theme, style="club", turn_id="7", heard_text=heard)
+    assert asked == [{"intent": intent, "text": heard, "turn_id": "7", "heard_text": heard}] and not dj.running
+    assert result.success and result.data == {"ok": True, "source_note": "Ставлю «Токкату»."}, "диалог это скажет"
+
+
+def test_something_cheerful_plays_though_the_model_called_the_set():
     rig = _rig()
     dj, _req = _tools(rig)
-    result = dj.execute(action="start", theme="Бах на трамбоне", heard_text=heard)
+    result = dj.execute(action="start", style="club", heard_text="поставь что-нибудь весёлое")
+    assert result.success, result.error
+    assert result.data["track_id"].startswith("req") and not dj.running, "трек, а не сет"
+
+
+def test_without_the_tool_of_one_piece_the_set_is_refused():
+    rig = _rig()
+    dj, _req = _tools(rig)
+    dj.single = None
+    result = dj.execute(action="start", theme="Бах на трамбоне", heard_text="сыграй баха на трамбоне")
     assert result.success is False and result.data["reason"] == NOT_A_SET_REQUEST
     assert not dj.running and rig.events == []  # ни звука, ни отказа плеера: сет даже не собирался
 

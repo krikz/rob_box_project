@@ -26,6 +26,7 @@
     "/tof/clear": "#6972: концы лучей дальномеров у пола там, где цели нет, — ими карта стирает старое. Публикует мост платы датчиков src/rob_box_perception/rob_box_perception/tof_clouds.py, в симе — src/rob_box_sim/rob_box_sim/tof_cloud.py. Подписчики — локальная и глобальная карты Nav2 (внешний C++), источник tof_clear в docker/main/config/nav2/tof.yaml; подключается только при TOF_SENSORS больше нуля."
   },
   "subscribers_without_local_publisher": {
+    "/voice/music/levels": "Публикует mcp_server._music_levels (src/rob_box_mcp_tools/rob_box_mcp_tools/mcp_server.py) по константе MUSIC_LEVELS_TOPIC из engine/music_levels.py: имя из чужого модуля AST-скан не разрешает (#3780). Подписчик — face_node.py, столбики эквалайзера.",
     "/sim/clock_raw": "Публикует ros_gz_bridge (внешний узел, не в src/): в sim.launch.py при hil:=true remap /clock -> /sim/clock_raw (rob_box_sim.clock_relay.RAW_TOPIC), сырой 1 кГц Gazebo. Читает rob_box_sim.clock_relay (эпик #4371).",
     "led_matrix/data": "Публикует led_matrix_compositor (сабмодуль src/ros2leds): с TD-7 имя выходного топика берётся из YAML (output_topic в docker/vision/config/led_matrix/led_matrix_compositor.yaml), AST-скан публикацию не видит. Подписчик — led_matrix_driver того же сабмодуля.",
     "/odom": "Публикует diff_drive_controller из ros2_control (внешний ROS2-стек управления, не Python/не в src/). Конфиг: docker/main/config/controllers/controller_manager.yaml. На роботе 04.11.2026 издатель - /rtabmap/icp_odometry (ros2 topic info -v /odom, issue #4352).",

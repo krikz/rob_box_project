@@ -30,7 +30,7 @@ import threading
 from datetime import datetime, timezone
 from importlib.resources import as_file, files
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Sequence, TextIO, Union
+from typing import Any, Dict, Iterator, List, Optional, Sequence, TextIO, Tuple, Union
 
 from rob_box_core.tools_db import tools_db_path
 from rob_box_music.works import alias_pairs, ru_phrase_by_query
@@ -409,6 +409,18 @@ def _strip_technical_suffixes(title: str) -> str:
     return cleaned or title
 
 
+#: «Тема» — не название: 230 записей архива зовутся «Theme», а фильм, сериал или игра стоят в поле автора («Theme» —
+#: «South Park», «Main Theme» — «Gladiator»). Рядом бывают только эти слова: «Love Theme» — уже название.
+_THEME = frozenset({"theme", "title"})
+_ABOUT_THEME = _THEME | {"main", "song", "tune", "opening", "ending", "intro", "the"}
+
+
+def _is_faceless(title: str) -> bool:
+    """Название говорит только, что это чья-то тема."""
+    words = set(re.findall(r"\w+", title.lower()))
+    return bool(words & _THEME) and words <= _ABOUT_THEME
+
+
 def human_track_title(library: "RtttlLibrary", record: Dict[str, Any]) -> str:
     """Имя трека для голоса/``<music_state>`` (issue #3178) — не архивный ключ.
 
@@ -418,7 +430,8 @@ def human_track_title(library: "RtttlLibrary", record: Dict[str, Any]) -> str:
     (``current_track_name`` → ``/voice/music/state`` → ``<music_state>``):
     русский разговорный алиас записи (:data:`_ALIAS_CANONICAL_TO_RU_PHRASE`,
     :meth:`RtttlLibrary.ru_alias_for`), если он есть в базе, иначе archив
-    ``title`` без технических хвостов (:func:`_strip_technical_suffixes`).
+    ``title`` без технических хвостов (:func:`_strip_technical_suffixes`), а
+    безликий («Theme») — то, чья это тема («South Park»).
     """
     melody_key = str(record.get("name") or "")
     alias: Optional[str] = None
@@ -433,10 +446,9 @@ def human_track_title(library: "RtttlLibrary", record: Dict[str, Any]) -> str:
         alias = found if isinstance(found, str) and found else None
     if alias:
         return alias[:1].upper() + alias[1:]
-    title = str(record.get("title") or "").strip()
-    if not title:
-        return melody_key
-    return _strip_technical_suffixes(title)
+    title = _strip_technical_suffixes(str(record.get("title") or "").strip())
+    artist = _strip_technical_suffixes(str(record.get("artist") or "").strip())
+    return artist if artist and _is_faceless(title) else title or melody_key
 
 
 def match_info(library: "RtttlLibrary", record: Dict[str, Any], query: str) -> Dict[str, Any]:
@@ -575,6 +587,13 @@ def named_records(library: "RtttlLibrary", words: Sequence[Sequence[str]]) -> Li
     with library._lock:
         rows = library._names.naming(library._conn, words)
     return [library._to_dict(r, include_rtttl=True) for r in rows]
+
+
+def signed_titles(library: "RtttlLibrary") -> List[Tuple[str, str]]:
+    """Название и исполнитель каждой записи: сначала русские песни, затем архив."""
+    with library._lock:
+        rows = library._conn.execute("SELECT title, artist FROM rtttl_melodies").fetchall()
+    return [(str(row["title"] or ""), str(row["artist"] or "")) for row in (*library._ru_songs.values(), *rows)]
 
 
 def artist_named(library: "RtttlLibrary", name: str) -> str:

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Планировщик канала @robbox_project: публикует следующий одобренный пост из docs/channel/queue/.
 
-Берёт первый по номеру пост со статусом `approved`, у которого `not_before` наступил, если с прошлой
-публикации прошло не меньше 48 часов. Публикует через бота в контейнере telegram-bot на Sound Pi и
+Берёт пост со статусом `approved` и самым ранним наступившим `not_before` (при равных — меньший номер), если с
+прошлой публикации прошло не меньше 48 часов. Публикует через бота в контейнере telegram-bot на Sound Pi и
 записывает в front matter `status: posted`, `message_id`, `posted_at`. Правки файла коммитит координатор.
 
     python -X utf8 scripts/telegram/channel_post.py --dry-run

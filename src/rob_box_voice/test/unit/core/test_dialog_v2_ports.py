@@ -483,9 +483,9 @@ def test_4083_expression_duration_from_the_model_reaches_the_expression_request(
     ports = V2Ports(node, _LLM([_reply(args)], counter), counter, _Tools(), log=lines.append)
     agg = asyncio.run(TurnEngine(Session("personality"), ports).run(Addressed("все спасибо можно отдыхать", VOICE)))
     done = _done_request(node)
-    assert (done.emotion, done.ttl_ms) == ("sleep", 8000)
+    assert (done.emotion, done.ttl_ms) == ("sleepy", 8000)
     assert json.loads(done.face_json) == {**expr["face"], "duration_s": 8.0}
-    assert lines[-1] == ("🎭 [turn-v2] лицо команды на done: emotion=sleep gesture=- face=llm ttl_ms=8000 "
+    assert lines[-1] == ("🎭 [turn-v2] лицо команды на done: emotion=sleepy gesture=- face=llm ttl_ms=8000 "
                          f"turn={agg.turn_id}")
 
 

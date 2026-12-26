@@ -376,6 +376,7 @@ jobs:
             scripts/ci/tests/test_registry_name_one_source.py \
             scripts/ci/tests/test_architecture_audit_board_targets.py \
             scripts/ci/tests/test_deploy_host_override.py \
+            scripts/ci/tests/test_board_known_hosts.py \
             scripts/ci/tests/test_build_checkout_lag.py \
             scripts/ci/tests/test_binfmt_qemu.py \
             scripts/ci/tests/test_diagnose_runner_network.py \
@@ -660,6 +661,8 @@ jobs:
             scripts/music/test_loudness_nrt_v2.py \
             scripts/music/test_pdmx_batch.py \
             scripts/music/test_score_corpus_stats.py \
+            scripts/music/test_chord_tables.py \
+            scripts/music/test_english_sounds.py \
             scripts/music/test_score_import.py \
             scripts/music/test_score_sung.py \
             scripts/music/test_melody_pack.py \
@@ -762,6 +765,9 @@ jobs:
   repo-guards:
     name: Repo Guards (lint)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read  # сторож свежей работы читает текст PR
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -857,6 +863,22 @@ jobs:
       - name: Dialog topic ownership guard self-tests
         run: |
           python -m unittest scripts.lint.test_ownership_check -v
+
+      # 26.12.2026 ветку #7230 собрали со старого дерева, и её слияние молча сняло с develop весь #7227: 11 тысяч строк, с
+      # тестами, при зелёном CI. Сторож краснеет, когда PR убирает заметную часть чужого коммита последних дней, а в
+      # заголовке и теле PR об этом ни слова («снимает #7227»). Текст PR спрашивается у GitHub, а не берётся из события:
+      # поправил тело - достаточно перезапустить задание.
+      - name: Fresh work of others stays (#7227)
+        if: github.event_name == 'pull_request' && github.base_ref == 'develop'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          python -m unittest scripts.lint.test_fresh_work_check -v
+          git fetch --no-tags --no-recurse-submodules --shallow-since="6 days ago" origin \
+            "+refs/pull/$PR/merge:refs/remotes/pull/merge"
+          FRESH_WORK_TEXT="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.title + "\n" + (.body // "")')" \
+            python scripts/lint/fresh_work_check.py --merged refs/remotes/pull/merge
 
       # ADR-AF-0030 §2.4 / issue #2076 Phase 2: ADR-namespace collision guard
       # с поддержкой двух доменов (AF для agent-flow, RT для рантайма).
@@ -1081,8 +1103,8 @@ jobs:
       - name: Deploy board targets and role check (issue #4375)
         run: |
           shellcheck scripts/ci/board_ssh_targets.sh scripts/deploy/check_board_role.sh
-          # #5400: без ключа выкатка не войдёт ни на одну плату — замечание shellcheck блокирует.
-          shellcheck scripts/deploy/deploy_key.sh
+          # #5400: без ключа выкатка не войдёт ни на одну плату, без ключей плат — тоже: замечание блокирует.
+          shellcheck scripts/deploy/deploy_key.sh scripts/ci/board_known_hosts.sh
           # #6302: замок выкаток останавливает деплой до первого изменения на роботе — замечание shellcheck блокирует.
           shellcheck scripts/deploy/check_deploy_freeze.sh
           # #5411: диагностика сети раннера идёт на сборочной машине — замечание shellcheck блокирует.
@@ -1101,13 +1123,16 @@ jobs:
       # ros2-control; деплой падает при замке /tmp/hil.lock. Фейковые ssh/docker.
       # Ступень 12 §4.5 (сторож «вслепую», #6614): run_blind_step.sh не шлёт команд без изоляции и возвращает
       # частоту /scan trap'ом при любом сбое; вердикт — набор №9 (tests/unit/scripts/test_hil_blind_verdict.py).
+      # Ступени 4–7 там же: run_nav_steps.sh не шлёт целей без изоляции; вердикт — набор №8
+      # (tests/unit/scripts/test_hil_nav_steps_verdict.py).
       - name: HIL switch + deploy lock (epic #4371)
         run: |
           bash scripts/hil/tests/test_hil.sh
           bash scripts/hil/tests/test_created_rm.sh
           bash scripts/hil/tests/test_goal_behind_wall.sh
           bash scripts/hil/tests/test_blind_step.sh
-          shellcheck scripts/hil/hil.sh scripts/hil/remote_pi.sh scripts/hil/hil.conf scripts/hil/tests/test_hil.sh scripts/hil/tests/test_created_rm.sh scripts/hil/goal_behind_wall/goal_behind_wall.sh scripts/hil/tests/test_goal_behind_wall.sh scripts/hil/blind/run_blind_step.sh scripts/hil/tests/test_blind_step.sh scripts/deploy/check_hil_lock.sh scripts/deploy/remove_dead_mapping_state.sh scripts/deploy/tests/test_remove_dead_mapping_state.sh scripts/deploy/docker_prune_safe.sh scripts/deploy/tests/test_docker_prune_safe.sh scripts/deploy/tests/fake_docker_prune_safe.sh docker/sim/hil_run.sh
+          bash scripts/hil/tests/test_nav_steps.sh
+          shellcheck scripts/hil/hil.sh scripts/hil/remote_pi.sh scripts/hil/hil.conf scripts/hil/tests/test_hil.sh scripts/hil/tests/test_created_rm.sh scripts/hil/goal_behind_wall/goal_behind_wall.sh scripts/hil/tests/test_goal_behind_wall.sh scripts/hil/lib/isolation.sh scripts/hil/blind/run_blind_step.sh scripts/hil/tests/test_blind_step.sh scripts/hil/ladder/run_nav_steps.sh scripts/hil/tests/test_nav_steps.sh scripts/deploy/check_hil_lock.sh scripts/deploy/remove_dead_mapping_state.sh scripts/deploy/tests/test_remove_dead_mapping_state.sh scripts/deploy/docker_prune_safe.sh scripts/deploy/tests/test_docker_prune_safe.sh scripts/deploy/tests/fake_docker_prune_safe.sh docker/sim/hil_run.sh
 
       # Issue #4492: ключ студии канала на хостах — только чтение через forced command.
       # Тест гоняет гейт с фейковыми docker/scp/git: разрешённое проходит, обходы
@@ -1124,6 +1149,7 @@ jobs:
       - name: "Robot hotpatch (issue #6428)"
         run: |
           bash scripts/robot_dev/tests/test_hotpatch.sh
+          bash scripts/robot_dev/tests/test_silent_music.sh
 
       - name: Lint shell scripts
         run: |

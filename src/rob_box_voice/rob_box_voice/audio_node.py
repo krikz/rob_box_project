@@ -227,11 +227,14 @@ class AudioNode(Node):
         self.declare_parameter('speech_prefetch', 1.5)      # Буфер перед началом речи (issue #1117: 1.0 → 1.5s)
         self.declare_parameter('speech_min_duration', 0.3)  # Минимальная длительность
         self.declare_parameter('speech_max_duration', 15.0) # Максимальная длительность (секунды)
+        # На какой паузе сказанное уходит в STT, чтобы на понятную просьбу ответить сразу (#6125, шаг 4); 0 - выключено
+        self.declare_parameter('early_answer_s', 0.0)
 
         self.speech_continuation = self.get_parameter('speech_continuation').value
         self.speech_prefetch = self.get_parameter('speech_prefetch').value
         self.speech_min_duration = self.get_parameter('speech_min_duration').value
         self.speech_max_duration = self.get_parameter('speech_max_duration').value
+        self.early_answer_s = self.get_parameter('early_answer_s').value
 
         # Буферы для VAD
         self.is_speeching = False
@@ -995,8 +998,8 @@ class AudioNode(Node):
                 self.get_logger().info(f'🎙️  VAD: {"речь" if vad_eff else "тишина"}')
                 self.prev_vad = vad_eff
 
-            # Обработка состояния речи
-            if vad_eff:
+            # Обработка состояния речи: фон, который тише идущей фразы, её не продлевает (#6125)
+            if speech_split.hears_phrase(self, vad_eff):
                 # Речь обнаружена - обновляем время остановки
                 self.speech_stopped_time = now
                 # Длинная речь - кусок в STT по ходу, не после паузы (#6125)
@@ -1031,44 +1034,11 @@ class AudioNode(Node):
                     else:
                         self.get_logger().info(f'{pre_roll_msg})')
                 self.is_speeching = True
+                # Пауза посреди речи: сказанное уходит в STT, не дожидаясь её конца (#6125, шаг 4)
+                speech_split.emit_pause_chunk(self, time_since_stop)
             elif self.is_speeching:
-                # Речь закончилась - публикуем накопленный буфер (под замком резки; метка конца речи, #6125)
-                buf = speech_split.take_speech_buffer(self)
-                self.is_speeching = False
-
-                # Вычисляем длительность
-                duration = len(buf) / (self.sample_rate * 2)  # 16-bit = 2 bytes
-
-                if duration >= self.speech_min_duration:
-                    self.get_logger().info(f'✅ Речь распознана: {duration:.2f}с')
-                    # Issue 1076 (телеметрия): честный «замолчал → фраза готова»
-                    # = time_since_stop (>= speech_continuation), а НЕ 0. Раньше
-                    # T_accept считался от «Получена фраза» (после 3с паузы) —
-                    # итоговый «замолчал → акцепт» занижался на speech_continuation.
-                    # Этот лог + «фраза→ПРИНЯТО» в stt_node дают честный полный замер.
-                    self.get_logger().info(
-                        f"📊 [telemetry] silence_to_phrase_s={time_since_stop:.2f} "
-                        f"(speech_continuation={self.speech_continuation})"
-                    )
-                    # Публикуем speech_audio; речь длиннее speech_max_duration
-                    # режется на куски, а не выбрасывается (issue #3762).
-                    # Хвост речи, от которой куски ушли по ходу, - последним куском с меткой (#6125).
-                    speech_split.publish_phrase_end(self, buf)
-                    # Issue #2701: первая успешная фраза сбрасывает счётчик
-                    # empty-speech детектора — захват точно живой. Вынесено
-                    # в отдельный метод (ADR-0021 R1 CC-budget guard, см.
-                    # _note_speech_accepted).
-                    self._note_speech_accepted()
-                else:
-                    self.get_logger().warning(f'❌ Речь отклонена: {duration:.2f}с (min={self.speech_min_duration}, max={self.speech_max_duration})')
-                    # Issue #2701 п.2: детектор «VAD видит речь по HID, буфер
-                    # захвата пуст» K раз подряд — вынесен в отдельный метод
-                    # (ADR-0021 R1 CC-budget guard: два новых `if` внутри
-                    # check_vad_and_doa подняли бы CC этого грандфазеренного
-                    # метода с 19 до 21; сам детектор со своей веточной
-                    # логикой живёт в _note_empty_speech, здесь — безусловный
-                    # вызов).
-                    self._note_empty_speech(len(buf))
+                # Речь закончилась: остаток буфера — в STT (метки кусков, телеметрия, счётчик пустых фраз — там же)
+                speech_split.finish_phrase(self, time_since_stop)
 
             # DoA - читаем и публикуем (вынесено в _read_and_publish_doa,
             # ADR-0021 R1 CC-budget guard).

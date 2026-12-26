@@ -4,6 +4,8 @@ import { beforeAll, describe, expect, it } from "vitest";
 import * as THREE from "three";
 import { MAP_BUTTON_LABELS, type MapButtonId } from "../src/nav/map_panel_layout";
 import { mapToPanel, type MapRect, type PanelSize } from "../src/nav/map_panel_view";
+import type { MapWall } from "../src/nav/map_items";
+import { RING_SEGMENTS } from "../src/scene/map_furniture";
 import {
   MAP_AREA_TARGET_ID,
   SEEN_TAG_OPACITY,
@@ -152,6 +154,8 @@ describe("панель «КАРТА»: слои и глубина", () => {
   const ORDER = [
     "map_panel_backing",
     "map_panel_map",
+    "map_panel_walls",
+    "map_panel_furniture",
     "map_panel_path",
     "map_panel_markers",
     "map_panel_labels",
@@ -416,6 +420,85 @@ describe("панель «КАРТА»: робот, цель, точки, пут�
     expect(path.visible).toBe(false);
     panel.setPlan({ ...EMPTY_PLAN, robot: ROBOT, path: [{ x: 5, y: 2 }] });
     expect(path.visible).toBe(false);
+    panel.dispose();
+  });
+});
+
+describe("панель «КАРТА»: мебель и стены карты (issue #5473)", () => {
+  const COUCH = { name: "диван Барсик", x: 6, y: 4, width: 2, stale: false };
+  const CHAIR = { name: "стул", x: 20, y: 0, width: 0, stale: true };
+  const cell: LabelCell = { u0: 0, u1: 0.25, v0: 0.875, v1: 1, aspect: 4 };
+
+  it("предмет — кольцо своей ширины, пропавший с места — прерывистое, мелкий виден", () => {
+    const panel = make();
+    const rings = mesh(panel, "map_panel_furniture");
+    panel.setPlan({ ...EMPTY_PLAN, mapItems: { items: [COUCH], walls: [] } });
+    expect(rings.visible).toBe(true);
+    expect(quads(rings)).toBe(RING_SEGMENTS);
+    const us = Array.from({ length: RING_SEGMENTS * 4 }, (_, vertex) => positions(rings)[vertex * 3]);
+    const metres = areaOf(panel).width / panel.controller.snapshot().view!.span;
+    // Линия кольца — три dmm.
+    expect(Math.max(...us) - Math.min(...us)).toBeCloseTo(COUCH.width * metres + 3 * (DISTANCE_M / 1000), 2);
+    expect((Math.max(...us) + Math.min(...us)) / 2).toBeCloseTo(onPanel(panel, COUCH).u, 6);
+
+    panel.setPlan({ ...EMPTY_PLAN, mapItems: { items: [CHAIR], walls: [] } });
+    expect(quads(rings)).toBe(RING_SEGMENTS / 2);
+    // Ширина неизвестна — кольцо в семь dmm: две первые вершины — два края линии на его восточной точке.
+    const east = (positions(rings)[0] + positions(rings)[3]) / 2;
+    expect(east - onPanel(panel, CHAIR).u).toBeCloseTo(7 * (DISTANCE_M / 1000), 4);
+    panel.dispose();
+  });
+
+  it("стены — линиями, обрезаны краем плана; слой замолчал или карты нет — пусто", () => {
+    const panel = make();
+    const walls = mesh(panel, "map_panel_walls");
+    const mapItems = { items: [COUCH], walls: [[-3, 2, 57, 2], [50, -8, 57, -8]] as MapWall[] };
+    panel.setPlan({ ...EMPTY_PLAN, robot: ROBOT, mapItems });
+    expect(quads(walls)).toBe(2);
+    // Крупный план у робота: первая стена — куском, вторая — за краем.
+    panel.press("robot");
+    expect(quads(walls)).toBe(1);
+    const half = areaOf(panel).width / 2;
+    for (let vertex = 0; vertex < 4; vertex += 1) {
+      expect(Math.abs(positions(walls)[vertex * 3])).toBeLessThanOrEqual(half + 1e-6);
+    }
+    panel.setPlan({ ...EMPTY_PLAN, robot: ROBOT, mapItems: null });
+    expect(walls.visible).toBe(false);
+    panel.setPlan({ ...EMPTY_PLAN, mapItems });
+    panel.setMap(null, null);
+    expect(walls.visible).toBe(false);
+    expect(mesh(panel, "map_panel_furniture").visible).toBe(false);
+    panel.dispose();
+  });
+
+  it("подпись предмета — за его кольцом; тесно — уступает подписи точки", () => {
+    const panel = make();
+    panel.setLabelAtlas(new THREE.Texture(), new Map([[HALL.name, cell]]), new Map([[COUCH.name, cell]]));
+    panel.setPlan({ ...EMPTY_PLAN, mapItems: { items: [COUCH], walls: [] } });
+    expect(panel.visibleLabels()).toBe(1);
+    const plate = positions(mesh(panel, "map_panel_labels"));
+    const ringTop = Math.max(...Array.from({ length: RING_SEGMENTS * 4 }, (_, vertex) => positions(mesh(panel, "map_panel_furniture"))[vertex * 3 + 1]));
+    expect(plate[1]).toBeGreaterThan(ringTop);
+
+    // Предмет на точке: одна подпись — над ним, вторая — под, третьей места нет.
+    const crowd = [COUCH, COUCH].map((item) => ({ ...item, x: HALL.x, y: HALL.y, width: 0 }));
+    panel.setPlan({ ...EMPTY_PLAN, waypoints: [HALL], mapItems: { items: crowd, walls: [] } });
+    expect(panel.visibleLabels()).toBe(2);
+    panel.dispose();
+  });
+
+  it("поза робота вершин мебели не трогает: они правятся с видом и с новой мебелью, и на GPU уходят только нужные", () => {
+    const panel = make();
+    const mapItems = { items: [COUCH], walls: [] };
+    panel.setPlan({ ...EMPTY_PLAN, robot: ROBOT, mapItems });
+    const vertices = mesh(panel, "map_panel_furniture").geometry.getAttribute("position") as THREE.BufferAttribute;
+    const uploads = () => vertices.version;
+    const before = uploads();
+    panel.setPlan({ ...EMPTY_PLAN, robot: { ...ROBOT, x: ROBOT.x + 1 }, mapItems });
+    expect(uploads()).toBe(before);
+    panel.press("robot");
+    expect(uploads()).toBe(before + 1);
+    expect(vertices.updateRanges).toEqual([{ start: 0, count: quads(mesh(panel, "map_panel_furniture")) * 12 }]);
     panel.dispose();
   });
 });

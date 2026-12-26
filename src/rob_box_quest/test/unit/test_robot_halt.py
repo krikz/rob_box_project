@@ -8,20 +8,13 @@ from __future__ import annotations
 
 import json
 import sys
-from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
-# Общий «стой» лежит в соседнем пакете: на dev-машине без colcon кладём его на путь.
-_NAV_COMMON_SRC = Path(__file__).resolve().parents[3] / "rob_box_nav_common"
-if (_NAV_COMMON_SRC / "rob_box_nav_common" / "__init__.py").is_file() and str(_NAV_COMMON_SRC) not in sys.path:
-    sys.path.insert(0, str(_NAV_COMMON_SRC))
-
-from rob_box_nav_common.motion_halt import MOTION_ACTIONS, cancel_service  # noqa: E402
-
-from rob_box_quest.robot_halt import INTENT_TOPIC, RobotHalt, create_robot_halt, halt_robot  # noqa: E402
+from rob_box_nav_common.motion_halt import MOTION_ACTIONS, cancel_service
+from rob_box_quest.robot_halt import INTENT_TOPIC, RobotHalt, create_robot_halt, halt_robot
 
 
 class _Node:

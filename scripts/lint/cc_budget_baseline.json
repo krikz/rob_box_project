@@ -1,15 +1,12 @@
 {
   "version": 1,
-  "created": "2026-11-04",
-  "base_sha": "21f8b0d7caa085e68023aaa24e7ef42b8eba13d6",
+  "created": "2026-12-26",
+  "base_sha": "fe83d98e00939c5d5f4ed185be8a0e8106e1acf8",
   "limits": {
     "method": 15,
     "init": 20
   },
   "exemptions": {
-    "src/rob_box_voice/rob_box_voice/audio_node.py": {
-      "AudioNode.check_vad_and_doa": 16
-    },
     "src/rob_box_voice/rob_box_voice/core/music_stack_validation.py": {
       "classify_sclang_log": 19
     },
@@ -69,12 +66,6 @@
   "_refactor_cards": {},
   "_adr_reference": {},
   "_legacy_acknowledged": [
-    {
-      "path": "src/rob_box_voice/rob_box_voice/audio_node.py",
-      "method": "AudioNode.check_vad_and_doa",
-      "cc": 16,
-      "since": "cc_budget_baseline.json created 2026-09-08; legacy grandfather — parent gate #1984 / #2077 covers decomp backlog"
-    },
     {
       "path": "src/rob_box_voice/rob_box_voice/core/music_stack_validation.py",
       "method": "classify_sclang_log",

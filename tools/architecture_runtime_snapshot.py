@@ -12,8 +12,9 @@ def local_run(args, timeout=30):
 
 # IPQoS=none: ssh does not mark its packets with a service class. The site access point can stop delivering one
 # priority class to a station; marked ssh then hangs until ConnectTimeout (#5535). Same option as in the deploy.
-SSH_OPTIONS=["-o","StrictHostKeyChecking=no","-o","UserKnownHostsFile=/dev/null","-o","ConnectTimeout=10",
-             "-o","ServerAliveInterval=5","-o","ServerAliveCountMax=3","-o","IPQoS=none"]
+# BatchMode: a board that does not take the key refuses at once, ssh never asks for a password (#5400).
+SSH_OPTIONS=["-o","BatchMode=yes","-o","StrictHostKeyChecking=no","-o","UserKnownHostsFile=/dev/null",
+             "-o","ConnectTimeout=10","-o","ServerAliveInterval=5","-o","ServerAliveCountMax=3","-o","IPQoS=none"]
 # Short-lived ROS command in a running service container (docker/common/scripts/ros_tool.sh, #5242): zenoh session in
 # client mode, own /parameter_events kept inside, time limit by SIGINT. It sources the ROS environment itself.
 ROS_TOOL="/ros_scripts/ros_tool.sh"
@@ -27,19 +28,16 @@ def remote_command(args, container="", timeout=30):
     limit=max(1,int(timeout)-TOOL_MARGIN)
     return f"docker exec {shlex.quote(container)} {ROS_TOOL} -t {limit} {inner}"
 
-def ssh_command(target, command, ssh_config=""):
+def ssh_command(target, command, ssh_config="", ssh_key=""):
     """ssh argv. ``ssh_config`` is the file written by scripts/ci/board_ssh_targets.sh: boards behind the robot
-    router's port forwards are called by name (robbox-main), address and port come from that file (#4375)."""
-    ssh=["ssh",*(["-F",ssh_config] if ssh_config else []),*SSH_OPTIONS,target,command]
-    if os.getenv("SSHPASS"):
-        if not shutil.which("sshpass"):
-            raise RuntimeError("SSHPASS is set but sshpass is not installed")
-        ssh=["sshpass","-e",*ssh]
-    return ssh
+    router's port forwards are called by name (robbox-main), address and port come from that file (#4375).
+    ``ssh_key`` is a private key file; without it ssh takes the keys of the user who runs the tool (#5400)."""
+    key=["-i",ssh_key,"-o","IdentitiesOnly=yes"] if ssh_key else []
+    return ["ssh",*(["-F",ssh_config] if ssh_config else []),*key,*SSH_OPTIONS,target,command]
 
-def remote_run(args, host="", user="", container="", timeout=30, ssh_config=""):
+def remote_run(args, host="", user="", container="", timeout=30, ssh_config="", ssh_key=""):
     target=f"{user}@{host}" if user else host
-    p=subprocess.run(ssh_command(target,remote_command(args,container,timeout),ssh_config),
+    p=subprocess.run(ssh_command(target,remote_command(args,container,timeout),ssh_config,ssh_key),
                      text=True,stdin=subprocess.DEVNULL,capture_output=True,timeout=timeout)
     return {"returncode":p.returncode,"stdout":p.stdout,"stderr":p.stderr}
 
@@ -230,12 +228,16 @@ def main():
                         "topics left when it runs out are recorded as skipped")
     p.add_argument("--ssh-config",default="",
                    help="ssh config file with board names (scripts/ci/board_ssh_targets.sh); empty = plain host")
+    p.add_argument("--ssh-key",default="",
+                   help="private key file for the boards (#5400); empty = keys of the current user")
     a=p.parse_args()
     remote=bool(a.remote_host)
     runner=remote_run if remote else local_run
     kwargs={"host":a.remote_host,"user":a.remote_user,"container":a.remote_container} if remote else {}
     if remote and a.ssh_config:
         kwargs["ssh_config"]=a.ssh_config
+    if remote and a.ssh_key:
+        kwargs["ssh_key"]=a.ssh_key
     in_container=remote and bool(a.remote_container)
     if in_container:
         stop_daemon(runner,kwargs)

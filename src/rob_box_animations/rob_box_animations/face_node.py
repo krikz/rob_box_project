@@ -8,14 +8,14 @@ for a frame and publishes the panels that changed to ``/panel_image`` as ONE
 Inputs: ``/voice/speech/envelope`` (mouth by the real voice) + ``/voice/speech/event``
 («speaking» while a reply sounds; ``cancelled`` shuts the mouth), ``/audio/direction`` +
 ``/audio/vad`` (look at the speaker), ``/voice/music/state`` (music scenes by
-tempo),
+tempo), ``/voice/music/levels`` (bars of the equaliser: eight bands of the sound),
 ``/voice/expression/request`` (``ExpressionRequest``; answered with ``ExpressionEvent{executor=face}``),
 ``/cmd_vel`` (turn signals / brake light; topic = parameter ``cmd_vel_topic``), ``/battery_state``
 (low battery / charging), ``~/scene`` (debug: ``name`` or ``name:seconds``). No voice owner for
 ``voice_timeout_s`` (no messages, no voice publishers in
 the graph) -> ``sleep``; it is back -> ``wakeup`` -> idle. Nobody in a real frame and no utterance for
-``SOCIAL_SLEEP_AFTER_S`` (10 min, #3780 C), and the music is off -> the same ``sleep``; a face or an
-utterance -> a short ``wakeup``, then the ordinary face. Waking does not speak.
+``SOCIAL_SLEEP_AFTER_S`` (10 min, #3780 C), and the music is off -> the same ``sleep``; a face in two frames in a
+row or an utterance -> a short ``wakeup``, then the ordinary face. Waking does not speak.
 """
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ except ImportError:  # образ без сообщений зрения: лиц
     VisionEvent = None
 from geometry_msgs.msg import Twist
 from sensor_msgs.msg import BatteryState, Image
-from std_msgs.msg import Bool, Int32, String
+from std_msgs.msg import Bool, Int32, String, UInt8MultiArray
 
 from rob_box_dialog import expression, face_scene
 from rob_box_dialog.knowledge import FACE_SCENE_CANCEL_SCENES as CANCEL_SCENES
@@ -126,7 +126,7 @@ class FaceNode(Node):
     def __init__(self) -> None:
         super().__init__('face_node')
         p = {
-            'fps': float(FPS), 'mouth_design': 'jaw', 'thinking_design': 'thinking_teeth',
+            'fps': float(FPS), 'thinking_design': 'thinking_teeth',
             'idle_bored_every_s': 60.0, 'voice_timeout_s': 7.0, 'test_pattern': False,
             'doa_front_deg': 0.0, 'doa_ccw': True, 'rear_theme': 'default', 'metrics_period_s': 10.0,
             'cmd_vel_topic': '/cmd_vel', 'battery_topic': '/battery_state', 'battery_percent_scale': 100.0,
@@ -138,7 +138,7 @@ class FaceNode(Node):
             self.declare_parameter(name, default)
         g = {name: self.get_parameter(name).value for name in p}
         self.director = FaceDirector(
-            time.time(), mouth_design=g['mouth_design'], thinking_design=g['thinking_design'],
+            time.time(), thinking_design=g['thinking_design'],
             idle_bored_every_s=g['idle_bored_every_s'], voice_timeout_s=g['voice_timeout_s'],
             rear_theme=g['rear_theme'], test_pattern=g['test_pattern'],
             gaze=GazeTrack(front_deg=g['doa_front_deg'], ccw=g['doa_ccw']), tz_offset_h=g['tz_offset_h'],
@@ -158,7 +158,7 @@ class FaceNode(Node):
         self.create_timer(1.0 / g['fps'], self._on_frame)
         self.create_timer(1.0, self._check_voice_owner)
         self.get_logger().info(
-            f"face_node: {g['fps']:.0f} fps, mouth={g['mouth_design']}, thinking={g['thinking_design']}, "
+            f"face_node: {g['fps']:.0f} fps, thinking={g['thinking_design']}, "
             f"test_pattern={g['test_pattern']}, voice_timeout={g['voice_timeout_s']:.0f}s")
 
     def _subscribe(self, cmd_vel_topic: str, battery_topic: str) -> None:
@@ -169,6 +169,7 @@ class FaceNode(Node):
         self.create_subscription(SessionState, '/dialog/session', self._on_session, latched)
         self.create_subscription(Bool, '/audio/vad', self._on_vad, 10)
         self.create_subscription(String, '/voice/music/state', self._on_music_state, latched)
+        self.create_subscription(UInt8MultiArray, '/voice/music/levels', self._on_music_levels, 10)
         self.create_subscription(ExpressionRequest, '/voice/expression/request', self._on_expression, 10)
         self.create_subscription(String, '~/scene', self._on_scene_debug, 10)
         self.create_subscription(Twist, cmd_vel_topic, self._on_cmd_vel, 10)
@@ -232,6 +233,9 @@ class FaceNode(Node):
     def _on_music_state(self, msg) -> None:
         if not self.director.on_music_state(msg.data, time.time()):
             self.get_logger().warning(f'/voice/music/state: не JSON-снимок плеера: {msg.data[:120]!r}')
+
+    def _on_music_levels(self, msg) -> None:
+        self.director.on_music_levels(msg.data, time.time())
 
     def _on_cmd_vel(self, msg) -> None:
         self.director.on_cmd_vel(msg.linear.x, msg.angular.z, time.time())

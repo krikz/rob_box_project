@@ -27,6 +27,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
@@ -85,7 +86,13 @@ POST_ACTIONS = (ACTION_PUBLISH, ACTION_REJECT) + REFINE_ACTIONS
 SHIFU_CHAT_ID = int(os.environ.get("TG_SHIFU_CHAT_ID", "495039871"))
 
 # callback_data: studio:<что>:<id>:<действие>
-CALLBACK_RE = re.compile(r"^studio:(idea|post|clip|issue):([A-Za-z0-9_-]{1,32}):([a-z]{2,10})$")
+CALLBACK_RE = re.compile(r"^studio:(idea|post|clip|issue|queue):([A-Za-z0-9_-]{1,32}):([a-z]{2,10})$")
+# Кнопки, у которых своя работа вне черновиков: вид → действия. Жмёт их Шифу и только в личке студии.
+SIDE_BUTTONS = {
+    "clip": ("view", "ok", "no", "blur"),  # отрезок медиатеки (studio_library)
+    "issue": ("publish", "reject"),  # выпуск другого канала (studio_channel_issue, #6380)
+    "queue": ("first", "pick", "undo"),  # порядок очереди канала (studio_queue, #6310)
+}
 
 
 # --------------------------------------------------------------------------- состояние
@@ -461,30 +468,49 @@ def next_slot(now: Optional[datetime] = None) -> datetime:
     return now + timedelta(days=7)
 
 
+PLAN_SLOTS = 400  # слотов вперёд, больше двух лет: пост со сроком дальше в план не попадает, зато план конечен
+STUDIO_FIRST = 900  # номера постов студии; ниже — файлы из репозитория
+
+
+def channel_queue() -> Path:
+    """Каталог очереди канала; другой хост и тесты задают его переменной ``STUDIO_QUEUE_DIR``."""
+    return Path(os.environ.get("STUDIO_QUEUE_DIR") or REPO / "docs" / "channel" / "queue")
+
+
+def publication_plan(posts: list, now: Optional[datetime] = None) -> list:
+    """Кто и когда выйдет на самом деле: [(пост, слот)] в порядке выхода.
+
+    Публикатор выпускает один пост за запуск — с самым ранним наступившим сроком, и не чаще раза в 48 ч. Здесь его
+    же решение (``channel_lib.next_post``) проигрывается вперёд по слотам; сами посты не меняются.
+    """
+    left = [replace(post) for post in posts]
+    source = dict(zip((post.path for post in left), posts))
+    plan, slot = [], next_slot(now or datetime.now(timezone.utc))
+    for _ in range(PLAN_SLOTS):
+        choice = lib.next_post(left, slot)
+        if choice.reason == lib.SKIP_NO_APPROVED:
+            break
+        if choice.post is not None:
+            plan.append((source[choice.post.path], slot))
+            choice.post.status, choice.post.posted_at = "posted", slot
+        slot = next_slot(slot)
+    return plan
+
+
 def free_slot(queue_dir: Path, now: Optional[datetime] = None) -> datetime:
     """Слот, в который новый пост действительно выйдет: ближайший, не занятый уже одобренными постами.
 
-    Публикатор выпускает один пост за запуск — первый по номеру одобренный с наступившим сроком, и не чаще
-    раза в 48 ч (``channel_lib.next_post``). Разбор 20.12: второй одобренный за день пост получил тот же
-    ``not_before``, что и первый, и студия пообещала обоим вторник — выйти же второй мог только в четверг.
-    Здесь тот же порядок проигрывается вперёд по слотам: кто выйдет раньше нового поста, тот и занимает слот.
+    Разбор 20.12: второй одобренный за день пост получил тот же ``not_before``, что и первый, и студия пообещала
+    обоим вторник — выйти же второй мог только в четверг. Занятые слоты — из плана выхода (``publication_plan``).
     """
     now = now or datetime.now(timezone.utc)
     try:
         posts = lib.load_queue(queue_dir)
     except (OSError, ValueError):
         return next_slot(now)  # очередь не читается — прежнее поведение; файл поста всё равно ляжет
-    ahead = [post.not_before for post in posts if post.status == "approved"]  # по номеру — в порядке выхода
-    last = lib.last_posted_at(posts)
-    anchor = last.replace(minute=0, second=0, microsecond=0) if last is not None else None
+    taken = {slot for _post, slot in publication_plan(posts, now)}
     slot = next_slot(now)
-    for _ in range(len(ahead) + 8):
-        if anchor is None or slot - anchor >= lib.MIN_GAP:
-            due = [index for index, not_before in enumerate(ahead) if not_before <= slot]
-            if not due:
-                return slot
-            ahead.pop(due[0])
-            anchor = slot
+    while slot in taken or lib.next_post(posts, slot).gap_until is not None:
         slot = next_slot(slot)
     return slot
 
@@ -518,8 +544,7 @@ def _queue_number(queue_dir: Path, post_id: str = "") -> int:
     number = max(used) + 1 if used else 1
     # Минимум 900: номера develop живут в сотнях, наши — в тысячах, чтобы
     # никогда не пересечься.
-    number = max(number, 900)
-    return number
+    return max(number, STUDIO_FIRST)
 
 
 def queue_post(post: dict, queue_dir: Path, now: Optional[datetime] = None) -> Optional[Path]:
@@ -598,7 +623,7 @@ def apply_post_action(state: dict, post_id: str, action: str) -> str:
         record["status"] = "approved"
         # Одобрение без действия — обещание в пустоту: кладём пост в очередь канала,
         # откуда его заберёт публикатор (studio_publish.sh).
-        queue_dir = Path(os.environ.get("STUDIO_QUEUE_DIR", REPO / "docs" / "channel" / "queue"))
+        queue_dir = channel_queue()
         # Повторное нажатие не должно плодить файлы: тот же пост — тот же файл.
         existing = record.get("queue_file")
         if existing:
@@ -623,6 +648,7 @@ def apply_post_action(state: dict, post_id: str, action: str) -> str:
         slot = queued_slot(path) or next_slot(now)
         record["queue_file"] = str(path)
         record["not_before"] = slot.strftime("%Y-%m-%dT%H:%M:%SZ")
+        record["queued_at"] = time.time()  # «поставь его первым» сразу после одобрения — об этом посте (studio_queue)
         # Событие закрыто: пост одобрен и поставлен в очередь. До этого факт висел
         # в ожидании, и его можно было предложить снова.
         st.mark_covered(state, set(record.get("fact_keys") or []), post_id, _now())
@@ -661,9 +687,9 @@ def handle_callback(state: dict, callback: dict) -> str:
         import studio_library
 
         return studio_library.apply_clip_action(state, item_id, action)
-    if kind == "issue":
-        # выпуск другого канала (studio_channel_issue, #6380): его кнопки разбирает _on_issue_callback,
-        # сюда доходит только неизвестное действие — к черновикам РОББОКСа оно не относится
+    if kind in ("issue", "queue"):
+        # выпуск другого канала и порядок очереди: их кнопки разбирает _on_callback (SIDE_BUTTONS), сюда доходит
+        # только неизвестное действие — к черновикам РОББОКСа оно не относится
         return "Непонятное действие."
     if action not in POST_ACTIONS:
         return "Непонятное действие."
@@ -792,18 +818,13 @@ def _on_callback(bot, state_path, state, update_id, callback, runner, out) -> in
     kind, item_id, action, from_shifu = _parse_callback(callback)
     callback_id = callback.get("id", "")
     message = callback.get("message") or {}
-    if kind == "clip" and from_shifu and action in ("view", "ok", "no", "blur"):
+    if from_shifu and action in SIDE_BUTTONS.get(kind, ()):
         if (message.get("chat") or {}).get("id") != SHIFU_CHAT_ID:
             bot.answer_callback(callback_id, "Эта кнопка работает только в личке студии.")
             _with_state(state_path, state, lambda cur: _advance_offset(cur, update_id))
             return 1
-        return _on_clip_callback(bot, state_path, state, update_id, item_id, action, callback, runner, out)
-    if kind == "issue" and from_shifu and action in ("publish", "reject"):
-        if (message.get("chat") or {}).get("id") != SHIFU_CHAT_ID:
-            bot.answer_callback(callback_id, "Эта кнопка работает только в личке студии.")
-            _with_state(state_path, state, lambda cur: _advance_offset(cur, update_id))
-            return 1
-        return _on_issue_callback(bot, state_path, state, update_id, item_id, action, callback, runner, out)
+        press = {"clip": _on_clip_callback, "issue": _on_issue_callback, "queue": _on_queue_callback}[kind]
+        return press(bot, state_path, state, update_id, item_id, action, callback, runner, out)
     if kind == "post" and action in REFINE_ACTIONS and from_shifu:
         key = f"post:{item_id}"
         if not runner.claim(key):
@@ -841,15 +862,15 @@ def _on_callback(bot, state_path, state, update_id, callback, runner, out) -> in
         )
         return 1
 
-    def _decide(cur: dict) -> str:
+    def _decide(cur: dict) -> tuple:
         _advance_offset(cur, update_id)
-        return handle_callback(cur, callback)
+        return handle_callback(cur, callback), _queue_button(cur, kind, item_id, action)
 
-    answer = _with_state(state_path, state, _decide)
+    answer, buttons = _with_state(state_path, state, _decide)
     bot.answer_callback(callback_id, answer[:200])
     chat_id = (message.get("chat") or {}).get("id")
     if chat_id and from_shifu:
-        bot.send_message(chat_id, answer, parse_mode=None)
+        bot.send_message(chat_id, answer, keyboard=buttons, parse_mode=None)
     out(f"обработано: {callback.get('data')} → {answer}")
     if kind == "idea" and from_shifu and action == ACTION_TAKE:
         runner.submit(f"idea:{item_id}", produce_post_for_idea, bot, state_path, item_id, out)
@@ -909,6 +930,29 @@ def _on_issue_callback(bot, state_path, state, update_id, item_id, action, callb
     bot.answer_callback(callback_id, "Публикую…" if action == "publish" else "Снимаю выпуск…")
     runner.submit(key, studio_channel_issue.button_job, bot, state_path, item_id, action, SHIFU_CHAT_ID, message_id, out)
     return 1
+
+
+def _on_queue_callback(bot, state_path, state, update_id, item_id, action, callback, runner, out) -> int:
+    """Кнопка порядка очереди: поставить первым, выбрать пост или вернуть как было (#6310)."""
+    import studio_queue
+
+    def _decide(cur: dict) -> dict:
+        _advance_offset(cur, update_id)
+        return studio_queue.pressed(cur, item_id, action)
+
+    bot.answer_callback(callback.get("id", ""), "Переставляю…")
+    request = _with_state(state_path, state, _decide)
+    runner.submit("queue", studio_queue.job, bot, state_path, request, out)
+    return 1
+
+
+def _queue_button(state: dict, kind: Optional[str], post_id: str, action: str) -> Optional[dict]:
+    """Под ответом «одобрен, выйдет …» — «Поставить первым», если впереди в очереди есть другие посты."""
+    if kind != "post" or action != ACTION_PUBLISH:
+        return None
+    import studio_queue
+
+    return studio_queue.first_button(state, post_id)
 
 
 # Просьба про ролик: вертикальным, сверху-снизу, с музыкой, ролик, анимация.

@@ -233,7 +233,9 @@ check_containers() {
         for i in "${!commits[@]}"; do
             [ "${commits[$i]}" != "$candidate" ] || continue
             same=""
-            for channel in $(printf '%s\n' $candidate_channels "${channels[$i]}" | awk '!seen[$0]++'); do
+            # Набор, где на Main не сменилось ничего (№30, 26.12): на теге набора ни одной службы, канал взять не у
+            # кого — пробуем оба.
+            for channel in $(printf '%s\n' $candidate_channels "${channels[$i]}" dev test | awk '!seen[$0]++'); do
                 expected_id=$(docker image inspect -f '{{.Id}}' "${refs[$i]%-*-*}-$channel-$candidate" 2>/dev/null)
                 if [ -n "$expected_id" ] && { [ "$expected_id" = "${ids[$i]}" ] \
                     || same_content "${refs[$i]%-*-*}-$channel-$candidate" "${refs[$i]}"; }; then
@@ -598,8 +600,9 @@ check_guards() {
             traces="$traces $name=$count"
         fi
     done
-    # Сторож корпуса пишет только смену состояния: судим по последней строке, а не по счёту за 2 мин (испытание
-    # 20.12 10:51Z: одна строка «НЕ контролируется» при старте и тишина — сторож был слеп всё время).
+    # Сторож корпуса пишет состояние на первом такте, потом — только смену: судим по последней строке, а не по
+    # счёту за 2 мин (испытание 20.12 10:51Z: одна строка «НЕ контролируется» при старте и тишина — сторож был слеп
+    # всё время). Строки нет вовсе — такт не идёт.
     guard=$(docker logs proximity-guard 2>&1 | grep -E 'зона под контролем|зона НЕ контролируется' | tail -1)
     agent=$(curl -s --max-time 5 localhost:9108/containers | python3 -c '
 import json, sys
@@ -616,7 +619,7 @@ print(len(containers), " ".join(bad))
         verdict 10 "teleop, сторожа, health-agent, perception" FAIL \
             "сторож корпуса слеп: «нет свежих скана или одометрии — зона НЕ контролируется» — последнее его состояние"
     elif [ -z "$guard" ]; then
-        verdict 10 "teleop, сторожа, health-agent, perception" WARN "сторож корпуса не сообщил состояние зоны"
+        verdict 10 "teleop, сторожа, health-agent, perception" FAIL "сторож корпуса не сообщил состояние зоны: такт не идёт"
     elif [ -z "$agent" ]; then
         verdict 10 "teleop, сторожа, health-agent, perception" FAIL "health-agent не ответил на :9108/containers"
     elif [ -n "${agent#* }" ]; then

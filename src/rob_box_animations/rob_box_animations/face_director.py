@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import replace
-from typing import Iterable, List, Mapping, Optional, Tuple
+from typing import Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -41,17 +41,25 @@ from .face.face import Frame, tint_of
 from .face.scene import FaceContext, Scene
 from .face.sides import sides_frame
 from .face.states import LISTENING_PERK_S, SCENES, resolve
+from .face.talk import REST_WIDE
 from .face_events import EntryPulses, dressed, entry_duration
+from .face_sound import Lips, MouthTrack, MusicLevels
 from .face_theme import ALONE_AFTER_S, ThemeTrack, wave
 from .face_vibe import ACCESSORY, ASK, VIBE_SLOT, accessory_of, animation_of, held_animation, slots_of, worn
 from .outside import BatteryWatch, DriveTracker, calendar_rear, calendar_scene, local_datetime
 
 #: A requested emotion while the robot speaks becomes the tone of the talking
-#: face (the mouth keeps following the voice).
-MOOD_OF = {'happy': 'happy', 'victory': 'happy', 'wink': 'happy', 'talk_happy': 'happy', 'surprised': 'excited'}
+#: face (``talk.TONE_EYES``, ``talk.PICTURE_EYES``; the mouth keeps following the voice).
+MOOD_OF = {'happy': 'happy', 'victory': 'happy', 'wink': 'happy', 'talk_happy': 'happy', 'surprised': 'excited',
+           'in_love': 'love', 'blooming': 'bloom', 'sad': 'sad', 'crying': 'cry', 'angry': 'angry', 'sleepy': 'sleepy'}
 #: Requested scene without ``ttl_ms``: the same default as a show asked by a person in the dialogue (#4083).
 REQUEST_DEFAULT_S = FACE_SHOW_DEFAULT_S
 REQUEST_MAX_S = 60.0
+#: Человек в кадре — это два кадра подряд; зрение отдаёт их раз в 0,5 с. Одинокий кадр — ложное лицо в темноте: ночью
+#: 26.12.2026 оно мелькало раз в десять минут, и робот спал по 1–3 минуты в час. Лицо и человек приходят от двух узлов,
+#: ближе ``SEEN_APART_S`` — один и тот же кадр.
+SEEN_APART_S = 0.3
+SEEN_AGAIN_S = 1.5
 
 
 def parse_animation_request(text: str) -> Tuple[str, Optional[float]]:
@@ -71,60 +79,6 @@ def blend(a: Frame, b: Frame, k: float) -> Frame:
     return out
 
 
-class MouthTrack:
-    """Mouth by the envelope of the real TTS audio (§5.5.4): window ``(now - t0) / frame``.
-
-    A streamed reply (#3930) sends its chunks faster than they sound, each with its own ``t0`` ahead of the clock.
-    So the track forgets a chunk by the playback clock ``now`` (it has sounded ``KEEP_S`` ago), never by the ``t0``
-    of the newest chunk or by a count: those would throw out the chunks that sound now (#4144)."""
-
-    ATTACK, RELEASE = 0.6, 0.35   # share of the step to the target per 40 ms (as in the lab)
-    GATE = 0.12                   # share of the chunk peak below which the mouth is shut
-    KEEP_S = 1.0                  # a chunk is kept this long after its end: a late tick still finds its window
-    MAX_AHEAD_S = 900.0           # memory guard: a chunk starting later than this ahead of now is no reply (bad t0)
-
-    def __init__(self) -> None:
-        self._chunks: List[tuple] = []
-        self._o = 0.0
-        self._last: Optional[float] = None
-
-    def add(self, speech_id: str, t0: float, frame_ms: int, levels: Iterable[float], vowels: Iterable[int],
-            now: float) -> None:
-        """A chunk of a reply sounding from ``t0``; ``now`` is the clock the chunks that have sounded are forgotten by."""
-        lv = [float(v) for v in levels]
-        if not lv or t0 > now + self.MAX_AHEAD_S:
-            return
-        frame_s = max(1, int(frame_ms)) / 1000.0
-        self._chunks = [c for c in self._chunks if c[2] > now - self.KEEP_S]
-        self._chunks.append((speech_id, t0, t0 + len(lv) * frame_s, frame_s, lv, max(max(lv), 1e-3), list(vowels)))
-
-    def cancel(self, speech_id: str = '') -> None:
-        """Speech cancelled: drop its envelope and shut the mouth at once (≤ 80 ms, A25)."""
-        self._chunks = [c for c in self._chunks if speech_id and c[0] != speech_id]
-        self._o = 0.0
-
-    def until(self) -> float:
-        return max((c[2] for c in self._chunks), default=-math.inf)
-
-    def _window(self, now: float) -> Optional[Tuple[float, str]]:
-        for _sid, t0, t1, frame_s, lv, peak, vw in self._chunks:
-            if t0 <= now < t1:
-                i = min(int((now - t0) / frame_s), len(lv) - 1)
-                x = lv[i] / peak
-                vowel = 'AOE'[vw[i] - 1] if i < len(vw) and 1 <= vw[i] <= 3 else 'A'
-                return (0.0 if x < self.GATE else min(1.0, x)), vowel
-        return None
-
-    def level(self, now: float) -> Tuple[float, str]:
-        """(openness 0..1, vowel) through an audio follower: fast attack, slower release."""
-        dt = 0.04 if self._last is None else min(0.5, max(0.0, now - self._last))
-        self._last = now
-        target, vowel = self._window(now) or (0.0, 'A')
-        k = self.ATTACK if target > self._o else self.RELEASE
-        self._o += (target - self._o) * (1.0 - (1.0 - k) ** (dt / 0.04))
-        return self._o, vowel
-
-
 class MusicTrack:
     """The player owner's snapshot ``/voice/music/state`` (ADR-0141): playing, tempo, start.
 
@@ -140,7 +94,8 @@ class MusicTrack:
         self.stops_at: Optional[float] = None
         self._expected_end: Optional[float] = None
         self.track_id: Optional[str] = None
-        self._choir: Optional[Tuple[float, str]] = None
+        self._choir: Optional[Tuple[float, str, str]] = None
+        self._lips = Lips()
         self.track_no = 0
         self._seen_at: Optional[float] = None
         self._scene: Optional[Tuple[str, float]] = None   # (scene, since) shown now
@@ -165,29 +120,44 @@ class MusicTrack:
         return True
 
     @staticmethod
-    def _choir_envelope(dj: dict) -> Optional[Tuple[float, str]]:
-        at, levels = _num(dj.get('choir_at')), dj.get('choir_levels')
-        if at is None or not math.isfinite(at) or at <= 0:
+    def _choir_envelope(dj: dict) -> Optional[Tuple[float, str, str]]:
+        """(начало, громкость, гласные) — строки цифр по одной на 40 мс; гласных у старой записи нет."""
+        at, levels, vowels = _num(dj.get('choir_at')), dj.get('choir_levels'), dj.get('choir_vowels')
+        if at is None or not math.isfinite(at) or at <= 0 or not _digits(levels):
             return None
-        if not isinstance(levels, str) or not levels.isascii() or not levels.isdigit():
-            return None
-        return at, levels
+        return at, levels, vowels if _digits(vowels) else ''
 
-    def choir_pose(self, now: float) -> Optional[Tuple[float, float]]:
-        """Раскрытие рта и прищур по часам хора. Вне огибающей рот закрыт, без неё играет обычная музыка."""
+    @property
+    def is_song(self) -> bool:
+        """Играет песня с голосом, у которой есть огибающая для губ."""
+        return self._choir is not None
+
+    @staticmethod
+    def _sings(vowels: str, index: int) -> bool:
+        """Голос в песне звучит, только что звучал или вот-вот вступит; длинный проигрыш — дело эквалайзера. Без гласных
+        (старая запись) проигрыш от голоса не отличить: рот поёт всю песню."""
+        return not vowels or bool(vowels[max(0, index - 20):max(0, index + 10)].strip('0'))
+
+    def choir_pose(self, now: float) -> Optional[Tuple[float, float, float]]:
+        """Раскрытие и ширина губ, прищур — по часам хора. Вне огибающей рот закрыт. Нет огибающей или в песне
+        проигрыш (:meth:`_sings`) — ``None``: играет обычная музыка."""
         if self._choir is None:
             return None
-        at, levels = self._choir
-        if now < at:
-            return 0.0, 0.0
+        at, levels, vowels = self._choir
         # Шаг снимка 40 мс. Разность двух epoch на границе кадра может терять долю микросекунды.
         index = round((now - at) * 1_000_000) // 40_000
-        level = int(levels[index]) / 9.0 if index < len(levels) else 0.0
+        if not self._sings(vowels, index):
+            return None
+        sounds = 0 <= index < len(levels)
+        lips = self._lips.follow(int(levels[index]) / 9.0 if sounds else 0.0,
+                                 int(vowels[index]) if sounds and index < len(vowels) else 0, now)
+        if index < 0:
+            return *lips, 0.0
         # Форте от 320 мс. Среднее за 200 мс плавно поднимает и отпускает веки даже при пропуске кадров.
         hold, fade = 8, 5
         ends = range(max(hold, index - fade + 1), min(index, len(levels)) + 1)
         squint = sum(min(levels[i - hold:i]) >= '7' for i in ends) / fade
-        return level, squint
+        return *lips, squint
 
     def _follow_track(self, track_id: Optional[str], now: Optional[float]) -> None:
         """A new track id while the music plays is the next track (the circle steps); silence forgets the set."""
@@ -227,6 +197,10 @@ class MusicTrack:
 
 def _num(v) -> Optional[float]:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _digits(v) -> bool:
+    return isinstance(v, str) and v.isascii() and v.isdigit()
 
 
 def _faded(tint: Optional[Tuple[float, float, float]], level: float) -> Optional[Tuple[float, float, float]]:
@@ -284,15 +258,16 @@ class GazeTrack:
 class FaceDirector:
     """Chooses the scene and renders it with a crossfade between scenes."""
 
-    def __init__(self, now: float, *, mouth_design: str = 'jaw', thinking_design: str = 'thinking_teeth',
+    def __init__(self, now: float, *, thinking_design: str = 'thinking_teeth',
                  idle_bored_every_s: float = 60.0, voice_timeout_s: float = 10.0, crossfade_s: float = 0.12,
                  speaking_hang_s: float = 0.6, rear_theme: str = 'default', test_pattern: bool = False,
                  gaze: Optional[GazeTrack] = None, tz_offset_h: float = 3.0, themes: bool = True) -> None:
-        self.mouth_design, self.thinking_design = mouth_design, thinking_design
+        self.thinking_design = thinking_design
         self.idle_bored_every_s, self.voice_timeout_s = idle_bored_every_s, voice_timeout_s
         self.crossfade_s, self.speaking_hang_s = crossfade_s, speaking_hang_s
         self.rear_theme, self.test_pattern = rear_theme, test_pattern
         self.mouth, self.music, self.gaze = MouthTrack(), MusicTrack(), gaze or GazeTrack()
+        self.levels = MusicLevels()
         self.drive, self.battery, self.tz_offset_h = DriveTracker(), BatteryWatch(), tz_offset_h
         self._rear: Optional[Tuple[str, float]] = None
         # «говорит» — пока звучит реплика любого агента (SpeechEvent started ... finished|cancelled|rejected);
@@ -312,6 +287,7 @@ class FaceDirector:
         self.social_sleep_after_s = SOCIAL_SLEEP_AFTER_S
         self._frame_clear = False       # no successful empty frame yet: absence is not "nobody"
         self._someone_at = now          # a face in frame or an utterance; the 10 min count from here
+        self._glimpse_at = -math.inf    # the last frame with a person, trusted or not yet
         self._wake_until = now + SCENES['wakeup'].period
         self._request: Optional[Tuple[str, float]] = None
         self._perk_until = -math.inf
@@ -347,9 +323,17 @@ class FaceDirector:
         self.theme.note_people(count, now)
 
     def note_frame(self, clear: bool, now: float) -> None:
-        """One camera frame ran. ``clear`` — nobody in it (not «the camera is down»)."""
-        self._frame_clear = clear
-        if not clear:
+        """One camera frame ran. ``clear`` — nobody in it (not «the camera is down»). A person is there when two frames
+        in a row show one: a lone frame is a false face in the dark (:data:`SEEN_AGAIN_S`)."""
+        if clear:
+            self._frame_clear = True
+            return
+        since = now - self._glimpse_at
+        if since < SEEN_APART_S:
+            return
+        self._glimpse_at = now
+        if since <= SEEN_AGAIN_S:
+            self._frame_clear = False
             self.note_someone(now)
 
     def on_speech_event(self, event, now: float) -> None:
@@ -385,6 +369,10 @@ class FaceDirector:
             self._vibe_facts.pop('music', None)
             self.theme.drop('music')
         return ok
+
+    def on_music_levels(self, values: Sequence[int], now: float) -> None:
+        """Уровни играющей музыки по полосам (``/voice/music/levels``) — для эквалайзера."""
+        self.levels.on_levels(values, now)
 
     def on_cmd_vel(self, linear_x: float, angular_z: float, now: float) -> None:
         self.drive.on_cmd(linear_x, angular_z, now)
@@ -474,7 +462,7 @@ class FaceDirector:
 
     def request(self, name: str, seconds: Optional[float], now: float) -> Optional[str]:
         """Show scene ``name`` (scene or v1 animation name) for ``seconds``; None if unknown."""
-        scene = resolve(name, self.mouth_design, self.thinking_design)
+        scene = resolve(name, self.thinking_design)
         if scene is None:
             return None
         dur = REQUEST_DEFAULT_S if not seconds or seconds <= 0 else min(float(seconds), REQUEST_MAX_S)
@@ -527,9 +515,9 @@ class FaceDirector:
         req = self._request[0] if self._request and now < self._request[1] else None
         if self.speaking(now):
             self._perk_until = -math.inf
-            level, vowel = self.mouth.level(now)
-            return f'talk_{self.mouth_design}', FaceContext(
-                gaze_deg=gaze, mouth_level=level, vowel=vowel, mood=MOOD_OF.get(req, 'neutral'), rear_theme=rear)
+            level, wide = self.mouth.pose(now)
+            return 'talk', FaceContext(
+                gaze_deg=gaze, mouth_level=level, mouth_wide=wide, mood=MOOD_OF.get(req, 'neutral'), rear_theme=rear)
         if req:
             scene = 'listening' if now < self._perk_until else req
             return scene, FaceContext(gaze_deg=gaze, rear_theme=rear)
@@ -545,13 +533,14 @@ class FaceDirector:
         music = self.music.scene(now)
         if music:
             name, bpm, beats = music
-            choir = self.music.choir_pose(now)
-            if choir is not None:
-                # Палитра на передних матрицах скрывает артикуляцию.
-                level, squint = choir
-                return name, FaceContext(bpm=bpm, beat_phase=beats, mouth_level=level,
-                                         choir_squint=squint, rear_theme=rear)
-            ctx = FaceContext(bpm=bpm, beat_phase=beats, rear_theme=rear)
+            ctx = FaceContext(bpm=bpm, beat_phase=beats, bands=self.levels.at(now), rear_theme=rear)
+            if self.music.is_song:
+                # Палитра на передних матрицах скрывает артикуляцию; в проигрыше она вспыхивала бы на каждой паузе.
+                pose = self.music.choir_pose(now)
+                if pose is None:
+                    return name, ctx
+                level, wide, squint = pose
+                return name, replace(ctx, mouth_level=level, mouth_wide=wide, choir_squint=squint)
         else:
             accessory = self._vibe_accessory(gaze, rear, now) or self._vibe_animation(gaze, rear, now)
             if accessory is not None:
@@ -563,7 +552,7 @@ class FaceDirector:
     def _vibe_animation(self, gaze: Optional[float], rear: str, now: float) -> Optional[Tuple[str, FaceContext]]:
         """Анимация, которую шар держит вайбом (#6099), — сцена покоя, пока шар не вернётся к нейтрали."""
         held = held_animation(self.vibe.at(now))
-        scene = resolve(held, self.mouth_design, self.thinking_design) if held else None
+        scene = resolve(held, self.thinking_design) if held else None
         return (scene, FaceContext(gaze_deg=gaze, rear_theme=rear)) if scene else None
 
     def _vibe_accessory(self, gaze: Optional[float], rear: str, now: float) -> Optional[Tuple[str, FaceContext]]:
@@ -638,12 +627,13 @@ class FaceDirector:
         return True
 
     def _dsl_context(self, slots: Mapping[str, str], gaze: Optional[float], rear: str, now: float) -> FaceContext:
-        level, vowel = self.mouth.level(now) if self.speaking(now) else (None, 'A')
+        level, wide = self.mouth.pose(now) if self.speaking(now) else (None, REST_WIDE)
         slot = slots.get('tint')
         music = self.music.scene(now)
         _, bpm, beats = music or (None, None, None)
-        return FaceContext(gaze_deg=gaze, mouth_level=level, vowel=vowel, tint=tint_of(slot, now),
-                           tint_slot=slot, rear_theme=rear, face=slots, bpm=bpm, beat_phase=beats)
+        return FaceContext(gaze_deg=gaze, mouth_level=level, mouth_wide=wide, tint=tint_of(slot, now),
+                           tint_slot=slot, rear_theme=rear, face=slots, bpm=bpm, beat_phase=beats,
+                           bands=self.levels.at(now) if music else None)
 
     def _idle(self, now: float) -> str:
         if not self.key.startswith('idle_'):

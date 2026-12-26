@@ -8,7 +8,8 @@
    генерация, правка играющего — не сюда.
 2. **Каталог** (``RequestSlotParser.plain``): архив знает каждое слово названия, и на слух оно не спорно. Понятие
    («космос», :func:`.search.names_theme`) — тема, а не пьеса. Слово архиву не знакомо («ласт кристмас») — решает
-   разбор заказа: подтвердил он произведение за :data:`_ASK_S` — заказ известен, а ответ остаётся в его кэше. Русская
+   разбор заказа: подтвердил он произведение за :data:`_ASK_S` или узнал на слух исполнителя — заказ известен, а
+   ответ остаётся в его кэше (на частые заказы он готов заранее: «полёт шмеля»). Русская
    песня библиотеки (``own``: «голубой вагон») и любая из группы (``group``: «новогоднюю песню») известны сразу,
    если речь о музыке (:func:`_ours`): «включи облака» и «включи детскую» — ещё не о песнях.
 3. **О музыке ли речь**: назван инструмент или слово, которым называют только музыку (:func:`.search.names_music`:
@@ -24,13 +25,14 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence
 
 from rob_box_dialog.knowledge import KNOWN_INTENT
 from rob_box_music.source import SourceAsk, source_ask
 from rob_box_music.works import key_slot
 
 from ..core.ru_song_groups import about_music
+from ..core.title_kind import bare_title
 from .search import names_alias, names_music, names_theme
 from .theme_grounding import title_without_engine
 
@@ -71,12 +73,20 @@ def _asks_to_play(slots: Any, text: str, name: str, work: str) -> bool:
 
 
 def _ours(slots: Any, text: str, work: str) -> Optional[bool]:
-    """Заказ русской песни библиотеки или любой из группы: о музыке говорит глагол («сыграй») или слово («песню»), а у
-    песни — и название длиннее слова. Ни то ни другое не названо — ``None``."""
+    """Заказ русской песни библиотеки, любой из группы или любой исполнителя: о музыке говорит глагол («сыграй») или
+    слово («песню»), а у песни — и название длиннее слова. Никто из них не назван или «включи Prince» — ``None``."""
     music = _plays(text) or about_music(text)
     if slots.own(work):
         return music or len(work.split()) > 1
-    return music if slots.group(work) else None
+    if slots.group(work):
+        return music
+    return True if music and slots.artist(work) else None
+
+
+def _named(slots: Any, pieces: Any, work: str, words: Sequence[Any], key: str, music: bool) -> bool:
+    """В каталоге есть пьеса, что зовётся ровно так; «из сериала альф» — запись с именем сериала, она из него."""
+    title = bare_title(work)
+    return title != work and slots.called(words) or pieces.knows(title, key, music)
 
 
 def knows_order(slots: Any, pieces: Any, text: str) -> bool:
@@ -98,9 +108,14 @@ def knows_order(slots: Any, pieces: Any, text: str) -> bool:
     music = bool(order.instrument) or any(names_music(term) for term in words)
     if not music and not _asks_to_play(slots, text, order.name, work):
         return False
-    if plain:
-        return pieces.knows(work, key, music)
-    return slots.parse(text, work, order, wait_s=_ASK_S, think=False).work_confirmed
+    if plain and not slots.ready(work):
+        return _named(slots, pieces, work, plain, key, music)
+    return _settled(slots.parse(text, work, order, wait_s=_ASK_S, think=False))
+
+
+def _settled(found: Any) -> bool:
+    """Разбор заказа подтвердил произведение — или узнал на слух исполнителя («зе битлз»): играет его песня."""
+    return found.work_confirmed or found.by_sound and found.query == found.composer
 
 
 def known_answer(slots: Any, pieces: Any, text: str) -> Dict[str, Any]:

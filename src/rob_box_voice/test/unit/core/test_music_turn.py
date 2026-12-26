@@ -100,7 +100,7 @@ def test_piece_launch_is_voiced_by_code_not_by_the_model():
 
     assert turn.speech_allowed() is False and turn.piece_playing() is True
     assert turn_reply(turn, requested=False, voiced=0) == (
-        "Ставлю «Toccata And Fugue» — мелодией, нот для полной аранжировки нет.")
+        "Ставлю «Toccata And Fugue».")
 
 
 def test_executor_refuses_speak_text_after_a_piece_with_the_piece_message():

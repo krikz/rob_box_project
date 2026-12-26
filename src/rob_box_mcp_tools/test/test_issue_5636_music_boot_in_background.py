@@ -36,7 +36,7 @@ def _history_in_memory(monkeypatch):
 def _booting_runtime():
     """Звуковой сервер посреди подъёма в фоне: контекст пуст, палитра неизвестна, ``booting`` истинно."""
     return SimpleNamespace(context=lambda: {}, known_synth_names=lambda: None, send_osc=lambda *a: None,
-                           osc_fail_listener=None, booting=True, available=False)
+                           osc_fail_listener=None, booting=True, available=False, turn_master=lambda knobs: None)
 
 
 def _refusal():

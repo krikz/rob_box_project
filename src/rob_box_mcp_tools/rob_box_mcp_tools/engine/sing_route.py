@@ -14,6 +14,14 @@
 форма хода закрывает заказ нового и требует ``edit_music``. Иначе («иди быстрее к двери», «продолжай рассказывать»,
 «это тот же трек?») пути нет: ход отвечает как обычно.
 
+Раньше их всех — «чем играть дальше» (#6949): вся реплика — «дальше вживую», «верни готовые», «чередуй»
+(``rob_box_music.render_mode.render_route``). Id ``render:<способ>`` — заказ ``edit_music`` собирает код: модель на
+«дальше вживую» завела бы второй сет, а «дальше готовые» грамматика читает как пьесу «готовые». Идёт ли сет, говорит
+ход (``in_set``): под ним «играй вживую» меняет сет, без него — заказывает музыку. Так же и «следующий трек» под сетом
+(``rob_box_music.next_track.next_route``, id ``next:track``): модель обещала переключить и не звала ничего. Сет, который
+ждёт конца заказанной песни (``set_break``), — тоже сет: на «следующий трек» посреди неё модель заказала ту же песню ещё
+раз, да с платной генерацией, а на «вернись к сету» сказала, что он вернётся сам (26.12). Обе просьбы — один путь.
+
 Третий путь — «заказ пьесы по имени» (#3609): вся реплика — «сыграй калинку» (:func:`.known_piece.named_order`), и пьеса
 с этим именем есть в библиотеках робота. Есть ли она, знает процесс музыки: его спрашивает порт ``known``. Id
 ``play:named`` — форма хода собирает заказ кодом, без модели. Реплика, где просят ещё что-то
@@ -33,6 +41,8 @@ from rob_box_dialog.code_order import asks_more
 from rob_box_dialog.knowledge import EDIT_OTHER_OWNER_STEMS, PLAY_ROUTE, PROVIDER_USABLE_HEALTH
 from rob_box_dialog.words import has_word
 from rob_box_music.choice import Chooser
+from rob_box_music.next_track import next_route
+from rob_box_music.render_mode import render_route
 from rob_box_music.source import SingContext, choose_sing
 from rob_box_music.track_edit import edit_route
 
@@ -61,36 +71,56 @@ def knows_nothing(text: str) -> bool:
 
 
 class SingRouteHost:
-    """``(реплика, прошлые реплики, играет ли музыка, назван ли голос реестра) -> id пути пения``: контекст процесса
-    диалога → ``choose_sing`` → строка лога ``<метка> [source] пение … кандидаты=[…] → <id> (code|chooser:…)``.
+    """``(реплика, прошлые реплики, играет ли музыка, назван ли голос реестра, идёт ли сет) -> id пути``: контекст
+    процесса диалога → ``choose_sing`` → строка лога
+    ``<метка> [source] пение … кандидаты=[…] → <id> (code|chooser:…)``.
     ``states`` — состояния провайдеров (доска ``ProviderStateReporter``), ``chooser`` — тот же выбиратель, что у пути
     музыки (``chooser_from_env``); ``mark`` — метка строки лога: у Личности :data:`MARK`, у чата Telegram — своя
     (:meth:`for_log`, ревью #4153: ход чата не принимается за голосовой путь); ``known`` — порт к библиотекам музыки:
-    ``реплика -> назвала ли она пьесу, которую робот знает``."""
+    ``реплика -> назвала ли она пьесу, которую робот знает``; ``live`` — идёт ли вечер вживую
+    (``evening.live_evening``, #6949): поёт сам робот, генерация — только названная («сгенерируй песню»); ``waits`` —
+    ждёт ли сет конца отдельного заказа (``set_break.set_waits``)."""
 
     def __init__(
         self, chooser: Chooser, states: Callable[[], Sequence[Any]], log: Callable[[str], Any], mark: str = MARK,
-        known: Callable[[str], bool] = knows_nothing,
+        known: Callable[[str], bool] = knows_nothing, live: Callable[[], bool] = lambda: False,
+        waits: Callable[[], bool] = lambda: False,
     ) -> None:
         self._chooser = chooser
         self._states = states
         self._log = log
         self._mark = mark
         self._known = known
+        self._live = live
+        self._waits = waits
 
     def for_log(self, mark: str) -> "SingRouteHost":
-        """Тот же путь пения (выбиратель, доска провайдеров и порт к музыке — одни), строки лога — с другой меткой:
-        хост чата."""
-        return SingRouteHost(self._chooser, self._states, self._log, mark, self._known)
+        """Тот же путь пения (выбиратель, доска провайдеров, порт к музыке, вечер и сет — одни), строки лога — с другой
+        меткой: хост чата."""
+        return SingRouteHost(self._chooser, self._states, self._log, mark, self._known, self._live, self._waits)
 
-    def __call__(self, text: str, recent: Sequence[str], playing: bool, voiced: bool = False) -> str:
+    def __call__(self, text: str, recent: Sequence[str], playing: bool, voiced: bool = False,
+                 in_set: bool = False) -> str:
+        waits = self._waits()
+        in_set = in_set or waits
+        skip = next_route(text, in_set, waits)
+        if skip:
+            what = "сет ждёт конца заказа, зовут обратно" if waits else "идёт сет, просят следующий трек"
+            self._log(f"{self._mark} [next] путь хода {skip}: {what}, заказ — кодом")
+            return skip
+        way = render_route(text, in_set)
+        if way:
+            what = "сет" if in_set else "музыку"
+            self._log(f"{self._mark} [render] путь хода {way}: чем играть {what} дальше, заказ — кодом")
+            return way
         if not voiced and self._sung_piece(text):
             return NAMED_ROUTE
-        health = gen_health(self._states())
-        ctx = SingContext(tuple(recent), playing, not health or health in PROVIDER_USABLE_HEALTH, health, voiced)
-        route = choose_sing(text, ctx, self._chooser)
+        health, live = gen_health(self._states()), self._live()
+        gen_ok = not live and (not health or health in PROVIDER_USABLE_HEALTH)
+        route = choose_sing(text, SingContext(tuple(recent), playing, gen_ok, health, voiced), self._chooser)
         if route.id:
-            self._log(f"{self._mark} {route.line()}{' голос назван' if voiced else ''}")
+            why = f"{' голос назван' if voiced else ''}{' вечер вживую' if live else ''}"
+            self._log(f"{self._mark} {route.line()}{why}")
             return route.id
         edit = "" if has_word(text, EDIT_OTHER_OWNER_STEMS) else edit_route(text, playing)
         if edit:

@@ -10,6 +10,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "scripts" / "telegram"))
 
+import channel_lib as lib  # noqa: E402
 import studio_reply as reply  # noqa: E402
 
 
@@ -58,8 +59,8 @@ def test_an_empty_or_missing_queue_is_said_plainly(tmp_path, monkeypatch):
 
 def test_long_headlines_are_cut_on_a_word():
     long = "<b>" + "очень длинный заголовок поста " * 6 + "</b>"
-    assert reply._headline(long).endswith("…") and len(reply._headline(long)) <= 90
-    assert reply._headline("без жирного заголовка") == "без жирного заголовка"
+    assert lib.headline(long).endswith("…") and len(lib.headline(long)) <= 90
+    assert lib.headline("без жирного заголовка") == "без жирного заголовка"
 
 
 def test_each_queued_post_says_what_it_comes_out_with(tmp_path, monkeypatch):

@@ -18,8 +18,11 @@ from rob_box_music import knowledge as kn
 from rob_box_music import material as mt
 from rob_box_music.diversity import MusicHistory
 from rob_box_music.choice import DeterministicChooser, penalty, recency
+from rob_box_music.lyrics import sung_language
 from rob_box_music.model import Key, PitchEvent
 from rob_box_music.works import SCORE, WorkCandidate, key_slot
+from rob_box_dialog.knowledge import TOOL_CLASSES
+from rob_box_dialog.respond import ActionResult, phrase_from_result
 from rob_box_dialog_host.media_phrases import launch_text, piece_text
 from rob_box_voice.core.music_turn import Launch, ok_text
 
@@ -38,10 +41,11 @@ class Scores:
     def search(self, query, limit=8):
         return tuple(self.materials)
 
-    def work_candidates(self, ref, limit=8, hooks=()):
-        """Все материалы — партитуры произведения (как их нашёл бы индекс по словам названия)."""
+    def work_candidates(self, ref, limit=8, hooks=(), sung=False):
+        """Все материалы — партитуры произведения (как их нашёл бы индекс по словам названия); ``sung`` — со словами."""
         return [WorkCandidate(mid, SCORE, m.title, m.composer, ref.title_match(m.title, len(ref.title)),
-                              1.0 if ref.composer else 0.0, 1.0) for mid, m in self.materials.items()][:limit]
+                              1.0 if ref.composer else 0.0, 1.0)
+                for mid, m in self.materials.items() if sung_language(m) or not sung][:limit]
 
     def composer_role(self, word):
         return None  # индекс не знает слова — решает artist записей RTTTL
@@ -103,7 +107,7 @@ def test_toccata_with_eight_refused_scores_plays_the_rtttl_of_the_work():
     assert data["melody_id"] == "toccata" and data["played"]["source"] == "rtttl"
     assert data["played"]["scores_failed"] == 8 and data["played"]["replacement_for"] is None
     assert asked == ["токкату"]
-    assert data["message"] == "Ставлю «Toccata», Бах — мелодией, нот для полной аранжировки нет."
+    assert data["message"] == "Ставлю «Toccata», Бах."
     rig.clock.run_until(rig.clock.beat + 2)
     assert [e["track_id"] for e in _started(rig)] == [data["track_id"]]
 
@@ -194,11 +198,14 @@ def test_old_whole_name_search_still_plays_before_the_nearest():
 
 
 def test_the_voice_says_the_phrase_built_from_the_tool_result():
-    """R6: голос (ход LLM, ``music_turn``) говорит фразу из ``played`` результата, а не текст модели."""
+    """R6: голос говорит фразу из ``played`` результата, а не текст модели и не общее «Включаю музыку.»: с 28.10 по
+    26.12 ход диалога её не читал, и робот не называл ни пьесу, ни замену."""
     rig = _rig()
     data = _tools(rig, hooks=("toccata",), table=TOCCATA).execute(intent="melody", text="сыграй токкату").data
     launch = Launch("request_music", {"intent": "melody", "text": "сыграй токкату"}, True, repr(data))
-    assert ok_text(launch) == data["message"] == "Ставлю «Toccata», Бах — мелодией, нот для полной аранжировки нет."
+    assert ok_text(launch) == data["message"] == "Ставлю «Toccata», Бах."
+    outcome = ActionResult("t1/0", 1, "personality", "request_music", TOOL_CLASSES["request_music"], "done", None, data)
+    assert phrase_from_result(outcome).text == data["message"]
 
 
 def test_piece_phrase_names_what_plays_and_what_it_replaced():
@@ -210,7 +217,7 @@ def test_piece_phrase_names_what_plays_and_what_it_replaced():
     played = {"title": "Toccata", "source": "rtttl", "replacement_for": None}
     assert launch_text("Включаю музыку.", {"played": played, "instrument": "xylophone",
                                            "instrument_played": "xylophone"}) == (
-        "Ставлю «Toccata» — мелодией, нот для полной аранжировки нет. Играю на ксилофоне.")
+        "Ставлю «Toccata». Играю на ксилофоне.")
     assert launch_text("Включаю музыку.", {}) == "Включаю музыку."
 
 

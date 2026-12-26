@@ -22,7 +22,7 @@
 #
 # Env:
 #   ROBOT_HOST=10.1.1.22  (default)
-#   SSHPASS=open          (default)
+#   Вход на плату — ключом: docs/runbooks/ssh-keys.md
 # ============================================================================
 
 set -e
@@ -31,7 +31,6 @@ SCRIPT_NAME="watchdog-tts"
 LOG_PREFIX="[${SCRIPT_NAME}]"
 ROBOT_HOST="${ROBOT_HOST:-10.1.1.22}"
 ROBOT_USER="${ROBOT_USER:-ros2}"
-SSHPASS_VAL="${SSHPASS:-open}"
 SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5"
 
 # thresholds
@@ -57,7 +56,7 @@ log()  { [ "$QUIET" = "1" ] && [ "${1:-INFO}" = "INFO" ] && return 0; printf '%s
 err()  { printf '%s %s ERROR %s\n' "$LOG_PREFIX" "$(date -Iseconds)" "$*" >&2; }
 
 robot_ssh() {
-    sshpass -p "$SSHPASS_VAL" ssh $SSH_OPTS "${ROBOT_USER}@${ROBOT_HOST}" "$@"
+    ssh -n -o BatchMode=yes $SSH_OPTS "${ROBOT_USER}@${ROBOT_HOST}" "$@"
 }
 
 # 1. Publisher count на /voice/tts/request через DDS (ros2 topic info).

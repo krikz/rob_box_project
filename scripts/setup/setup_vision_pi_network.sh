@@ -65,17 +65,17 @@ EOF
 
 # Копирование конфига
 echo "📤 Копирование конфига на Vision Pi..."
-sshpass -p "$VISION_PASS" scp -o StrictHostKeyChecking=no /tmp/netplan-vision.yaml $VISION_USER@$VISION_HOST:/tmp/
+scp -o BatchMode=yes -o StrictHostKeyChecking=no /tmp/netplan-vision.yaml $VISION_USER@$VISION_HOST:/tmp/
 
 # Применение конфига
 echo "⚙️  Применение netplan конфига..."
-sshpass -p "$VISION_PASS" ssh -o StrictHostKeyChecking=no $VISION_USER@$VISION_HOST \
+ssh -n -o BatchMode=yes -o StrictHostKeyChecking=no $VISION_USER@$VISION_HOST \
     "echo '$VISION_PASS' | sudo -S install -m 600 /tmp/netplan-vision.yaml /etc/netplan/50-cloud-init.yaml && rm -f /tmp/netplan-vision.yaml && \
      echo '$VISION_PASS' | sudo -S netplan apply"
 
 # Добавление USB power и SPI
 echo "🔌 Настройка USB power и SPI..."
-sshpass -p "$VISION_PASS" ssh -o StrictHostKeyChecking=no $VISION_USER@$VISION_HOST \
+ssh -n -o BatchMode=yes -o StrictHostKeyChecking=no $VISION_USER@$VISION_HOST \
     "echo '$VISION_PASS' | sudo -S bash -c \"grep -q 'usb_max_current_enable=1' /boot/firmware/config.txt || echo -e '\\nusb_max_current_enable=1\\ndtparam=spi=on' >> /boot/firmware/config.txt\""
 
 # Проверка результата
@@ -83,7 +83,7 @@ echo ""
 echo "✅ Настройка завершена!"
 echo ""
 echo "📊 Состояние сети:"
-sshpass -p "$VISION_PASS" ssh -o StrictHostKeyChecking=no $VISION_USER@$VISION_HOST \
+ssh -n -o BatchMode=yes -o StrictHostKeyChecking=no $VISION_USER@$VISION_HOST \
     'ip -br addr show eth0 wlan0; echo ""; echo "Маршруты:"; ip route show | grep default' 2>&1 | grep -v "warning:"
 
 echo ""

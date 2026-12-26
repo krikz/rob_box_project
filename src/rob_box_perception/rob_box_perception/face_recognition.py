@@ -75,10 +75,11 @@ COVERAGE``), и отдельно — не срезана ли ИМЕННО ве�
 лучшего кадра трека из УЖЕ пропущенных — отдельная роль той же величины
 (``face_tracker._observation_score``, ``SCORE_WEIGHT_SHARPNESS``).
 
-Все причины отказа (``dark``/``flat``/``clipped_coverage``/``clipped_top``/``blurry``) считаются
+Все причины отказа (``unlit``/``dark``/``flat``/``clipped_coverage``/``clipped_top``/``blurry``) считаются
 в один словарь и отдаются в :meth:`stats` — issue #2749 и #2774 прямо
 требуют, чтобы этот фильтр был видимым, а не вторым тихим источником
-«почему робот меня не видит».
+«почему робот меня не видит». ``unlit`` — отказ особый: чёрное и лицо, и фон
+вокруг, это выдумка детектора, и события о ней нода не публикует (#3780).
 
 **Выравнивание по точкам лица** (issue #2773). Когда детектор отдаёт 5
 точек (``det['landmarks']`` — плоский список из 10 float, normalized [0,1]
@@ -109,7 +110,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from rob_box_perception.face_embedding import align_face, crop_face, encode_jpeg, sharpness
 from rob_box_perception.face_look import remark_events
-from rob_box_perception.face_quality import CropSamples, Limits, judge
+from rob_box_perception.face_quality import CropSamples, Limits, judge, unlit
 from rob_box_perception import face_voice_binding as fvb
 from rob_box_perception.face_epithet import NO_NAMER
 from rob_box_perception.face_frontality import encounter_gate, estimate_pose, frame_identity
@@ -231,6 +232,27 @@ def _with_remarks(detections: Optional[List[Dict[str, Any]]],
     out = detections if detections is not None else []
     out.extend(remarks)
     return out
+
+
+def _bbox_of(det: Dict[str, Any]) -> Tuple[float, float, float, float]:
+    """Бокс детекции: центр и размеры в долях кадра."""
+    return (
+        float(det.get('bbox_cx', 0.0)),
+        float(det.get('bbox_cy', 0.0)),
+        float(det.get('bbox_w', 0.0)),
+        float(det.get('bbox_h', 0.0)),
+    )
+
+
+def _in_sight(detections: Optional[List[Dict[str, Any]]], image: Any, margin: float,
+              limits: Limits) -> Tuple[Optional[List[Dict[str, Any]]], int]:
+    """Детекции, где лицо можно разглядеть, и сколько убрано. Снимок чёрный целиком (``face_quality.unlit``) - лица там
+    нет: ни события, ни трека, ни Встречи (#3780)."""
+    if not detections or image is None:
+        return detections, 0
+    seen = [det for det in detections if not unlit(crop_face(image, _bbox_of(det), margin=margin), limits)]
+    black = len(detections) - len(seen)
+    return (seen if black else detections), black
 
 
 class FaceRecognizer:
@@ -358,6 +380,7 @@ class FaceRecognizer:
         #: Что ворота качества измерили у последнего годного и последнего отброшенного кропа (``face_quality``).
         self._crop_samples = CropSamples()
         self._crop_rejected_by_reason: Dict[str, int] = {
+            'unlit': 0,     # снимок чёрный вместе с фоном: лица там нет, события тоже (issue #3780)
             'dark': 0,      # средняя яркость ниже min_crop_mean (issue #2749)
             'flat': 0,      # контраст p95-p5 ниже min_crop_contrast (issue #2749)
             'clipped_coverage': 0,  # coverage ниже порога (issue #2774, #4544)
@@ -408,10 +431,13 @@ class FaceRecognizer:
             now: время для тестов; ``None`` → ``time.monotonic()``.
 
         Returns:
-            Тот же список. Поля ``embedding_id`` / ``display_name`` /
-            ``attributes_json`` заполнены там, где узнавание получилось.
+            Те же словари без «лиц» на чёрном месте кадра (:func:`_in_sight`).
+            Поля ``embedding_id`` / ``display_name`` / ``attributes_json``
+            заполнены там, где узнавание получилось.
         """
         ts = time.monotonic() if now is None else float(now)
+        detections, black = _in_sight(detections, image, self._crop_margin, self._limits)
+        self._reject_crop('unlit', black)
         remarks, self._last_camera = remark_events(self._namer, detections, self._last_camera)
 
         if not detections or image is None or self._embedder is None:
@@ -485,12 +511,7 @@ class FaceRecognizer:
         bboxes: List[Any] = []
         face_px_list: List[float] = []
         for det in detections:
-            bbox = (
-                float(det.get('bbox_cx', 0.0)),
-                float(det.get('bbox_cy', 0.0)),
-                float(det.get('bbox_w', 0.0)),
-                float(det.get('bbox_h', 0.0)),
-            )
+            bbox = _bbox_of(det)
             bboxes.append(bbox)
             # Короткая сторона лица в пикселях — по ней решается и
             # «эмбеддить ли», и «годится ли на Встречу» (ADR-0123 §3).
@@ -562,11 +583,11 @@ class FaceRecognizer:
 
         return embed_crops, snapshot_crops, face_px_list
 
-    def _reject_crop(self, reason: str) -> None:
+    def _reject_crop(self, reason: str, count: int = 1) -> None:
         """Счётчики отказа ворот качества кропа — сумма + причина (issue #2774)."""
-        self._crop_rejected_total += 1
+        self._crop_rejected_total += count
         self._crop_rejected_by_reason[reason] = (
-            self._crop_rejected_by_reason.get(reason, 0) + 1
+            self._crop_rejected_by_reason.get(reason, 0) + count
         )
 
     def _quality_reject_reason(self, snap: Any, aligned: Optional[Any]) -> Optional[str]:

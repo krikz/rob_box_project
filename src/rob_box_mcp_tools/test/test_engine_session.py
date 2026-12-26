@@ -18,6 +18,7 @@ from unittest.mock import patch
 import pytest
 
 from rob_box_mcp_tools.engine.player_owner import PlayerOwner
+from rob_box_mcp_tools.engine.record_eq import FLAT
 from rob_box_mcp_tools.engine.renardo_adapter import HANDOFF_STOP_BEATS, RenardoAdapter
 from rob_box_mcp_tools.engine.search import ThemeHits
 from rob_box_mcp_tools.engine.session import NEARLY_LEAD_BEATS, SetSession, compose_source
@@ -236,7 +237,7 @@ def test_track_energy_moves_the_master_trim_over_the_blend_and_stop_resets_it():
     assert all(m["trimLag"] == pytest.approx(BLEND * 60.0 / BPM) for _b, m in sets[1:]), "переезд за блэнд"
     with patch("rob_box_mcp_tools.engine.renardo_adapter.time.sleep"):
         rig.session.stop()
-    assert _master(rig)[-1][1] == {"trimLag": kn.TRIM_LAG_S, **kn.MASTER_DEFAULTS}
+    assert _master(rig)[-1][1] == {"trimLag": kn.TRIM_LAG_S, **FLAT, **kn.MASTER_DEFAULTS}
 
 
 def _tap_master(rig):
@@ -288,7 +289,7 @@ def test_stop_ends_the_arc():
     with patch("rob_box_mcp_tools.engine.renardo_adapter.time.sleep"):
         rig.session.stop()
     seen = len(_master(rig))
-    assert _master(rig)[-1][1] == {"trimLag": kn.TRIM_LAG_S, **kn.MASTER_DEFAULTS}
+    assert _master(rig)[-1][1] == {"trimLag": kn.TRIM_LAG_S, **FLAT, **kn.MASTER_DEFAULTS}
     rig.clock.run_until(s0 + _form(rig))
     assert len(_master(rig)) == seen, "после стопа дуга молчит: trim 0 остаётся"
 
@@ -300,7 +301,8 @@ def test_master_defaults_are_the_synthdef_defaults_and_trim_sits_after_the_dynam
     code = "\n".join(line.split("//", 1)[0] for line in scd.splitlines())
     head = code.index("|", code.index("SynthDef.new(\\masterfilter"))
     args = dict(item.split("=") for item in "".join(code[head + 1:code.index("|", head + 1)].split()).split(","))
-    assert {k: float(args[k]) for k in kn.MASTER_DEFAULTS} == dict(kn.MASTER_DEFAULTS)
+    knobs = {**FLAT, **kn.MASTER_DEFAULTS}
+    assert {k: float(args[k]) for k in knobs} == knobs
     assert float(args["trim"]) == 0.0 and "trimLag" in args
     assert code.index("out = out * Lag.kr(gain, lag);") < code.index("Lag.kr(trimDb.dbamp, trimLag)") < code.index(
         "ReplaceOut.ar(")

@@ -26,7 +26,7 @@ from rob_box_dialog_msgs.msg import SoundEvent, SpeechEvent
 from rob_box_dialog_host.tts_voice_registry import (gender_of, known_provider, role_voices_for, tts_context_fields,
                                                     voices_for)
 
-from . import clip_end, perform_ask
+from . import clip_end, perform_ask, perform_host
 from rob_box_dialog_host.music_player_state import parse_music_event
 from .demand_timer import DemandTimer
 from .perform_host import TICK_S, PerformHost
@@ -186,6 +186,11 @@ def performer(node: Any) -> Optional[PerformHost]:
     return getattr(getattr(node, "_tool_executor", None), "performer", None)
 
 
+def recited(node: Any) -> Optional[str]:
+    """Текст последнего выступления для тулов хода (:func:`.perform_host.recited`)."""
+    return perform_host.recited(performer(node))
+
+
 def begin_turn(node: Any, user_input: str) -> None:
     """Tier-1 плана по словам человека этого хода («а потом …»)."""
     planner = _planner(node)
@@ -312,5 +317,5 @@ def perform_busy(node: Any, driving: bool = False) -> Busy:
 
 __all__ = ["PLAN_EVENT_TOPIC", "TTS_PROVIDER_STATE_TOPIC", "begin_turn", "make_tool_executor",
            "note_perform_end", "note_perform_speech", "on_music", "on_music_event", "on_sound", "on_speech",
-           "on_the_way", "on_tts_provider_state", "perform_busy", "performer", "robot_voice", "speech_gender",
-           "tts_context"]
+           "on_the_way", "on_tts_provider_state", "perform_busy", "performer", "recited", "robot_voice",
+           "speech_gender", "tts_context"]

@@ -1100,10 +1100,9 @@ def test_normal_crop_not_rejected_by_quality_gate():
 
 
 def test_phantom_shadow_track_never_records_encounter():
-    """Прямое воспроизведение issue #2749: трек промоутится геометрией
-    (Встреча состоялась по правилам ADR-0123 §3), но ни один кроп трека
-    не проходит ворота качества -> эмбеддинга у Встречи нет -> запись в
-    FaceStore не создаётся ("выдумка не доезжает до Личности").
+    """Прямое воспроизведение issue #2749: детектор держит «лицо» на тени в
+    тёмной комнате. С #3780 оно не доходит и до трека: Встречи нет, события
+    нет, записи в FaceStore нет ("выдумка не доезжает до Личности").
     """
     pytest.importorskip('cv2')  # без cv2 пиксельные ворота открыты (degraded)
     tracker = FaceTracker(min_track_sec=1.0, min_face_px=48.0, max_gap_sec=5.0)
@@ -1114,14 +1113,13 @@ def test_phantom_shadow_track_never_records_encounter():
     frame = make_black_frame()
 
     for t in (0.0, 0.5, 1.0):
-        rec.process([make_detection(w=0.5, h=0.5)], frame, now=t)
+        assert rec.process([make_detection(w=0.5, h=0.5)], frame, now=t) == []
 
     assert store.record_encounter_calls == [], (
         'фантом issue #2749: почти чёрный кроп не должен родить запись в базе'
     )
-    assert rec.stats()['encounters_total'] == 1, 'трек всё же промоутнулся геометрией'
-    assert rec.stats()['crop_rejected_total'] >= 1
-    assert log.has('warn')
+    assert rec.stats()['encounters_total'] == 0 and not log.has('warn')
+    assert rec.stats()['crop_rejected_total'] == 3
 
 
 def test_crop_rejected_total_accumulates_across_frames():
@@ -1161,8 +1159,9 @@ def test_crop_quality_thresholds_are_configurable_not_hardcoded():
     assert rec.stats()['crop_rejected_total'] == 0
 
 
-def test_black_crop_rejected_reason_is_dark():
-    """Причина отказа чёрного кропа — 'dark' (mean ниже порога), не другая."""
+def test_black_crop_rejected_reason_is_unlit():
+    """Причина отказа чёрного кропа — 'unlit' (чёрное вместе с фоном, #3780), не другая. 'dark' — лицо чёрное, а фон
+    светлый: ``test_face_quality.py``."""
     pytest.importorskip('cv2')  # без cv2 пиксельные ворота открыты (degraded)
     embedder = FakeEmbedder()
     store = FakeStore()
@@ -1172,11 +1171,7 @@ def test_black_crop_rejected_reason_is_dark():
     rec.process([make_detection(w=0.5, h=0.5)], frame, now=0.0)
 
     reasons = rec.stats()['crop_rejected_by_reason']
-    assert reasons['dark'] == 1
-    assert reasons['flat'] == 0
-    assert reasons['clipped_coverage'] == 0
-    assert reasons['clipped_top'] == 0
-    assert reasons['blurry'] == 0
+    assert {reason: count for reason, count in reasons.items() if count} == {'unlit': 1}
 
 
 # ============================================================================

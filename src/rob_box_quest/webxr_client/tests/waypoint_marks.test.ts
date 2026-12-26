@@ -222,6 +222,23 @@ describe("метки точек: атлас подписей для плана �
     marks.dispose();
   });
 
+  it("имена мебели — свои места после имён точек; одинаковые — одно место, и на пол они не ложатся (issue #5473)", () => {
+    const marks = createWaypointMarks();
+    marks.set([{ name: "стул", point: { x: 0, z: -4 } }]);
+    const before = marks.atlas();
+    marks.setPlanNames(["стул", "диван Барсик", "стул"]);
+    const { cells, planCells } = marks.atlas();
+    expect([...cells.keys()]).toEqual(["стул"]);
+    expect([...planCells.keys()]).toEqual(["стул", "диван Барсик"]);
+    expect(cells.get("стул")).toEqual(before.cells.get("стул"));
+    expect(planCells.get("стул")!.u0).toBeCloseTo(cells.get("стул")!.u1, 9);
+    expect(marks.visibleCount()).toBe(1);
+    // Мебель та же — таблицы те же: план не перерисовывается.
+    marks.setPlanNames(["стул", "диван Барсик"]);
+    expect(marks.atlas().planCells).toBe(planCells);
+    marks.dispose();
+  });
+
   it("подпись, которой не хватило места в атласе, в таблицу не попадает", () => {
     const marks = createWaypointMarks();
     const many = Array.from({ length: MAX_WAYPOINT_MARKS }, (_, index) => ({

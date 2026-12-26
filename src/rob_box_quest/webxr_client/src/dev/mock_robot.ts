@@ -555,6 +555,12 @@ export class MockRobot {
     return { type: "nav_waypoints", map: points.length > 0 ? "мастерская" : "", points, ts_ms: now };
   }
 
+  /** Событие map_items: мебель помещения и его стены, в `map` (issue #5473). */
+  mapItemsEvent(now: number): Record<string, unknown> {
+    const walls = this.world.segments.filter((s) => s.kind === "wall").map((s) => [s.ax, s.ay, s.bx, s.by]);
+    return { type: "map_items", items: this.world.furniture ?? [], walls, ts_ms: now };
+  }
+
   /** JSON_EVENT всем подключённым сессиям (nav_status у сервера — так же). */
   broadcastEvent(event: Record<string, unknown>): void {
     for (const s of this.sessions) if (s.authenticated) s.sendEvent(event);
@@ -850,8 +856,9 @@ export class MockRobot {
     if (now - session.lastStateUpdateMs >= 5000) {
       session.lastStateUpdateMs = now;
       this.sendSupervisorState(session);
-      // Точки навигации — тем же шагом, что у сервера (core/waypoints.py, issue #5698).
+      // Точки навигации, мебель и стены — тем же шагом, что у сервера (core/waypoints.py, core/map_items.py).
       session.sendEvent(this.waypointsEvent(now));
+      session.sendEvent(this.mapItemsEvent(now));
     }
   }
 }

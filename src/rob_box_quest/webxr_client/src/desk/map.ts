@@ -1,3 +1,4 @@
+import { drawMapItems, itemRadius, ITEM_COLOR } from "./items";
 import { createLocalLayer } from "./local";
 import { createNavLayer, POSE_MAX_AGE_MS, type NavPlan } from "../nav/nav_layer";
 import type { CaptainBridgeOptions } from "../scene/captain_bridge";
@@ -14,6 +15,7 @@ export const mapMarkup = `
       <button id="d-minus" aria-label="Уменьшить план">−</button>
       <button id="d-plus" aria-label="Увеличить план">+</button>
       <button id="d-laser" class="active">Лидар</button>
+      <button id="d-items" class="active" title="Мебель и стены, которые робот запомнил на этой карте">Мебель</button>
       <button id="d-local" title="Ближний путь и стоимость проезда">Препятствия</button>
       <button id="d-tags">Метки</button>
       <span id="d-goal">Выберите точку</span>
@@ -34,7 +36,7 @@ export function createMap(opts: CaptainBridgeOptions, input: DeskInput, open: ()
   let serial = 0;
   let laser: LidarPoint[] = [];
   let scanTime = 0;
-  let showLaser = true, showTags = false, showLocal = false;
+  let showLaser = true, showItems = true, showTags = false, showLocal = false;
   let poseAt = -Infinity;
   const local = createLocalLayer();
   const trail: Target[] = [];
@@ -113,6 +115,7 @@ export function createMap(opts: CaptainBridgeOptions, input: DeskInput, open: ()
   get("d-plus").onclick = () => { zoom = Math.min(5, zoom * 1.25); };
   get("d-minus").onclick = () => { zoom = Math.max(1, zoom / 1.25); };
   get("d-laser").onclick = () => get("d-laser").classList.toggle("active", showLaser = !showLaser);
+  get("d-items").onclick = () => get("d-items").classList.toggle("active", showItems = !showItems);
   get("d-tags").onclick = () => get("d-tags").classList.toggle("active", showTags = !showTags);
   get("d-local").onclick = () => get("d-local").classList.toggle("active", showLocal = !showLocal);
   yaw.onclick = () => { if (selected) selected.yaw += Math.PI / 4; };
@@ -160,6 +163,8 @@ export function createMap(opts: CaptainBridgeOptions, input: DeskInput, open: ()
     const { left, top, scale, xy } = view;
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(image, left, top, grid.width * scale, grid.height * scale);
+    const furniture = showItems ? plan?.mapItems : null;
+    if (furniture) drawMapItems(ctx, furniture, view);
     const robot = grid.robot;
     ctx.strokeStyle = "#73ddfd";
     ctx.lineWidth = 1.6;
@@ -188,16 +193,18 @@ export function createMap(opts: CaptainBridgeOptions, input: DeskInput, open: ()
       }
       // Reserve all dots before placing any labels, including places
       // whose names have to be skipped on a narrow display.
-      const pins = showTags ? plan?.ceilingTags?.tags : plan?.waypoints;
-      for (const pin of pins ?? []) {
+      const pins = (showTags ? plan?.ceilingTags?.tags : plan?.waypoints) ?? [];
+      for (const pin of [...pins, ...furniture?.items ?? []]) {
         const [u, v] = xy(pin.x, pin.y);
         taken.push({ x: u - 3, y: v, width: 6 });
       }
-      function label(u: number, v: number, name: string, color: string) {
+      // reach: how far the mark itself extends from its centre, so that the name stays outside.
+      function label(u: number, v: number, name: string, color: string, reach = 3) {
         const width = ctx.measureText(name).width + 10;
         ctx.fillStyle = color;
         ctx.fillRect(u - 3, v - 3, 6, 6);
-        for (const [x, y] of [[u + 7, v], [u - width - 7, v], [u - width / 2, v - 24], [u - width / 2, v + 24]]) {
+        const side = reach + 4, above = reach + 21, centred = u - width / 2;
+        for (const [x, y] of [[u + side, v], [u - width - side, v], [centred, v - above], [centred, v + above]]) {
           if (x < 0 || y < 10 || x + width > w || y > h - 10) continue;
           if (taken.some(t => Math.abs(t.y - y) < 23 && x < t.x + t.width + 3 && x + width + 3 > t.x)) continue;
           taken.push({ x, y, width });
@@ -214,6 +221,10 @@ export function createMap(opts: CaptainBridgeOptions, input: DeskInput, open: ()
         }
       } else {
         for (const p of plan?.waypoints ?? []) label(...xy(p.x, p.y), p.name, "#dccfff");
+      }
+      // Подписи мебели — после точек: место точки важнее, на неё робота посылают.
+      for (const item of furniture?.items ?? []) {
+        label(...xy(item.x, item.y), item.name, ITEM_COLOR, itemRadius(item, view));
       }
     }
     function marker(p: Target, color: string) {

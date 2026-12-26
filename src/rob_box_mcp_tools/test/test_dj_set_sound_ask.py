@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from rob_box_mcp_tools.engine import engine_tools
+from rob_box_mcp_tools.engine import set_sides
 from rob_box_mcp_tools.engine.engine_tools import GenerateMusicTool, restyle_set, set_style
 from rob_box_mcp_tools.engine.gen import gen_session as gs
 from rob_box_mcp_tools.engine.gen.cover import cover_job, melody_notes
@@ -185,7 +185,7 @@ def test_the_next_set_joins_the_new_sound_to_the_old():
 ])
 def test_the_synth_plays_in_the_named_tempo_and_key(monkeypatch, heard, style, bpm, key):
     plans = []
-    monkeypatch.setattr(engine_tools, "look_plan", lambda *args: plans.append(look_plan(*args)) or plans[-1])
+    monkeypatch.setattr(set_sides, "look_plan", lambda *args: plans.append(look_plan(*args)) or plans[-1])
     dj, _req = _tools(_rig())
     data, (plan,) = _start(dj, heard), plans
     assert (data["style"], data["bpm"]) == (style, bpm or plan.bpm) and "source_note" not in data

@@ -113,7 +113,7 @@
 - **Silero** (`rob_box_voice.tts_providers.silero`) пишет числа и знаки словами (`spell_out`), конверт `<speak>` — на каждый чанк.
 - **Химера** (`rob_box_voice.tts_providers.chimera`) пишет числа и знаки словами и сама расставляет ударения.
 
-Yandex, Silero и Химера читают рэп без такта и пишут об этом строку в лог (решение Шифу 30.10).
+Yandex и Silero читают рэп без такта и пишут об этом строку в лог (решение Шифу 30.10). Химера читает куплет в такт: строки поёт движок по нотам, доли считает ядро (`rob_box_music.arrange.rap`), на сетку их ставит `chimera_verse.py` (#5542).
 
 Зачем: `tts_node` (и CLI) могут до вызова проверить `if not provider.capabilities().streaming: use sync path`. Это убирает неявный fallback `mini_max_provider.stream → synthesize` (см. ADR-0003 §2.4) и даёт **явный failure** вместо silent-degradation.
 

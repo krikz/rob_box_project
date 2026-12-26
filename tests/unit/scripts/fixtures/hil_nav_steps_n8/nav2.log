@@ -1,0 +1,66 @@
+2026-12-22T06:10:13.716525739Z [INFO] [1797919813.716276387] [bt_navigator]: Begin navigating from current location (0.00, 0.00) to (3.00, 0.00)
+2026-12-22T06:10:13.727696804Z [INFO] [1797919813.722397688] [planner_server]: Computing path to goal.
+2026-12-22T06:10:13.873349724Z [WARN] [1797919813.872840705] [planner_server]: Planner loop missed its desired rate of 20.0000 Hz. Current loop rate is 6.6667 Hz
+2026-12-22T06:10:14.371424886Z [INFO] [1797919814.371222923] [behavior_server]: Running spin
+2026-12-22T06:10:14.375050407Z [INFO] [1797919814.374802204] [behavior_server]: Turning 0.00 for spin behavior.
+2026-12-22T06:10:14.378033947Z [INFO] [1797919814.377550891] [behavior_server]: spin completed successfully
+2026-12-22T06:10:14.401779504Z [INFO] [1797919814.401559634] [controller_server]: Received a goal, begin computing control effort.
+2026-12-22T06:10:14.403851728Z [WARN] [1797919814.403383672] [controller_server]: No goal checker was specified in parameter 'current_goal_checker'. Server will use only plugin loaded general_goal_checker . This warning will appear once.
+2026-12-22T06:10:14.412292013Z [WARN] [1797919814.408222528] [controller_server]: No progress checker was specified in parameter 'current_progress_checker'. Server will use only plugin loaded progress_checker . This warning will appear once.
+2026-12-22T06:10:14.419855871Z [WARN] [1797919814.413340903] [controller_server]: No path handler was specified in parameter 'current_path_handler'. Server will use only plugin loaded PathHandler . This warning will appear once.
+2026-12-22T06:10:14.909067915Z [WARN] [1797919814.908732526] [bt_navigator_navigate_to_pose_rclcpp_node]: Path validation failed. Invalid pose indices: [81]
+2026-12-22T06:10:14.913086918Z [INFO] [1797919814.912787640] [planner_server]: Computing path to goal.
+2026-12-22T06:10:15.016367747Z [WARN] [1797919815.015779968] [planner_server]: Planner loop missed its desired rate of 20.0000 Hz. Current loop rate is 10.0000 Hz
+2026-12-22T06:10:15.028235627Z [WARN] [1797919815.027927368] [controller_server]: Control loop missed its desired rate of 20.0000 Hz. Current loop rate is 33.3333 Hz.
+2026-12-22T06:10:15.069497977Z [INFO] [1797919815.069274291] [controller_server]: Passing new path to controller.
+2026-12-22T06:10:16.044728895Z [WARN] [1797919816.044353783] [bt_navigator_navigate_to_pose_rclcpp_node]: Path validation failed. Invalid pose indices: [88]
+2026-12-22T06:10:16.047928268Z [INFO] [1797919816.046049192] [planner_server]: Computing path to goal.
+2026-12-22T06:10:16.187160349Z [INFO] [1797919816.173286781] [controller_server]: Passing new path to controller.
+2026-12-22T06:10:17.175628130Z [INFO] [1797919817.175400722] [global_costmap.global_costmap]: StaticLayer: Resizing static layer to 211 X 140 at 0.050000 m/pix
+2026-12-22T06:10:17.534355785Z [WARN] [1797919817.531994228] [controller_server]: Control loop missed its desired rate of 20.0000 Hz. Current loop rate is 25.0000 Hz.
+2026-12-22T06:10:17.608398830Z [WARN] [1797919817.608222996] [bt_navigator_navigate_to_pose_rclcpp_node]: Path validation failed. Invalid pose indices: [75]
+2026-12-22T06:10:17.613057556Z [INFO] [1797919817.612574426] [planner_server]: Computing path to goal.
+2026-12-22T06:10:18.591739329Z [WARN] [1797919818.580389041] [controller_server]: Control loop missed its desired rate of 20.0000 Hz. Current loop rate is 20.0000 Hz.
+2026-12-22T06:10:18.668580671Z [WARN] [1797919818.667972764] [planner_server]: Planner loop missed its desired rate of 20.0000 Hz. Current loop rate is 0.9709 Hz Waited 0.550000s for costmap update.
+2026-12-22T06:10:18.727038054Z [INFO] [1797919818.722447847] [controller_server]: Passing new path to controller.
+2026-12-22T06:10:20.177651764Z [INFO] [1797919820.177343745] [global_costmap.global_costmap]: StaticLayer: Resizing static layer to 261 X 140 at 0.050000 m/pix
+2026-12-22T06:10:20.477324795Z [WARN] [1797919820.477059480] [controller_server]: Control loop missed its desired rate of 20.0000 Hz. Current loop rate is 20.0000 Hz.
+2026-12-22T06:10:20.646956920Z [WARN] [1797919820.637723524] [bt_navigator_navigate_to_pose_rclcpp_node]: Path validation failed. Invalid pose indices: [63]
+2026-12-22T06:10:20.647076531Z [INFO] [1797919820.639333451] [planner_server]: Computing path to goal.
+2026-12-22T06:10:21.697100439Z [WARN] [1797919821.696284883] [planner_server]: Planner loop missed its desired rate of 20.0000 Hz. Current loop rate is 0.9434 Hz Waited 0.540000s for costmap update.
+2026-12-22T06:10:21.725017555Z [INFO] [1797919821.722435590] [controller_server]: Passing new path to controller.
+2026-12-22T06:10:22.180775978Z [INFO] [1797919822.180512681] [global_costmap.global_costmap]: StaticLayer: Resizing static layer to 261 X 141 at 0.050000 m/pix
+2026-12-22T06:10:25.616999794Z [WARN] [1797919825.605265154] [bt_navigator_navigate_to_pose_rclcpp_node]: Node timed out while executing service call to is_path_valid.
+2026-12-22T06:10:25.631231639Z [INFO] [1797919825.628734156] [planner_server]: Computing path to goal.
+2026-12-22T06:10:26.615655713Z [WARN] [1797919826.615401898] [controller_server]: Control loop missed its desired rate of 20.0000 Hz. Current loop rate is 14.2857 Hz.
+2026-12-22T06:10:26.694587484Z [WARN] [1797919826.693458872] [planner_server]: Planner loop missed its desired rate of 20.0000 Hz. Current loop rate is 0.9524 Hz Waited 0.550000s for costmap update.
+2026-12-22T06:10:26.728364272Z [WARN] [1797919826.727774753] [controller_server]: Control loop missed its desired rate of 20.0000 Hz. Current loop rate is 33.3333 Hz.
+2026-12-22T06:10:26.732449312Z [INFO] [1797919826.730328310] [controller_server]: Passing new path to controller.
+2026-12-22T06:10:30.683076379Z [WARN] [1797919830.681339525] [bt_navigator_navigate_to_pose_rclcpp_node]: Node timed out while executing service call to is_path_valid.
+2026-12-22T06:10:30.690782459Z [INFO] [1797919830.690425163] [planner_server]: Computing path to goal.
+2026-12-22T06:10:31.736878826Z [WARN] [1797919831.736500937] [planner_server]: Planner loop missed its desired rate of 20.0000 Hz. Current loop rate is 0.9524 Hz Waited 0.480000s for costmap update.
+2026-12-22T06:10:31.773226153Z [INFO] [1797919831.771534596] [controller_server]: Passing new path to controller.
+2026-12-22T06:10:33.675173578Z [WARN] [1797919833.674859818] [controller_server]: Control loop missed its desired rate of 20.0000 Hz. Current loop rate is 25.0000 Hz.
+2026-12-22T06:10:34.072125636Z [INFO] [1797919834.071840821] [controller_server]: Reached the goal!
+2026-12-22T06:10:34.092548376Z [INFO] [1797919834.092294709] [bt_navigator]: Goal succeeded
+2026-12-22T06:10:42.482161514Z [INFO] [1797919842.481937885] [bt_navigator]: Begin navigating from current location (2.77, -0.02) to (5.00, 0.00)
+2026-12-22T06:10:42.515138765Z [INFO] [1797919842.513539874] [planner_server]: Computing path to goal.
+2026-12-22T06:10:42.694300435Z [WARN] [1797919842.694073657] [planner_server]: Planner loop missed its desired rate of 20.0000 Hz. Current loop rate is 7.6923 Hz
+2026-12-22T06:10:42.811673775Z [INFO] [1797919842.811483941] [behavior_server]: Running spin
+2026-12-22T06:10:42.812640757Z [INFO] [1797919842.811646293] [behavior_server]: Turning 0.00 for spin behavior.
+2026-12-22T06:10:42.812680905Z [INFO] [1797919842.811759701] [behavior_server]: spin completed successfully
+2026-12-22T06:10:42.830714661Z [INFO] [1797919842.830177013] [controller_server]: Received a goal, begin computing control effort.
+2026-12-22T06:10:46.103034950Z [WARN] [1797919846.093290460] [controller_server]: Control loop missed its desired rate of 20.0000 Hz. Current loop rate is 16.6667 Hz.
+2026-12-22T06:10:46.392696714Z [WARN] [1797919846.392471380] [controller_server]: Control loop missed its desired rate of 20.0000 Hz. Current loop rate is 25.0000 Hz.
+2026-12-22T06:10:46.629056617Z [WARN] [1797919846.628697932] [bt_navigator_navigate_to_pose_rclcpp_node]: Node timed out while executing service call to is_path_valid.
+2026-12-22T06:10:46.631598323Z [INFO] [1797919846.631419712] [planner_server]: Computing path to goal.
+2026-12-22T06:10:47.756201257Z [WARN] [1797919847.753702551] [planner_server]: Planner loop missed its desired rate of 20.0000 Hz. Current loop rate is 0.8929 Hz Waited 0.560000s for costmap update.
+2026-12-22T06:10:47.788711414Z [INFO] [1797919847.788517265] [controller_server]: Passing new path to controller.
+2026-12-22T06:10:49.591772755Z [WARN] [1797919849.591616995] [controller_server]: Control loop missed its desired rate of 20.0000 Hz. Current loop rate is 20.0000 Hz.
+2026-12-22T06:10:55.570415853Z [WARN] [1797919855.570159593] [bt_navigator_navigate_to_pose_rclcpp_node]: Node timed out while executing service call to is_path_valid.
+2026-12-22T06:10:55.575067616Z [INFO] [1797919855.572828170] [planner_server]: Computing path to goal.
+2026-12-22T06:10:56.432714175Z [WARN] [1797919856.432497064] [controller_server]: Control loop missed its desired rate of 20.0000 Hz. Current loop rate is 7.6923 Hz.
+2026-12-22T06:10:56.825652952Z [WARN] [1797919856.825461322] [planner_server]: Planner loop missed its desired rate of 20.0000 Hz. Current loop rate is 0.8065 Hz Waited 0.610000s for costmap update.
+2026-12-22T06:10:56.870366731Z [INFO] [1797919856.870211008] [controller_server]: Passing new path to controller.
+2026-12-22T06:10:56.968122628Z [INFO] [1797919856.967905573] [controller_server]: Reached the goal!
+2026-12-22T06:10:56.990767907Z [INFO] [1797919856.988110979] [bt_navigator]: Goal succeeded

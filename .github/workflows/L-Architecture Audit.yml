@@ -120,21 +120,18 @@ jobs:
             echo "audit_ssh_config=" >> "$GITHUB_ENV"
           fi
 
+      # #5400: на платы аудит входит ключом выкатки deploy-runner. Без ключа, который платы знают, прогон кончается
+      # здесь: запасного входа по паролю нет. Файл ключа — в RUNNER_TEMP: у каждого раннера она своя, а /tmp у
+      # раннеров katana общая. Последний шаг его стирает.
       - name: Check Pi SSH access
         shell: bash
         env:
-          SSHPASS: ${{ secrets.ROBOT_SSH_PASS || format('{0}{1}', 'o', 'pen') }}
+          ROBBOX_DEPLOY_SSH_KEY: ${{ secrets.ROBBOX_DEPLOY_SSH_KEY }}
         run: |
           set -euo pipefail
-          if [ -z "${SSHPASS:-}" ]; then
-            echo "::error::Secret ROBOT_SSH_PASS is empty or not set. Add it in Settings -> Secrets and variables -> Actions (robot SSH password for $RUNTIME_USER)."
-            exit 1
-          fi
-          if ! command -v sshpass >/dev/null 2>&1; then
-            sudo apt-get update -qq
-            sudo apt-get install -y sshpass
-          fi
-          command -v sshpass
+          audit_ssh_key="${RUNNER_TEMP:?}/robbox_audit_key"
+          bash scripts/deploy/deploy_key.sh "$audit_ssh_key" host/common/ssh/authorized_keys
+          echo "audit_ssh_key=$audit_ssh_key" >> "$GITHUB_ENV"
           targets=("$RUNTIME_USER@$main_pi_ip")
           if [ "$CAPTURE_VISION" = "true" ]; then
             targets+=("$RUNTIME_USER@$vision_pi_ip")
@@ -145,7 +142,7 @@ jobs:
           # ssh_target_opts пуст или `-F <файл настроек ssh> ` (шаг выше). IPQoS=none — как в деплое (#5535).
           for target in "${targets[@]}"; do
             # shellcheck disable=SC2086  # ssh_target_opts — два слова или ничего
-            sshpass -e ssh $ssh_target_opts -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -o IPQoS=none "$target" "hostname"
+            ssh $ssh_target_opts -i "$audit_ssh_key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -o IPQoS=none "$target" "hostname"
           done
           echo "Runner: $(hostname)"
           echo "Main Pi: $RUNTIME_USER@$main_pi_addr port $main_pi_ssh_port"
@@ -170,8 +167,6 @@ jobs:
 
       - name: Capture Pi ROS2 runtime graphs
         shell: bash
-        env:
-          SSHPASS: ${{ secrets.ROBOT_SSH_PASS || format('{0}{1}', 'o', 'pen') }}
         run: |
           set -euo pipefail
           capture() {
@@ -182,6 +177,7 @@ jobs:
                         --remote-host "$host"
                         --remote-user "$RUNTIME_USER"
                         --remote-container "$container"
+                        --ssh-key "$audit_ssh_key"
                         --budget "$budget")
             if [ -n "$RUNTIME_TOPICS" ]; then
               args+=(--topics "$RUNTIME_TOPICS")
@@ -279,7 +275,7 @@ jobs:
             cat architecture/runtime-graph.md
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Last step, so the graph, artifacts and summary are published first.
+      # After the graph, artifacts and summary: they are published first.
       - name: Fail on new runtime findings
         if: inputs.fail_on_new
         run: |
@@ -287,3 +283,9 @@ jobs:
             --inventory architecture/inventory.json \
             --baseline architecture/runtime-baseline.json \
             --fail-on-new
+
+      # Файл ключа не остаётся на сборочной машине между прогонами (#5400), и после отказа любого шага выше тоже.
+      - name: "Remove the audit key (#5400)"
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP:?}/robbox_audit_key"

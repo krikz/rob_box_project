@@ -9,7 +9,7 @@
     voice_changed{requested, applied, provider}
 
 Перед воспроизведением - ``SpeechEnvelope``: RMS по окнам 40 мс из PCM, который
-уходит в ``play_audio``, ``t0 = now + output_latency_ms``.
+уходит в ``play_audio``, ``t0 = now + output_latency_ms``, и гласная каждого окна для губ лица (:mod:`.lips`).
 
 Отмена ``SpeechCancel`` - по ``speech_id`` или по эпохе агента (реплики не
 новее ``epoch``); реплики другой эпохи и другого агента не трогаются. Играющая
@@ -37,7 +37,9 @@ import numpy as np
 from rob_box_core.speech_client import ANY_AGENT, PRIORITY_OPERATOR_U8, VOICE_OWNER_AGENT
 from rob_box_dialog import knowledge as kn
 
+from ..tts_normalizer import spell_out
 from .demand_timer import DemandTimer
+from .lips import LOOK_BACK_S, Lips, lip_model
 from .speech_timing import PREFETCH_PROVIDER, Presynth, at_delay_s
 from .voice_owner import agent_voice
 
@@ -159,7 +161,31 @@ class SpeechRecord:
     t0_ns: Optional[int] = None  # момент первого звука (огибающая кусков потока, #3930)
     heard_s: float = 0.0  # сколько звука поток уже положил в буфер (#3930); 0 — не поток
     played_s: float = 0.0  # сколько из этого буфера плеер уже отдал в динамик
+    text: str = ""
+    provider: str = ""  # кто озвучил: у голоса Химеры своя модель губ
+    lips: Optional[Lips] = None  # губы реплики: следующий кусок потока продолжает прошлый
+    sounded: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float32))  # последнее из отданного
     wake: threading.Event = field(default_factory=threading.Event)
+
+
+def mouth(rec: SpeechRecord, audio: Any, sample_rate: int,
+          log: Callable[[str], None]) -> Tuple[List[float], List[int], int]:
+    """``(громкость, гласная, прошлых окон впереди)`` следующего куска реплики: губы пересматривают и конец прошлого
+    (:attr:`Lips.again`). Сбой губ речь не держит: рот откроется по громкости."""
+    samples = np.asarray(audio, dtype=np.float32)
+    samples = samples[:, 0] if samples.ndim > 1 else samples
+    try:
+        if rec.lips is None:
+            rec.lips = Lips(spell_out(rec.text), lip_model(rec.provider))
+        vowels, again = rec.lips.codes(samples, sample_rate, FRAME_MS), rec.lips.again
+    except Exception as exc:  # noqa: BLE001
+        log(f"⚠️ губы под речь не посчитаны: {type(exc).__name__}: {exc}")
+        vowels, again = [], 0
+    size = again * int(sample_rate * FRAME_MS / 1000)
+    before = np.concatenate([np.zeros(size, dtype=np.float32), rec.sounded])
+    before = before[len(before) - size:]
+    rec.sounded = np.concatenate([rec.sounded, samples])[-int(LOOK_BACK_S * sample_rate):]
+    return envelope_levels(np.concatenate([before, samples]), sample_rate), vowels, again
 
 
 class SpeechLedger:
@@ -182,7 +208,7 @@ class SpeechLedger:
                 del self._records[sid]
             for sid in [s for s, when in self._cancelled_ids.items() if now - when > STALE_RECORD_S]:
                 del self._cancelled_ids[sid]
-            rec = SpeechRecord(speech_id, meta, len(text), sentence_ends(text), touched=now,
+            rec = SpeechRecord(speech_id, meta, len(text), sentence_ends(text), touched=now, text=text,
                                cancelled=speech_id in self._cancelled_ids)
             if rec.cancelled:
                 rec.wake.set()
@@ -383,6 +409,7 @@ class SpeechOwner:
         if rec is None:
             return
         provider, applied = ctx.get("used_provider") or "", ctx.get("used_voice") or ""
+        rec.provider = provider
         prefetch = bool(ctx.get("prefetch"))  # commit=true взял готовый пред-синтез: подмену голоса сказал он сам
         if prefetch:
             provider = PREFETCH_PROVIDER
@@ -474,12 +501,13 @@ class SpeechOwner:
 
     def _publish_envelope(self, rec: SpeechRecord, audio: Any, sample_rate: int, t0_ns: Optional[int] = None) -> int:
         """Огибающая с ``t0`` (по умолчанию - сейчас + задержка вывода); возвращает ``t0`` в нс."""
+        levels, vowels, again = mouth(rec, audio, sample_rate, self._log)
         env = self._msgs.SpeechEnvelope()
         env.speech_id, env.turn_id, env.frame_ms = rec.speech_id, rec.meta.turn_id, FRAME_MS
         if t0_ns is None:
             t0_ns = self._node.get_clock().now().nanoseconds + self.output_latency_ms * 1_000_000
-        env.t0.sec, env.t0.nanosec = divmod(int(t0_ns), 1_000_000_000)
-        env.levels = envelope_levels(audio, sample_rate)
+        env.t0.sec, env.t0.nanosec = divmod(int(t0_ns) - again * FRAME_MS * 1_000_000, 1_000_000_000)
+        env.levels, env.vowel_hint = levels, vowels
         self._envelope_pub.publish(env)
         return int(t0_ns)
 

@@ -25,13 +25,16 @@ workflow, либо через ручной `rsync`/`scp` от дежурного
 Запуск:
 
 ```bash
-ssh ros2@192.168.2.122 bash /tmp/e2e_voice_test.sh \
+ssh -A ros2@192.168.2.122 bash /tmp/e2e_voice_test.sh \
   --text "Робот, привет как дела" --voice anton --retries 3 --react-window 40
 
-ssh ros2@192.168.2.122 bash /tmp/e2e_voice_test.sh --scenario /tmp/scenario.json
+ssh -A ros2@192.168.2.122 bash /tmp/e2e_voice_test.sh --scenario /tmp/scenario.json
 ```
 
-Env: `ROBOT_HOST`, `ROBOT_SSH_PORT`, `SSHPASS`; ключи TTS — по выбранному провайдеру (см. ниже).
+`-A` нужен: с katana харнесс сам входит на Sound Pi, и ключ для этого берёт у вашего ssh-агента (#5400). Workflow
+поднимает агент на katana сам и отдаёт ему ключ выкатки — [ssh-keys.md §1](../../../docs/runbooks/ssh-keys.md).
+
+Env: `ROBOT_HOST`, `ROBOT_SSH_PORT`; ключи TTS — по выбранному провайдеру (см. ниже).
 Адрес Sound Pi: без `ROBOT_HOST` харнесс идёт на `192.168.2.121` порт `2222` — это проброс на роутере
 робота, так katana видит плату после переезда сетей (#4375, #5411). Внутри сети робота задайте
 `ROBOT_HOST=10.1.1.22`; порт без `ROBOT_SSH_PORT` тогда 22. Workflow передаёт оба значения сам
@@ -54,7 +57,7 @@ Env: `ROBOT_HOST`, `ROBOT_SSH_PORT`, `SSHPASS`; ключи TTS — по выбр
 
 ```bash
 # прибить провайдера явно (никакой подмены — упадёт именно на нём)
-ssh ros2@192.168.2.122 bash /tmp/e2e_voice_test.sh --scenario /tmp/scenario.json \
+ssh -A ros2@192.168.2.122 bash /tmp/e2e_voice_test.sh --scenario /tmp/scenario.json \
   --tts-provider silero
 ```
 
@@ -133,13 +136,10 @@ DNS на билд-машине мигает (`NameResolutionError` → `MINIMAX_
 (+26 МБ на прогон). Guard на это — `tests/unit/e2e_scripts/
 test_issue_1429_no_recording_wav_dupe.py`.
 
-### `e2e_remote.sh` — 🟡 deprecated (шляпа)
+### `e2e_remote.sh` — удалён 26.12.2026 (#5400)
 
-Старый e2e-харнесс (проигрывает .ogg и пишет wav; не проверяет полный цикл
-робота; даёт ложные PASS из-за приветствия). **Не используется workflow'ом**
-с 11.08 и заменён атомарным. Оставлен в репо как reference для истории и для
-отладки редких регрессий, если атомарный харнесс споткнётся. **НЕ запускай
-напрямую на 249 без понимания рисков (ложные PASS).**
+Старый e2e-харнесс: проигрывал .ogg и давал ложные PASS из-за приветствия. С 11.08 его заменил атомарный, workflow
+его не звал. Входил на робота по паролю и по адресу, которого из сети katana не видно с 10.12.2026.
 
 ### `ensure_voice_file.sh` — удалён 10.12.2026 (#5411)
 
@@ -201,12 +201,9 @@ issue #1084 (фикс в работе devops-карточкой t_db72f69f).
 
 ## Версионирование
 
-- **Синхронизация на 249:** workflow делает `sshpass scp` нужного скрипта в
+- **Синхронизация на 249:** workflow делает `scp` нужного скрипта в
   начале каждого прогона (`/tmp/<script>`) — поэтому изменения в этой папке
   попадают на build host **автоматически**, без ручных правок.
-- **legacy-файл `e2e_remote.sh`** на сборочной машине можно
-  держать как резерв для дебага; основной поток идёт через атомарный
-  харнесс.
 
 ## Исторические/отладочные (НЕ в репо)
 

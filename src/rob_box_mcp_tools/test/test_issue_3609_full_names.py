@@ -23,7 +23,8 @@ from rob_box_mcp_tools.engine.piece import work_ref
 from rob_box_mcp_tools.engine.request_slots import Catalog, doubt_text
 from rob_box_mcp_tools.engine.search import terms
 
-from .test_issue_3609_title_by_words import Model, _order, _parse, _title, piece_chain, score_catalog, slot_parser
+from .test_issue_3609_title_by_words import (UNPLAYED, Model, _order, _parse, _title, piece_chain, score_catalog,
+                                             slot_parser)
 
 pytestmark = pytest.mark.unit
 
@@ -33,6 +34,11 @@ NOTES = (
     ("pdmx:velocity", "School Of Velocity", "Carl Czerny", (4, 4)),
     ("pdmx:carol", "Carol of the Bells", "Mykola Leontovych", (4, 4)),
     ("pdmx:bluesky", "Mr. Blue Sky", "Electric Light Orchestra", (4, 4)),
+    ("pdmx:macabre", "Danse Macabre", "Camille Saint-Saens", UNPLAYED),
+    ("pdmx:aquarium", "Aquarium", "Camille Saint-Saens", (4, 4)),
+    ("pdmx:reel", "Saint Anne's Reel", "", (4, 4)),
+    ("pdmx:james", "Saint James Infirmary", "", (4, 4)),
+    ("pdmx:patrick", "Saint Patrick's Day", "", (4, 4)),
 )
 STILL_DRE = {"stilldre", "stilldre_2", "stilldre_3"}
 
@@ -199,6 +205,17 @@ def test_the_author_is_the_whole_name(archive, scores, name, letters):
     assert _letters(Catalog(lambda: archive, scores).composer(name)) == letters
 
 
+def test_a_double_surname_does_not_get_into_the_title(parser_of, pieces):
+    """«Saint» чаще стоит в названиях и искалось в них: «Aquarium» Сен-Санса сходил за «Danse Macabre». Её ноты не
+    собираются — играет другая пьеса автора, но замена названа."""
+    text = "сыграй пляску смерти"
+    told = {text: {"composer": "Camille Saint-Saens", "work": "Danse Macabre"}}
+    parser = parser_of(Model(told, told))
+    assert _parse(parser, text).query == "Saens Danse Macabre"
+    result = _order(parser, pieces, text)
+    assert _title(result) == "Aquarium" and result.data["played"]["replacement_for"]
+
+
 def test_the_artist_in_the_title_field_leaves_the_title_open(parser_of, pieces):
     """Модель записала в «произведение» имя исполнителя, а слова названия остались непонятыми — спрашиваем ещё раз."""
     text = "сыграй доктор дре абырвалг"
@@ -214,6 +231,15 @@ def test_the_model_is_asked_about_an_order_with_an_address(parser_of):
     assert model.calls[0] == (text, False)
 
 
+def test_a_short_name_said_in_russian_letters(parser_of, pieces):
+    """«Сам 41» и «мистер вэйн» раньше переспрашивались: понятым был один обрывок. Целиком они звучат как Sum 41 и
+    «Mr. Vain»."""
+    model = Model()
+    assert _played(_order(parser_of(model), pieces, "сыграй сам 41"))[1] == "Sum 41"
+    assert _played(_order(parser_of(model), pieces, "сыграй мистер вэйн"))[0] == "Mr. Vain"
+    assert model.calls == []
+
+
 # ── Переспрос вместо чужой пьесы ──────────────────────────────────────────────────────────────────────────────────
 
 
@@ -222,16 +248,11 @@ def _no_answer(*_question, think=True):
 
 
 @pytest.mark.parametrize("ask", [Model, lambda: _no_answer, lambda: None], ids=["не узнала", "молчит", "модели нет"])
-@pytest.mark.parametrize(("text", "heard"), [
-    ("сыграй сам 41", "сам 41"),
-    ("сыграй мистер вэйн", "мистер вэйн"),
-    ("сыграй карлу збл", "карлу збл"),
-])
-def test_the_rest_of_the_order_does_not_play(parser_of, pieces, text, heard, ask):
-    """Понятого слова мало, чтобы назвать пьесу: «41», «мистер» и «карлу» сыграли бы чужую (Черни — тоже Карл)."""
-    result = _order(parser_of(ask()), pieces, text)
+def test_the_rest_of_the_order_does_not_play(parser_of, pieces, ask):
+    """Понятого слова мало, чтобы назвать пьесу: «карлу» сыграл бы чужую (Черни — тоже Карл)."""
+    result = _order(parser_of(ask()), pieces, "сыграй карлу збл")
     assert (result.success, result.data["reason"]) == (False, "not_found")
-    assert result.data["message"] == doubt_text(heard)
+    assert result.data["message"] == doubt_text("карлу збл")
 
 
 @pytest.mark.parametrize(("text", "limit_s"), [

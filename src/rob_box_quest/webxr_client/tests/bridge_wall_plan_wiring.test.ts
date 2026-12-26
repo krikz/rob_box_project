@@ -87,7 +87,7 @@ describe("мостик: чем сцена кормит план", () => {
     expect(navOptions).toContain("onPlan: (plan) => showPlanOnWall(plan)");
     const show = bracedBlock(bridgeCode, /function showPlanOnWall\(plan: NavPlan\): void \{/);
     expect(show).toContain("const labels = navLayer.overlay.waypoints.atlas();");
-    expect(show).toContain("wallPlan.panel.setLabelAtlas(labels.texture, labels.cells);");
+    expect(show).toContain("wallPlan.panel.setLabelAtlas(labels.texture, labels.cells, labels.planCells);");
     expect(show).toContain("wallPlan.panel.setPlan(plan);");
   });
 

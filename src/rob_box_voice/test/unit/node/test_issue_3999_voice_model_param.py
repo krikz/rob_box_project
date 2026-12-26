@@ -48,6 +48,7 @@ def start_node(monkeypatch):
     monkeypatch.setattr(sid_node, "SpeakerDatabase", _Db)
     monkeypatch.setattr(sid_node, "start_metrics_server", lambda port: False)
     monkeypatch.setattr(sid_node.SpeakerIdNode, "_warmup", lambda self: None)
+    monkeypatch.setattr(sid_node.voice_epithet, "install", lambda node, submit: None)  # при старте читают базу в пуле
     monkeypatch.setattr(sid_node.SpeakerIdNode, "get_logger", lambda self: logger)
     declare = sid_node.SpeakerIdNode.declare_parameter
 
@@ -58,6 +59,7 @@ def start_node(monkeypatch):
         monkeypatch.setattr(sid_node.SpeakerIdNode, "declare_parameter", _declare)
         node = sid_node.SpeakerIdNode()
         nodes.append(node)
+        node._executor.submit(int).result(timeout=10)  # задачи старта закончились: их ошибки уже в журнале
         info = [call.args[0] for call in logger.info.call_args_list]
         return node, info, [call.args[0] for call in logger.error.call_args_list]
 

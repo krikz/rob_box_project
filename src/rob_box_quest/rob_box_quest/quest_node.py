@@ -73,6 +73,7 @@ from .core.waypoints import WaypointsRelay  # noqa: E402
 from .core.mind_feed import MindRelay  # noqa: E402
 from .core.mind_tasks import MindTasks  # noqa: E402
 from .core.ceiling_tags import CeilingTagsRelay  # noqa: E402
+from .core.map_items import MapItemsRelay  # noqa: E402
 from .core.localization_guard import LocalizationGuardRelay  # noqa: E402
 from .core.observe_feed import ObserveRelay  # noqa: E402
 from .core.music_code_feed import MusicCodeRelay  # noqa: E402
@@ -1983,6 +1984,16 @@ class QuestNode(Node):
         )
         self._ceiling_seen_sub = self.create_subscription(String, "/ceiling_tags/seen", self._ceiling_tags.on_seen, 10)
         self._ceiling_tags_timer = self.create_timer(1.0, self._ceiling_tags.on_timer)
+        # issue #5473 — мебель и стены карты (ADR-0169) на плане этажа: слой карты («защёлкнутая», только перемены) —
+        # клиентам событием map_items, при перемене и раз в 5 с (core/map_items.py).
+        self._map_items = MapItemsRelay(
+            lambda event: self.ws_server.broadcast_json_event(event),
+            lambda text: self.get_logger().warning(text),
+        )
+        self._map_items_sub = self.create_subscription(
+            String, "/map_layer/items", self._map_items.on_message, _tars_latched
+        )
+        self._map_items_timer = self.create_timer(1.0, self._map_items.on_timer)
         # issue #5379 — «НЕТ КАРТЫ»: сторож локализации («защёлкнутая», при переходах) — клиентам событием
         # localization_guard, при перемене и раз в 5 с (core/localization_guard.py).
         self._localization_guard = LocalizationGuardRelay(

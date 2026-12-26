@@ -5,7 +5,7 @@
 #   scripts/hil/blind/run_blind_step.sh [--out <каталог>]
 #
 # Стенд уже поднят (scripts/hil/hil.sh on), робот в мире сима, впереди свободно не меньше 1 м. Скрипт:
-#   0. проверяет изоляцию (как goal_behind_wall.sh): замок HIL на Main, боевой ros2-control не работает, gazebo
+#   0. проверяет замок HIL на Main и изоляцию (lib/isolation.sh): боевой ros2-control не работает, gazebo
 #      работает, в графе ровно один /controller_manager, у команд контроллера один подписчик, на can0 нет командных
 #      кадров VESC. Нет — выход 2 до первой команды;
 #   1. пробник blind_probe.py в twist-mux (только подписки);
@@ -46,22 +46,18 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
-GZ="${HIL_SIM_PREFIX}-gazebo"
 MUX=twist-mux
 GUARD=proximity-guard
-SIM_TOOL="/ros_scripts/ros_tool.sh -m peer /entrypoint.sh"
-CMD_VEL_DRIVE="/diff_drive_controller/cmd_vel"
 REMOTE_PROBE_DIR="$HIL_REMOTE_DIR/blind"
 PUB_PATTERN="topic pub -r 10 /cmd_vel_web"
-SSHO=(-o BatchMode=yes -o ConnectTimeout=10)
 
 FORWARD_PUB_S=$((HIL_BLIND_FORWARD_S + HIL_BLIND_BLIND_S + 10))
 PROBE_S=$((HIL_BLIND_LEAD_S + HIL_BLIND_FORWARD_S + HIL_BLIND_BLIND_S + HIL_BLIND_BACK_S + HIL_BLIND_RESTORE_WAIT_S + 8))
 
 fail() { printf 'blind-step: %s\n' "$*" >&2; exit 2; }
 log() { printf '[blind %s] %s\n' "$(date -u +%H:%M:%SZ)" "$*"; }
-# shellcheck disable=SC2029
-rsh() { ssh "${SSHO[@]}" "$1" "$2" </dev/null; }
+# shellcheck disable=SC1091
+. "$REPO_ROOT/scripts/hil/lib/isolation.sh"
 
 gz_rate() {
     # Вывод gz service (в т.ч. «Error setting socket option (IP_ADD_MEMBERSHIP)» поиска мультикастом в контейнере
@@ -88,62 +84,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-container_state() {
-    rsh "$1" "docker inspect -f '{{.State.Status}}' '$2' 2>/dev/null || echo absent"
-}
-
-# Те же правила, что goal_behind_wall.sh: команда VESC — старший байт id, 0..8 — команда на мотор.
-vesc_command_frames() {
-    "$PYTHON" -c '
-import sys
-n = 0
-for line in sys.stdin:
-    ident = next((p for p in line.split() if "#" in p), "")
-    if not ident:
-        continue
-    try:
-        cmd = (int(ident.split("#", 1)[0], 16) >> 8) & 0xFF
-    except ValueError:
-        continue
-    if cmd < 9:
-        n += 1
-print(n)
-'
-}
-
-isolation() {
-    lock=$(rsh "$HIL_MAIN_HOST" "test -e '$HIL_LOCK' && echo locked || echo free") || fail "нет ssh до $HIL_MAIN_HOST"
-    [ "$lock" = "locked" ] || fail "замка $HIL_LOCK на Main нет — стенд не поднят (scripts/hil/hil.sh on)"
-
-    st=$(container_state "$HIL_MAIN_HOST" ros2-control) || fail "состояние ros2-control не прочитано"
-    case "$st" in
-        exited|absent) ;;
-        running*) fail "боевой ros2-control работает ($st) — команда ушла бы на моторы" ;;
-        *) fail "состояние ros2-control не доказано ($st)" ;;
-    esac
-
-    gz=$(container_state "$HIL_SANDBOX_HOST" "$GZ") || fail "нет ssh до $HIL_SANDBOX_HOST"
-    [ "$gz" = "running" ] || fail "gazebo не работает ($gz)"
-
-    status=$(rsh "$HIL_SANDBOX_HOST" \
-        "docker exec '$GZ' $SIM_TOOL ros2 topic info '$CMD_VEL_DRIVE' --verbose 2>/dev/null; echo CM_MARK; docker exec '$GZ' $SIM_TOOL ros2 node list 2>/dev/null" \
-        ) || fail "проба графа gazebo не ответила"
-    cm=$(printf '%s\n' "$status" | awk '/^CM_MARK$/{p=1;next} p && $0=="/controller_manager"{n++} END{print n+0}')
-    [ "$cm" = "1" ] || fail "/controller_manager в графе: $cm (ждали 1)"
-    subs=$(printf '%s\n' "$status" | sed -n '1,/^CM_MARK$/p' | awk '/Subscription count:/{print $3; exit}')
-    [ "$subs" = "1" ] || fail "$CMD_VEL_DRIVE подписчиков: ${subs:-нет} (ждали 1)"
-
-    sample=$(rsh "$HIL_MAIN_HOST" "timeout '$HIL_BLIND_CAN_SECS' candump -t a -L can0 2>/dev/null || true") \
-        || fail "can0 не прочитан"
-    [ -n "$sample" ] || fail "can0 пуст за ${HIL_BLIND_CAN_SECS} с — ноль команд VESC не доказан"
-    cmds=$(printf '%s\n' "$sample" | vesc_command_frames)
-    [ "$cmds" = "0" ] || fail "на can0 $cmds командных кадров VESC (команда 0..8) — команд не шлю"
-    log "изоляция есть: замок, ros2-control $st, gazebo running, /controller_manager 1, подписчик 1, VESC команд 0"
-}
-
 main() {
     mkdir -p "$HIL_BLIND_OUT" || fail "не создать $HIL_BLIND_OUT"
-    isolation
+    stand_locked
+    stand_isolation "$HIL_BLIND_CAN_SECS"
 
     since=$(rsh "$HIL_MAIN_HOST" "date +%s") || fail "время Main не прочитано"
     # shellcheck disable=SC2029

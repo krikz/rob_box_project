@@ -176,11 +176,13 @@ def _ssh_opts_line():
 
 
 DEPLOY_KEY = "/runner/_work/_temp/robbox_deploy_key"
+KNOWN_HOSTS = "/runner/_work/_temp/robbox_known_hosts"
 
 
 def _ssh_opts(target_opts="", key=DEPLOY_KEY):
-    """SSH_OPTS, какой её составит деплой: путь ключа выкатки и файл настроек ssh подставлены."""
+    """SSH_OPTS, какой её составит деплой: пути ключа выкатки, ключей плат и файла настроек ssh подставлены."""
     line = _ssh_opts_line().replace("${ssh_target_opts}", target_opts).replace("${deploy_key}", key)
+    line = line.replace("${known_hosts}", KNOWN_HOSTS)
     return re.fullmatch(r'echo "SSH_OPTS=(.*)" >> \$GITHUB_ENV', line).group(1)
 
 
@@ -272,7 +274,7 @@ def test_ssh_resolves_the_names_to_the_forwarded_address_and_port():
         ).stdout.splitlines()
         assert "hostname 192.168.2.121" in resolved, name
         assert f"port {port}" in resolved, name
-        assert "user ros2" in resolved and "stricthostkeychecking false" in resolved
+        assert "user ros2" in resolved and "stricthostkeychecking true" in resolved
 
 
 @pytest.mark.skipif(shutil.which("ssh") is None, reason="нужен клиент ssh")
@@ -300,12 +302,14 @@ def test_deploy_ssh_enters_only_by_the_deploy_key():
 def test_ssh_opts_are_written_out_in_full():
     """Строка SSH_OPTS целиком: файл настроек ssh (без проброса его нет), ключ выкатки, сроки.
 
-    ``-o IPQoS=none`` в конце — с 12.12.2026 (#5535), ключ в начале — с 25.12.2026 (#5400).
+    ``-o IPQoS=none`` в конце — с 12.12.2026 (#5535), ключ в начале — с 25.12.2026, сверка ключа платы — с
+    26.12.2026 (#5400).
     """
     assert _ssh_opts_line().startswith('echo "SSH_OPTS=${ssh_target_opts}-i ${deploy_key} ')
     assert _ssh_opts() == (
         f"-i {DEPLOY_KEY} -o IdentitiesOnly=yes -o BatchMode=yes "
-        "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 "
+        f"-o StrictHostKeyChecking=yes -o UserKnownHostsFile={KNOWN_HOSTS} -o GlobalKnownHostsFile=/dev/null "
+        "-o ConnectTimeout=10 "
         "-o ServerAliveInterval=5 -o ServerAliveCountMax=3 -o IPQoS=none"
     )
 

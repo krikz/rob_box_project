@@ -17,7 +17,8 @@
     остановка в любой момент не теряет сделанное, повтор команды продолжает.
 
 ``index``
-    Манифест → ``score_index.db`` в каталоге библиотеки (ровно принятые материалы; лицензионный гейт индекса).
+    Манифест → ``score_index.db`` в каталоге библиотеки (ровно принятые материалы; лицензионный гейт индекса). Язык слов
+    под нотами (столбец ``words``, #5542) манифест, написанный до него, не знает — он считается по JSON.
 
 ``report``
     Манифест → отчёт M1/M7: принято/отказы по причинам, файлов/с по ``seconds`` и по стене.
@@ -28,6 +29,11 @@
     сейчас берёт ``run`` (``score_import.final_names``). Без разбора нот и пересборки: у такого материала в JSON и строке
     индекса меняются только эти поля, остальные JSON нового каталога — жёсткие ссылки на прежние.
 
+``overlay``
+    Снимок собранного пака + несколько перечитанных партитур (``run`` по короткому списку) → новый снимок: у них JSON и
+    строка манифеста новые, у остальных — прежние (жёсткие ссылки). Когда правка импорта меняет не всё: затакт (#5542)
+    есть у 52 340 партитур из 139 547, и список таких даёт ``melody_pack/pickups.py``.
+
     python3 scripts/music/pdmx_batch.py select --csv ~/pdmx/PDMX.csv --out ~/pr6/selection.jsonl
     python3 scripts/music/pdmx_batch.py run --sel ~/pr6/selection.jsonl --root ~/pr6/mxl --lib ~/pr6/lib \\
         --manifest ~/pr6/manifest.jsonl --jobs 5 [--limit 200]
@@ -36,6 +42,9 @@
     python3 scripts/music/pdmx_batch.py retitle --manifest ~/pr7/out/2026.12.20.1/snapshot/manifest.jsonl \\
         --lib ~/pr7/out/2026.12.20.1/snapshot/lib --sel ~/pr7/selection.jsonl --root ~/pr6 --csv ~/pdmx/PDMX.csv \\
         --out ~/pr7/out/2026.12.22.1/snapshot
+    python3 scripts/music/pdmx_batch.py overlay --manifest ~/pr8/out/2026.12.24.1/snapshot/manifest.jsonl \\
+        --lib ~/pr8/out/2026.12.24.1/snapshot/lib --new-manifest ~/pr9/manifest.jsonl --new-lib ~/pr9/lib \\
+        --out ~/pr9/out/2026.12.26.1/snapshot
 """
 
 from __future__ import annotations
@@ -280,6 +289,17 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 # ── index / report ─────────────────────────────────────────────────────────────────────────────────────────────
 
+def with_words(index: Mapping[str, Any], score: pathlib.Path) -> Dict[str, Any]:
+    """Строка индекса с языком слов, которые хор споёт (``words``, #5542); манифест о нём не знает — он берётся из нот
+    ``score``."""
+    if "words" in index:
+        return dict(index)
+    from rob_box_music import lyrics, material
+
+    text = score.read_text(encoding="utf-8")
+    return {**index, "words": lyrics.sung_language(material.from_json(text)) if '"sung":' in text else ""}
+
+
 def cmd_index(args: argparse.Namespace) -> int:
     """Манифест → ``score_index.db`` каталога; JSON без записи индекса и записи без JSON — ошибка, не пропуск."""
     _paths()
@@ -291,9 +311,10 @@ def cmd_index(args: argparse.Namespace) -> int:
     rows = []
     for m in read_jsonl(pathlib.Path(args.manifest)):
         if m["status"] == "ok":
-            if not (lib / si.file_name_of(m["material_id"])).is_file():
+            score = lib / si.file_name_of(m["material_id"])
+            if not score.is_file():
                 raise SystemExit(f"в манифесте {m['material_id']}, но JSON нет в {lib}")
-            rows.append(works.ScoreIndexRow(**m["index"]))
+            rows.append(works.ScoreIndexRow(**with_words(m["index"], score)))
     db = lib / INDEX_FILE
     if db.exists():
         db.unlink()
@@ -407,6 +428,32 @@ def cmd_retitle(args: argparse.Namespace) -> int:
     return 0
 
 
+# ── overlay (#5542) ────────────────────────────────────────────────────────────────────────────────────────────
+
+def cmd_overlay(args: argparse.Namespace) -> int:
+    """Перечитанные партитуры поверх снимка пака. Прочесть заново не вышло — партитура остаётся прежней."""
+    _paths()
+    import score_import as si
+
+    lib, new_lib, out_dir = (pathlib.Path(path).expanduser() for path in (args.lib, args.new_lib, args.out))
+    fresh = {m["stem"]: m for m in read_jsonl(pathlib.Path(args.new_manifest)) if m["status"] == "ok"}
+    (out_dir / "lib").mkdir(parents=True, exist_ok=False)  # новый снимок рядом, прежний пак не трогается
+    counts: collections.Counter = collections.Counter()
+    with (out_dir / "manifest.jsonl").open("w", encoding="utf-8") as out:
+        for old in read_jsonl(pathlib.Path(args.manifest)):
+            row = fresh.pop(old["stem"], old)
+            counts["перечитано"] += row is not old
+            if row["status"] == "ok":
+                name = si.file_name_of(row["material_id"])
+                os.link((lib if row is old else new_lib) / name, out_dir / "lib" / name)
+                counts["принято"] += 1
+            out.write(json.dumps(row, ensure_ascii=False) + "\n")
+    if fresh:
+        raise SystemExit(f"в прежнем манифесте нет {len(fresh)} партитур, например {sorted(fresh)[:3]}")
+    print(f"overlay → {out_dir}: " + ", ".join(f"{name} {count}" for name, count in sorted(counts.items())))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -436,13 +483,19 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--csv", required=True, help="PDMX.csv")
     t.add_argument("--out", required=True, help="новый каталог снимка (manifest.jsonl + lib/); существующий — отказ")
     t.add_argument("--examples", type=int, default=30, help="сколько замен показать")
+    o = sub.add_parser("overlay", help="снимок пака + перечитанные партитуры → новый снимок (#5542)")
+    o.add_argument("--manifest", required=True, help="манифест снимка (out/<версия>/snapshot/manifest.jsonl)")
+    o.add_argument("--lib", required=True, help="каталог JSON снимка")
+    o.add_argument("--new-manifest", required=True, help="манифест run по перечитанным партитурам")
+    o.add_argument("--new-lib", required=True, help="их каталог JSON")
+    o.add_argument("--out", required=True, help="новый каталог снимка (manifest.jsonl + lib/); существующий — отказ")
     return ap
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     return {"select": cmd_select, "run": cmd_run, "index": cmd_index, "report": cmd_report,
-            "retitle": cmd_retitle}[args.cmd](args)
+            "retitle": cmd_retitle, "overlay": cmd_overlay}[args.cmd](args)
 
 
 if __name__ == "__main__":

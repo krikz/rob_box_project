@@ -141,7 +141,7 @@ def test_the_piece_is_played_and_then_sung_by_the_choir(stand):  # noqa: F811 �
     result = _ask(stand, "робот сыграй валькирии и спой")
     assert result.success and result.data["pending"] == gc.KIND, result
     assert result.data["melody_id"] == "rideofth"  # мелодия та же, что у «сыграй валькирии» и «спой хором валькирии»
-    assert result.data["source_message"] == co.wait_text(result.data["title"])
+    assert result.data["source_message"] == co.wait_text("валькирии")
     assert len(stand.jobs) == 1
 
 

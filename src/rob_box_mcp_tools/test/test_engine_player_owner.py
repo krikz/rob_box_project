@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 
 from rob_box_mcp_tools.engine.player_owner import PIECE_SOURCES, PlayerOwner
+from rob_box_mcp_tools.engine.record_eq import FLAT
 from rob_box_mcp_tools.engine.renardo_adapter import (ALIGN_LEAD_BEATS, MASTER_NODE, START_LEAD_S, RenardoAdapter,
                                                       osc_fail_detail)
 from rob_box_mcp_tools.engine.renardo_runtime import RenardoRuntime
@@ -379,7 +380,7 @@ def test_adapter_restarts_players_of_the_new_program_and_stop_ramps_group():
     group = [a[:2] for a in sent if a[1] != MASTER_NODE]
     assert group == [("/n_set", 1), ("/g_freeAll", 1)]
     master = [dict(zip(a[2::2], a[3::2])) for a in sent if a[:2] == ("/n_set", MASTER_NODE)]
-    assert master[0] == master[-1] == {"trimLag": kn.TRIM_LAG_S, **kn.MASTER_DEFAULTS}, "старт процесса и стоп"
+    assert master[0] == master[-1] == {"trimLag": kn.TRIM_LAG_S, **FLAT, **kn.MASTER_DEFAULTS}, "старт процесса и стоп"
     assert sent.index(next(a for a in sent if a[0] == "/g_freeAll")) < len(sent) - 1, "trim 0 — после спуска"
 
 
@@ -394,7 +395,7 @@ def test_track_start_sets_its_master_controls_and_a_plain_track_resets_them():
         assert not [a for a in sent if a[1] == MASTER_NODE], "до доли старта мастер не трогаем"
         clock.scheduled[-1][0]()
         (msg,) = [dict(zip(a[2::2], a[3::2])) for a in sent if a[:2] == ("/n_set", MASTER_NODE)]
-        assert msg == {"trimLag": kn.TRIM_LAG_S, **kn.MASTER_DEFAULTS, **getattr(program, "master", {})}
+        assert msg == {"trimLag": kn.TRIM_LAG_S, **FLAT, **kn.MASTER_DEFAULTS, **getattr(program, "master", {})}
 
 
 def _osc(address, *strings):

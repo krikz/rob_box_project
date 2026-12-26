@@ -8,8 +8,8 @@ import math
 import numpy as np
 import pytest
 
-from rob_box_animations.face_director import (FaceDirector, GazeTrack, MouthTrack, MusicTrack,
-                                              parse_animation_request)
+from rob_box_animations.face_director import FaceDirector, GazeTrack, MusicTrack, parse_animation_request
+from rob_box_animations.face_sound import MouthTrack
 from rob_box_core.msg_stub import build_dialog_msgs_module
 
 T0 = 1_800_000_000.0     # epoch seconds, like envelope t0 / player started_at
@@ -57,11 +57,11 @@ def test_speech_event_speaking_with_hang_between_replies():
     d = awake()
     now = T0 + 8
     speech(d, STARTED, now)
-    assert d.choose(now)[0] == 'talk_jaw'
+    assert d.choose(now)[0] == 'talk'
     speech(d, FINISHED, now + 1.0)
-    assert d.choose(now + 1.3)[0] == 'talk_jaw'          # 0.6 s hang: no flicker between replies
+    assert d.choose(now + 1.3)[0] == 'talk'          # 0.6 s hang: no flicker between replies
     speech(d, STARTED, now + 1.35, sid='s2')
-    assert d.choose(now + 2.5)[0] == 'talk_jaw'
+    assert d.choose(now + 2.5)[0] == 'talk'
     speech(d, FINISHED, now + 3.0, sid='s2')
     assert d.choose(now + 3.7)[0] == 'idle_stare'
 
@@ -87,7 +87,7 @@ def test_any_agent_speaks_and_overlapping_replies_end_with_the_last_one():
     speech(d, STARTED, T0 + 8, sid='p')
     speech(d, STARTED, T0 + 8.2, sid='op', agent='operator')
     speech(d, FINISHED, T0 + 9, sid='p')
-    assert d.choose(T0 + 10)[0] == 'talk_jaw'             # operator still sounds
+    assert d.choose(T0 + 10)[0] == 'talk'             # operator still sounds
     speech(d, FINISHED, T0 + 10.5, sid='op', agent='operator')
     assert d.choose(T0 + 11.2)[0] == 'idle_stare'
 
@@ -99,9 +99,9 @@ def test_cancelled_ends_speech_at_once_and_shuts_the_mouth():
     speech(d, STARTED, now)
     for k in range(5):
         d.choose(now + 0.04 * k)
-    assert d.mouth.level(now + 0.2)[0] > 0.5
+    assert d.mouth.pose(now + 0.2)[0] > 0.5
     speech(d, CANCELLED, now + 0.25)
-    assert d.mouth.level(now + 0.26)[0] < 0.05
+    assert d.mouth.pose(now + 0.26)[0] < 0.05
     assert not d.speaking(now + 0.26)
 
 
@@ -127,21 +127,58 @@ def test_mouth_follows_the_envelope_window_of_real_speech():
     m = MouthTrack()
     # 40 ms windows: loud, silence, loud
     m.add('s1', 100.0, 40, [0.2] * 5 + [0.0] * 5 + [0.2] * 5, [], 100.0)
-    opened = [m.level(100.0 + 0.04 * i)[0] for i in range(15)]
+    opened = [m.pose(100.0 + 0.04 * i)[0] for i in range(15)]
     assert max(opened[:5]) > 0.9           # opens with the voice (attack within a couple of frames)
     assert opened[9] < 0.15                # closes in the pause
     assert opened[14] > 0.9
     assert m.until() == pytest.approx(100.6)
 
 
-def test_mouth_vowel_hint_and_cancel_by_speech_id():
+def test_cancel_by_speech_id_shuts_the_mouth_and_keeps_the_other_reply():
     m = MouthTrack()
     m.add('a', 10.0, 40, [0.5] * 10, [2] * 10, 10.0)
     m.add('b', 10.5, 40, [0.5] * 10, [], 10.0)
-    assert m.level(10.1)[1] == 'O'
+    assert m.pose(10.1)[0] > 0.3
     m.cancel('a')
-    assert m.level(10.14)[0] == 0.0
+    assert m.pose(10.14)[0] == 0.0
     assert m.until() == pytest.approx(10.9)
+
+
+def test_a_newer_chunk_corrects_the_windows_that_have_not_sounded_yet():
+    """The next piece of a streamed reply hears again how the previous one ended (#5542)."""
+    m = MouthTrack()
+    m.add('s', 100.0, 40, [0.5] * 20, [4] * 20, 100.0)
+    assert [m.pose(100.02 + 0.04 * i) for i in range(10)][-1][1] < 0.1        # «у»
+    m.add('s', 100.4, 40, [0.5] * 20, [5] * 20, 100.39)
+    assert [m.pose(100.42 + 0.04 * i) for i in range(10)][-1][1] > 0.9        # «и», though the first chunk says «у»
+    assert m.until() == pytest.approx(101.2)
+
+
+def _sung(hints, levels=None):
+    """Lips (openness, width) at the end of every 40 ms window of a reply with these vowel hints."""
+    m = MouthTrack()
+    m.add('s', 100.0, 40, levels or [0.5] * len(hints), hints, 100.0)
+    return [m.pose(100.02 + 0.04 * i) for i in range(len(hints))]
+
+
+def test_every_vowel_has_its_own_lips():
+    """1 «а» wide open, 2 «о» round, 3 «э», 4 «у» a tube, 5 «и» stretched, 6 «м/п/б» shut (Камертон, 26.12.2026)."""
+    shape = {hint: _sung([hint] * 8)[-1] for hint in range(1, 7)}
+    assert shape[1][0] > shape[2][0] > shape[3][0] > shape[4][0] > shape[5][0] > shape[6][0] == 0.0     # openness
+    assert shape[4][1] < shape[2][1] < shape[1][1] < shape[3][1] < shape[5][1]                          # width
+    assert len({tuple(round(v, 2) for v in s) for s in shape.values()}) == 6
+
+
+def test_lips_close_on_m_within_two_windows_and_hold_the_vowel_through_a_consonant():
+    lips = _sung([1, 1, 1, 1, 6, 6, 1, 1, 0, 0, 0, 0])
+    assert lips[3][0] > 0.9 and lips[5][0] < 0.1                       # «ама»: seen shut at 25 frames a second
+    assert lips[7][0] > 0.6
+    assert abs(lips[-1][1] - lips[3][1]) < 0.02                         # no hint — still «а», not a jump to rest
+
+
+def test_quiet_vowel_keeps_its_shape_and_only_opens_less():
+    loud, quiet = _sung([2] * 9, [1.0] * 9)[-1], _sung([2] * 9, [1.0] + [0.2] * 8)[-1]
+    assert 0.4 < quiet[0] / loud[0] < 0.8 and quiet[1] == pytest.approx(loud[1])
 
 
 # -- streamed reply (#4144): chunks arrive faster than they sound, each with its own t0 ahead of the clock --------------
@@ -173,7 +210,7 @@ def play_streamed_reply(d: FaceDirector, start: float, period_s: float):
             arrived += 1
         d.voice_seen(now)                                              # the voice owner is there all the time
         key, ctx = d.choose(now)
-        assert key == 'talk_jaw', (n, key)
+        assert key == 'talk', (n, key)
         yield n, ctx.mouth_level
 
 
@@ -215,7 +252,7 @@ def test_ordinary_reply_is_one_chunk_followed_to_its_end():
         assert d.choose(now)[1].mouth_level > 0.5, n
     end = start + OUTPUT_LATENCY_S + 10.0
     speech(d, FINISHED, end)
-    assert d.choose(end + 0.4)[0] == 'talk_jaw'                        # inside the hang after the end
+    assert d.choose(end + 0.4)[0] == 'talk'                        # inside the hang after the end
     assert d.choose(end + 0.7)[0] == 'idle_stare'
 
 
@@ -230,7 +267,7 @@ def test_cancel_of_a_streamed_reply_shuts_the_mouth_at_once():
             break
     cut = start + (n + 1) * FRAME_MS / 1000.0
     speech(d, CANCELLED, cut)
-    assert d.mouth.level(cut + 0.04)[0] == 0.0
+    assert d.mouth.pose(cut + 0.04)[0] == 0.0
     assert d.mouth.until() == -math.inf                                # nothing of the reply is left
     assert d.choose(cut + 0.04)[0] == 'idle_stare'
 
@@ -249,8 +286,8 @@ def test_envelope_alone_makes_the_face_talk_with_hang():
     now = T0 + 8
     d.on_envelope('s1', now + 0.55, 40, [0.2] * 25, [], now)   # t0 = now + output latency
     key, ctx = d.choose(now + 0.6)
-    assert key == 'talk_jaw' and ctx.mouth_level is not None
-    assert d.choose(now + 0.55 + 1.0 + 0.5)[0] == 'talk_jaw'
+    assert key == 'talk' and ctx.mouth_level is not None
+    assert d.choose(now + 0.55 + 1.0 + 0.5)[0] == 'talk'
     assert d.choose(now + 0.55 + 1.0 + 0.7)[0] == 'idle_stare'
 
 
@@ -261,14 +298,8 @@ def test_cancelled_speech_event_closes_mouth():
     d.choose(now + 0.1)
     assert d.choose(now + 0.15)[1].mouth_level > 0.5
     speech(d, CANCELLED, now + 0.2)
-    assert d.mouth.level(now + 0.24)[0] == 0.0             # mouth shut within one frame (A25: <= 80 ms)
+    assert d.mouth.pose(now + 0.24)[0] == 0.0              # mouth shut within one frame (A25: <= 80 ms)
     assert d.choose(now + 0.24)[0] == 'idle_stare'         # and the face stops talking at once
-
-
-def test_mouth_design_parameter():
-    d = awake(mouth_design='voicebox')
-    speech(d, STARTED, T0 + 8)
-    assert d.choose(T0 + 8)[0] == 'talk_voicebox'
 
 
 def test_request_v1_name_with_duration_and_unknown_name():
@@ -339,7 +370,7 @@ def test_listening_perk_yields_to_speech_and_silence():
     d.request('listening', 8.0, now)
     d.request('thinking', 60.0, now + 0.012)
     speech(d, STARTED, now + 0.04)
-    assert d.choose(now + 0.08)[0] == 'talk_jaw'
+    assert d.choose(now + 0.08)[0] == 'talk'
     speech(d, CANCELLED, now + 0.10)
     assert d.choose(now + 0.12)[0] == 'thinking_teeth'
     d.request('listening', 8.0, now + 0.16)
@@ -350,12 +381,26 @@ def test_listening_perk_yields_to_speech_and_silence():
     assert d.choose(now + 0.28)[0] == 'thinking_teeth'
 
 
+@pytest.mark.parametrize('asked, tone', [('in_love', 'love'), ('blooming', 'bloom'), ('crying', 'cry'), ('sad', 'sad'),
+                                         ('angry', 'angry')])
+def test_speaking_face_keeps_the_eyes_that_were_asked_for(asked, tone):
+    """«Покажи цветочки в глазах» while the robot speaks: flowers for eyes, the lips go on by the voice."""
+    plain, d = awake(), awake()
+    d.request(asked, 5.0, T0 + 8)
+    for one in (plain, d):
+        one.on_envelope('s1', T0 + 8, 40, [0.5] * 100, [1] * 100, T0 + 8)
+    frames = [[one.tick(T0 + 8 + i / 25) for i in range(30)][-1] for one in (plain, d)]
+    assert d.key == 'talk' and d.choose(T0 + 9.24)[1].mood == tone
+    assert not np.allclose(frames[0].eye_l, frames[1].eye_l)
+    assert (frames[1].mouth.max(axis=2) > 5).sum() > 40
+
+
 def test_requested_emotion_while_speaking_becomes_the_tone():
     d = awake()
     d.request('happy', 5.0, T0 + 8)
     speech(d, STARTED, T0 + 8)
     key, ctx = d.choose(T0 + 8.5)
-    assert key == 'talk_jaw' and ctx.mood == 'happy'
+    assert key == 'talk' and ctx.mood == 'happy'
     speech(d, CANCELLED, T0 + 9)
     assert d.choose(T0 + 9.1)[0] == 'happy'               # the request outlives the speech
 
@@ -468,7 +513,7 @@ def test_speech_wins_over_music():
     d = awake()
     d.on_music_state(_snap(dj={'bpm': 118}), T0 + 8)
     speech(d, STARTED, T0 + 8)
-    assert d.choose(T0 + 8.1)[0] == 'talk_jaw'
+    assert d.choose(T0 + 8.1)[0] == 'talk'
 
 
 def test_choir_uses_the_audible_clock_across_snapshots_and_after_the_last_sample():
@@ -476,12 +521,27 @@ def test_choir_uses_the_audible_clock_across_snapshots_and_after_the_last_sample
     start = T0 + 9
     snap = _snap(dj={'started_at': T0, 'bpm': 130, 'choir_at': start, 'choir_levels': '309'})
     d.on_music_state(snap, start - 1)
-    assert d.choose(start - 0.01)[1].mouth_level == 0
-    assert d.choose(start)[1].mouth_level == pytest.approx(3 / 9)
-    assert d.choose(start + 0.04)[1].mouth_level == 0
+    assert d.choose(start - 0.04)[1].mouth_level == 0
+    first = d.choose(start)[1].mouth_level
+    gap = d.choose(start + 0.04)[1].mouth_level
     d.on_music_state(snap, start + 0.07)
-    assert d.choose(start + 0.08)[1].mouth_level == 1
-    assert d.choose(start + 0.12)[1].mouth_level == 0
+    second = d.choose(start + 0.08)[1].mouth_level
+    after = d.choose(start + 0.12)[1].mouth_level
+    assert 0 < gap < first and second > first and after < second
+    assert d.choose(start + 0.6)[1].mouth_level < 0.01
+
+
+def test_choir_sings_with_the_vowels_of_the_song():
+    """``dj.choir_vowels`` stands next to ``dj.choir_levels``: the same lips as in speech; an old record sings «а»."""
+    start = T0 + 9
+    width = {}
+    for vowels in ('4' * 20, '5' * 20, None, 'x' * 20):
+        d = awake()
+        dj = {'bpm': 130, 'choir_at': start, 'choir_levels': '9' * 20, 'choir_vowels': vowels}
+        d.on_music_state(_snap(dj=dj), start - 1)
+        width[vowels] = [d.choose(start + 0.04 * i)[1].mouth_wide for i in range(15)][-1]
+    assert width['4' * 20] < 0.1 and width['5' * 20] > 0.9
+    assert width[None] == width['x' * 20] == pytest.approx(0.5, abs=0.01)
 
 
 @pytest.mark.parametrize('levels,at', [
@@ -490,7 +550,7 @@ def test_choir_uses_the_audible_clock_across_snapshots_and_after_the_last_sample
 def test_invalid_choir_data_on_the_next_track_restores_ordinary_music(levels, at):
     d = awake()
     d.on_music_state(_snap(dj={'choir_levels': '99', 'choir_at': T0 + 8}), T0 + 8)
-    assert d.choose(T0 + 8)[1].mouth_level == 1
+    assert d.choose(T0 + 8)[1].mouth_level > 0.5
     d.on_music_state(_snap(track_id='next', dj={'choir_levels': levels, 'choir_at': at}), T0 + 8.01)
     assert d.choose(T0 + 8.02)[1].mouth_level is None
 
@@ -516,36 +576,53 @@ def test_choir_keeps_its_face_across_rotation_but_yields_to_speech_and_explicit_
     d.on_music_state(_snap(dj={'bpm': 130, 'choir_at': start, 'choir_levels': '9' * 1800}), start)
     for offset in (0, 31, 61):
         key, ctx = d.choose(start + offset)
-        assert key == 'music_groove' and ctx.mouth_level == 1
+        assert key == 'music_groove' and ctx.mouth_level > 0.5
         assert ctx.face is None and ctx.tint is None
     d.apply_face({'eyes': 'wide'}, 1.0, start + 62)
     key, ctx = d.choose(start + 62)
     assert key == 'face_dsl' and ctx.mouth_level is None
     speech(d, STARTED, start + 63)
-    assert d.choose(start + 63.1)[0] == 'talk_jaw'
+    assert d.choose(start + 63.1)[0] == 'talk'
     speech(d, FINISHED, start + 64)
-    assert d.choose(start + 65)[1].mouth_level == 1
+    assert d.choose(start + 65)[1].mouth_level > 0.5
     d.on_music_state(_snap(state='idle'), start + 66)
     assert d.choose(start + 66)[0] == 'idle_stare'
 
 
-def test_choir_smiles_between_notes_and_opens_a_dark_centre_while_singing():
+def test_song_has_lips_for_the_voice_and_bars_for_the_instrumental_part():
+    """Как в клипе: спел строку — рот стал эквалайзером, вступает голос — снова губы (#5542)."""
+    d = awake(voice_timeout_s=1e6)
+    start = T0 + 9
+    vowels = '1' * 50 + '0' * 100 + '2' * 50
+    dj = {'bpm': 118, 'started_at': start, 'choir_at': start, 'choir_levels': '7' * 200, 'choir_vowels': vowels}
+    d.on_music_state(_snap(dj=dj), start - 1)
+    sings = {round(t, 1): d.choose(start + t)[1].mouth_level is not None for t in (1.0, 2.6, 4.0, 5.4, 5.8, 7.0)}
+    assert sings == {1.0: True, 2.6: True, 4.0: False, 5.4: False, 5.8: True, 7.0: True}
+    assert all(d.choose(start + t)[0] == 'music_groove' for t in (1.0, 4.0, 7.0))
+
+
+def test_lips_turn_into_bars_smoothly():
+    from rob_box_animations.face.scene import FaceContext, Scene
+    from rob_box_animations.face.states import SCENES
+
+    scene, bands = Scene(SCENES['music_groove']), (0.9, 0.7, 0.5, 0.4, 0.4, 0.3, 0.3, 0.2)
+    corner = [float(scene.frame(1 + i * 0.04, FaceContext(bpm=118, bands=bands, mouth_level=0.0 if i < 3 else None)).mouth[2, 0].max())
+              for i in range(12)]
+    assert corner[2] == 0.0 and corner[-1] > 3.0                      # у губ угол рта тёмный, у столбиков светится
+    assert any(0.1 < v < corner[-1] - 0.1 for v in corner[3:8])       # между ними — переход, не скачок
+
+
+def test_choir_opens_the_lips_by_the_note_and_rests_between_them():
     d = awake()
     start = T0 + 8
-    d.on_music_state(_snap(dj={'choir_at': start, 'choir_levels': '0369'}), start - 1)
+    d.on_music_state(_snap(dj={'choir_at': start, 'choir_levels': '0' * 5 + '3' * 8 + '0' * 12 + '9' * 8}), start - 1)
     d.tick(start - 1)  # входная волна уже прошла к первым нотам
-    frames = [d.tick(start + i * 0.04) for i in range(4)]
-    smile = frames[0].mouth.any(axis=2)
-    assert np.where(smile[:, :6])[0].min() < np.where(smile[:, 12])[0].min()
-    assert [int(f.mouth[:, 12].any(axis=1).sum()) for f in frames] == [1, 2, 2, 2]
-    assert [int(np.ptp(np.where(f.mouth[:, 12].any(axis=1))[0])) for f in frames] == [0, 2, 3, 4]
-    assert all(f.rear_l.any() and f.rear_r.any() for f in frames)
-    for eye in (frames[0].eye_l, frames[0].eye_r):
-        assert not eye[3:5, 3:5].any()
-        assert eye.max() > 0
+    lit = [int((d.tick(start + i * 0.04).mouth[:, 12].max(axis=1) > 3).sum()) for i in range(33)]
+    assert lit[4] == lit[24] == 1                                      # пауза: одна строка
+    assert 3 <= lit[12] <= 5 and lit[32] == 5                          # громкая нота открывает рот шире
 
 
-def test_only_sustained_forte_raises_the_lower_lids_then_eases_them_down():
+def test_only_sustained_forte_closes_the_eyes_with_pleasure_then_opens_them():
     from rob_box_animations.face.scene import Scene
     from rob_box_animations.face.states import SCENES
 
@@ -560,7 +637,7 @@ def test_only_sustained_forte_raises_the_lower_lids_then_eases_them_down():
         ctx = d.choose(start + i * 0.04)[1]
         # Одинаковая фаза моргания и взгляда. Меняется только огибающая.
         eye = scene.frame(0.3, ctx).eye_l
-        lids.append(eye[4:].sum())
+        lids.append(eye.sum())
     assert len(set(lids[:16])) == 1
     assert lids[15] > lids[18] > lids[22]
     assert lids[22] == lids[27]

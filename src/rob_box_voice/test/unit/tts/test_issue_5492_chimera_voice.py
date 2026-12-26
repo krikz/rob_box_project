@@ -29,7 +29,7 @@ from rob_box_voice.core import turn_context  # noqa: E402
 from rob_box_voice.core.tts_stream import PcmStream  # noqa: E402
 from rob_box_voice.core.voice_owner import PROVIDERS, VoiceOwner, engine_refusal, read_state  # noqa: E402
 from rob_box_voice.tts_node import (TTSNode, _LIVE_VOICE_PARAMS, _synthesize_chimera,  # noqa: E402
-                                    _without_fallback_guests, chain_for_requested)
+                                    _without_fallback_guests, chain_for_line, chain_for_requested)
 from rob_box_voice.tts_providers import SileroTTSProvider  # noqa: E402
 from rob_box_voice.tts_providers.chimera import ChimeraError  # noqa: E402
 
@@ -232,9 +232,16 @@ class _Chimera:
         self.sentences = sentences  # длительности фраз (с), которые отдаёт синтез по предложениям
         self.asked = []
         self.streamed = []
+        self.verses = []
 
     def prepare(self, text, beat_s=0.0):
         return f"<{text}>"
+
+    def verse_np(self, text, bar_s, *, voice=None):
+        self.verses.append((text, bar_s, voice))
+        if self.error is not None:
+            raise self.error
+        return np.zeros(480, dtype=np.float32)
 
     def synthesize_np(self, text, *, voice=None):
         self.asked.append((text, voice))
@@ -353,6 +360,26 @@ def test_a_line_voice_of_the_catalog_reaches_the_engine_and_a_foreign_one_falls_
     _synthesize_chimera(node, "Russian_ReliableMan", None, "чужой голос", _ctx())
     _synthesize_chimera(node, None, None, "без голоса", _ctx())
     assert [voice for _, voice in chimera.asked] == ["chimera_child", "chimera_male", "chimera_female"]
+
+
+def test_a_line_asked_in_the_chimera_voice_is_hers_whoever_is_on_air():
+    """#5542, «зачитай рэп химерой»: робот говорит MiniMax, куплеты приходят с голосом Химеры и тактом подложки."""
+    chimera = _Chimera()
+    node = _synth_node(DEFAULT, chimera)
+    ctx = {**_ctx(), "beat_s": 2.0}
+    node._sap_run_provider_chain("chimera_child", None, "Раз.\nДва.", "speaker", ctx)
+    assert (ctx["used_provider"], ctx["used_voice"]) == ("chimera", "chimera_child")
+    assert chimera.verses == [("<Раз.\nДва.>", 2.0, "chimera_child")] and node.minimax_calls == []
+    node._sap_run_provider_chain(None, None, "Дальше своим голосом.", "speaker", _ctx())
+    assert node.minimax_calls == ["Дальше своим голосом."] and node.provider_chain == DEFAULT
+    assert chain_for_line("Russian_ReliableMan", DEFAULT) == chain_for_line(None, DEFAULT) == DEFAULT
+
+
+def test_a_rap_line_chimera_cannot_read_goes_to_the_usual_voice():
+    node = _synth_node(DEFAULT, _Chimera(ChimeraError("missing_binary")))
+    ctx = {**_ctx(), "beat_s": 2.0}
+    node._sap_run_provider_chain("chimera_male", None, "Раз.\nДва.", "speaker", ctx)
+    assert ctx["used_provider"] == "minimax" and len(node.minimax_calls) == 1
 
 
 def test_engine_failure_marks_chimera_dead_and_the_next_provider_reads_the_line():

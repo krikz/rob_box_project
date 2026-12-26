@@ -4,25 +4,34 @@
 словами о файле, ушла в поиск названием песни и кончилась отказом «не нашёл ноты». Здесь реплика разложена на части, что
 с ними делать — :mod:`.choir_order`. Слова о хоре и название узнаёт ядро (``rob_box_dialog.choir_ask``), срок —
 ``rob_box_voice.core.set_length_words``. Решают слова человека, по таблицам, без модели (ADR-0148).
+
+Слово Шифу 26.12.2026: «попросил зачитать рэп хором, но он не рэп сделал, а песенку» — на «зачитай рэпчик хором» хор
+спел стихи, которые робот читал перед этим. Рэп хором — новый, если не сказано «этот»; а «спой калинку аллигатором»
+называет солиста (``rob_box_dialog.beast_ask``).
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import List, Optional, Sequence, Tuple
 
+from rob_box_dialog.beast_ask import BEAST_SINGERS, beast_singer
 from rob_box_dialog.choir_ask import (
     CHOIR_ABOUT_WORDS,
     CHOIR_TOLD_WORDS,
     CHOIR_WORDS_TO_PEOPLE,
     choir_name,
     choir_new,
+    choir_rap,
     choir_story,
     choir_topic,
     choir_tune,
     without_choir,
 )
+from rob_box_dialog.rap_ask import RAP_VERBS, RAP_WORDS
 from rob_box_dialog.words import name_tokens
+
+from .gen.choir import RAP
 
 #: Откуда песня. Просят сочинить — готовую не ищут; названа тема — своя песня с полки, нет — сочинить.
 NEW = "new"
@@ -56,6 +65,18 @@ SENT_WORDS = FILE_WORDS | frozenset((
     "телеграмме", "телегу", "тг", "личку", "лс", "потом", "пожалуйста", "готовую", "готовый", "эту", "этот",
     "результат", "виде"))
 SEND_JOINS = frozenset(("и", "а", "потом", "затем"))
+#: «Эту песню», «этот рэп», «то, что ты читал» — о том, что робот читал перед просьбой: названия в ней нет, одни эти
+#: слова («песню» разбор названия выбрасывает сам).
+RECITED_WORDS = frozenset((
+    "этот", "эту", "это", "эти", "тот", "ту", "то", "его", "ее", "их", "свой", "свою", "твой", "твою", "же", "самое",
+    "все", "весь", "всю", "стих", "стихи", "стишок", "стихотворение", "поэму", "рэп", "рэпчик", "репчик", "текст",
+    "слова", "сказку", "историю", "рассказ", "что", "как", "ты", "он", "робот", "сейчас", "только", "читал", "прочитал",
+    "прочел", "зачитал", "рассказывал", "рассказал"))
+#: «Зачитай этот рэп хором» — о прочитанном; без них рэп просят новый.
+THIS_WORDS = frozenset(("этот", "эту", "это", "эти", "тот", "ту", "его", "ее", "их", "же", "самое", "только"))
+#: «Какую-нибудь интересную мелодию», «что-нибудь весёлое» — слова о песне, а не её название.
+TUNE_WORDS = frozenset(("мелодию", "мелодии", "песню", "песенку", "музыку"))
+TUNE_KIND_ENDS = ("ую", "юю", "ое", "ее")
 #: В конце просьбы хватает их одних: «спой хором калинку файлом», «… в файл».
 AS_FILE = frozenset(("файл", "файлом", "файликом", "аудиофайл", "аудиофайлом"))
 
@@ -64,7 +85,9 @@ AS_FILE = frozenset(("файл", "файлом", "файликом", "аудио
 class ChoirRequest:
     """``names`` — названия, по которым ищут готовое и ноты: слова модели, затем человека; ``said`` — реплика без слов о
     сроке и файле; ``how`` — :data:`NEW`, :data:`TOPIC`, :data:`EITHER` или :data:`FIND`; ``topic`` — о чём новая песня,
-    ``tune`` — на какую известную мелодию; ``seconds`` — сколько петь; ``file`` — прислать запись в чат."""
+    ``tune`` — на какую известную мелодию; ``seconds`` — сколько петь; ``file`` — прислать запись в чат; ``recited`` —
+    человек ничего не назвал или говорит о том, что робот только что читал («эту песню», «этот рэп»); ``singer`` —
+    зверь-солист, именем движка; ``rap`` — читать, а не петь."""
 
     names: Tuple[str, ...]
     said: str
@@ -73,6 +96,14 @@ class ChoirRequest:
     tune: str = ""
     seconds: Optional[float] = None
     file: bool = False
+    recited: bool = False
+    singer: str = ""
+    rap: bool = False
+
+    @property
+    def performer(self) -> str:
+        """Чья это будет запись (``gen.choir.performer``): зверя, чтецов или обычного хора — пусто."""
+        return RAP if self.rap else self.singer
 
 
 def choir_request(text: str, heard: Optional[str] = None) -> ChoirRequest:
@@ -82,7 +113,17 @@ def choir_request(text: str, heard: Optional[str] = None) -> ChoirRequest:
     seconds, said = split_play_time(heard or text or "")
     model_seconds, model = split_play_time(text or "")
     said, file = without_file(said)
-    named = (choir_name(without_file(model)[0]), choir_name(said))
+    singer = BEAST_SINGERS.get(beast_singer(said), "")
+    if singer:
+        asked = _by_beast(said, singer)
+    else:
+        asked = _rap(said) if choir_rap(said) else _by_choir(said, without_file(model)[0])
+    return replace(asked, seconds=seconds or model_seconds, file=file)
+
+
+def _by_choir(said: str, model: str) -> ChoirRequest:
+    """Песня хором: готовая под названием, своя о чём-то или новые слова на известную мелодию."""
+    named = (choir_name(model), choir_name(said))
     names = tuple(dict.fromkeys(name for name in named if name))
     new = choir_new(said)
     how = _known_or_new(said) if new is None else NEW
@@ -90,7 +131,24 @@ def choir_request(text: str, heard: Optional[str] = None) -> ChoirRequest:
     about, tune = _on_tune(topic, how)
     if tune and how == EITHER:  # новые слова на известную мелодию: песни с таким названием нет
         how = TOPIC
-    return ChoirRequest(names, said, how, about, tune, seconds or model_seconds, file)
+    return ChoirRequest(names, said, how, about, tune,
+                        recited=new is None and set(name_tokens(named[1])) <= RECITED_WORDS)
+
+
+def _by_beast(said: str, singer: str) -> ChoirRequest:
+    """Мелодия голосом зверя: слов он не знает, поэтому и тема («про слона») — только название для поиска."""
+    name = choir_name(said)
+    titled = any(word not in TUNE_WORDS and not word.endswith(TUNE_KIND_ENDS) for word in name.split())
+    return ChoirRequest((name,) if titled else (), said, FIND, singer=singer)
+
+
+def _rap(said: str) -> ChoirRequest:
+    """Рэп хором: новый, о чём попросили, или тот, что робот только что читал, — «этот», «зачитай хором»."""
+    words = name_tokens(without_choir(said))
+    about = next((at for at, word in enumerate(words) if word in CHOIR_ABOUT_WORDS), len(words))
+    unnamed = about == len(words) and not set(words) & (RAP_WORDS | RAP_VERBS)  # «прочитай хором»: что читал
+    return ChoirRequest((), said, NEW, topic=" ".join(words[about:]), rap=True,
+                        recited=unnamed or bool(THIS_WORDS & set(words)))
 
 
 def without_file(text: str) -> Tuple[str, bool]:

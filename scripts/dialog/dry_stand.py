@@ -613,12 +613,13 @@ class FakePlayer:
         return self.request(title)
 
     def request(self, title: str) -> str:
-        """``RequestMusicTool``: идущий сет закрывается (``close_set("request_music")``), заказ - на деку."""
+        """``RequestMusicTool``: идущий сет уступает деку (``give_way("request_music")``), заказ - на неё. Конца треков
+        у стенда нет, поэтому сет, который у робота вернулся бы после заказа (``engine/set_break.py``), здесь стоит."""
         self.close_set("request_music")
         return self.play(f"req{self._seq():05d}:01:A", title, {"title": title, "source": "synth"})
 
     def library(self, library_id: str, title: str) -> str:
-        """``engine/gen/library_play.py``: идущий сет закрывается (``music_library``), трек кэша - на деку."""
+        """``engine/gen/library_play.py``: идущий сет уступает деку (``music_library``), трек кэша - на неё."""
         self.close_set("music_library")
         self._seq()
         return self.play(f"gen_{library_id[:8]}_{int(self._stand.clock.now())}", title,

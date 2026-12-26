@@ -97,7 +97,7 @@
 │  loop:                                                              │
 │    1. читает /tmp/e2e_series7.log (E2E_RESULT строки)               │
 │    2. для каждой новой записи:                                      │
-│       - sshpass scp ros2@10.1.1.249:/tmp/dialog_e2e_<run_id>.wav    │
+│       - scp ros2@10.1.1.249:/tmp/dialog_e2e_<run_id>.wav            │
 │         /tmp/dialog_<name>.wav                                     │
 │       - fallback: latest /tmp/dialog_e2e_*.wav                     │
 │       - ffmpeg -y -i ... -c:a libmp3lame -b:a 64k                  │
@@ -253,9 +253,9 @@ ssh ros2@10.1.1.249 bash /tmp/e2e_voice_test.sh \
 ```
 
 **Env:** `YANDEX_API_KEY` (обязателен; на 249 берётся из `/tmp/yandex_key.txt`,
-workflow достаёт его из voice-assistant контейнера робота), `ROBOT_HOST`,
-`SSHPASS`. Опции: `E2E_MAX_ATTEMPTS`, `E2E_REACTION_WINDOW`, `E2E_RETRY_PAUSE`,
-`E2E_SILENCE_WAIT`.
+workflow достаёт его из voice-assistant контейнера робота), `ROBOT_HOST`. На робота
+харнесс входит ключом из ssh-агента (#5400): руками — `ssh -A`. Опции:
+`E2E_MAX_ATTEMPTS`, `E2E_REACTION_WINDOW`, `E2E_RETRY_PAUSE`, `E2E_SILENCE_WAIT`.
 
 **Выход:** stdout `E2E_STEP <label> OK|FAIL <reason>` + `E2E_VERDICT PASS|FAIL`;
 артефакты в `/tmp/e2e_v2_<run_id>/` (verdict.txt, cycle_log.txt, llm_error.txt,
@@ -509,33 +509,32 @@ A43,E2E_TESTING_DESIGN_v2.md,B.4,snapshot all containers,L0+L2,test_snapshot_unh
 ARTIFACTS=$1
 ROBOT=10.1.1.21
 BUILD=10.1.1.249
-SSHPASS=open
 
 # 1. ROBOT — все контейнеры (не только running, см. A43)
-sshpass -p $SSHPASS ssh ros2@$ROBOT 'docker ps -a --format "{{.Names}}\t{{.Status}}\t{{.Image}}"' \
+ssh ros2@$ROBOT 'docker ps -a --format "{{.Names}}\t{{.Status}}\t{{.Image}}"' \
   > $ARTIFACTS/docker_ps_all.tsv
 
 # 2. ROBOT — voice-action-server health (отдельный пункт)
-sshpass -p $SSHPASS ssh ros2@$ROBOT \
+ssh ros2@$ROBOT \
   'docker logs --tail 50 voice-action-server 2>&1 | grep -c "ModuleNotFoundError"' \
   > $ARTIFACTS/voice_action_server_crashes.txt
 
 # 3. ROBOT — clock внутри voice-assistant (drift vs host)
-ROBOT_TS=$(sshpass -p $SSHPASS ssh ros2@$ROBOT 'docker exec voice-assistant date +%s%3N')
+ROBOT_TS=$(ssh ros2@$ROBOT 'docker exec voice-assistant date +%s%3N')
 HOST_TS=$(date +%s%3N)
 echo "$((ROBOT_TS - HOST_TS))" > $ARTIFACTS/clock_drift_ms.txt
 
 # 4. BUILD HOST — последние 20 wav (регрессия: должны быть свежие)
-sshpass -p $SSHPASS ssh ros2@$BUILD 'ls -lt /tmp/dialog_e2e_*.wav 2>/dev/null | head -20' \
+ssh ros2@$BUILD 'ls -lt /tmp/dialog_e2e_*.wav 2>/dev/null | head -20' \
   > $ARTIFACTS/build_wav_list.txt
 
 # 5. BUILD HOST — git rev (если есть)
-sshpass -p $SSHPASS ssh ros2@$BUILD \
+ssh ros2@$BUILD \
   'cd /home/ros2/rob_box_project 2>/dev/null && git rev-parse HEAD 2>/dev/null || echo "no_git"' \
   > $ARTIFACTS/build_git_rev.txt
 
 # 6. Модели (для A42) — из dialog_e2e recorder log
-sshpass -p $SSHPASS ssh ros2@$BUILD \
+ssh ros2@$BUILD \
   'grep -h "MODEL:" /tmp/dialog_e2e_recorder.log 2>/dev/null | tail -1' \
   > $ARTIFACTS/last_model.txt
 

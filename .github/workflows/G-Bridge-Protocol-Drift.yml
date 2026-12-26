@@ -118,7 +118,8 @@ jobs:
           echo "--- segmentation drift check (YAML ↔ TS mirror) ---"
           PIN="$(grep -oE "rob_box_dialog_core@[A-Za-z0-9._-]+" docker/sound/voice_assistant/Dockerfile | head -1 | cut -d@ -f2)"
           test -n "$PIN"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/speech_segmentation.yaml" \
+          # Шесть повторов — около минуты: 26.12.2026 GitHub отвечал 503 дольше, чем шли три.
+          curl -fsSL --retry 6 -o "$RUNNER_TEMP/speech_segmentation.yaml" \
             "https://raw.githubusercontent.com/krikz/rob_box_dialog_core/${PIN}/src/rob_box_core/config/speech_segmentation.yaml"
           python3 -m rob_box_core.tools.check_ts_sync --yaml "$RUNNER_TEMP/speech_segmentation.yaml"
 

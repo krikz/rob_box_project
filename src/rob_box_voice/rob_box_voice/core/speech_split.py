@@ -20,6 +20,16 @@
 человек ещё говорит), а куски одной речи помечены (:data:`CHUNK_MARK_TOPIC`, :func:`mark_payload`): ``stt_node``
 распознаёт их сразу и отдаёт в диалог одну реплику после последнего (``core/speech_chunks.py``). Метка уходит перед
 своим куском; ``id`` куска — тот же ``compute_utterance_id`` PCM, что считают ``stt_node`` и биометрия.
+
+Кусок на паузе (#6125, шаг 4). Фраза считается законченной после ``speech_continuation`` (3 с) тишины, и эти 3 с —
+половина задержки ответа. Поэтому уже на паузе ``early_answer_s`` сказанное уходит в STT куском с меткой ``pause``
+(:func:`emit_pause_chunk`), а отвечать ли сразу, решает ``stt_node`` по словам (``core/phrase_end.py``). Человек
+продолжил — его слова придут следующим куском той же речи; промолчал — в конце паузы уходит одна метка конца, без
+повторного распознавания тишины.
+
+Фон фразу не продлевает (:func:`hears_phrase`). Чужой разговор и шум дают всплеск VAD каждые 1–2 с, и трёх секунд тишины
+не наступало вовсе: на роботе 26.12 15:37Z «который сейчас час» распознано сразу, а ответ пришёл через 80 с. Фон слышен
+издалека — он тише самой фразы, и по громкости это видно.
 """
 from __future__ import annotations
 
@@ -29,17 +39,38 @@ import json
 import threading
 from typing import Any, Callable, List, Optional
 
+import numpy as np
+
 from rob_box_voice.core.utterance_id import compute_utterance_id
 
 #: Метки кусков одной речи (#6125): ``std_msgs/String`` JSON ``{"id", "phrase", "index", "final"}``. ``id`` — id PCM
 #: куска (пусто — у речи нет больше звука: короткий хвост отбит порогом длины, речь кончилась на прошлом куске);
-#: ``phrase`` — id первого куска речи; ``final`` — последний кусок.
+#: ``phrase`` — id первого куска речи; ``final`` — последний кусок; ``pause`` (только когда так) — кусок ушёл на
+#: паузе ``early_answer_s``: речь, возможно, уже закончена.
 CHUNK_MARK_TOPIC = "/audio/speech_chunk"
 
 #: Окно поиска паузы в конце куска, с.
 SEARCH_WINDOW_S: float = 3.0
 #: Шаг анализа энергии, с.
 FRAME_S: float = 0.05
+#: Сколько тишины остаётся в буфере после куска на паузе, с: пустой буфер колбэк PyAudio начал бы заново с pre-roll,
+#: и конец прошлого куска распознался бы второй раз.
+PAUSE_KEEP_S: float = 0.2
+#: Пауза настоящая, если её звук тише речи хотя бы на столько дБ. VAD ReSpeaker «рвётся» посреди слов (#6125, замер
+#: 17.12: медиана паузы внутри фразы 0,21 с), и одному ему здесь верить нельзя: кусок разрезал бы слово.
+PAUSE_DROP_DB: float = 9.0
+#: Сколько кусков одной речи может уйти на паузах: дальше это чей-то рассказ, а каждый кусок — оплаченный запрос
+#: распознавания.
+PAUSE_CHUNKS_MAX: int = 4
+#: Начало паузы в счёт не идёт: последний слог ещё затихает, с.
+PAUSE_SETTLE_S: float = 0.3
+#: Громкость фразы — та, что звучала в ней хотя бы столько, с: хлопок двери короче слова, и мерой фразы он не станет.
+LOUD_FOR_S: float = 0.5
+#: Всплеск VAD тише фразы на столько дБ — фон, а не её продолжение. Робот, 26.12: фраза в метре −3…−20 дБ, речь поодаль
+#: −30…−45 дБ, тишина −66…−76 дБ. Слабые слоги самой фразы внутри :data:`BURST_S` отстают от сильных на 6–8 дБ.
+BACKGROUND_DROP_DB: float = 12.0
+#: Громкость всплеска — самый громкий кадр за последние столько, с.
+BURST_S: float = 0.3
 
 
 def _quietest_offset(buf: bytes, sample_rate: int, lo: int, hi: int) -> int:
@@ -53,6 +84,26 @@ def _quietest_offset(buf: bytes, sample_rate: int, lo: int, hi: int) -> int:
         if best_energy is None or energy < best_energy:
             best_off, best_energy = off, energy
     return best_off
+
+
+def _levels(buf: bytes, sample_rate: int) -> Any:
+    """Громкости кадров :data:`FRAME_S`, дБ, по возрастанию."""
+    frame = max(1, int(sample_rate * FRAME_S))
+    samples = np.frombuffer(buf[:len(buf) - len(buf) % 2], dtype="<i2").astype(np.float32)
+    frames = samples[:len(samples) // frame * frame].reshape(-1, frame)
+    return np.sort(10.0 * np.log10((frames ** 2).mean(axis=1) + 1.0)) if len(frames) else np.empty(0)
+
+
+def phrase_loudness(buf: bytes, sample_rate: int) -> Optional[float]:
+    """Громкость фразы: громче этого в ней звучало :data:`LOUD_FOR_S`; фраза короче — ``None``."""
+    levels, count = _levels(buf, sample_rate), int(LOUD_FOR_S / FRAME_S)
+    return float(levels[-count]) if len(levels) >= count else None
+
+
+def _quiet_beside(loud: Optional[float], pause: bytes, sample_rate: int) -> bool:
+    """Тихо ли в паузе рядом с речью громкости ``loud``: громкие кадры паузы (80 %) ниже на :data:`PAUSE_DROP_DB`."""
+    rest = _levels(pause, sample_rate)
+    return loud is not None and len(rest) > 0 and loud - float(np.percentile(rest, 80.0)) >= PAUSE_DROP_DB
 
 
 def split_long_speech(
@@ -99,16 +150,17 @@ def publish_speech_chunks(buf, pub, msg_cls, logger, sample_rate, max_s, min_s,
     return len(chunks)
 
 
-def mark_payload(chunk_id: str, phrase: str, index: int, final: bool) -> str:
+def mark_payload(chunk_id: str, phrase: str, index: int, final: bool, pause: bool = False) -> str:
     """Метка куска речи для :data:`CHUNK_MARK_TOPIC`."""
-    return json.dumps({"id": chunk_id, "phrase": phrase, "index": int(index), "final": bool(final)})
+    mark = {"id": chunk_id, "phrase": phrase, "index": int(index), "final": bool(final)}
+    return json.dumps({**mark, "pause": True} if pause else mark)
 
 
-def _publish_mark(node: Any, chunk_id: str, phrase: str, index: int, final: bool) -> None:
+def _publish_mark(node: Any, chunk_id: str, phrase: str, index: int, final: bool, pause: bool = False) -> None:
     if node._chunk_marks_pub is None:  # узел без издателя меток: куски идут без меток, как раньше
         return
     msg = node._mark_msg_cls()
-    msg.data = mark_payload(chunk_id, phrase, index, final)
+    msg.data = mark_payload(chunk_id, phrase, index, final, pause)
     node._chunk_marks_pub.publish(msg)
 
 
@@ -122,6 +174,10 @@ class RunningSpeech:
         self.index = 0
         # Смещение в PCM, с которого в паузу могла попасть речь робота (#6515). Новый голос снимает метку.
         self.playback_from: Optional[int] = None
+        # На этой паузе кусок уже ушёл в STT (:func:`emit_pause_chunk`): громкость его речи, дБ. Новый голос снимает.
+        self.paused_loud: Optional[float] = None
+        # Громкость идущей фразы, дБ (:func:`hears_phrase`): только растёт, конец фразы снимает.
+        self.loud: Optional[float] = None
 
 
 def attach(node: Any, marks_pub: Any, msg_cls: Any, mark_cls: Any) -> None:
@@ -185,6 +241,21 @@ def running_cut(buf: bytes, sample_rate: int, max_s: float) -> int:
     return cut if cut > 0 else max_bytes
 
 
+def hears_phrase(node: Any, vad: bool) -> bool:
+    """Продолжает ли всплеск VAD эту фразу. Нет фразы — любой голос её начинает; есть — всплеск тише неё на
+    :data:`BACKGROUND_DROP_DB` считается фоном: пауза идёт дальше, и фраза кончается, хотя вокруг шумно."""
+    if not vad:
+        return False
+    running, rate = _state(node), node.sample_rate
+    with running.lock:
+        buf = node.speech_audio_buffer
+    heard = phrase_loudness(buf, rate)
+    if heard is not None:
+        running.loud = heard if running.loud is None else max(running.loud, heard)
+    burst = _levels(buf[-int(BURST_S * rate) * 2:], rate)
+    return running.loud is None or not len(burst) or float(burst[-1]) > running.loud - BACKGROUND_DROP_DB
+
+
 def emit_running_chunk(node: Any) -> Optional[bytes]:
     """Человек ещё говорит (VAD), а речи набралось ``speech_max_duration`` — отрезать кусок и отправить сейчас, с
     меткой «не последний» (#6125). Остаток остаётся в буфере и копится дальше. Вернуть отправленный кусок или
@@ -193,7 +264,7 @@ def emit_running_chunk(node: Any) -> Optional[bytes]:
     with running.lock:
         # Вызывается на каждом положительном VAD, даже если резать ещё рано. Человек мог перебить
         # робота или продолжить после паузы: фраза целиком идёт в обычное эхо-окно stt_node.
-        running.playback_from = None
+        running.playback_from, running.paused_loud = None, None
         cut = running_cut(node.speech_audio_buffer, node.sample_rate, node.speech_max_duration)
         if not cut:
             return None
@@ -210,14 +281,47 @@ def emit_running_chunk(node: Any) -> Optional[bytes]:
     return chunk
 
 
-def take_speech_buffer(node: Any) -> bytes:
+def emit_pause_chunk(node: Any, silence_s: float) -> Optional[bytes]:
+    """Тишина посреди речи длится ``early_answer_s`` — сказанное с прошлого куска уходит в STT сейчас, с меткой
+    ``pause`` (#6125, шаг 4). В буфере остаётся :data:`PAUSE_KEEP_S` тишины: речь ещё может продолжиться. Один кусок
+    на паузу. Говорит робот или звук не стих — ждём обычного конца. Вернуть отправленный кусок или ``None``."""
+    early_s = float(getattr(node, "early_answer_s", 0.0) or 0.0)
+    if early_s <= 0.0 or silence_s < early_s:
+        return None
+    running, second = _state(node), int(node.sample_rate) * 2
+    with running.lock:
+        buf = node.speech_audio_buffer
+        spoken = len(buf) - int(silence_s * node.sample_rate) * 2
+        if running.paused_loud is not None or running.playback_from is not None:
+            return None
+        if spoken < node.speech_min_duration * second or running.index >= PAUSE_CHUNKS_MAX:
+            return None
+        loud = phrase_loudness(buf[:spoken], node.sample_rate)
+        if not _quiet_beside(loud, buf[spoken + int(PAUSE_SETTLE_S * node.sample_rate) * 2:], node.sample_rate):
+            return None
+        cut = len(buf) - int(PAUSE_KEEP_S * node.sample_rate) * 2
+        chunk, node.speech_audio_buffer, running.paused_loud = buf[:cut], buf[cut:], loud
+    chunk_id = compute_utterance_id(chunk)
+    running.phrase = running.phrase or chunk_id
+    _publish_mark(node, chunk_id, running.phrase, running.index, False, pause=True)
+    running.index += 1
+    node.get_logger().info(f'⏩ Пауза {silence_s:.2f}с — {len(chunk) / second:.2f}с речи в STT сейчас, '
+                           'конец фразы пока не объявляю (#6125)')
+    msg = node._speech_msg_cls()
+    msg.data = list(chunk)
+    node.speech_audio_pub.publish(msg)
+    return chunk
+
+
+def take_speech_buffer(node: Any) -> Optional[bytes]:
     """Речь кончилась: забрать буфер под замком. Хвост речи, от которой уже ушли куски, короче порога длины — его
     отбросит ``audio_node``: тогда здесь же уходит метка конца речи без звука, и ``stt_node`` не ждёт кусок, которого
-    не будет."""
+    не будет. После куска на паузе так и осталось тихо — вся речь уже в STT: уходит та же метка, а вернётся ``None``."""
     running = _state(node)
     with running.lock:
         buf, node.speech_audio_buffer = node.speech_audio_buffer, b""
         start, running.playback_from = running.playback_from, None
+        loud, running.paused_loud, running.loud = running.paused_loud, None, None
     if start is not None and start < len(buf):
         # Ни одного положительного VAD с начала воспроизведения. Тишина той же длины сохраняет
         # время начала фразы для STT и общую запись для STT и биометрии (#6515).
@@ -226,10 +330,36 @@ def take_speech_buffer(node: Any) -> bytes:
         seconds = muted / (2 * node.sample_rate)
         node.get_logger().info(f"🔁 [echo #6515] речь робота в паузе фразы без VAD — заглушено {seconds:.2f}с")
     short = len(buf) < int(node.sample_rate * node.speech_min_duration) * 2
-    if running.phrase and short:
+    said_all = _quiet_beside(loud, buf, node.sample_rate)
+    if running.phrase and (short or said_all):
         _publish_mark(node, "", running.phrase, running.index, True)
         running.phrase, running.index = "", 0
-    return buf
+    return None if said_all else buf
+
+
+def finish_phrase(node: Any, silence_s: float) -> None:
+    """Тишина длилась ``speech_continuation``: речь закончена — её остаток уходит в STT. После куска на паузе остатка
+    нет (:func:`take_speech_buffer`), и распознавать нечего."""
+    buf = take_speech_buffer(node)
+    node.is_speeching = False
+    if buf is None:
+        node._note_speech_accepted()
+        return
+    duration = len(buf) / (node.sample_rate * 2)  # 16-bit = 2 bytes
+    if duration < node.speech_min_duration:
+        node.get_logger().warning(f'❌ Речь отклонена: {duration:.2f}с (min={node.speech_min_duration}, '
+                                  f'max={node.speech_max_duration})')
+        node._note_empty_speech(len(buf))  # «VAD видит речь, буфер захвата пуст» K раз подряд (#2701)
+        return
+    node.get_logger().info(f'✅ Речь распознана: {duration:.2f}с')
+    # #1076: честный «замолчал → фраза готова» — вся пауза, а не ноль; вместе с «фраза → ПРИНЯТО» stt_node это
+    # полная задержка до текста.
+    node.get_logger().info(f"📊 [telemetry] silence_to_phrase_s={silence_s:.2f} "
+                           f"(speech_continuation={node.speech_continuation})")
+    # Речь длиннее speech_max_duration режется на куски, а не выбрасывается (#3762); хвост речи, от которой куски
+    # ушли по ходу, - последним куском с меткой (#6125).
+    publish_phrase_end(node, buf)
+    node._note_speech_accepted()  # первая удачная фраза сбрасывает счётчик пустых (#2701)
 
 
 def publish_phrase_end(node: Any, buf: bytes) -> int:

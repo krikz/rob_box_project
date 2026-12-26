@@ -53,6 +53,8 @@ from typing import Dict, List, Optional, Sequence, Tuple, Union
 from rob_box_music.knowledge import CHROMATIC, ROOTS as VALID_ROOTS, SCALES
 from rob_box_music.model import BEATS_PER_BAR
 
+from .chord_choice import chords_under
+
 #: Интервалы ладов — таблица знания ``rob_box_music.knowledge.SCALES`` без хроматики (одна таблица,
 #: ADR-0149 §2.2; до PR-13b — копия в ``arranger.SCALE_INTERVALS``).
 SCALE_INTERVALS: Dict[str, Tuple[int, ...]] = {k: tuple(v) for k, v in SCALES.items() if k != CHROMATIC}
@@ -143,37 +145,6 @@ PAD_MIDI_FLOOR = 48    # C3
 #: высоты того бы захотел.
 PAD_BASS_CLEARANCE = 3
 
-#: Насколько корень аккорда весомее остальных его тонов при выборе
-#: гармонии. Без перевеса трезвучия с общими нотами (например i и VI в
-#: миноре — две ноты из трёх общие) выбираются монеткой, и гармония
-#: дёргается между ними каждый такт.
-_ROOT_WEIGHT = 1.6
-
-#: Бонус аккорду, чья тоника совпадает с ПЕРВОЙ прозвучавшей нотой такта.
-#: Сильная доля слышится как опора гармонии сильнее, чем любая нота
-#: в середине такта, и вес по длительности этого не передаёт.
-_DOWNBEAT_BONUS = 0.9
-
-#: Штраф за смену аккорда относительно предыдущего такта. Гармония,
-#: меняющаяся каждый такт, звучит суетливо даже когда каждый отдельный
-#: выбор формально верен; инерция склеивает соседние такты в фразу.
-_CHANGE_PENALTY = 0.9
-
-#: Штраф аккорду, которого нет в определённом ладу темы.
-#:
-#: Заимствованные аккорды нужны (см. :func:`_chord_candidates`), но по
-#: умолчанию гармония обязана оставаться в тональности: без штрафа любой
-#: хроматический проход тянул бы за собой смену аккорда, и тональный
-#: центр рассыпался бы. Недиатонический аккорд выигрывает только когда
-#: объясняет ноты окна заметно лучше любого диатонического.
-_CHROMATIC_PENALTY = 1.6
-
-#: Бонус тонике в ПЕРВОМ и ПОСЛЕДНЕМ такте темы. Луп смыкается сам с
-#: собой, и если стык приходится не на тонику, каждый повтор слышится
-#: как оборванная фраза.
-_CADENCE_BONUS = 1.2
-
-
 # ---------------------------------------------------------------------------
 # Ручки раскладки (ADR-0132 PR-3)
 # ---------------------------------------------------------------------------
@@ -189,10 +160,6 @@ KNOB_VALUES: Dict[str, Tuple[str, ...]] = {
     # fix — подтянуть к корпусу ноты дальше октавы от него (#2876); keep —
     # играть тему как записана.
     "lead_outliers": ("fix", "keep"),
-    # auto — окно полтакта со склейкой одинаковых (частоту смены задаёт
-    # мелодия); bar — не чаще аккорда на такт; half — окно полтакта без
-    # инерции (аккорд может меняться каждые полтакта).
-    "harmonic_rhythm": (AUTO, "bar", "half"),
     # auto — по атакам на бит (DENSE_ONSETS_PER_BEAT); sparse/dense —
     # принудительно (шаг баса и пэда, второй голос, октавы темы).
     "density": (AUTO, "sparse", "dense"),
@@ -304,8 +271,7 @@ class HarmonizeOptions:
         lead_outliers: ``fix`` | ``keep``.
         chords: имена аккордов по тактам (``("Am", "F", "C", "G")``), по
             кругу; ``None`` — выводить из мелодии.
-        harmonic_rhythm, density, bass_style, bass_approach, pad_style: см.
-            :data:`KNOB_VALUES`.
+        density, bass_style, bass_approach, pad_style: см. :data:`KNOB_VALUES`.
         pad_register: ``auto`` | ``low`` | ``mid`` | ``high`` | ``(низ, верх)``.
         drums, hats: рисунок вместо выведенного (16 шагов на такт, как у
             ``_build_drums``); ``None`` — выводить.
@@ -315,7 +281,6 @@ class HarmonizeOptions:
     lead_octave: Union[str, int] = AUTO
     lead_outliers: str = "fix"
     chords: Optional[Tuple[str, ...]] = None
-    harmonic_rhythm: str = AUTO
     density: str = AUTO
     bass_style: str = AUTO
     bass_approach: str = AUTO
@@ -460,18 +425,6 @@ def _pitch_weights(
     return weights
 
 
-def _first_note_in(
-    timed: Sequence[Tuple[float, Optional[int], float]],
-    start: float,
-    end: float,
-) -> Optional[int]:
-    """Первая нота, АТАКА которой попадает в окно (``None`` — таких нет)."""
-    for onset, midi, _dur in timed:
-        if midi is not None and start <= onset < end:
-            return midi
-    return None
-
-
 def _weighted_percentile(pairs: Sequence[Tuple[int, float]], pct: float) -> float:
     """Перцентиль ``pct`` (0..1) значений, взвешенных длительностью.
 
@@ -508,134 +461,6 @@ def _weighted_percentile(pairs: Sequence[Tuple[int, float]], pct: float) -> floa
 # ---------------------------------------------------------------------------
 
 
-def _triad_pitch_classes(
-    degree: int, root_semitone: int, intervals: Sequence[int]
-) -> Tuple[int, ...]:
-    """Трезвучие на ступени лада → классы высоты (0..11).
-
-    Терции берутся ПО ЛАДУ (ступени d, d+2, d+4), а не по полутонам —
-    поэтому на каждой ступени получается свой натуральный вид аккорда
-    (в миноре: i минорный, III мажорный, V минорный и так далее), и
-    ни одна нота трезвучия не выпадает из лада мелодии.
-    """
-    size = len(intervals)
-    out: List[int] = []
-    for step in (0, 2, 4):
-        index = degree + step
-        octave, wrapped = divmod(index, size)
-        out.append((root_semitone + intervals[wrapped] + 12 * octave) % 12)
-    return tuple(out)
-
-
-def _tonic_triad(root_semitone: int, intervals: Sequence[int]) -> Tuple[int, ...]:
-    """Трезвучие тоники: терция — та, что есть в ладу.
-
-    Терциями по ступеням (:func:`_triad_pitch_classes`) его не собрать: у
-    пентатоники пять ступеней, и ступени 1-3-5 дают не трезвучие.
-    """
-    third = 4 if 4 in intervals else 3
-    return (root_semitone, (root_semitone + third) % 12, (root_semitone + 7) % 12)
-
-
-def _borrows_dominant(intervals: Sequence[int]) -> bool:
-    """Минорный ли лад, где мажорный аккорд на пятой ступени — свой.
-
-    Натуральный минор и дорийский берут вводный тон у гармонического
-    минора: ля минор кадансирует через ми мажор, хотя соль-диеза в ладу
-    нет. Фригийский — нет: квинта такого аккорда спорит с его второй
-    ступенью.
-    """
-    return {2, 3, 7} <= set(intervals)
-
-
-def _chord_candidates(
-    root_semitone: int, intervals: Sequence[int]
-) -> List[Tuple[Tuple[int, ...], bool]]:
-    """Все аккорды-кандидаты: ``(классы высоты, диатонический ли)``.
-
-    Кандидаты строятся на ВСЕХ ДВЕНАДЦАТИ ступенях хроматики, мажорные и
-    минорные, а не только на семи ступенях лада.
-
-    🔴 FIX (live 14.09, «Марио — восемь одинаковых аккордов»): диатоникой
-    одного лада часто нечем описать такт. Заимствованные аккорды (♭VI,
-    ♭VII), побочные доминанты и короткие отклонения — обычное дело в
-    мелодиях этой библиотеки, и без них такт сваливается на тонику по
-    умолчанию. Плюс это страховка от неточной тональности: даже когда
-    ``detect_key`` ошибся ладом, нужный аккорд остаётся достижим.
-
-    Строятся только мажорные и минорные трезвучия: увеличенные и
-    уменьшённые, которые раньше возникали сами собой из терций по ладу,
-    как выдержанный аккорд слышатся фальшью, а не краской.
-
-    Недиатонические помечаются, а не запрещаются: вызывающий добавляет им
-    штраф, чтобы они выигрывали только там, где действительно объясняют
-    ноты окна лучше диатонических.
-
-    🔴 FIX (live 14.09, «марш странно играет»): «диатонический» проверялся
-    как ПРИНАДЛЕЖНОСТЬ НОТ ЛАДУ — а это не то же самое, что «аккорд этого
-    лада». В ре гармоническом миноре трезвучие на си-бемоле мажорное
-    (A#-D-F), но си-бемоль МИНОР (A#-C#-F) тоже проходил проверку: его
-    до-диез — это повышенная седьмая ступень, она в ладу есть. И он шёл
-    без штрафа наравне с правильным, выигрывая в каждом такте, где звучит
-    до-диез, — хотя его ре-бемоль бьётся с ре, тоникой всей пьесы.
-    Теперь диатоническими считаются ровно те трезвучия, что строятся
-    терциями ПО СТУПЕНЯМ лада, — и в миноре ещё мажорная доминанта
-    (:func:`_borrows_dominant`): под вводным тоном она штрафовалась как
-    чужая, и такт получал соль-бемоль или ля-бемоль минор вместо неё.
-    """
-    diatonic_sets = {
-        frozenset(_triad_pitch_classes(degree, root_semitone, intervals))
-        for degree in range(len(intervals))
-    }
-    if _borrows_dominant(intervals):
-        five = root_semitone + 7
-        diatonic_sets.add(frozenset(pc % 12 for pc in (five, five + 4, five + 7)))
-    out: List[Tuple[Tuple[int, ...], bool]] = []
-    for pc_root in range(12):
-        for third in (4, 3):  # мажорное и минорное трезвучие
-            pcs = (pc_root, (pc_root + third) % 12, (pc_root + 7) % 12)
-            out.append((pcs, frozenset(pcs) in diatonic_sets))
-    return out
-
-
-def _best_chord(
-    candidates: Sequence[Tuple[Tuple[int, ...], bool]],
-    weights: Dict[int, float],
-    scale_factor: float,
-    downbeat: Optional[int],
-    is_edge: bool,
-    tonic_pcs: Tuple[int, ...],
-    previous: Optional[Tuple[int, ...]],
-    change_penalty: float = _CHANGE_PENALTY,
-) -> Tuple[int, ...]:
-    """Выбрать аккорд окна с лучшим взвешенным скором.
-
-    Скор: сумма весов нот, попавших в аккорд; бонус за корень — ТОЛЬКО
-    диатоническим (разводит аккорды лада с общими нотами; хроматическому
-    он давал выиграть по совпадению баса), штраф недиатоническому, бонус
-    за совпадение с первой нотой окна, бонус тонике на стыке лупа, штраф
-    за смену аккорда (``change_penalty``; 0 у ``harmonic_rhythm=half``).
-    """
-    best: Tuple[int, ...] = tonic_pcs
-    best_score = float("-inf")
-    for pcs, diatonic in candidates:
-        score = sum(weights.get(pc, 0.0) for pc in pcs)
-        if diatonic:
-            score += (_ROOT_WEIGHT - 1.0) * weights.get(pcs[0], 0.0)
-        if not diatonic:
-            score -= _CHROMATIC_PENALTY * scale_factor
-        if downbeat is not None and downbeat % 12 == pcs[0]:
-            score += _DOWNBEAT_BONUS * scale_factor
-        if is_edge and pcs == tonic_pcs:
-            score += _CADENCE_BONUS * scale_factor
-        if previous is not None and pcs != previous:
-            score -= change_penalty * scale_factor
-        if score > best_score:
-            best_score = score
-            best = pcs
-    return best
-
-
 def _half_bar(per_bar: float) -> float:
     """Полтакта; такт, который пополам на целые доли не делится (3/4), — целиком."""
     half = per_bar / 2.0
@@ -660,14 +485,12 @@ def _pick_chords(
     мелодией, а не сеткой. У вальса половины такта нет: окно — такт
     (:func:`_half_bar`).
 
-    Скор окна: длительности нот, попавших в аккорд (корень весомее), бонус
-    за совпадение с первой нотой окна, бонус тонике на стыке лупа, штрафы
-    недиатоническому аккорду и смене аккорда.
+    Какой аккорд под окном, решают таблицы, посчитанные на партитурах
+    (:mod:`core.chord_choice`), — сразу на всю тему.
 
     ADR-0132 PR-3: ``options.chords`` — аккорды по тактам вместо выведенных
-    (:func:`_explicit_windows`); ``options.harmonic_rhythm`` — окно и
-    инерция (:func:`_auto_windows`); ``options.pad_register`` — регистр
-    тонов пэда (:func:`_pad_bounds`). По умолчанию — всё как раньше.
+    (:func:`_explicit_windows`); ``options.pad_register`` — регистр тонов
+    пэда (:func:`_pad_bounds`).
     """
     options = options or HarmonizeOptions()
     intervals = SCALE_INTERVALS.get(scale, SCALE_INTERVALS["minor"])
@@ -676,58 +499,16 @@ def _pick_chords(
         window = float(per_bar)
         picked = _explicit_windows(options.chords, total_beats, per_bar)
     else:
-        window = per_bar if options.harmonic_rhythm == "bar" else _half_bar(per_bar)
-        picked = _auto_windows(
-            timed, total_beats, root_semitone, intervals, window,
-            0.0 if options.harmonic_rhythm == "half" else _CHANGE_PENALTY,
-        )
+        window = _half_bar(per_bar)
+        begins = [index * window for index in range(max(1, int(round(total_beats / window))))]
+        heard = [_pitch_weights(timed, begin, begin + window) for begin in begins]
+        picked = list(zip(begins, chords_under(heard, root_semitone, 4 not in intervals, window)))
     chords = _merge_windows(picked, window, root_semitone, intervals)
     ceiling, floor = _pad_bounds(timed, chords, options.pad_register)
     return tuple(
         replace(chord, tones=_stack_chord(chord.pitch_classes, ceiling, floor))
         for chord in chords
     )
-
-
-def _auto_windows(
-    timed: Sequence[Tuple[float, Optional[int], float]],
-    total_beats: float,
-    root_semitone: int,
-    intervals: Sequence[int],
-    window: float,
-    change_penalty: float,
-) -> List[Tuple[float, Tuple[int, ...]]]:
-    """Аккорд каждого окна длиной ``window``, выведенный из нот темы.
-
-    Окно без единой ноты (затакт, пауза посреди темы, хвост до конца такта)
-    держит прежний аккорд, а до первой ноты — тонику. Счёт там нулевой у
-    всех кандидатов, и побеждал первый по списку: до мажор под темой в
-    любой тональности (#5542, почти половина рингтонов архива).
-    """
-    candidates = _chord_candidates(root_semitone, intervals)
-    tonic_pcs = _tonic_triad(root_semitone, intervals)
-    count = max(1, int(round(total_beats / window)))
-
-    picked: List[Tuple[float, Tuple[int, ...]]] = []
-    previous: Optional[Tuple[int, ...]] = None
-    for index in range(count):
-        begin = index * window
-        weights = _pitch_weights(timed, begin, begin + window)
-        if weights:
-            downbeat = _first_note_in(timed, begin, begin + window)
-            is_edge = index == 0 or index == count - 1
-            # Инерция и бонусы соразмерны весу окна: в почти пустом окне
-            # (хвост темы, выдержанная нота) абсолютная добавка перевешивала
-            # сами ноты и намертво тянула прошлый аккорд.
-            scale_factor = min(1.0, sum(weights.values()) / window)
-            previous = _best_chord(
-                candidates, weights, scale_factor, downbeat, is_edge, tonic_pcs,
-                previous, change_penalty,
-            )
-        else:
-            previous = previous or tonic_pcs
-        picked.append((begin, previous))
-    return picked
 
 
 def _explicit_windows(
@@ -1559,7 +1340,6 @@ def _option_decisions(options: HarmonizeOptions) -> Dict[str, object]:
     """
     return {
         "knob_density": options.density,
-        "knob_harmonic_rhythm": options.harmonic_rhythm,
         "knob_chords": AUTO if options.chords is None else "explicit",
         "knob_bass_style": options.bass_style,
         "knob_bass_approach": options.bass_approach,

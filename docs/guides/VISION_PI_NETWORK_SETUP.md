@@ -180,7 +180,7 @@ ssh ros2@VISION.local
 ssh ros2@10.1.1.11   # Ethernet (основной)
 ssh ros2@10.1.1.21   # WiFi (резервный)
 
-# Пароль: open
+# Вход — ключом. На новой плате вашего ключа ещё нет, положите его один раз: ssh-copy-id ros2@VISION.local
 ```
 
 ### Автоматизация
@@ -196,10 +196,8 @@ ssh ros2@10.1.1.21   # WiFi (резервный)
 ./scripts/setup_vision_pi_network.sh 10.1.1.21
 ```
 
-Скрипт требует установленный `sshpass`:
-```bash
-sudo apt install sshpass
-```
+Скрипт входит на плату ключом вашего компьютера и пароль не спрашивает. Кто и каким ключом входит —
+[ssh-keys.md](../runbooks/ssh-keys.md).
 
 ---
 

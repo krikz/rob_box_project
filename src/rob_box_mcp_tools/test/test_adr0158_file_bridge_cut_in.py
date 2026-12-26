@@ -16,6 +16,7 @@ import time
 
 import pytest
 
+from rob_box_mcp_tools.engine.cut_in import CUT_IN_CUE_BEATS
 from rob_box_mcp_tools.engine.gen import gen_session as gs
 from rob_box_mcp_tools.engine.session import NEARLY_LEAD_BEATS
 from rob_box_mcp_tools.engine.source_route import cache_tracks
@@ -218,7 +219,7 @@ def test_result_over_a_file_bridge_cuts_in_on_the_next_bar_with_a_crossfade(tmp_
     live = _started(rig)[-1]
     assert live["track_id"] == hold.live_id and live["deck"] == "B"
     at = live["start_beat"]
-    assert at % BAR == 0 and at - ready <= BAR + gs.CUT_IN_CUE_BEATS  # ≤ 1 такт + cue, а не конец прохода файла
+    assert at % BAR == 0 and at - ready <= BAR + CUT_IN_CUE_BEATS  # ≤ 1 такт + cue, а не конец прохода файла
     # мост-файл гаснет огибающей своей деки с доли входа (как она слышна: + latency), за кроссфейд
     lat = rig.clock.latency * BPM / 60.0
     assert rig.fades == [(at + lat, ("/n_set", 1, "fadeT", XFADE * 60.0 / BPM, "fadeA", 0.0))]
@@ -244,7 +245,7 @@ def test_result_ready_inside_the_last_lead_still_cuts_in_on_the_next_bar(tmp_pat
     _wait(lambda: rig.owner._pending is not None)  # noqa: SLF001
     rig.clock.run_until(end + RUN)
     live = _started(rig)[-1]
-    assert live["track_id"] == hold.live_id and live["start_beat"] - ready <= BAR + gs.CUT_IN_CUE_BEATS
+    assert live["track_id"] == hold.live_id and live["start_beat"] - ready <= BAR + CUT_IN_CUE_BEATS
     assert live["start_beat"] > end - NEARLY_LEAD_BEATS  # nearly_finished моста пришёлся на ожидание входа
     assert not [m for m in rig.log.warnings() if "не готов" in m]
     assert len([e for e in rig.events if e["event"] == "queued"]) == 1

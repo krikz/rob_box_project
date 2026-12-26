@@ -26,7 +26,9 @@
 #   FAIL c понятным сообщением. Отключить: --acceptance-skip (НЕ
 #   рекомендуется — smoke-false-PASS, ADR-0022 §4.1 R1).
 #
-# Env (обязательные): YANDEX_API_KEY, SSHPASS
+# Env (обязательные): YANDEX_API_KEY
+# Вход на Sound Pi — по ключу (#5400): его держит ssh-агент запустившего (SSH_AUTH_SOCK). Workflow поднимает агент
+#                     сам; руками — `ssh -A ros2@<katana>`.
 # Env (адрес Sound Pi): ROBOT_HOST и ROBOT_SSH_PORT. Не заданы — 192.168.2.121 и 2222: так katana видит
 #                     Sound Pi через проброс порта на роутере робота (#4375, #5411). Внутри сети робота
 #                     задайте ROBOT_HOST=10.1.1.22; порт без ROBOT_SSH_PORT тогда 22.
@@ -75,11 +77,11 @@ GITHUB_RUN_ID="${GITHUB_RUN_ID:-}"
 # в такой сбой вообще не попадать: locale-префикс работает только как
 # литерал перед командой, не через переменную.
 # ConnectTimeout=10: недостижимый робот не держит харнесс ~127 с до TCP-таймаута
-# на каждом ssh (#3921). BatchMode НЕ добавлять -- sshpass передаёт пароль.
-ROBOT_SSH="sshpass -p ${SSHPASS:-open} ssh -n -o StrictHostKeyChecking=no -o ConnectTimeout=10 -p ${ROBOT_SSH_PORT} ${ROBOT_USER}@${ROBOT_HOST}"
+# на каждом ssh (#3921). BatchMode: ключа в агенте нет -- отказ сразу, а не вопрос про пароль (#5400).
+ROBOT_SSH="ssh -n -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -p ${ROBOT_SSH_PORT} ${ROBOT_USER}@${ROBOT_HOST}"
 # Override для локального тестирования (юнит-тесты): если задан ROBOT_SSH_OVERRIDE,
 # используем его вместо ssh-команды. Позволяет bash-юнит-тестам подсунуть
-# stub без реального sshpass+robot.
+# stub без реального робота.
 if [ -n "${ROBOT_SSH_OVERRIDE:-}" ]; then
     ROBOT_SSH="$ROBOT_SSH_OVERRIDE"
 fi

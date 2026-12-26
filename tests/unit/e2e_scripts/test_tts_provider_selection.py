@@ -325,7 +325,7 @@ class TestHarnessContract:
         assert "OUT_DIR/tts_provider.json" in text
 
     def test_workflow_exposes_input_and_passes_it(self):
+        """Ключи провайдеров до харнесса доходят через stdin — ``test_issue_5400_e2e_ssh_key.py``."""
         wf = WORKFLOW.read_text(encoding="utf-8")
         assert "tts_provider:" in wf
         assert "--tts-provider $TTS_PROVIDER_CLEAN" in wf
-        assert "export MINIMAX_API_KEY=" in wf

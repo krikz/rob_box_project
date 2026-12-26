@@ -240,6 +240,7 @@ class Deploy:
         keys = self.checkout / "host" / "common" / "ssh"
         keys.mkdir(parents=True)
         (keys / "authorized_keys").write_text(listed, encoding="utf-8")
+        shutil.copy(REPO / "host/common/ssh/board_host_keys", keys)
         (self.checkout / "scripts").symlink_to(REPO / "scripts")
         self.output = tmp_path / "github_output"
 
@@ -276,14 +277,27 @@ def test_deploy_logs_in_by_the_key_it_wrote_and_removes_it_in_the_last_step(tmp_
     result = deploy.do(setup_step(), private)
 
     assert result.returncode == 0, result.stdout + result.stderr
-    (key,) = deploy.temp.iterdir()
+    key, known_hosts = sorted(deploy.temp.iterdir())
     (ssh_opts,) = deploy.ssh_opts()
     assert ssh_opts.startswith(f"-i {key} -o IdentitiesOnly=yes ")
+    assert f" -o StrictHostKeyChecking=yes -o UserKnownHostsFile={known_hosts} " in ssh_opts
 
     last = deploy_steps()[-1]
     assert last["if"] == "always()", "ключ стирается и после оборванной выкатки"
     assert deploy.do(last).returncode == 0
     assert list(deploy.temp.iterdir()) == []
+
+
+def test_deploy_stops_in_the_setup_step_when_a_board_has_no_key_of_its_own(tmp_path):
+    """Без ключа платы ssh отказал бы только на ней, посреди выкатки."""
+    private, public = new_key(tmp_path / "keys", "deploy-runner")
+    deploy = Deploy(tmp_path, public)
+    (deploy.checkout / "host/common/ssh/board_host_keys").write_text("# пусто\n", encoding="utf-8")
+
+    result = deploy.do(setup_step(), private)
+
+    assert result.returncode == 1 and "robbox-main" in result.stdout
+    assert deploy.ssh_opts() == []
 
 
 def test_deploy_stops_in_the_setup_step_when_the_key_is_not_in_the_list(tmp_path):

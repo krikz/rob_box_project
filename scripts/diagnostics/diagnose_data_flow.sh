@@ -1,8 +1,8 @@
 #!/bin/bash
 # Финальная диагностика связи Vision Pi (10.1.1.21) <-> Main Pi (10.1.1.20)
-# Использует sshpass для автоматической аутентификации
+# Вход на платы — ключом компьютера, с которого запускаете: docs/runbooks/ssh-keys.md
 
-SSH_CMD="sshpass -p 'open' ssh -o StrictHostKeyChecking=no"
+SSH_CMD="ssh -n -o BatchMode=yes -o StrictHostKeyChecking=no"
 
 echo "========================================="
 echo " Camera Data Flow Diagnostic"

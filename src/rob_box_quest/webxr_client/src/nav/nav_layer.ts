@@ -63,6 +63,7 @@ import { OdomTrail } from "./odom_trail";
 import { NAV_ACTIVITY_STALE_MS, parseNavActivity, rideText, type NavActivity } from "../state/nav_activity";
 import { MAX_WAYPOINT_MARKS, parseWaypointsEvent, type Waypoint } from "./waypoints";
 import { parseCeilingTagsEvent, type CeilingTagsFrame } from "./ceiling_tags";
+import { parseMapItemsEvent, type MapItemsFrame } from "./map_items";
 import { PLAIN_VIEW, rayFromView, toView, type WorldView } from "./world_view";
 
 /** Поза старше — цель из неё не считаем (робот мог уехать). */
@@ -84,6 +85,8 @@ export interface NavPlan {
   waypoints: readonly Waypoint[];
   /** Метки потолка (issue #5888): раскладка в `map` и номера видимых; `null` — источника нет. */
   ceilingTags: CeilingTagsFrame | null;
+  /** Мебель и стены карты в `map` (issue #5473); `null` — слой карты молчит. */
+  mapItems: MapItemsFrame | null;
   /** Живая цель оператора. */
   goal: (Xy & { yaw: number }) | null;
   /** Что с поездкой — своей целью (строка статуса мостика) или чужой — и едет ли робот; `null` — сказать нечего. */
@@ -148,6 +151,8 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
   let waypoints: Waypoint[] = [];
   /** Метки потолка, в `map` (issue #5888). */
   let ceilingTags: CeilingTagsFrame | null = null;
+  /** Мебель и стены карты, в `map` (issue #5473): места, а не состояние робота — без связи остаются. */
+  let mapItems: MapItemsFrame | null = null;
   /** Когда пришёл последний непустой путь. */
   let pathAtMs = -Infinity;
   /** Последняя поза робота в кадре местных слоёв — из любого их кадра. */
@@ -240,6 +245,7 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
       path: pathShown(t) ? pathMap : [],
       waypoints,
       ceilingTags,
+      mapItems,
       goal: live && state.goal ? { x: state.goal.x, y: state.goal.y, yaw: state.goal.yaw } : null,
       nav: foreign ? { text: rideText(foreign), live: true } : lineShown && line ? { text: line.value, live } : null
     });
@@ -338,7 +344,7 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
   function handleEvent(event: unknown): boolean {
     const ev = event as Record<string, unknown> | null;
     const type = typeof ev?.type === "string" ? ev.type : "";
-    if (!ev || (!type.startsWith("nav_") && type !== "ceiling_tags")) return false;
+    if (!ev || (!type.startsWith("nav_") && type !== "ceiling_tags" && type !== "map_items")) return false;
     const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
     if (type === "nav_goal_ack") {
       const s = num(ev.seq);
@@ -380,6 +386,14 @@ export function createNavLayer(opts: NavLayerOptions): NavLayerHandle {
       if (frame) {
         ceilingTags = frame.tags.length > 0 || frame.seen.length > 0 ? frame : null;
         refresh();
+      }
+    } else if (type === "map_items") {
+      // #5473: мебель и стены карты — только на плане; битое событие прежних не стирает.
+      const frame = parseMapItemsEvent(ev);
+      if (frame) {
+        mapItems = frame;
+        overlay.waypoints.setPlanNames(frame.items.map((item) => item.name));
+        pushPlan();
       }
     } else if (type === "nav_activity") {
       const activity = parseNavActivity(ev);

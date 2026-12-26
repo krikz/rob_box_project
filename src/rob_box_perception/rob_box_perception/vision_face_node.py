@@ -95,7 +95,7 @@ def _format_crop_reject_suffix(by_reason: Dict[str, int], kept_by_landmarks: int
     быть «почти всё clipped геометрией» или «почти всё blurry», и это два
     разных фикса.
 
-    Названия причин (``dark``/``flat``/``clipped_coverage``/``clipped_top``/``blurry``) — те же
+    Названия причин (``unlit``/``dark``/``flat``/``clipped_coverage``/``clipped_top``/``blurry``) — те же
     английские ключи, что в ``FaceRecognizer._crop_rejected_by_reason``,
     в тестах (``test_face_recognition.py``) и, если появится, в CLI
     (issue #2775). Решение: НЕ переводить их на русский, хотя остальная
@@ -106,7 +106,7 @@ def _format_crop_reject_suffix(by_reason: Dict[str, int], kept_by_landmarks: int
 
     Args:
         by_reason: ``stats()['crop_rejected_by_reason']`` — уже
-            copy-дикт, порядок ключей (dark, flat, clipped_coverage, clipped_top, blurry)
+            copy-дикт, порядок ключей (unlit, dark, flat, clipped_coverage, clipped_top, blurry)
             наследуется от ``FaceRecognizer.__init__``.
 
     Returns:
