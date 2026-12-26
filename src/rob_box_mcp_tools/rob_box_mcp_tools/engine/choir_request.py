@@ -28,6 +28,7 @@ from rob_box_dialog.choir_ask import (
     choir_tune,
     without_choir,
 )
+from rob_box_dialog.rap_ask import RAP_VERBS, RAP_WORDS
 from rob_box_dialog.words import name_tokens
 
 from .gen.choir import RAP
@@ -142,10 +143,12 @@ def _by_beast(said: str, singer: str) -> ChoirRequest:
 
 
 def _rap(said: str) -> ChoirRequest:
-    """Рэп хором: новый, о чём попросили, или «этот» — тот, что робот только что читал."""
+    """Рэп хором: новый, о чём попросили, или тот, что робот только что читал, — «этот», «зачитай хором»."""
     words = name_tokens(without_choir(said))
     about = next((at for at, word in enumerate(words) if word in CHOIR_ABOUT_WORDS), len(words))
-    return ChoirRequest((), said, NEW, topic=" ".join(words[about:]), rap=True, recited=bool(THIS_WORDS & set(words)))
+    unnamed = about == len(words) and not set(words) & (RAP_WORDS | RAP_VERBS)  # «прочитай хором»: что читал
+    return ChoirRequest((), said, NEW, topic=" ".join(words[about:]), rap=True,
+                        recited=unnamed or bool(THIS_WORDS & set(words)))
 
 
 def without_file(text: str) -> Tuple[str, bool]:
