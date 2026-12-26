@@ -145,7 +145,7 @@ def test_the_owner_counts_from_the_first_beat_of_the_track():
 
 def test_the_choir_hears_the_time_itself():
     _dj, request = _tools(_rig())
-    request.choir = SimpleNamespace(start=lambda _tool, *asked, chat=None: asked)
+    request.choir = SimpleNamespace(start=lambda _tool, *asked, **_turn: asked)
     text, heard = "калинку на пять минут", "спой хором калинку на пять минут"
     assert request.order("melody", text, heard_text=heard) == (text, heard, None)
 

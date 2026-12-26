@@ -1230,9 +1230,9 @@ def _music_node(monkeypatch, delay, tool="request_music", args=None):
     llm = _LLM([_reply(order)])
     monkeypatch.setattr(dn, "build_llm", lambda node, counter, agent="personality": (llm, "Ты робот."))
     made = dn.DialogNode()
-    stamp = TIME(sec=1, nanosec=0)
-    made.get_clock = lambda: types.SimpleNamespace(now=lambda: types.SimpleNamespace(to_msg=lambda: stamp))
-    made.test_bridge = bridges[0]  # первый - Личности (build_tools), второй - чата
+    now = types.SimpleNamespace(nanoseconds=10**9, to_msg=lambda: TIME(sec=1, nanosec=0))
+    made.get_clock = lambda: types.SimpleNamespace(now=lambda: now)
+    made.test_bridge, made.test_bridges = bridges[0], bridges  # первый - Личности (build_tools), второй - чата
     return made
 
 
@@ -1280,6 +1280,33 @@ def test_chat_tool_call_gets_the_chat_text_not_the_voice_turn(monkeypatch):
         made._on_utterance(_chat_utterance("сыграй Running Up That Hill на балалайке"))
         made.last_chat_turn.result(timeout=10)
         assert seen == [{"heard_text": "сыграй Running Up That Hill на балалайке", "chat": "telegram:42"}]
+    finally:
+        made.shutdown()
+
+
+SING_THIS = "хором спой эту песню"
+
+
+@pytest.mark.parametrize(
+    "said, turn, about",
+    [
+        (lambda: _said(f"Робот, {SING_THIS}", "u5542"), "last_turn", {"utterance_id": "u5542"}),
+        (lambda: _chat_utterance(SING_THIS), "last_chat_turn", {"chat": "telegram:42"}),
+    ],
+    ids=["voice", "chat"],
+)
+def test_the_tool_gets_what_the_robot_has_just_read_5542(monkeypatch, said, turn, about):
+    """«Хором спой эту песню» после рэпа: его слова едут в тул с ходом - голосом и из чата."""
+    from rob_box_dialog.command import Performance
+
+    made = _music_node(monkeypatch, delay=0.0, args={"intent": "melody", "text": SING_THIS})
+    try:
+        rap = Performance(kind="rap", segments=("Шифу держит плату\nЯ держу провода",), backing="none")
+        made._tool_executor.performer.start(rap, "t0")
+        made._on_utterance(said())
+        getattr(made, turn).result(timeout=10)
+        [context] = [call[3] for bridge in made.test_bridges for call in bridge.calls if call[0] == "request_music"]
+        assert context == {**about, "heard_text": SING_THIS, "recited": "Шифу держит плату\nЯ держу провода"}
     finally:
         made.shutdown()
 
