@@ -339,6 +339,11 @@ def theme_finders(library_factory: Callable[[], Any], links: Optional[ThemeLinks
     return of_theme(), of_piece, of_theme(ask=False), of_theme(wait_s=kn.THEME_ASK_WAIT_TRACK_S)
 
 
+def known_mood(mood: Optional[str]) -> Optional[str]:
+    """Настроение трека из таблицы движка. Другого трек не знает — оно считается не названным."""
+    return mood if mood in kn.MOOD_ENERGY else None
+
+
 def single_track_find(dj: Any, theme: str, mood: Optional[str], find: Optional[ThemeFinder] = None) -> ThemeFinder:
     """Поиск темы одиночного трека — без ожидания LLM на пути звука (#3960 п.2): разбор темы 4–10 с упирался в потолок
     действия музыки 10 с, ход закрывался «музыка пока не заиграла», хотя трек стартовал через 1.4 с. Поиск от вызывающего
@@ -974,13 +979,14 @@ class RequestMusicTool(MCPTool):
         return [
             # Схема для LLM — только track/melody. ``backing`` (BACKING_INTENT) заказывает код выступления, ``known``
             # (KNOWN_INTENT) спрашивает код хода; enum не строгий, чтобы тул принял их от кода, а LLM-путь отказывает
-            # в ``PlanToolExecutor.execute`` (#3700).
+            # в ``PlanToolExecutor.execute`` (#3700). Так же и ``mood``: настроение подложки ``beatbox`` — не
+            # настроение синта, а петля робота (#5542).
             MCPToolParameter(name="intent", type="string",
                              description="track — трек, melody — мелодия по названию",
                              enum=["track", "melody"], enum_strict=False),
             MCPToolParameter(name="text", type="string", description="Слова человека дословно, без пересказа"),
             MCPToolParameter(name="mood", type="string", description="Настроение трека", required=False,
-                             enum=sorted(kn.MOOD_ENERGY)),
+                             enum=sorted(kn.MOOD_ENERGY), enum_strict=False),
             MCPToolParameter(name="genre", type="string", description="Жанр; auto — решает код", required=False,
                              enum=["auto", "club", "classical", "folk", "rock"]),
             MCPToolParameter(name="engine", type="string", required=False,
@@ -1030,6 +1036,7 @@ class RequestMusicTool(MCPTool):
         early = early_answer(self, self._dj.started_in_turn(turn_id), intent, text, heard_text, turn_id, chat, recited)
         if early is not None:
             return early
+        mood = known_mood(mood)
         said = (intent, text, mood, genre, turn_id, heard_text)  # песне и инструменталу срок нужен словами заказа
         seconds, text, heard_text = asked_time(text, heard_text)  # «на пять минут» — срок, а не название (#3609)
         classic = intent == "melody" or genre in CLASSIC_GENRES

@@ -390,10 +390,11 @@ def test_chosen_voice_asks_to_warm_the_accent_and_the_parameter_turns_it_off():
     assert asked == ["warm"]
 
 
-def test_prepare_says_rap_without_beat_in_the_log():
+def test_prepare_leaves_the_beat_of_rap_to_the_verse():
+    """#5542: такт в текст не пишется, строки куплета доходят до :meth:`verse_np` строками."""
     provider = _provider(_Engine())
-    assert provider.prepare("раз два", beat_s=0.5) == "раз два"
-    assert any("без такта" in line for line in provider._logger.lines)
+    assert provider.prepare("раз два\nтри четыре", beat_s=0.5) == "раз два\nтри четыре"
+    assert not provider._logger.lines
 
 
 def test_capabilities_are_honest():

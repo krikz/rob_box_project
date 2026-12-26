@@ -139,8 +139,9 @@ def test_start_presynthesizes_segments_and_orders_the_backing(loop):
     lead, *presynth = node.requests()  # бит встал — «Поехали!» и сегменты уходят в пред-синтез
     assert plain_text(lead.text) == phrases.text("perform.backing_started") and lead.commit is False
     assert lead.beat_s == 0.0  # фраза кода — без такта
-    assert [(plain_text(r.text), r.commit, r.boundary, r.beat_s) for r in presynth] == [
-        (RAP.segments[0], False, 1, 2.0), (RAP.segments[1], False, 1, 2.0)]  # граница предложения — для «хватит»
+    assert [(plain_text(r.text), r.commit, r.boundary, r.beat_s) for r in presynth] == [  # граница — для «хватит»
+        (RAP.segments[0], False, 1, 2.0),
+        ("Прячусь за шторой.\nЖду темноты.", False, 1, 2.0)]  # куплет сплошь уходит голосу строками (#5542)
     assert all(host.owns(r.speech_id) for r in presynth)
     assert events[0].kind == "block_start" and host.owns_backing
 
@@ -395,10 +396,18 @@ def test_3901_verses_go_to_presynth_as_plain_lines_with_the_beat_grid_bar(loop):
     assert any("perform: такт подложки 2.00 с" in line for line in node.logs)
 
 
-def test_3901_without_backing_reads_at_once_without_beat_and_says_why(loop):
+def test_3901_without_backing_the_rap_reads_at_once_keeps_its_own_beat_and_says_so(loop):
     host, node, _, _ = _host(loop, STARTED)
     host.start(Performance(kind="rap", segments=LINED_RAP.segments, backing="none"), "t1")
-    assert [(r.text, r.beat_s) for r in node.requests()] == [(seg, 0.0) for seg in LINED_RAP.segments]
+    bar = pytest.approx(4 * 60 / kn.RAP_BPM)  # акапелла: сетка своя, от первого слова (ядро 0.7.281, #5542)
+    assert [(r.text, r.beat_s) for r in node.requests()] == [(seg, bar) for seg in LINED_RAP.segments]
+    assert any("perform: нет подложки — рэп держит свой такт" in line for line in node.logs)
+
+
+def test_3901_a_tale_without_backing_has_no_beat(loop):
+    host, node, _, _ = _host(loop, STARTED)
+    host.start(Performance(kind="tale", segments=LINED_RAP.segments, backing="none"), "t1")
+    assert {r.beat_s for r in node.requests()} == {0.0}
     assert any("perform: без такта (нет подложки)" in line for line in node.logs)
 
 
