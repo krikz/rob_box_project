@@ -765,6 +765,9 @@ jobs:
   repo-guards:
     name: Repo Guards (lint)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read  # сторож свежей работы читает текст PR
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -860,6 +863,22 @@ jobs:
       - name: Dialog topic ownership guard self-tests
         run: |
           python -m unittest scripts.lint.test_ownership_check -v
+
+      # 26.12.2026 ветку #7230 собрали со старого дерева, и её слияние молча сняло с develop весь #7227: 11 тысяч строк, с
+      # тестами, при зелёном CI. Сторож краснеет, когда PR убирает заметную часть чужого коммита последних дней, а в
+      # заголовке и теле PR об этом ни слова («снимает #7227»). Текст PR спрашивается у GitHub, а не берётся из события:
+      # поправил тело - достаточно перезапустить задание.
+      - name: Fresh work of others stays (#7227)
+        if: github.event_name == 'pull_request' && github.base_ref == 'develop'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          python -m unittest scripts.lint.test_fresh_work_check -v
+          git fetch --no-tags --no-recurse-submodules --shallow-since="6 days ago" origin \
+            "+refs/pull/$PR/merge:refs/remotes/pull/merge"
+          FRESH_WORK_TEXT="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.title + "\n" + (.body // "")')" \
+            python scripts/lint/fresh_work_check.py --merged refs/remotes/pull/merge
 
       # ADR-AF-0030 §2.4 / issue #2076 Phase 2: ADR-namespace collision guard
       # с поддержкой двух доменов (AF для agent-flow, RT для рантайма).
