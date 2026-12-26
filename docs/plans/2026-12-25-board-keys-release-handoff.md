@@ -58,7 +58,7 @@ UTC, платы на связи без единого перерыва.
 
 | Где | Что учесть |
 |---|---|
-| `L-E2E Voice Test.yml`, `scripts/ci/e2e/e2e_remote.sh`, `scripts/ci/e2e/e2e_voice_test.sh` | раннер входит на katana, а сценарий уже с неё — на Sound: ключ нужен на обоих шагах. Передать через `ssh -A`, на диске katana не оставлять. Строку `deploy-runner` дописать в `authorized_keys` на katana: список репозитория ставится только на платы |
+| ~~`L-E2E Voice Test.yml`, `scripts/ci/e2e/e2e_voice_test.sh`~~ | сделано 26.12 (Стапель, `vector11`): ключ стоит в `authorized_keys` на katana, харнесс получает его через ssh-агент. `e2e_remote.sh` удалён |
 | `L-Architecture Audit.yml`, `tools/architecture_runtime_snapshot.py` | секрета `ROBOT_SSH_PASS` в репозитории нет, работает запасное значение из файла — убрать вместе с ним |
 | `scripts/diagnostics/diagnose_data_flow.sh`, `voice_e2e_dialog.sh`, `watchdog-tts.sh` там же, `scripts/setup/setup_vision_pi_network.sh` | обычный `ssh`; запускать с машины, у которой есть ключ |
 | `docs/guides`, `docs/fixes`, `docs/design`, `scripts/ci/e2e/README.md`, `src/rob_box_teleop/QUICKSTART.md`, `.agents/skills/motor-testing/SKILL.md` | те же команды без пароля |

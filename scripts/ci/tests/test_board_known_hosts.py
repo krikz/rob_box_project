@@ -47,9 +47,9 @@ def targets(addresses=("10.1.1.10", "10.1.1.11", "10.1.1.12"), ports=("22", "22"
     return "\n".join([*lines, "ssh_target_opts=", ""])
 
 
-def write_known_hosts(listed: Path, file: Path, said: str) -> subprocess.CompletedProcess:
+def write_known_hosts(listed: Path, file: Path, said: str, *roles: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["bash", str(SCRIPT), str(listed), str(file)],
+        ["bash", str(SCRIPT), str(listed), str(file), *roles],
         input=said, capture_output=True, text=True, encoding="utf-8", timeout=60,
     )
 
@@ -83,6 +83,16 @@ def test_boards_behind_one_address_differ_by_port(boards):
     found = subprocess.run(["ssh-keygen", "-F", "[192.168.2.121]:2221", "-f", str(file)],
                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
     assert found.stdout.splitlines()[-1].endswith(keys["vision"])
+
+
+def test_named_roles_are_the_only_ones_written(boards):
+    """Голосовая проверка ходит только на Sound и на katana: адреса Main и Vision ей не нужны."""
+    keys, listed, file = boards
+
+    result = write_known_hosts(listed, file, "sound_pi_addr=192.168.2.121\nsound_pi_ssh_port=2222\n", "sound")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert file.read_text(encoding="utf-8") == f"[192.168.2.121]:2222 {keys['sound']}\n"
 
 
 def without(board):

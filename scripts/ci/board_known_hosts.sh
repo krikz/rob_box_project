@@ -6,8 +6,10 @@
 # по адресу платы. Скрипт пишет файл known_hosts из списка ключей плат в репозитории — под адреса и порты
 # этого прогона (board_ssh_targets.sh): за пробросом портов у трёх плат один адрес и разные порты.
 #
-#   board_known_hosts.sh <список ключей плат> <куда записать>
-#   вход: строки board_ssh_targets.sh — main_pi_addr=…, main_pi_ssh_port=… и такие же для vision и sound
+#   board_known_hosts.sh <список ключей плат> <куда записать> [<роль> …]
+#   вход: строки board_ssh_targets.sh — main_pi_addr=…, main_pi_ssh_port=… и такие же для каждой роли
+#
+# Роли не названы — все три платы. Голосовая проверка называет свои: sound и katana, сборочную машину.
 #
 # Дальше ssh зовут с `-o StrictHostKeyChecking=yes -o UserKnownHostsFile=<файл>`. Ключ не тот — ssh отказывает до
 # входа. Скрипт сеть не трогает: он идёт и при сухом прогоне.
@@ -17,12 +19,14 @@
 
 set -uo pipefail
 
-if [ "$#" -ne 2 ]; then
-    echo "usage: $0 <список ключей плат> <куда записать>" >&2
+if [ "$#" -lt 2 ]; then
+    echo "usage: $0 <список ключей плат> <куда записать> [<роль> …]" >&2
     exit 2
 fi
 list="$1"
 file="$2"
+shift 2
+[ "$#" -gt 0 ] || set -- main vision sound
 
 refuse() {
     rm -f "$file"
@@ -34,7 +38,7 @@ refuse() {
 targets="$(cat)"
 : > "$file" || refuse "Файл не записался: $file"
 
-for role in main vision sound; do
+for role in "$@"; do
     addr="$(sed -n "s/^${role}_pi_addr=//p" <<< "$targets" | tail -n 1)"
     port="$(sed -n "s/^${role}_pi_ssh_port=//p" <<< "$targets" | tail -n 1)"
     if [ -z "$addr" ] || [ -z "$port" ]; then
