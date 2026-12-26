@@ -16,7 +16,8 @@
    5 с на компиляцию, проба критичных синтов ``/s_new`` пачками (:mod:`.synth_probe`) с досылкой пропавших
    (до 3 раундов);
 5. подтверждённая палитра — строки прелоада ``SynthDef in scsynth: X`` из лога sclang (#2838);
-6. клок Renardo опрашивает очередь раз в 10 мс, а не 0,1 мс (:func:`quiet_clock`, #6576).
+6. клок Renardo опрашивает очередь раз в 10 мс, а не 0,1 мс (:func:`quiet_clock`, #6576);
+7. плееры играют рисунок с начала своего трека, а не с нулевой доли клока (``renardo_adapter.count_from_start``, #6949).
 
 Шаги 1–4 на роботе долгие (с пробой по одному синту — 35 с), поэтому сервер тулов поднимает Renardo в фоне
 (:meth:`RenardoRuntime.boot_in_background`, #5636): тулы отвечают сразу, а заказ музыки до конца подъёма получает
@@ -276,6 +277,7 @@ class RenardoRuntime:
                     self.send_osc("/g_new", 1, 0, 0)
                     self._load_synthdefs(rt)
                     self._context = vars(rt).copy()
+                    self._context[renardo_adapter.PATTERN_STARTS] = renardo_adapter.count_from_start(rt.Player)
                     register_sc_only_custom_synthdefs(rt, self._context)
                 except Exception as exc:  # noqa: BLE001 — без звука, но нода живёт; причина — в лог и в состояние
                     self._available, self._context, self._last_error = False, {}, f"{type(exc).__name__}: {exc}"
