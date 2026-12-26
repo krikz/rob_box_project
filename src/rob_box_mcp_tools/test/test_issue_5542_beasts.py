@@ -39,6 +39,8 @@ RIDE_TITLE = "Ride Of The Valkyries"
     ("спой хором зверей калинку", ZOO, ("калинку",)),
     ("пропой мелодию слоном", "elephant", ()),
     ("спой что-нибудь весёлое тюленем", "seal", ()),
+    ("пусть слон споёт катюшу", "elephant", ("катюшу",)),
+    ("насвисти мелодию", "songbird", ()),
     ("спой хором калинку", "", ("калинку",)),
 ])
 def test_the_request_names_the_singer_and_the_song(heard, singer, names):

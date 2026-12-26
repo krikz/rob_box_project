@@ -267,7 +267,8 @@ class ChoirMaker:
         enforce_quota(library, protect=[track_id])
         self._log().info(f"🎶 [{self.kind}] «{piece.title}» {piece.source_id}: {answer['seconds']} с песни за "
                          f"{self._clock() - started:.0f} с ({answer.get('voices')} партий, {answer.get('spent')}, "
-                         f"рингтонов темы {len(piece.theme)}, слова партитуры: {'да' if answer.get('words') else 'нет'})"
+                         f"рингтонов темы {len(piece.theme)}, слова партитуры: {'да' if answer.get('words') else 'нет'}, "
+                         f"гость: {getattr(piece, 'guest', '') or 'нет'})"
                          f" → {track_id}")
         return ChoirTrack(track_id, piece.title)
 
