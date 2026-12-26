@@ -6,7 +6,8 @@
 новой песни ``words`` (слова: ``arrange.new_song.SongText``), ``seed`` — зерно мелодии и, если просили, ``under`` — ноты
 известной мелодии, на которую лягут слова; у народной ``folk`` — её слова (:class:`.folk_words.FolkSong`); ``out`` —
 куда писать mp3; необязательные ``genres``, ``style``, ``seconds`` (сколько петь), ``threads``. ``singer`` — зверь
-вместо солиста, ``guest`` — зверь, который споёт вступление и проигрыш; ``rap`` — слова ``words`` читают хором.
+вместо солиста, ``guest`` — зверь, который споёт вступление и проигрыш, а в рэпе подаст голос между куплетами;
+``rap`` — слова ``words`` читают хором.
 Битбоксу ноты не нужны, вместо них ``beatbox``: ``style``, ``seed`` и ``seconds`` номера или ``loop`` — петля под рэп;
 ей ещё ``wav`` — тот же звук для деки, такты ровно, без долей, которые прибавляет mp3.
 Рядом с mp3 — губы под пение (:mod:`.choir_lips`).
@@ -37,7 +38,7 @@ from rob_box_music.arrange.beatbox import ROUTINE_SECONDS, rap_loop, routine
 from rob_box_music.arrange.choir import ChoirPlan
 from rob_box_music.arrange.choir_form import sing_form
 from rob_box_music.arrange.choir_parts import arrange_choir, choir_style
-from rob_box_music.arrange.creatures import led_by, with_guest
+from rob_box_music.arrange.creatures import led_by, with_call, with_guest
 from rob_box_music.arrange.rap_crew import crew_rap
 from rob_box_music.arrange.score_words import worded
 from rob_box_music.render.chimera import VoiceJob, plan_jobs
@@ -115,10 +116,12 @@ def beatbox_plan(asked: Mapping[str, Any]) -> ChoirPlan:
 
 def order_plan(order: Mapping[str, Any], engine: str = "") -> ChoirPlan:
     """Раскладка песни на голоса, со зверем, если его звали; мелодии нет — :class:`ChoirFailed`."""
-    plan = people_plan(order, engine)
+    plan, guest = people_plan(order, engine), str(order.get("guest") or "")
     if order.get("singer"):
         return led_by(plan, str(order["singer"]))
-    return with_guest(plan, str(order["guest"])) if order.get("guest") else plan
+    if not guest:
+        return plan
+    return with_call(plan, guest) if order.get("rap") else with_guest(plan, guest)
 
 
 def people_plan(order: Mapping[str, Any], engine: str) -> ChoirPlan:
