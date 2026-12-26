@@ -1,7 +1,8 @@
 """#3609 — слова заказа стоят в каталоге только порознь: одно из них пьесу не назовёт, название узнаёт LLM.
 
 Пробы 25.12: «сыграй мэри поппинс» → «Merry Christmas», «massive attack» → «Massive» чужой группы, «my name is jonas» →
-песня Йонаса Мюрина. Архив рингтонов здесь настоящий, каталог партитур — свой, LLM — фейковая.
+песня Йонаса Мюрина. У «Мэри Поппинс» теперь свои песни (:mod:`rob_box_mcp_tools.core.rtttl_ru`), здесь вместо неё
+«марш империи» и «клан сопрано». Архив рингтонов настоящий, каталог партитур — свой, LLM — фейковая.
 """
 
 from __future__ import annotations
@@ -51,19 +52,19 @@ def parser_of(archive, scores, pieces):
 
 
 def test_the_model_names_the_piece(parser_of, pieces):
-    """«Мэри» архив слышит как «merry» и «meri», «поппинс» — как «poppins»: вместе их называет LLM."""
-    text = "сыграй мэри поппинс"
-    model = Model({text: {"work": "Mary Poppins"}})
-    assert _title(_order(parser_of(model), pieces, text)) == "Supercalifragilistic"
+    """«Марш» архив слышит как «marsh», «империи» — как «imperial»: вместе их называет LLM."""
+    text = "сыграй марш империи"
+    model = Model({text: {"work": "Imperial March"}})
+    assert _title(_order(parser_of(model), pieces, text)) == "Имперский марш"
     assert model.calls == [(text, False)]
 
 
 @pytest.mark.parametrize(("heard", "answer"), [
-    ("мэри поппинс", {}),
+    ("клан сопрано", {}),
     ("massive attack", {"composer": "Massive Attack"}),  # группу архив не знает
 ])
 def test_one_word_of_the_order_is_not_the_piece(parser_of, pieces, heard, answer):
-    """LLM не помогла: «Merry Christmas» вместо «Мэри Поппинс» не играет — переспрос словами человека."""
+    """LLM не помогла: пьеса с одним словом из двух не играет — переспрос словами человека."""
     text = f"сыграй {heard}"
     result = _order(parser_of(Model({text: answer}, {text: answer})), pieces, text)
     assert (result.success, result.data["reason"]) == (False, "not_found")

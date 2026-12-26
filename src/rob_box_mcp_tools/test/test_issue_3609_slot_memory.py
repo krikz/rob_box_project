@@ -13,6 +13,7 @@ from importlib.resources import files
 import pytest
 
 from rob_box_mcp_tools.core.rtttl_library import RtttlLibrary, _default_archive
+from rob_box_mcp_tools.core.rtttl_ru import songs
 from rob_box_mcp_tools.engine import slot_memory
 from rob_box_mcp_tools.engine.engine_tools import DjSetTool, RequestMusicTool
 from rob_box_mcp_tools.engine.known_piece import knows_order
@@ -169,6 +170,14 @@ def test_a_ready_answer_beats_the_guess_of_the_code(archive):
     assert told.source == "cache" and told.query == "Gladiator" and told.work_confirmed
 
 
+def test_a_ready_answer_to_the_whole_order_beats_our_song(archive):
+    """Имя песни из «Мэри Поппинс» в заказе есть, а просят другую. «Wind of Change» — в партитурах, здесь их нет:
+    ответ теста — другой ветер."""
+    parser, _log = _started(archive, None, _ready(ветер_перемен_скорпионс="Candle In The Wind"))
+    orders = ("сыграй ветер перемен", "сыграй ветер перемен скорпионс")
+    assert [_parse(parser, order).query for order in orders] == ["ветер перемен", "Candle In The Wind"]
+
+
 def test_a_ready_answer_unknown_to_the_catalog_is_ignored(archive):
     """Архив сменился, и названного в нём больше нет — заказ идёт к модели."""
     llm = FakeLLM(ANSWERS)
@@ -202,9 +211,15 @@ def test_an_order_has_one_answer_in_the_file():
     assert len(ready_answers()) == sum(map(len, told.values()))
 
 
+def test_no_ready_answer_takes_the_name_of_our_song():
+    """Песню по её имени человек получает нашу: ответ на то же имя сыграл бы другую."""
+    memory = SlotMemory()
+    assert [name for song in songs() for name in song["names"] if memory.ready(name) is not None] == []
+
+
 @pytest.mark.parametrize("work, answer", [
     ("лунную сонату", "Moonlight Sonata"), ("полёт шмеля", "Flight of the Bumblebee"),
-    ("из фильма матрица", "The Matrix"), ("халф лайф", ""),
+    ("из фильма матрица", "The Matrix"), ("халф лайф", ""), ("ветер перемен скорпионс", "Wind of Change"),
 ])
 def test_famous_music_is_ready(work, answer):
     """Файл пакета читается; подтверждает ли каталог робота каждый ответ, меряет проба заказов — партитур здесь нет."""
