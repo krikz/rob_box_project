@@ -462,19 +462,21 @@ jobs:
           fi
 
           echo "RUN_CMD: $CMD"
-          # Запускаем через SSH: ключ передаём env-переменной (не в cmdline — чтобы не светить в ps).
+          # Запускаем через SSH. Ключи TTS и ключ ssh идут через stdin: командную строку видит в `ps` любой процесс
+          # машины, и ключи TTS в ней стояли до 26.12.2026.
           # GITHUB_RUN_ID обязателен: харнесс строит OUT_DIR=/tmp/e2e_v2_${RUN_ID}.
           # Без него RUN_ID=локальный timestamp (e2e_v2_<YYYYMMDD_HHMMSS>) и collect-шаг
           # ниже не находит primary_dir=/tmp/e2e_v2_${RID} → fallback тянул STALE legacy
           # каталоги (e2e_v2_20260813_031333 и т.п.) → в звуковой артефакт попадало
           # «что-то левое» (ретро 22.08 t_944df2c5, issue #1506).
-          # С katana харнесс сам входит на Sound Pi. Ключ получает ssh-агент на katana — через stdin, на её диск он не
-          # ложится (#5400). Агент живёт до конца харнесса, поэтому его уборка (вернуть роботу боевые БД) войдёт на
-          # робота и тогда, когда прогон отменили: проброшенный `ssh -A` пропал бы вместе со связью.
-          ssh $E2E_SSH "ros2@${E2E_HOST}" \
-            "eval \"\$(ssh-agent -s)\" > /dev/null; trap 'ssh-agent -k > /dev/null' EXIT; ssh-add -q - || exit 1; \
-             export YANDEX_API_KEY='${YKEY}'; export MINIMAX_API_KEY='${MMKEY}'; export ROBOT_HOST='${E2E_ROBOT_HOST}'; export ROBOT_SSH_PORT='${E2E_ROBOT_SSH_PORT}'; export GITHUB_RUN_ID='${RID}'; export E2E_SERIES_ID='${SERIES_CLEAN}'; \
-             ${CMD} 2>&1 | tee /tmp/e2e_atomic_out.log" < "$E2E_SSH_KEY"
+          # С katana харнесс сам входит на Sound Pi. Ключ получает ssh-агент на katana, на её диск он не ложится
+          # (#5400). Агент живёт до конца харнесса, поэтому его уборка (вернуть роботу боевые БД) войдёт на робота и
+          # тогда, когда прогон отменили: проброшенный `ssh -A` пропал бы вместе со связью.
+          { printf '%s\n' "$YKEY" "$MMKEY"; cat "$E2E_SSH_KEY"; } | ssh $E2E_SSH "ros2@${E2E_HOST}" \
+            "IFS= read -r YANDEX_API_KEY; IFS= read -r MINIMAX_API_KEY; export YANDEX_API_KEY MINIMAX_API_KEY; \
+             eval \"\$(ssh-agent -s)\" > /dev/null; trap 'ssh-agent -k > /dev/null' EXIT; ssh-add -q - || exit 1; \
+             export ROBOT_HOST='${E2E_ROBOT_HOST}'; export ROBOT_SSH_PORT='${E2E_ROBOT_SSH_PORT}'; export GITHUB_RUN_ID='${RID}'; export E2E_SERIES_ID='${SERIES_CLEAN}'; \
+             ${CMD} 2>&1 | tee /tmp/e2e_atomic_out.log"
 
           echo "=== E2E stdout ==="
           # `|| true`: этот повторный cat — ЧИСТО косметический, он только
