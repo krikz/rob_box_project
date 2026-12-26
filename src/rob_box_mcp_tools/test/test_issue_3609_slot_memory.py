@@ -222,16 +222,28 @@ def test_no_ready_answer_takes_the_name_of_our_song():
     ("из фильма матрица", "The Matrix"), ("халф лайф", ""), ("ветер перемен скорпионс", "Wind of Change"),
     ("вальс", "Blue Danube"),  # поиск находил рингтон «Walls»
     ("фокстрот", "For You Rio Rita"),
+    ("нфс андеграунд трек", "Get Low"),  # живой отказ 25.12: «Не нашёл ноты «нфс андеграунд трек»»
+    ("из игры сталкер", "He Was a Good Stalker"), ("тетрис", None),
+    ("из теккена", ""),  # играла «The King And I»
 ])
 def test_famous_music_is_ready(work, answer):
     """Файл пакета читается; подтверждает ли каталог робота каждый ответ, меряет проба заказов — партитур здесь нет."""
-    assert SlotMemory().ready(work)[0]["work"] == answer
+    ready = SlotMemory().ready(work)
+    assert (ready[0]["work"] if ready else None) == answer
+
+
+@pytest.mark.parametrize("asked", ["марио музыку", "марио тема", "сыграй марио трек"])
+def test_the_word_for_music_at_the_end_is_not_the_title(asked):
+    """«Марио музыку» — тот же заказ, что «марио»; одно слово «музыку» — не название."""
+    assert SlotMemory().ready(asked) == SlotMemory().ready("марио") is not None
+    assert SlotMemory().ready("музыку") is None
 
 
 @pytest.mark.parametrize("name, form", [
     ("сумерки", "сумерек"), ("крёстный отец", "крёстного отца"), ("ходячий замок", "ходячего замка"),
     ("король лев", "короля льва"), ("друзья", "друзей"), ("джек воробей", "джека воробья"),
     ("черепашки ниндзя", "черепашек ниндзя"), ("грязные танцы", "грязных танцев"),
+    ("последняя фантазия", "последней фантазии"), ("растения против зомби", "растений против зомби"),
 ])
 def test_a_film_is_known_in_any_case(name, form):
     """Гласная выпадает («отец» — «отца»), а окончания «-ые» и «-ых» поиск не срезает: ответ всё равно один."""
