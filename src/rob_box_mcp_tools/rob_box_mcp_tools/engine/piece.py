@@ -284,7 +284,7 @@ def notes_only(work: str, asked: Sequence[WorkCandidate], tune: PieceTune, why: 
     chosen = max(scores, key=lambda c: tune.heard(c) or 0.0) if scores else asked[0]
     title, composer = spoken_title(chosen.title, chosen.composer)
     return ClassicPick(work, False, why, melody_id=chosen.id, title=title, composer=composer, source=chosen.kind,
-                       work=chosen.title)
+                       work=chosen.title, theme=tune.references(chosen))
 
 
 def choice_line(work: str, ref: WorkRef, first: str, choice: Choice, ranked: Sequence[Tuple[float, Option]],

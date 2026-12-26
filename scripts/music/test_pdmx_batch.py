@@ -204,6 +204,34 @@ def test_retitle_fixes_only_unreadable_names_of_a_built_snapshot_and_links_the_r
                  "--root", str(tmp_path), "--csv", str(tmp_path / "p.csv"), "--out", str(out)])
 
 
+def test_overlay_takes_reread_scores_and_links_the_rest(tmp_path):
+    """Затакт (#5542) читается не у всех: новый снимок — прежний, где у перечитанных JSON и строка манифеста новые."""
+    _files(tmp_path)
+    sel = _selection(tmp_path, ["good", "missing"])
+    (tmp_path / "mxl" / "0" / "0" / "other.mxl").write_bytes((tmp_path / "mxl" / "0" / "0" / "good.mxl").read_bytes())
+    sel.write_text(sel.read_text(encoding="utf-8")
+                   + sel.read_text(encoding="utf-8").splitlines()[0].replace("good", "other") + "\n", encoding="utf-8")
+    old, new = tmp_path / "old", tmp_path / "new"
+    for folder in (old, new):
+        assert pb.main(["run", "--sel", str(sel), "--root", str(tmp_path), "--lib", str(folder / "lib"),
+                        "--manifest", str(folder / "m.jsonl"), "--jobs", "1"]) == 0
+    fresh = [{**row, "bars_total": 99} for row in pb.read_jsonl(new / "m.jsonl") if row["stem"] != "other"]
+    (new / "m.jsonl").write_text("".join(json.dumps(row) + "\n" for row in fresh), encoding="utf-8")
+    command = ["overlay", "--manifest", str(old / "m.jsonl"), "--lib", str(old / "lib"), "--new-manifest",
+               str(new / "m.jsonl"), "--new-lib", str(new / "lib"), "--out", str(tmp_path / "snapshot")]
+    assert pb.main(command) == 0
+
+    rows = {row["stem"]: row for row in pb.read_jsonl(tmp_path / "snapshot" / "manifest.jsonl")}
+    assert {stem: (row["status"], row.get("bars_total")) for stem, row in rows.items()} == {
+        "good": ("ok", 99), "other": ("ok", 8), "missing": ("refused", None)}
+    lib = tmp_path / "snapshot" / "lib"
+    assert (lib / "pdmx_good.json").samefile(new / "lib" / "pdmx_good.json")
+    assert (lib / "pdmx_other.json").samefile(old / "lib" / "pdmx_other.json")
+    assert len(list(lib.iterdir())) == 2
+    with pytest.raises(FileExistsError):  # готовый снимок не перезаписывается
+        pb.main(command)
+
+
 def test_patch_material_json_refuses_json_it_cannot_write_back_byte_for_byte():
     assert pb.patch_material_json('{"title":"x","melody":[[60,0.0,1.0,3]]}', {"title": "Ода"}) == \
         '{"title":"Ода","melody":[[60,0.0,1.0,3]]}'

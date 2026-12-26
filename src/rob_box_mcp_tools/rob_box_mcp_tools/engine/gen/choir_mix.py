@@ -156,8 +156,13 @@ class Desk:
         return out * (PEAK / max(np.abs(out).max(), 1e-9))
 
 
+def first_bar_s(plan: ChoirPlan) -> float:
+    """Секунда записи, с которой начинается первый такт: до него — тишина и затакт."""
+    return START_S + plan.lead_in * 60.0 / plan.song.bpm
+
+
 def _voices(desk: Desk, plan: ChoirPlan, take: Callable[[VoiceJob], Sound]) -> None:
-    beat_s = 60.0 / plan.song.bpm
+    beat_s, start_s = 60.0 / plan.song.bpm, first_bar_s(plan)
     amps = {-0.75: np.zeros(desk.size), 0.75: np.zeros(desk.size)}
     ready: Dict[str, Sound] = {}
     for voice in plan.voices:
@@ -166,7 +171,7 @@ def _voices(desk: Desk, plan: ChoirPlan, take: Callable[[VoiceJob], Sound]) -> N
             sound = untint(take(job), voice.clip.tint)
             ready[job.key] = sound / max(loudness(sound), 1e-9) * LEVEL
         signal = ready[job.key] * 10 ** (voice.level_db / 20)
-        at_s = START_S + voice.at * beat_s - VOICE_LEAD_S + NUDGE_S[voice.group]
+        at_s = start_s + voice.at * beat_s - VOICE_LEAD_S + NUDGE_S[voice.group]
         if voice.group in AMPS:
             pan, *shares = AMPS[voice.group]
             first, piece = desk.spot(signal, at_s)
@@ -188,12 +193,12 @@ def _voices(desk: Desk, plan: ChoirPlan, take: Callable[[VoiceJob], Sound]) -> N
 
 
 def _beats(desk: Desk, plan: ChoirPlan, take: Callable[[VoiceJob], Sound]) -> None:
-    bar_s = bar_seconds(plan.song)
+    bar_s, start_s = bar_seconds(plan.song), first_bar_s(plan)
     for kind, column, pan in (("kit", 1, 0.0), ("hats", 2, 0.25)):
         lane = np.zeros(desk.size)
         for beat in plan.beats:
             if beat.kind == kind:
-                first, piece = desk.spot(take(beat_job(beat, plan.song)), START_S + beat.bar * bar_s - BEAT_LEAD_S)
+                first, piece = desk.spot(take(beat_job(beat, plan.song)), start_s + beat.bar * bar_s - BEAT_LEAD_S)
                 lane[first: first + len(piece)] += piece
         if kind == "kit":
             lane = shelf_low(lane, 110, KICK_SHELF_DB)
@@ -207,7 +212,7 @@ def _beat_gain(plan: ChoirPlan, column: int, size: int, bar_s: float) -> Sound:
     """Громкость битбокса ступенями по кускам, переходы — 15 мс."""
     gain = np.zeros(size)
     for point in plan.beat_levels:
-        first = int((START_S + point[0] * bar_s - 0.06) * RATE)
+        first = int((first_bar_s(plan) + point[0] * bar_s - 0.06) * RATE)
         gain[max(first, 0):] = 10 ** (point[column] / 20)
     return running_mean(gain, int(0.015 * RATE))
 
@@ -222,7 +227,7 @@ def mix_choir(plan: ChoirPlan, take: Callable[[VoiceJob], Sound]) -> Sound:
     _voices(desk, plan, take)
     _beats(desk, plan, take)
     if plan.under_lead:
-        desk.under_lead(dict(plan.under_lead), START_S + plan.bars * bar_seconds(plan.song))
+        desk.under_lead(dict(plan.under_lead), first_bar_s(plan) + plan.bars * bar_seconds(plan.song))
     if plan.beats:
         return desk.master(room(), 1.0, 0.95)
     return desk.master(hall(), 2.2, 0.8)

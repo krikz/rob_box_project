@@ -22,7 +22,7 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from rob_box_music import knowledge as kn
@@ -59,6 +59,7 @@ class ClassicPick:
     composer: str = ""  # автор для фразы, по-русски (``spoken_title``): ``artist`` RTTTL, ``composer`` партитуры
     track: Any = None  # модель трека (``model.Track``) — в файл каталога моделей после ``started`` (I24)
     work: str = ""  # каталожное название (до ``spoken_title``) — ``work_id`` кавера в кэше (ADR-0158 §2.5)
+    theme: Tuple[str, ...] = ()  # рингтоны произведения, по которым узнана партитура: хор ищет в ней тему (#5542)
 
 
 def pick_piece(candidates: Iterable[Any],
@@ -233,7 +234,8 @@ def pick_score(materials: Mapping[str, ScoreMaterial], ids: Sequence[str], query
         return ClassicPick(query, False, "; ".join(reasons) or "партитур по названию нет")
     mid, track = built[0]
     material = materials[mid]
-    return _picked(query, track, material.title, deck, SCORE, material.composer, material.title)
+    pick = _picked(query, track, material.title, deck, SCORE, material.composer, material.title)
+    return replace(pick, theme=tuple(references))
 
 
 def classic_picker(library_factory: Callable[[], Any]) -> Callable[..., ClassicPick]:

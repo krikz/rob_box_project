@@ -78,13 +78,17 @@ class Model:
         return Choice(question.ids()[-1], 0.9, "llm")
 
 
+def _query(work, words):
+    """Слова заказа с написанием в архиве — как их отдаёт поиск темы."""
+    return ThemeQuery(work, (PartQuery(work, tuple(Term(word, (alt,)) for word, alt in words.items())),))
+
+
 def _play(work, words, scores=(), ringtones=(), silent=False):
     """Заказ через настоящую цепочку: ``words`` — слово заказа и его написание в архиве, ``scores`` и ``ringtones`` —
     (название, автор, мелодия). Ответ — что играет, из чего выбирала модель и ``played``."""
     model, shelf = Model(silent), Shelf(scores)
     table = {f"ring{n}": (title, _ringtone(notes), artist) for n, (title, artist, notes) in enumerate(ringtones)}
-    query = ThemeQuery(work, (PartQuery(work, tuple(Term(word, (alt,)) for word, alt in words.items())),))
-    dj = SimpleNamespace(work_hits=lambda _work: ThemeHits(tuple(table), query=query), _scores=shelf)
+    dj = SimpleNamespace(work_hits=lambda _work: ThemeHits(tuple(table), query=_query(work, words)), _scores=shelf)
     chain = PieceChain(dj, _records(table), lambda _word: ThemeHits(), lambda q, **_kw: ClassicPick(q, False, ""),
                        chooser=DeterministicChooser(model))
     pick, played, _reasons, _count = chain.play(work, "", 5, None)

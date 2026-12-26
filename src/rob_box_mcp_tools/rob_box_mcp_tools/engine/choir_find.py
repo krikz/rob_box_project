@@ -74,7 +74,7 @@ def piece_of(tool: Any, pick: ClassicPick, names: Sequence[str]) -> ChoirPiece:
     known = tuple(dict.fromkeys(name for name in (*names, spoken_name(title)) if name and not group(name)))
     if pick.source == SCORE:
         path, genres = tool._dj._scores.source(source_id)  # noqa: SLF001
-        return ChoirPiece(title, source_id, known, score=str(path), genres=genres, work=pick.work)
+        return ChoirPiece(title, source_id, known, score=str(path), genres=genres, work=pick.work, theme=pick.theme)
     return ChoirPiece(title, source_id, known, record=tool._pieces.record(source_id), work=pick.work)  # noqa: SLF001
 
 

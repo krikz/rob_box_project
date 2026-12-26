@@ -30,7 +30,7 @@ import threading
 from datetime import datetime, timezone
 from importlib.resources import as_file, files
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Sequence, TextIO, Tuple, Union
+from typing import Any, Dict, Iterator, List, Optional, Sequence, TextIO, Union
 
 from rob_box_core.tools_db import tools_db_path
 from rob_box_music.works import alias_pairs, ru_phrase_by_query
@@ -575,13 +575,6 @@ def named_records(library: "RtttlLibrary", words: Sequence[Sequence[str]]) -> Li
     with library._lock:
         rows = library._names.naming(library._conn, words)
     return [library._to_dict(r, include_rtttl=True) for r in rows]
-
-
-def signed_titles(library: "RtttlLibrary") -> List[Tuple[str, str]]:
-    """Название и исполнитель каждой записи: сначала русские песни, затем архив."""
-    with library._lock:
-        rows = library._conn.execute("SELECT title, artist FROM rtttl_melodies").fetchall()
-    return [(str(row["title"] or ""), str(row["artist"] or "")) for row in (*library._ru_songs.values(), *rows)]
 
 
 def artist_named(library: "RtttlLibrary", name: str) -> str:

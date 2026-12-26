@@ -51,22 +51,15 @@ def parser_of(archive, scores, pieces):
 
 
 def test_the_model_names_the_piece(parser_of, pieces):
-    """«Merry» и «poppins» архив знает, но порознь: вместе их называет LLM."""
-    text = "сыграй merry poppins"
+    """«Мэри» архив слышит как «merry» и «meri», «поппинс» — как «poppins»: вместе их называет LLM."""
+    text = "сыграй мэри поппинс"
     model = Model({text: {"work": "Mary Poppins"}})
     assert _title(_order(parser_of(model), pieces, text)) == "Supercalifragilistic"
     assert model.calls == [(text, False)]
 
 
-def test_the_name_said_whole_is_heard_without_the_model(parser_of, pieces):
-    """«Мэри» по буквам — «merry» и «meri», а «мэри поппинс» целиком звучит как Mary Poppins — и модель не нужна."""
-    model = Model()
-    assert _title(_order(parser_of(model), pieces, "сыграй мэри поппинс")) == "Supercalifragilistic"
-    assert model.calls == []
-
-
 @pytest.mark.parametrize(("heard", "answer"), [
-    ("merry poppins", {}),
+    ("мэри поппинс", {}),
     ("massive attack", {"composer": "Massive Attack"}),  # группу архив не знает
 ])
 def test_one_word_of_the_order_is_not_the_piece(parser_of, pieces, heard, answer):
