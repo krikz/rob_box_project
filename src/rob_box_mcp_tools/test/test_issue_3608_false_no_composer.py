@@ -35,7 +35,7 @@ class SoundAlikeIndex(Scores):
 class NoPieces(SoundAlikeIndex):
     """Автор в индексе есть, а пьес по запросу нет."""
 
-    def work_candidates(self, ref, limit=8, hooks=()):
+    def work_candidates(self, ref, limit=8, hooks=(), sung=False):
         return []
 
 

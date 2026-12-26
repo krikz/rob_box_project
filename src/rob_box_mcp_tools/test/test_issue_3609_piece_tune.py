@@ -19,6 +19,7 @@ from rob_box_mcp_tools.engine.same_piece import one_author, title_gap
 from rob_box_mcp_tools.engine.search import PartQuery, Term, ThemeHits, ThemeQuery, short_words
 from rob_box_music import knowledge as kn
 from rob_box_music.choice import Choice, DeterministicChooser
+from rob_box_music.lyrics import sung_language
 from rob_box_music.model import PitchEvent
 from rob_box_music.works import RTTTL, SCORE, WorkCandidate, WorkRef, WorkWord
 
@@ -54,9 +55,10 @@ class Shelf(Scores):
         super().__init__({f"pdmx:{n}": _score(f"pdmx:{n}", *row) for n, row in enumerate(scores)})
         self.read = []
 
-    def work_candidates(self, ref, limit=8, hooks=()):
+    def work_candidates(self, ref, limit=8, hooks=(), sung=False):
         rows = [WorkCandidate(mid, SCORE, m.title, m.composer, _title_match(ref, m.title), 0.0, 1.0)
-                for mid, m in self.materials.items() if any(word.named_in(m.title) for word in ref.title)]
+                for mid, m in self.materials.items() if any(word.named_in(m.title) for word in ref.title)
+                and (sung_language(m) or not sung)]
         return sorted(rows, key=lambda c: -c.title_match)[:limit]
 
     def load(self, ids):

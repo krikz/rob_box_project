@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 from dataclasses import replace
@@ -19,6 +20,7 @@ import pytest
 
 from rob_box_mcp_tools.engine.gen import choir as gc
 from rob_box_music.arrange.choir import NA, Beat, ChoirPlan, ChoirSong, Clip, Voice
+from rob_box_music.material import SungPart, from_json, to_json
 from rob_box_music.render.chimera import BEAT_LEAD_S, VOICE_LEAD_S
 
 from .test_issue_5542_choir_notes import SCALE, VOWELS, WORDS, score_file, spoken
@@ -185,13 +187,13 @@ class Studio:
 
     DEVNULL, SubprocessError = subprocess.DEVNULL, subprocess.SubprocessError
 
-    def __init__(self, rate=48000, fault=""):
-        self.rate, self.fault, self.sung, self.encoded, self.words = rate, fault, [], None, []
+    def __init__(self, rate=48000, fault="", read=spoken):
+        self.rate, self.fault, self.sung, self.encoded, self.words, self.read = rate, fault, [], None, [], read
 
     def run(self, command, cwd=None, input=None, **_options):  # noqa: A002 — имя параметра subprocess.run
         heard = b""
         if command[1] == "syllables":
-            heard = json.dumps(spoken(command[2])).encode()
+            heard = json.dumps(self.read(command[2])).encode()
         elif command[0] == "ffmpeg":
             self.encoded = np.frombuffer(input, "<f4").reshape(-1, 2)
             Path(command[-1]).write_bytes(b"ID3")
@@ -237,6 +239,29 @@ def test_a_score_order_is_sung_in_its_own_meter(studio, tmp_path):
                              engine="chimera")
     bar_s = 3 * 60.0 / answer["bpm"]
     assert answer["seconds"] == pytest.approx(cm.START_S + (answer["bars"] + 1) * bar_s + cm.TAIL_S, abs=0.06)
+    assert answer["words"] is False
+
+
+def _english(line):
+    """Ответ движка на английские слова: слог — буквы до гласной вместе с ней, хвост слова — у последнего."""
+    return [{"text": part, "onset": [], "nucleus": {"ipa": "a", "stress": 1}, "coda": [], "wordEnd": part is parts[-1],
+             "phraseEnd": False}
+            for parts in (re.findall(r"[^aeiouy]*[aeiouy](?:[^aeiouy]+$)?", word) for word in line.split())
+            for part in parts]
+
+
+def test_the_words_under_the_notes_are_sung(studio, tmp_path):
+    """«Спой хором тихую ночь»: слова — под нотами партитуры, по слогу на ноту, а читает их движок — целым словом."""
+    path = Path(score_file(tmp_path))
+    score = from_json(path.read_text(encoding="utf-8"))
+    text = "Si- lent night, ho- ly night! All is calm, all is bright.".split()
+    verse = tuple((note, part.rstrip("-"), not part.endswith("-")) for note, part in enumerate(text))
+    path.write_text(to_json(replace(score, sung=(SungPart("part:0", "Soprano", score.melody, verses=(verse,)),))),
+                    encoding="utf-8")
+    engine = studio(read=_english)
+    answer = cr.render_order({"title": "Silent Night", "score": str(path), "out": str(tmp_path / "choir.mp3")},
+                             engine="chimera")
+    assert answer["words"] and any("silentnightholynight" in sung for sung in engine.words), engine.words
 
 
 def _vowels(part):

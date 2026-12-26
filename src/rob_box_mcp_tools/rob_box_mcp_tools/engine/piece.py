@@ -40,6 +40,7 @@ from .piece_tune import PieceTune, first_question, piece_tune
 from .same_piece import exactly_named, names_whole, signed_alone
 from .score_library import PlanMaterials
 from .search import Term, ThemeHits, part_query, short_words
+from .sung_piece import sung_candidates, with_words
 
 _LOG = logging.getLogger(__name__)
 #: Записи RTTTL по ``id`` с названием для голоса: ``ids -> {id: (запись, название)}``.
@@ -399,9 +400,11 @@ class PieceChain:
               confirmed: bool = False) -> Optional[Tuple[ClassicPick, Dict[str, Any]]]:
         """Пьеса, о которой просили (:func:`asked_for`), без подмены похожей (#5542, хор) и её ``played``; нет такой —
         ``None``. Первой берётся та, которую собирает и синт: она звучит, пока хор раскладывают. Синту не по силам ни
-        одна (в партитуре нет аккордов) — ``found=False``, без песни, но с нотами: хору хватит мелодии и баса."""
+        одна (в партитуре нет аккордов) — ``found=False``, без песни, но с нотами: хору хватит мелодии и баса. Ноты
+        со словами — отдельно (``ClassicPick.sung``): синту слова ни к чему, а хору не нужны аккорды."""
         ref, candidates, records = self.candidates(work, key)
-        tune = self._tune(ref, candidates, records)
+        worded = sung_candidates(self._dj._scores, ref)
+        tune = self._tune(ref, [*candidates, *worded], records)
         order = self._order(work, ref, candidates, records, tune, confirmed)
         fit = (c for c in order if asked_for(ref, c) and not tune.mute(c))  # чужая мелодия попытку не занимает
         asked = list(islice(fit, ASKED_TRIES))
@@ -410,7 +413,9 @@ class PieceChain:
                          f"{pick.melody_id if pick else '—'}; отказы: {'; '.join(why for _c, why in failed) or '—'}")
         if not asked:
             return None
-        pick = pick or notes_only(work, asked, tune, failed[0][1])
+        pick = with_words(pick or notes_only(work, asked, tune, failed[0][1]),
+                          (c for c in worded if asked_for(ref, c)), tune)
+        self._log().info(f"🎼 [classic] «{work}» со словами: {pick.sung or 'нет'}")
         return pick, played_facts(work, pick, failed, True)
 
     def knows(self, work: str, key: str = "", music: bool = False) -> bool:

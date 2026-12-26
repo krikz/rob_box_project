@@ -5,11 +5,11 @@
 Заказ — JSON: ``title``; ноты — ``record`` (запись каталога рингтонов) или ``score`` (файл партитуры библиотеки), а у
 новой песни ``words`` (слова: ``arrange.new_song.SongText``), ``seed`` — зерно мелодии и, если просили, ``under`` — ноты
 известной мелодии, на которую лягут слова; ``out`` — куда писать mp3; необязательные ``genres``, ``style``, ``seconds``
-(сколько петь), ``threads``. Ответ — одна строка JSON в stdout: длина, темп, стиль, сколько записей спето и сколько
-секунд заняла каждая ступень.
+(сколько петь), ``threads``. Ответ — одна строка JSON в stdout: длина, темп, стиль, спеты ли слова партитуры, сколько
+записей спето и сколько секунд заняла каждая ступень.
 
 Ноты заказа читает :mod:`.choir_notes`, раскладывает на голоса ядро (``rob_box_music.arrange``), поёт движок Химеры,
-сводит :mod:`.choir_mix`.
+сводит :mod:`.choir_mix`. Слова под нотами партитуры читает тоже движок: слоги у него уже со звуками и ударениями.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ import numpy as np
 from rob_box_music.arrange.choir import ChoirPlan
 from rob_box_music.arrange.choir_form import sing_form
 from rob_box_music.arrange.choir_parts import arrange_choir, choir_style
+from rob_box_music.arrange.score_words import worded
 from rob_box_music.render.chimera import VoiceJob, plan_jobs
 
 from ...chimera_host.invoke import FAST, ChimeraHost
@@ -71,7 +72,7 @@ def order_plan(order: Mapping[str, Any], engine: str = "") -> ChoirPlan:
     """Раскладка песни на голоса; мелодии нет — :class:`ChoirFailed`."""
     if order.get("words"):
         return song_plan(order, engine)
-    song = order_song(order)
+    song = worded(order_song(order), lambda text: line_syllables(engine, text))
     style = str(order.get("style") or "") or choir_style(str(order.get("genres") or ""), song.bpm)
     try:
         return arrange_choir(song, style=style, seconds=float(order.get("seconds") or SECONDS))
@@ -141,7 +142,7 @@ def render_order(order: Mapping[str, Any], *, engine: str = "", clock: Callable[
     spent = {name: round(after - before, 1)
              for name, before, after in zip(("plan", "sing", "mix", "encode"), marks, marks[1:])}
     return {"ok": True, "seconds": round(len(sound) / RATE, 1), "bpm": round(plan.song.bpm), "bars": plan.bars,
-            "voices": len(plan.voices), "jobs": len(jobs), "spent": spent}
+            "voices": len(plan.voices), "words": bool(plan.song.words), "jobs": len(jobs), "spent": spent}
 
 
 def main(argv: List[str]) -> int:

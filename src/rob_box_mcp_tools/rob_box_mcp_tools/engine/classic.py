@@ -60,6 +60,7 @@ class ClassicPick:
     track: Any = None  # модель трека (``model.Track``) — в файл каталога моделей после ``started`` (I24)
     work: str = ""  # каталожное название (до ``spoken_title``) — ``work_id`` кавера в кэше (ADR-0158 §2.5)
     theme: Tuple[str, ...] = ()  # рингтоны произведения, по которым узнана партитура: хор ищет в ней тему (#5542)
+    sung: str = ""  # партитура той же песни со словами: по ней поёт хор (:mod:`.sung_piece`, #5542)
 
 
 def pick_piece(candidates: Iterable[Any],
