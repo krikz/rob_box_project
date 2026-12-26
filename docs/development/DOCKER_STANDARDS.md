@@ -407,15 +407,14 @@ mem_limit: 6g          # Оставляем 2GB для системы
 memswap_limit: 7g      # 6GB RAM + 1GB swap max
 ```
 
-**ADR-0111 (issue #2621):** каждый контейнер **обязан** иметь `mem_limit`.
+**ADR-0111 (issue #2621):** на Vision Pi и Sound Pi каждый наш контейнер **обязан** иметь `mem_limit`.
 Если контейнер лёгкий (Zenoh router, voice-action-server) — лимит
 всё равно ставится (например, 128 MB), чтобы при OOM-killer сначала
 пострадал виновник, а не случайный сосед.
 
-**Vision Pi с 2026-09-15 использует zram-swap (4 GB, zstd)** — см.
-`docs/adr/0111-vision-pi-zram-swap-and-container-limits.md` и
-`host/vision/README.md`. Без zram `memswap_limit` бесполезен — нет
-устройства для свопа.
+**Подкачка на платах:** на Vision Pi и Sound Pi — zram на четверть памяти (2 ГБ, zstd), ставит
+`setup_zram_swap` в `scripts/setup/setup_node.sh`; на Main Pi — файл `/swapfile` на 4 ГБ. Без подкачки
+`memswap_limit` выше `mem_limit` ничего не даёт.
 
 ### 8. Network Mode
 

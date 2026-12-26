@@ -9,7 +9,6 @@ stt_node / speaker_id_node каждые ~30с.
 * ``mem_limit: 5g`` (↑ с 4g) — даёт ~1 GB headroom для cold-start всех 9
   нод + Silero warm-load + всплески диалогового трафика
 * ``memswap_limit: 6g`` — разрешает 1 GB swap cushion на короткие пики
-  (пока zram-swap по ADR-0111 ещё не задеплоен)
 
 Тест извлекает секцию ``voice-assistant:`` из compose-файла, проверяет что
 оба лимита на месте и в правильных значениях. Также проверяет что НЕ
@@ -19,7 +18,7 @@ stt_node / speaker_id_node каждые ~30с.
 Refs:
     * issue #2676 — root cause
     * ADR-0122 — этот фикс
-    * ADR-0111 — zram-swap (ещё не задеплоен, но ожидается)
+    * подкачка на плате — zram 2 ГБ, ``setup_zram_swap`` в setup_node.sh
     * #929 — предыдущий OOM-kill, бампнули 2g → 4g
 """
 
@@ -126,8 +125,7 @@ def test_mem_limit_not_regressed_to_4g(compose_doc: dict) -> None:
 def test_memswap_limit_is_6g_per_adr0122(compose_doc: dict) -> None:
     """memswap_limit должен быть 6g (5g RAM + 1g swap cushion).
 
-    swap cushion защищает от OOM-killer при кратковременных пиках пока
-    zram-swap по ADR-0111 ещё не задеплоен.
+    swap cushion защищает от OOM-killer при кратковременных пиках.
     """
     svc = compose_doc["services"]["voice-assistant"]
     memswap_limit = _parse_bytes(svc["memswap_limit"])
