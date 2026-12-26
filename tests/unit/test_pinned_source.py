@@ -10,7 +10,8 @@ import pytest
 
 from tests.unit import pinned_source
 
-URL = "https://raw.githubusercontent.com/owner/repo/0123abc/file.cpp"
+URL = "https://raw.githubusercontent.com/owner/repo/0123abc/src/file.cpp"
+MIRROR = "https://cdn.jsdelivr.net/gh/owner/repo@0123abc/src/file.cpp"
 
 
 class _TornBody(io.BytesIO):
@@ -61,18 +62,26 @@ def network(monkeypatch):
     ],
     ids=["503", "500", "429", "408", "нет маршрута", "тайм-аут", "обрыв", "обрыв тела"],
 )
-def test_a_blink_of_the_network_is_tried_again(network, blink):
+def test_a_blink_of_the_network_is_tried_again_on_the_mirror(network, blink):
     log = network(blink, "// ядро карты".encode("utf-8"))
     assert pinned_source.pinned_text(URL) == "// ядро карты"
-    assert log == [URL, pinned_source.PAUSES_S[0], URL]
+    assert log == [URL, pinned_source.PAUSES_S[0], MIRROR]
+
+
+def test_a_mirror_without_the_file_is_not_the_answer(network):
+    """Зеркало отдаёт не всякий репозиторий: есть ли файл, знает только GitHub."""
+    log = network(_http_error(503), _http_error(403), b"// core")
+    assert pinned_source.pinned_bytes(URL) == b"// core"
+    first, second, _third = pinned_source.PAUSES_S
+    assert log == [URL, first, MIRROR, second, URL]
 
 
 def test_a_dead_source_fails_after_the_last_try_and_names_the_reason(network):
     log = network(_http_error(503), TimeoutError("нет ответа"), _http_error(503), _http_error(502), b"never")
-    with pytest.raises(pytest.fail.Exception, match=r"0123abc/file\.cpp \(attempt 4\).*502"):
+    with pytest.raises(pytest.fail.Exception, match=r"0123abc/src/file\.cpp \(attempt 4\).*502"):
         pinned_source.pinned_bytes(URL)
     first, second, third = pinned_source.PAUSES_S
-    assert log == [URL, first, URL, second, URL, third, URL]
+    assert log == [URL, first, MIRROR, second, URL, third, MIRROR]
     assert first < second < third and 30 <= first + second + third <= 60
 
 
