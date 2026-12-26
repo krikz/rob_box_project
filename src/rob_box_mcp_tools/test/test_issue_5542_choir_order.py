@@ -359,7 +359,7 @@ def test_ready_song_is_found_by_notes_and_by_work(stand):
 
 def test_choir_of_an_older_arrangement_is_not_ready(stand, monkeypatch):
     _choir(stand.lib, "Калинка", ["калинка"])
-    monkeypatch.setattr(gc, "_VERSION_MARK", ":v999")
+    monkeypatch.setattr(gc.ChoirMaker, "version_mark", ":v999")
     assert stand.maker.shelf() == []
 
 

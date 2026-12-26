@@ -20,7 +20,8 @@ import time
 from typing import Any, Callable, Dict, Mapping, Optional
 
 from ...base import MCPToolResult
-from .audio import AudioUnavailable, audio_track, pass_seconds, play_seconds, repeated
+from .audio import LOOP_KIND, AudioUnavailable, audio_track, pass_seconds, play_seconds, repeated
+from .beatbox import KIND as BEATBOX_KIND
 from .choir import KIND as CHOIR_KIND
 from .choir_levels import choir_levels, repeated_levels
 
@@ -37,13 +38,13 @@ def description_facts(info: Mapping[str, Any]) -> Dict[str, str]:
 
 
 def content_fact(info: Mapping[str, Any]) -> Dict[str, str]:
-    """Что за запись - для события ``started`` (``player_owner.content_field``): песня и хор (в записи поёт голос)
-    или кавер названной пьесы. Инструментал - фон, ключа нет; у записей без ``kind`` вид - по ``is_instrumental``,
-    как у кандидатов пути (``source_route.cache_track``)."""
+    """Что за запись - для события ``started`` (``player_owner.content_field``): песня, хор и номер битбокса (в записи
+    звучит голос) или кавер названной пьесы. Инструментал и петля битбокса - фон, ключа нет; у записей без ``kind`` вид
+    - по ``is_instrumental``, как у кандидатов пути (``source_route.cache_track``)."""
     from rob_box_dialog.knowledge import MUSIC_PIECE, MUSIC_SONG
 
     kind = info.get("kind") or ("instrumental" if info.get("is_instrumental") else "song")
-    if kind == "instrumental":
+    if kind in ("instrumental", LOOP_KIND):
         return {}
     return {"content": MUSIC_PIECE if kind == "cover" else MUSIC_SONG}
 
@@ -76,7 +77,8 @@ def play_library_track(node: Any, library: Any, track_id: str, clock: Callable[[
     title = str(info.get("title") or "")
     facts = {"enabled": False, "title": title, "source": "generated", "library_id": track_id,
              "bpm": info.get("bpm_nominal") or None, **description_facts(info), **({} if hold else content_fact(info))}
-    levels = choir_levels(track.path) if hold is None and info.get("kind") == CHOIR_KIND else ""
+    voiced = info.get("kind") in (CHOIR_KIND, BEATBOX_KIND)  # рот робота движется с записью
+    levels = choir_levels(track.path) if hold is None and voiced else ""
     levels = repeated_levels(levels, track.passes, pass_seconds(track))
     dj_set = getattr(node, "_dj_set_tool", None)
     if dj_set is not None:

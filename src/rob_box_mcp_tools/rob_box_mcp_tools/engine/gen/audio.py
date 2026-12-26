@@ -22,6 +22,8 @@ from rob_box_music import knowledge as kn
 from rob_box_music.model import BEATS_PER_BAR, AudioTrack
 from rob_box_music.render.audio import audio_bpm
 
+#: Вид записи, у которой конец ведёт в начало (:mod:`.beatbox`): повторяется встык.
+LOOP_KIND = "beatbox_loop"
 #: Имя декодированного файла рядом с ``track.mp3``.
 SERVER_WAV = f"track.{kn.SC_SERVER_RATE_HZ // 1000}k.wav"
 #: Потолок декода: 4 мин на Pi — меньше секунды (спайк PR-2); дольше — что-то сломано.
@@ -79,13 +81,15 @@ def audio_track(info: Mapping[str, Any], track_id: str, run: Callable[..., Any] 
     wav = server_wav(str(info["path"]), run=run)
     bpm, lufs = info.get("bpm_nominal"), info.get("loudness_lufs")
     return AudioTrack(track_id=track_id, path=wav, duration_s=round(wav_seconds(wav), 3),
-                      bpm_nominal=int(bpm) if bpm else None, loudness_lufs=float(lufs) if lufs is not None else None)
+                      bpm_nominal=int(bpm) if bpm else None, loudness_lufs=float(lufs) if lufs is not None else None,
+                      loop=info.get("kind") == LOOP_KIND)
 
 
 def pass_seconds(track: AudioTrack) -> float:
     """Через сколько секунд файл зазвучит снова: проход — целые такты (``render_audio``)."""
     bar_s = BEATS_PER_BAR * 60.0 / audio_bpm(track)
-    return math.ceil(track.duration_s / bar_s) * bar_s
+    bars = track.duration_s / bar_s
+    return (max(1, round(bars)) if track.loop else math.ceil(bars)) * bar_s
 
 
 def repeated(track: AudioTrack, seconds: Optional[float]) -> AudioTrack:
@@ -98,5 +102,5 @@ def play_seconds(track: AudioTrack) -> float:
     return (track.passes - 1) * pass_seconds(track) + track.duration_s
 
 
-__all__ = ["AudioUnavailable", "DECODE_TIMEOUT_S", "SERVER_WAV", "audio_track", "pass_seconds", "play_seconds",
-           "repeated", "server_wav", "wav_seconds"]
+__all__ = ["AudioUnavailable", "DECODE_TIMEOUT_S", "LOOP_KIND", "SERVER_WAV", "audio_track", "pass_seconds",
+           "play_seconds", "repeated", "server_wav", "wav_seconds"]

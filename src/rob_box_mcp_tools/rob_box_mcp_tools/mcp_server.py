@@ -43,6 +43,7 @@ import json
 import os
 import threading
 import time
+from functools import partial
 from typing import Any, Callable, Dict, Optional, Tuple
 
 # Issue #2442 — единый шов «Встреча» вместо самостоятельного
@@ -219,6 +220,8 @@ def _string_publisher(publisher: Any) -> Any:
 #: Сколько тул v2 ждёт ``started`` своего трека, прежде чем ответить ``ok`` (A2 p100 ≤ 6 с, A14). Одно знание с
 #: дедлайном действия музыки в диалоге (``rob_box_dialog.knowledge.MUSIC_ACTION_DEADLINE_S`` = это + подготовка).
 V2_STARTED_WAIT_S = _dialog_kn.MUSIC_START_WAIT_S
+#: Через сколько после запуска петь битбокс впрок (#5542): первые полторы минуты плата занята подъёмом нод.
+BEATBOX_WARM_S = 90.0
 
 
 def _teed_events(publish: Callable[[str], None], log: MusicEventLog) -> Callable[[str], None]:
@@ -339,6 +342,18 @@ def _choir_order(node: Any) -> Any:
                       judge=harness_judge(log=node.get_logger))
 
 
+def _beatbox_order(node: Any) -> Any:
+    """«Зачитай битбокс» и битбокс под рэп (#5542): записи робот поёт сам и держит в том же кэше."""
+    from .engine.beatbox_order import BeatboxOrder
+    from .engine.gen.beatbox import BeatMaker, LoopMaker
+
+    def library() -> Any:
+        return getattr(node, "_generated_music_library", None)
+
+    return BeatboxOrder(BeatMaker(library, log=node.get_logger), LoopMaker(library, log=node.get_logger),
+                        _play_cached(node), _speaker(node), library, log=node.get_logger, post=_chat_post(node))
+
+
 def _gen_set_maker(node: Any, cover: Any) -> Any:
     """Сет из генерации (ADR-0158 PR-8): тот же KIE, тот же кэш, баланс — последний известный у кавера; путь сета
     выбирает тот же чойсер (``music_chooser``). Ключа нет — исполнитель есть, но не готов: генерации в сете нет."""
@@ -363,6 +378,13 @@ def _music_level_step(node: Any) -> Callable[[str], Any]:
         return tool.execute(action=action)
 
     return step
+
+
+def _stage_backing(request: RequestMusicTool, mood: str) -> Dict[str, Any]:
+    """Подложка выступления, собранная, но не запущенная: петля битбокса или трек синта по настроению."""
+    if mood == _dialog_kn.BEATBOX_MOOD:
+        return request.beatbox.stage()
+    return request._stage_club("", mood)  # noqa: SLF001
 
 
 def _attach_player_owner(node: Any, runtime: Any) -> Optional[PlayerOwner]:
@@ -420,9 +442,10 @@ def _attach_player_owner(node: Any, runtime: Any) -> Optional[PlayerOwner]:
                                songs=_song_studio(node, events),  # PR-7: песня голосом робота
                                instrumental=_instrumental_maker(node, cover))  # «сгенерируй рок»
     request.choir = _choir_order(node)
+    request.beatbox = _beatbox_order(node)
     # ADR-0150 PR-7c: подложка выступления — request_music(intent=backing); outro — stop_music(boundary=bar)
-    request.backing = BackingDeck(owner, adapter, lambda mood: request._stage_club("", mood),  # noqa: SLF001
-                                  confirm, lambda: music_busy(owner, dj_set), log=node.get_logger())
+    request.backing = BackingDeck(owner, adapter, partial(_stage_backing, request), confirm,
+                                  lambda: music_busy(owner, dj_set), log=node.get_logger())
     node._backing_deck = request.backing
     request.editor.adapter = adapter  # #4029: правка играющего — в слоты деки на такте клока Renardo
     request.editor.eq = RecordEq(runtime.turn_master)  # #6949: «добавь баса» под записью — ручки мастер-шины
@@ -437,6 +460,7 @@ def _attach_player_owner(node: Any, runtime: Any) -> Optional[PlayerOwner]:
     node.registry.register(GenerateMusicTool(node, request))  # ADR-0158 §3.3: просьба, тот же путь
     node.registry.register(EditMusicTool(node, request))  # #4029: правка играющего на такте, не новый трек
     request.warm()  # #3577: индекс партитур и каталог — в фоне до первого заказа (бюджет старта 2.5 с)
+    request.beatbox.warm(BEATBOX_WARM_S)  # петли под рэп должны лежать готовыми до просьбы
     owner.extra = dj_set.render.evening.facts  # #6949: «сегодня всё вживую» — и диалогу: песню тогда поёт робот
     owner.publish_state()
     node.get_logger().info(
