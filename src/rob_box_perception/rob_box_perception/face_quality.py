@@ -13,6 +13,9 @@
 в пикселях. Поэтому кроп, отбитый ею, смотрится второй раз - по «детали» входа сети (``aligned_detail``, #5828):
 тусклое, но чёткое лицо годное.
 
+Раньше ворот - :func:`unlit`: чёрное и лицо, и фон вокруг. Лица там не видно никому, это выдумка детектора, и
+события о ней нет вовсе.
+
 Что ворота увидели у последнего годного кропа и у последнего отбитого по каждой причине, идёт в сводку ноды
 (``[лицо] кроп: …``): без живых чисел порог не проверить. Модуль без ROS; cv2 нет - мерить нечем, ворота открыты.
 """
@@ -89,6 +92,17 @@ def judge(snapshot: Any, aligned: Optional[Any], limits: Limits) -> Optional[Cro
     return replace(sample, reason='blurry')
 
 
+def unlit(snapshot: Any, limits: Limits) -> bool:
+    """Снимок целиком - чёрное место кадра: и темно, и плоско разом, по тем же порогам, что у входа сети.
+
+    Ночь на 26.12.2026 (#3780): лицо робота гасло, в комнате темнело, и в силуэте предмета детектор раз в три секунды
+    видел лицо - уверенность 0,60-0,77, место в кадре всегда одно. Снимок там - яркость 3, контраст 16. От двух таких
+    кадров подряд робот просыпался и освещал комнату сам: спал по 1-9 минут и снова десять бодрствовал. Человек у
+    светлого окна (#5842) сюда не попадает: лицо чёрное, но фон на снимке светлый."""
+    measured = crop_brightness_contrast(snapshot)
+    return measured is not None and measured[0] < limits.mean and measured[1] < limits.contrast
+
+
 class CropSamples:
     """Последний годный кроп и последний отброшенный по каждой причине - с моментом, когда их видели."""
 
@@ -134,4 +148,4 @@ def log_samples(logger: Any, view: Mapping[str, Tuple[float, CropSample]], max_a
         logger.info(line)
 
 
-__all__ = ['ORDER', 'PASSED', 'CropSample', 'CropSamples', 'Limits', 'judge', 'log_samples', 'samples_line']
+__all__ = ['ORDER', 'PASSED', 'CropSample', 'CropSamples', 'Limits', 'judge', 'log_samples', 'samples_line', 'unlit']
