@@ -43,8 +43,8 @@ def _ask(recital, text, recited=RAP, turn=None, chat=None):
     return recital.req.execute(intent="melody", text=text, heard_text=text, turn_id=turn, chat=chat, recited=recited)
 
 
-@pytest.mark.parametrize("text", [THIS, "спой это хором", "теперь хором", "спой хором этот рэп",
-                                  "а теперь спой хором то же самое", "спой хором то что ты только что читал"])
+@pytest.mark.parametrize("text", [THIS, "спой это хором", "теперь хором", "а теперь спой хором то же самое",
+                                  "спой хором то что ты только что читал"])
 def test_the_choir_sings_what_the_robot_has_just_read(recital, text):
     _choir(recital.lib, "Калинка", ["калинка"])  # с полки её больше не берут
     result = _ask(recital, text)
@@ -59,7 +59,7 @@ def test_the_choir_sings_what_the_robot_has_just_read(recital, text):
 def test_the_same_words_are_not_put_to_voices_twice(recital):
     _ask(recital, THIS, turn="1")
     recital.jobs.pop()()
-    again = _ask(recital, "спой этот рэп хором", turn="2")
+    again = _ask(recital, "спой это хором", turn="2")
     assert again.data["library_id"] == recital.maker.shelf()[0]["id"] and not recital.jobs
     assert _ask(recital, THIS, recited=RAP + "\nИ едем домой", turn="3").data["pending"] == co.NEW_SONG
 

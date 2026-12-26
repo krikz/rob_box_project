@@ -6,8 +6,9 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, Optional, Sequence, Tuple
 
 from rob_box_dialog.words import name_tokens
 from rob_box_music.request_slots import RequestSlots
@@ -25,6 +26,8 @@ from .theme_grounding import title_without_engine
 NAME_WAIT_S = 5.0
 #: Название узнал сам каталог (``RequestSlots.source``), а не модель и не слух.
 CODE = "code"
+
+_RUSSIAN = re.compile("[а-яё]", re.IGNORECASE)
 
 #: Найденная пьеса и её программа для синта.
 Found = Tuple[ClassicPick, Dict[str, Any]]
@@ -44,6 +47,11 @@ class Tune:
 def spoken_name(text: str) -> str:
     """Название в одном написании для тегов и поиска: строчные слова без знаков, «ё» — «е»."""
     return " ".join(name_tokens(text or ""))
+
+
+def said_title(title: str, names: Iterable[str]) -> str:
+    """Как назвать песню вслух: чужими буквами — тем именем, каким её просили: «Katyusha» — «катюша»."""
+    return title if _RUSSIAN.search(title) else next((name for name in names if _RUSSIAN.search(name)), title)
 
 
 def asked_piece(tool: Any, name: str, judge: Optional[Judge] = None) -> Optional[Found]:
@@ -114,4 +122,5 @@ def known_tune(tool: Any, name: str, judge: Optional[Judge] = None) -> Tune:
     return Tune(piece, found)
 
 
-__all__ = ["Found", "NAME_WAIT_S", "Tune", "asked_piece", "known_tune", "piece_of", "spoken_name"]
+__all__ = ["Found", "NAME_WAIT_S", "Tune", "asked_piece", "known_tune", "piece_of", "said_title",
+           "spoken_name"]
