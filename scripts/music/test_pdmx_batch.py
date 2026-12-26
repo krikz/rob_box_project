@@ -10,6 +10,7 @@ import csv
 import json
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -96,6 +97,30 @@ def test_run_writes_manifest_json_and_index_and_resumes(tmp_path):
     row = sqlite3.connect(tmp_path / "lib" / pb.INDEX_FILE).execute(
         "SELECT material_id, license, rating FROM score_index").fetchall()
     assert row == [("pdmx:good", "cc-zero", 4.0)]
+
+
+def test_index_reads_the_words_from_the_notes_when_the_manifest_does_not_know_them(tmp_path):
+    """Снимок пака 2026.12.26.1 написан до столбца ``words`` (#5542): язык слов под нотами берётся из JSON."""
+    from dataclasses import replace
+
+    from rob_box_music.material import SungPart, from_json, to_json
+
+    _files(tmp_path)
+    lib, manifest = tmp_path / "lib", tmp_path / "m.jsonl"
+    assert pb.main(["run", "--sel", str(_selection(tmp_path, ["good"])), "--root", str(tmp_path), "--lib", str(lib),
+                    "--manifest", str(manifest), "--jobs", "1"]) == 0
+    (line,) = pb.read_jsonl(manifest)
+    assert line["index"].pop("words") == ""  # новый манифест его знает: слов в этой партитуре нет
+    manifest.write_text(json.dumps(line) + "\n", encoding="utf-8")
+    score = lib / "pdmx_good.json"
+    material = from_json(score.read_text(encoding="utf-8"))
+    verse = tuple((note, word, True) for note, word in enumerate("all is calm all is bright".split()))
+    line_with_words = SungPart("part:0", "Soprano", material.melody, verses=(verse,))
+    for sung, words in ((), ""), ((line_with_words,), "en"):
+        score.write_text(to_json(replace(material, sung=sung)), encoding="utf-8")
+        assert pb.main(["index", "--manifest", str(manifest), "--lib", str(lib)]) == 0
+        with closing(sqlite3.connect(lib / pb.INDEX_FILE)) as index:
+            assert index.execute("SELECT words FROM score_index").fetchall() == [(words,)]
 
 
 def test_torn_last_manifest_line_is_redone_not_fatal(tmp_path):

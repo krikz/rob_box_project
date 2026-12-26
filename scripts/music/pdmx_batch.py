@@ -17,7 +17,8 @@
     остановка в любой момент не теряет сделанное, повтор команды продолжает.
 
 ``index``
-    Манифест → ``score_index.db`` в каталоге библиотеки (ровно принятые материалы; лицензионный гейт индекса).
+    Манифест → ``score_index.db`` в каталоге библиотеки (ровно принятые материалы; лицензионный гейт индекса). Язык слов
+    под нотами (столбец ``words``, #5542) манифест, написанный до него, не знает — он считается по JSON.
 
 ``report``
     Манифест → отчёт M1/M7: принято/отказы по причинам, файлов/с по ``seconds`` и по стене.
@@ -288,6 +289,17 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 # ── index / report ─────────────────────────────────────────────────────────────────────────────────────────────
 
+def with_words(index: Mapping[str, Any], score: pathlib.Path) -> Dict[str, Any]:
+    """Строка индекса с языком слов, которые хор споёт (``words``, #5542); манифест о нём не знает — он берётся из нот
+    ``score``."""
+    if "words" in index:
+        return dict(index)
+    from rob_box_music import lyrics, material
+
+    text = score.read_text(encoding="utf-8")
+    return {**index, "words": lyrics.sung_language(material.from_json(text)) if '"sung":' in text else ""}
+
+
 def cmd_index(args: argparse.Namespace) -> int:
     """Манифест → ``score_index.db`` каталога; JSON без записи индекса и записи без JSON — ошибка, не пропуск."""
     _paths()
@@ -299,9 +311,10 @@ def cmd_index(args: argparse.Namespace) -> int:
     rows = []
     for m in read_jsonl(pathlib.Path(args.manifest)):
         if m["status"] == "ok":
-            if not (lib / si.file_name_of(m["material_id"])).is_file():
+            score = lib / si.file_name_of(m["material_id"])
+            if not score.is_file():
                 raise SystemExit(f"в манифесте {m['material_id']}, но JSON нет в {lib}")
-            rows.append(works.ScoreIndexRow(**m["index"]))
+            rows.append(works.ScoreIndexRow(**with_words(m["index"], score)))
     db = lib / INDEX_FILE
     if db.exists():
         db.unlink()

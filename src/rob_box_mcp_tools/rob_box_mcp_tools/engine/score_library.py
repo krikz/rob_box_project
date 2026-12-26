@@ -53,6 +53,8 @@ INDEX_FILE = "score_index.db"
 #: Столько партитур помнит библиотека: одна занимает ~0,3 МБ (замер на Pi 24.12), заказ пьесы читает до восьми.
 KEPT_SCORES = 64
 _COLUMNS = ("material_id", "title", "composer", "genres", "rating", "n_ratings", "n_views", "bars", "meter", "file")
+#: Язык слов, которые хор споёт (#5542): столбец есть с пака 2026.12.26.2, в прежних слов никто не знает.
+_WORDS = "words"
 #: Поля словарного индекса: слова названия и слова композитора — раздельно.
 TITLE, COMPOSER = "title", "composer"
 _CYR_RE = re.compile(r"[а-яё]", re.IGNORECASE)
@@ -169,20 +171,14 @@ class ScoreIndex:
         return tuple(w for w in words if w in kept)
 
     def work_candidates(self, ref: WorkRef, limit: int = kn.WORK_SCORE_CANDIDATES,
-                        hooks: Sequence[frozenset] = ()) -> List[WorkCandidate]:
+                        hooks: Sequence[frozenset] = (), sung: bool = False) -> List[WorkCandidate]:
         """Партитуры произведения (ADR-0157 §3.2): композитор назван — только с ним в поле ``composer``; слова
         названия — в поле ``title``, целым словом. Названы оба — сначала произведение, затем другие пьесы того же
-        композитора (ближайшее). Лучшие ``limit`` — по признакам выбора (``choice.score``: название, рейтинг,
-        узнаваемость по ``hooks`` — словам RTTTL-хуков заказа (``works.hook_words``) и просмотрам, длинная форма; части
-        одного произведения — по известности, :func:`.work_parts.by_fame`), без сортировки всего."""
-        composer = _all_of([self._spelled(w, COMPOSER) for w in ref.composer])
-        words = [self._spelled(w, TITLE) for w in ref.title]
-        title = _all_of(words) or set()
-        rows = composer if composer is not None else title  # композитор назван — только его партитуры
-        match = {i: ref.title_match(str(self._rows[i].get("title") or ""), len(ref.title)) for i in title & rows}
-        if composer is not None and not match:  # название не совпало целиком (слова просьбы, опечатка): по словам
-            found = Counter(i for hit in words for i in hit & rows)
-            match = {i: ref.title_match(str(self._rows[i].get("title") or ""), n) for i, n in found.items()}
+        композитора (ближайшее). ``sung`` — только те, у которых хор споёт слова (#5542). Лучшие ``limit`` — по
+        признакам выбора (``choice.score``: название, рейтинг, узнаваемость по ``hooks`` — словам RTTTL-хуков заказа
+        (``works.hook_words``) и просмотрам, длинная форма; части одного произведения — по известности,
+        :func:`.work_parts.by_fame`), без сортировки всего."""
+        rows, match = _asked(self, ref, sung)
         cands = by_fame({i: self._candidate(i, match.get(i, 0.0), 1.0 if ref.composer else 0.0, hooks) for i in rows})
         best = heapq.nlargest(limit, rows, key=lambda i: (score(cands[i].features()), -i))
         return [cands[i] for i in best]
@@ -244,6 +240,20 @@ class ScoreIndex:
         return tuple(round_robin(lists, limit))
 
 
+def _asked(index: ScoreIndex, ref: WorkRef, sung: bool) -> Tuple[Set[int], Dict[int, float]]:
+    """Строки заказа и насколько их названия совпали с ним; ``sung`` — только строки со словами, которые хор споёт."""
+    composer = _all_of([index._spelled(w, COMPOSER) for w in ref.composer])
+    words = [index._spelled(w, TITLE) for w in ref.title]
+    title = _all_of(words) or set()
+    rows = composer if composer is not None else title  # композитор назван — только его партитуры
+    rows = {i for i in rows if index._rows[i].get(_WORDS)} if sung else rows
+    match = {i: ref.title_match(str(index._rows[i].get("title") or ""), len(ref.title)) for i in title & rows}
+    if composer is not None and not match:  # название не совпало целиком (слова просьбы, опечатка): по словам
+        found = Counter(i for hit in words for i in hit & rows)
+        match = {i: ref.title_match(str(index._rows[i].get("title") or ""), n) for i, n in found.items()}
+    return rows, match
+
+
 def _all_of(sets: Sequence[Set[int]]) -> Optional[Set[int]]:
     """Пересечение (все слова); слов нет — ``None`` (слот пуст, а не «ничего не нашлось»)."""
     return set.intersection(*sets) if sets else None
@@ -300,9 +310,9 @@ class ScoreLibrary:
         return self.index().search(query, limit)
 
     def work_candidates(self, ref: WorkRef, limit: int = kn.WORK_SCORE_CANDIDATES,
-                        hooks: Sequence[frozenset] = ()) -> List[WorkCandidate]:
+                        hooks: Sequence[frozenset] = (), sung: bool = False) -> List[WorkCandidate]:
         """Партитуры-кандидаты произведения (:meth:`ScoreIndex.work_candidates`)."""
-        return self.index().work_candidates(ref, limit, hooks)
+        return self.index().work_candidates(ref, limit, hooks, sung)
 
     def composer_role(self, word: WorkWord) -> Optional[bool]:
         """Слово заказа — композитор (:meth:`ScoreIndex.composer_role`); индекса нет — ``None``."""
@@ -320,14 +330,16 @@ class ScoreLibrary:
         try:
             conn = sqlite3.connect(f"file:{index.as_posix()}?mode=ro", uri=True)
             try:
-                rows = conn.execute(f"SELECT {','.join(_COLUMNS)} FROM score_index").fetchall()
+                known = {row[1] for row in conn.execute("PRAGMA table_info(score_index)")}
+                columns = (*_COLUMNS, _WORDS) if _WORDS in known else _COLUMNS
+                rows = conn.execute(f"SELECT {','.join(columns)} FROM score_index").fetchall()
             finally:
                 conn.close()
         except sqlite3.Error as exc:
             self.state = f"{index}: {type(exc).__name__}: {exc} — хуки RTTTL"
             return ()
         self.state = f"{index}: партитур {len(rows)}"
-        return tuple(dict(zip(_COLUMNS, r)) for r in rows)
+        return tuple(dict(zip(columns, r)) for r in rows)
 
     def titles(self, ids: Sequence[str]) -> Dict[str, str]:
         """``{material_id: название}`` для голоса диджея (``engine.dj_lines``)."""

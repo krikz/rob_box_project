@@ -18,6 +18,7 @@ from rob_box_music import knowledge as kn
 from rob_box_music import material as mt
 from rob_box_music.diversity import MusicHistory
 from rob_box_music.choice import DeterministicChooser, penalty, recency
+from rob_box_music.lyrics import sung_language
 from rob_box_music.model import Key, PitchEvent
 from rob_box_music.works import SCORE, WorkCandidate, key_slot
 from rob_box_dialog_host.media_phrases import launch_text, piece_text
@@ -38,10 +39,11 @@ class Scores:
     def search(self, query, limit=8):
         return tuple(self.materials)
 
-    def work_candidates(self, ref, limit=8, hooks=()):
-        """Все материалы — партитуры произведения (как их нашёл бы индекс по словам названия)."""
+    def work_candidates(self, ref, limit=8, hooks=(), sung=False):
+        """Все материалы — партитуры произведения (как их нашёл бы индекс по словам названия); ``sung`` — со словами."""
         return [WorkCandidate(mid, SCORE, m.title, m.composer, ref.title_match(m.title, len(ref.title)),
-                              1.0 if ref.composer else 0.0, 1.0) for mid, m in self.materials.items()][:limit]
+                              1.0 if ref.composer else 0.0, 1.0)
+                for mid, m in self.materials.items() if sung_language(m) or not sung][:limit]
 
     def composer_role(self, word):
         return None  # индекс не знает слова — решает artist записей RTTTL

@@ -77,8 +77,8 @@ def test_named_composer_candidates_are_only_his():
 class LeakyScores(Scores):
     """Индекс, который отдаёт партитуру без совпадения композитора (как если бы поле ``composer`` не проверили)."""
 
-    def work_candidates(self, ref, limit=8, hooks=()):
-        return [replace(c, composer_match=0.0, kind=SCORE) for c in super().work_candidates(ref, limit, hooks)]
+    def work_candidates(self, ref, limit=8, hooks=(), sung=False):
+        return [replace(c, composer_match=0.0, kind=SCORE) for c in super().work_candidates(ref, limit, hooks, sung)]
 
 
 def test_a_score_without_the_composer_match_never_reaches_the_chooser():
@@ -117,7 +117,7 @@ def test_whole_name_search_still_runs_without_a_composer():
 class WagnerIndex(Scores):
     """Индекс партитур знает «Вагнера» как композитора, но его партитур по запросу нет."""
 
-    def work_candidates(self, ref, limit=8, hooks=()):
+    def work_candidates(self, ref, limit=8, hooks=(), sung=False):
         return []
 
     def composer_role(self, word):

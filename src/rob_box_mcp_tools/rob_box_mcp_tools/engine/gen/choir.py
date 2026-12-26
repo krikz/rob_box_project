@@ -186,7 +186,8 @@ class ChoirMaker:
         enforce_quota(library, protect=[track_id])
         self._log().info(f"🎶 [choir] «{piece.title}» {piece.source_id}: {answer['seconds']} с песни за "
                          f"{self._clock() - started:.0f} с ({answer.get('voices')} партий, {answer.get('spent')}, "
-                         f"рингтонов темы {len(piece.theme)}) → {track_id}")
+                         f"рингтонов темы {len(piece.theme)}, слова партитуры: {'да' if answer.get('words') else 'нет'})"
+                         f" → {track_id}")
         return ChoirTrack(track_id, piece.title)
 
     def _render(self, piece: ChoirPiece, order: Path, out: Path) -> Dict[str, Any]:

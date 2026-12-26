@@ -68,11 +68,11 @@ def asked_piece(tool: Any, name: str, judge: Optional[Judge] = None) -> Optional
 
 
 def piece_of(tool: Any, pick: ClassicPick, names: Sequence[str]) -> ChoirPiece:
-    """Ноты найденной пьесы (рингтон или партитура) и названия, по которым её найдут снова. «Новогодняя песня» — не
-    название: по нему готовой всегда бралась бы эта же."""
-    title, source_id = str(pick.title or ""), str(pick.melody_id)
+    """Ноты найденной пьесы (рингтон или партитура, лучше — со словами) и названия, по которым её найдут снова.
+    «Новогодняя песня» — не название: по нему готовой всегда бралась бы эта же."""
+    title, source_id = str(pick.title or ""), pick.sung or str(pick.melody_id)
     known = tuple(dict.fromkeys(name for name in (*names, spoken_name(title)) if name and not group(name)))
-    if pick.source == SCORE:
+    if pick.sung or pick.source == SCORE:
         path, genres = tool._dj._scores.source(source_id)  # noqa: SLF001
         return ChoirPiece(title, source_id, known, score=str(path), genres=genres, work=pick.work, theme=pick.theme)
     return ChoirPiece(title, source_id, known, record=tool._pieces.record(source_id), work=pick.work)  # noqa: SLF001
