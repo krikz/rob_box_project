@@ -99,12 +99,38 @@ def test_niche_does_not_cut_the_wall():
     assert pieces((0.0, 2.0, 0.4, 2.1, FREE)) == [near(-3.0, 3.0)]
 
 
-def test_wall_goes_on_behind_a_couch():
-    """Дивана не видно насквозь: стена за ним есть. Сам он вплотную к ней, и его лицо для лидара — тоже стена."""
-    couch = [(-1.0, 1.1, 1.0, 1.15, WALL), (-1.0, 1.15, 1.0, 2.1, UNKNOWN)]
-    long, short = find_walls(plan(FLOOR, ONE_WALL, *couch))
-    assert (long.x1, long.x2) == near(-3.0, 3.0)
-    assert (short.x1, short.y1, short.x2, short.y2) == near(-1.0, 1.125, 1.0, 1.125)
+def shadowed(x1: float, x2: float, y: float) -> List[Tuple[float, ...]]:
+    """Вещь, которую лидар видел только спереди: лицо занято, а вся тень за ней, до ``ONE_WALL``, — неизвестно."""
+    return [(x1, y, x2, y + CELL_M, WALL), (x1, y + CELL_M, x2, 2.1, UNKNOWN)]
+
+
+@pytest.mark.parametrize("turn_deg", [0.0, 17.0, 45.0])
+@pytest.mark.parametrize(
+    "thing_seen",
+    [shadowed(-1.0, 1.0, 1.1), shadowed(-0.7, 0.7, -0.5), shadowed(-1.2, 1.2, 0.0)],
+    ids=["диван у стены", "стол от двери", "шкаф посреди комнаты"],
+)
+def test_front_of_a_thing_is_not_a_wall(thing_seen, turn_deg):
+    """Обойти её можно с обоих концов, а что за ней — не видно. Стена за ней при этом есть и не рвётся."""
+    (wall,) = find_walls(plan(FLOOR, ONE_WALL, *thing_seen, turn_deg=turn_deg))
+    assert wall.length_m == pytest.approx(6.0, abs=0.1)
+
+
+@pytest.mark.parametrize(
+    "marks, lengths",
+    [
+        ([(-1.1, -1.1, 1.1, 1.1, WALL), (-1.0, -1.0, 1.0, 1.0, FREE)], [1.7, 1.7, 2.2, 2.2]),
+        (
+            [FLOOR, (-3.6, -3.5, -3.5, 2.0, WALL), (-3.5, 0.0, -1.5, 0.1, WALL), (-3.5, 0.1, -1.5, 2.0, UNKNOWN)],
+            [1.9, 5.5],
+        ),
+        ([FLOOR, *shadowed(-1.5, 1.5, 0.0)], [3.0]),
+    ],
+    ids=["комната два на два", "перегородка от стены", "длиннее шкафа"],
+)
+def test_short_wall_that_cannot_be_walked_around_is_a_wall(marks, lengths):
+    """За ней тоже ничего не видно, но по концам — другая стена. Длинного ряда от стены не отличить, и он — она."""
+    assert sorted(wall.length_m for wall in find_walls(plan(*marks))) == pytest.approx(lengths, abs=0.1)
 
 
 @pytest.mark.parametrize(
