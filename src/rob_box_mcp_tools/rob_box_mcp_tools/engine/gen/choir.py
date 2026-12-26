@@ -44,8 +44,9 @@ _VERSION_MARK = f":v{VERSION}"
 class ChoirPiece:
     """Что петь: ноты — ``record`` (запись каталога рингтонов) или ``score`` (файл партитуры) и ``theme`` — рингтоны
     того же произведения: по ним в партитуре узнают тему. У новой песни — слова ``song``, зерно мелодии ``seed``,
-    ``seconds`` — сколько ей звучать, и ``under`` — пьеса, на мелодию которой лягут слова. ``names`` — названия, по
-    которым готовый хор найдут снова; ``work`` — произведение каталога: у него бывает несколько записей."""
+    ``seconds`` — сколько ей звучать, и ``under`` — пьеса, на мелодию которой лягут слова. ``folk`` — народная песня со
+    своими словами (:mod:`.folk_words`). ``names`` — названия, по которым готовый хор найдут снова; ``work`` —
+    произведение каталога: у него бывает несколько записей."""
 
     title: str
     source_id: str
@@ -59,6 +60,7 @@ class ChoirPiece:
     seconds: Optional[float] = None
     under: Optional["ChoirPiece"] = None
     theme: Tuple[str, ...] = ()
+    folk: Any = None
 
     @property
     def request_key(self) -> str:
@@ -85,6 +87,8 @@ class ChoirPiece:
     def order(self, out: Path) -> Dict[str, Any]:
         """Заказ для :mod:`.choir_render`."""
         what: Dict[str, Any] = self.notes if self.song is None else {"words": asdict(self.song), "seed": self.seed}
+        if self.folk is not None:
+            what["folk"] = asdict(self.folk)
         if self.seconds:
             what["seconds"] = self.seconds
         if self.under is not None:

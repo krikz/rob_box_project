@@ -4,9 +4,10 @@
 
 Заказ — JSON: ``title``; ноты — ``record`` (запись каталога рингтонов) или ``score`` (файл партитуры библиотеки), а у
 новой песни ``words`` (слова: ``arrange.new_song.SongText``), ``seed`` — зерно мелодии и, если просили, ``under`` — ноты
-известной мелодии, на которую лягут слова; ``out`` — куда писать mp3; необязательные ``genres``, ``style``, ``seconds``
-(сколько петь), ``threads``. Битбоксу ноты не нужны, вместо них ``beatbox``: ``style``, ``seed`` и ``seconds`` номера
-или ``loop`` — петля под рэп; ей ещё ``wav`` — тот же звук для деки, такты ровно, без долей, которые прибавляет mp3.
+известной мелодии, на которую лягут слова; у народной ``folk`` — её слова (:class:`.folk_words.FolkSong`); ``out`` —
+куда писать mp3; необязательные ``genres``, ``style``, ``seconds`` (сколько петь), ``threads``. Битбоксу ноты не нужны,
+вместо них ``beatbox``: ``style``, ``seed`` и ``seconds`` номера или ``loop`` — петля под рэп; ей ещё ``wav`` — тот же
+звук для деки, такты ровно, без долей, которые прибавляет mp3.
 Ответ — одна строка JSON в stdout: длина, темп, стиль, спеты ли слова партитуры, сколько записей спето и сколько
 секунд заняла каждая ступень.
 
@@ -23,8 +24,9 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Sequence
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 import numpy as np
 
@@ -39,6 +41,8 @@ from rob_box_music.render.chimera import VoiceJob, plan_jobs
 from ...chimera_host.invoke import FAST, ChimeraHost
 from .choir_mix import RATE, mix_choir, mix_loop
 from .choir_notes import order_song, order_text, song_form
+from .folk_form import folk_form, tolled
+from .folk_words import FolkSong, laid
 
 SECONDS = 45.0  # длина песни хора: слушают целиком, счёт — около 20 с
 THREADS = 3  # одно ядро Pi остаётся звуку и речи
@@ -72,6 +76,19 @@ def song_plan(order: Mapping[str, Any], engine: str) -> ChoirPlan:
     return sing_form(song_form(order, syllables), style=str(order.get("style") or SONG_STYLE))
 
 
+def folk_plan(order: Mapping[str, Any], engine: str) -> Optional[ChoirPlan]:
+    """Народная песня с её словами; слова на эту мелодию не ложатся — ``None``: её споют без них."""
+    song = FolkSong(**order["folk"])
+    told = laid(order_song(order), song)
+    if told is None:
+        return None
+    sung = worded(told.song, lambda text: line_syllables(engine, text))
+    if not sung.words:
+        return None
+    plan = sing_form(folk_form(replace(told, song=sung), song), style=song.style)
+    return tolled(plan) if song.bell else plan
+
+
 def beatbox_plan(asked: Mapping[str, Any]) -> ChoirPlan:
     """Номер битбокса или петля под рэп."""
     style, seed = str(asked["style"]), int(asked.get("seed") or 0)
@@ -89,6 +106,9 @@ def order_plan(order: Mapping[str, Any], engine: str = "") -> ChoirPlan:
         return beatbox_plan(order["beatbox"])
     if order.get("words"):
         return song_plan(order, engine)
+    folk = folk_plan(order, engine) if order.get("folk") else None
+    if folk is not None:
+        return folk
     song = worded(order_song(order), lambda text: line_syllables(engine, text))
     style = str(order.get("style") or "") or choir_style(str(order.get("genres") or ""), song.bpm)
     try:
@@ -174,7 +194,8 @@ def render_order(order: Mapping[str, Any], *, engine: str = "", clock: Callable[
     spent = {name: round(after - before, 1)
              for name, before, after in zip(("plan", "sing", "mix", "encode"), marks, marks[1:])}
     return {"ok": True, "seconds": round(len(sound) / RATE, 1), "bpm": round(plan.song.bpm), "bars": plan.bars,
-            "voices": len(plan.voices), "words": bool(plan.song.words), "jobs": len(jobs), "spent": spent}
+            "voices": len(plan.voices), "words": bool(plan.song.words or order.get("folk") and plan.under_lead),
+            "jobs": len(jobs), "spent": spent}
 
 
 def main(argv: List[str]) -> int:
