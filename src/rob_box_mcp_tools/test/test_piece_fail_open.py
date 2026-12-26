@@ -107,7 +107,7 @@ def test_toccata_with_eight_refused_scores_plays_the_rtttl_of_the_work():
     assert data["melody_id"] == "toccata" and data["played"]["source"] == "rtttl"
     assert data["played"]["scores_failed"] == 8 and data["played"]["replacement_for"] is None
     assert asked == ["токкату"]
-    assert data["message"] == "Ставлю «Toccata», Бах — мелодией, нот для полной аранжировки нет."
+    assert data["message"] == "Ставлю «Toccata», Бах."
     rig.clock.run_until(rig.clock.beat + 2)
     assert [e["track_id"] for e in _started(rig)] == [data["track_id"]]
 
@@ -203,7 +203,7 @@ def test_the_voice_says_the_phrase_built_from_the_tool_result():
     rig = _rig()
     data = _tools(rig, hooks=("toccata",), table=TOCCATA).execute(intent="melody", text="сыграй токкату").data
     launch = Launch("request_music", {"intent": "melody", "text": "сыграй токкату"}, True, repr(data))
-    assert ok_text(launch) == data["message"] == "Ставлю «Toccata», Бах — мелодией, нот для полной аранжировки нет."
+    assert ok_text(launch) == data["message"] == "Ставлю «Toccata», Бах."
     outcome = ActionResult("t1/0", 1, "personality", "request_music", TOOL_CLASSES["request_music"], "done", None, data)
     assert phrase_from_result(outcome).text == data["message"]
 
@@ -217,7 +217,7 @@ def test_piece_phrase_names_what_plays_and_what_it_replaced():
     played = {"title": "Toccata", "source": "rtttl", "replacement_for": None}
     assert launch_text("Включаю музыку.", {"played": played, "instrument": "xylophone",
                                            "instrument_played": "xylophone"}) == (
-        "Ставлю «Toccata» — мелодией, нот для полной аранжировки нет. Играю на ксилофоне.")
+        "Ставлю «Toccata». Играю на ксилофоне.")
     assert launch_text("Включаю музыку.", {}) == "Включаю музыку."
 
 

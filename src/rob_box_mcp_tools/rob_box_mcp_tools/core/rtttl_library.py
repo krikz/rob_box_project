@@ -409,6 +409,18 @@ def _strip_technical_suffixes(title: str) -> str:
     return cleaned or title
 
 
+#: «Тема» — не название: 230 записей архива зовутся «Theme», а фильм, сериал или игра стоят в поле автора («Theme» —
+#: «South Park», «Main Theme» — «Gladiator»). Рядом бывают только эти слова: «Love Theme» — уже название.
+_THEME = frozenset({"theme", "title"})
+_ABOUT_THEME = _THEME | {"main", "song", "tune", "opening", "ending", "intro", "the"}
+
+
+def _is_faceless(title: str) -> bool:
+    """Название говорит только, что это чья-то тема."""
+    words = set(re.findall(r"\w+", title.lower()))
+    return bool(words & _THEME) and words <= _ABOUT_THEME
+
+
 def human_track_title(library: "RtttlLibrary", record: Dict[str, Any]) -> str:
     """Имя трека для голоса/``<music_state>`` (issue #3178) — не архивный ключ.
 
@@ -418,7 +430,8 @@ def human_track_title(library: "RtttlLibrary", record: Dict[str, Any]) -> str:
     (``current_track_name`` → ``/voice/music/state`` → ``<music_state>``):
     русский разговорный алиас записи (:data:`_ALIAS_CANONICAL_TO_RU_PHRASE`,
     :meth:`RtttlLibrary.ru_alias_for`), если он есть в базе, иначе archив
-    ``title`` без технических хвостов (:func:`_strip_technical_suffixes`).
+    ``title`` без технических хвостов (:func:`_strip_technical_suffixes`), а
+    безликий («Theme») — то, чья это тема («South Park»).
     """
     melody_key = str(record.get("name") or "")
     alias: Optional[str] = None
@@ -433,10 +446,9 @@ def human_track_title(library: "RtttlLibrary", record: Dict[str, Any]) -> str:
         alias = found if isinstance(found, str) and found else None
     if alias:
         return alias[:1].upper() + alias[1:]
-    title = str(record.get("title") or "").strip()
-    if not title:
-        return melody_key
-    return _strip_technical_suffixes(title)
+    title = _strip_technical_suffixes(str(record.get("title") or "").strip())
+    artist = _strip_technical_suffixes(str(record.get("artist") or "").strip())
+    return artist if artist and _is_faceless(title) else title or melody_key
 
 
 def match_info(library: "RtttlLibrary", record: Dict[str, Any], query: str) -> Dict[str, Any]:

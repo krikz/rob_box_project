@@ -131,9 +131,9 @@ def test_an_unknown_film_is_not_another_song(parser_of, pieces, text, answer, he
 
 
 def test_the_archive_signs_the_music_with_the_film(parser_of, pieces):
-    """«Theme — Charmed»: модель назвала сериал, подумав, — играет запись, подписанная им."""
+    """«Theme — Charmed»: модель назвала сериал, подумав, — играет запись, подписанная им, и зовётся его именем."""
     text = "сыграй песню из сериала зачарованные"
-    assert _title(_order(parser_of(Model({}, {text: {"work": "Charmed"}})), pieces, text)) == "Theme"
+    assert _title(_order(parser_of(Model({}, {text: {"work": "Charmed"}})), pieces, text)) == "Charmed"
 
 
 @pytest.mark.parametrize("text", ["сыграй музыку из фильма титаник", "сыграй музыку из фильма терминатор"])

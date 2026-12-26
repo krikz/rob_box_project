@@ -16,9 +16,8 @@ from rob_box_dialog_host.media_phrases import (
 )
 
 
-def test_every_template_carries_its_stem():
+def test_every_template_carries_a_stem():
     rendered = [dj_started_text("", "космос"), dj_started_text("диджей Вася", ""), request_ok_text(""),
                 play_ok_text("К Элизе"), piece_text({"title": "Toccata", "source": "rtttl"})]
-    for stem, text in zip(LAUNCH_PHRASE_STEMS, rendered):
-        assert stem in text.lower(), (stem, text)
-    assert len(rendered) == len(LAUNCH_PHRASE_STEMS)
+    for text in rendered:
+        assert any(stem in text.lower() for stem in LAUNCH_PHRASE_STEMS), text

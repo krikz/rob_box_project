@@ -65,7 +65,7 @@ def test_more_skips_the_title_lookup_and_plays_via_request_music():
     out = _run(tools, "баха", True)
     assert out.status is NamedPlayStatus.PLAYED and out.hit.key == "jesujoyo" and out.tools_done == ("request_music",)
     assert tools.calls == [("request_music", {"intent": "melody", "text": "баха"})]
-    assert outcome_text(out, "Баха") == "Ставлю «Jesu Joy», Бах — мелодией, нот для полной аранжировки нет."
+    assert outcome_text(out, "Баха") == "Ставлю «Jesu Joy», Бах."
 
 
 def test_no_more_is_spoken_by_code_not_by_the_llm():
