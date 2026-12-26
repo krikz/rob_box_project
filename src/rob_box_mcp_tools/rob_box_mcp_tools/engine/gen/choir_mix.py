@@ -15,6 +15,7 @@ from scipy.signal import butter, fftconvolve, resample_poly, sosfilt, sosfiltfil
 from rob_box_music.arrange.choir import Beat, ChoirPlan, HitGain
 from rob_box_music.arrange.choir_beat import bar_seconds
 from rob_box_music.render.chimera import BEAT_LEAD_S, VOICE_LEAD_S, VoiceJob, beat_job, clip_job
+from rob_box_music.render.creatures import Speed
 
 RATE = 48000
 START_S = 0.35  # тишина до первой доли
@@ -40,6 +41,9 @@ AMPS = {"amp": (0.0, 1.0, 1.0), "amp_left": (-0.7, 1.0, 0.35), "amp_right": (0.7
 HIT_LOW_HZ, HIT_AHEAD_S, HIT_GLIDE_S = 150, 0.02, 0.004
 #: Петля начинается чуть раньше первой доли: край повтора приходится на замах, а не на сам удар бочки.
 LOOP_LEAD_S = 0.01
+#: Зал и сколько от обычного достаётся солисту. Замер 26.12 на пяти народных песнях: с сухим солистом слова слышно на
+#: 0,26–0,47 лучше (правдоподобие whisper turbo на знак) — как если бы зал убрали больше чем вдвое, а хору он оставлен.
+HALL_WET, HALL_LEAD = 2.2, 0.35
 
 Sound = np.ndarray
 
@@ -77,6 +81,19 @@ def untint(signal: Sound, tint: float) -> Sound:
         return signal
     ratio = Fraction(2 ** (tint / 12)).limit_denominator(1000)  # промах — до 3 мс на минуту записи
     return resample_poly(signal, ratio.numerator, ratio.denominator)
+
+
+def at_speed(signal: Sound, speed: Speed) -> Sound:
+    """Запись, которую играют с переменной скоростью: ``(с какой секунды песни, во сколько раз)``; пусто — как есть.
+    Скорости меньше единицы, поэтому выше слышимого ничего не заворачивается."""
+    if not speed:
+        return signal
+    begins, rates = (np.array(column) for column in zip(*speed))
+    heard = begins[0] + (np.diff(begins) * rates[:-1]).sum()  # секунд записи до последней смены скорости
+    size = int((begins[-1] + max(0.0, len(signal) / RATE - heard) / rates[-1]) * RATE)
+    pace = np.concatenate([[1.0], rates])[np.searchsorted(begins, np.arange(size) / RATE, side="right")]
+    places = np.cumsum(pace) - pace
+    return np.interp(places[places < len(signal)], np.arange(len(signal)), signal)
 
 
 def amplifier(signal: Sound, drive_db: float) -> Sound:
@@ -162,6 +179,12 @@ class Desk:
         """Песня целиком: мягкий потолок и спад в конце."""
         return levelled(self.summed(impulse, wet_gain), push, peak, FADE_S)
 
+    def drier(self, bus: str, share: float) -> None:
+        """Шине ``bus`` помещения достаётся только ``share`` от её посыла."""
+        if bus in self.buses:
+            dry, send = self.buses[bus]
+            self.buses[bus] = (dry, send * share)
+
 
 def levelled(sound: Sound, push: float, peak: float, fade_s: float = 0.0) -> Sound:
     """Мягкий потолок, спад последних ``fade_s`` секунд и общий уровень: пик — ``peak``."""
@@ -194,7 +217,7 @@ def _voices(desk: Desk, plan: ChoirPlan, take: Callable[[VoiceJob], Sound]) -> N
     for voice in plan.voices:
         job = clip_job(voice.clip, plan.song.bpm)
         if job.key not in ready:
-            sound = untint(take(job), voice.clip.tint)
+            sound = untint(at_speed(take(job), job.speed), voice.clip.tint)
             ready[job.key] = sound / max(loudness(sound), 1e-9) * LEVEL
         signal = ready[job.key] * 10 ** (voice.level_db / 20)
         at_s = start_s + voice.at * beat_s - VOICE_LEAD_S + NUDGE_S[voice.group]
@@ -286,11 +309,14 @@ def mix_loop(plan: ChoirPlan, take: Callable[[VoiceJob], Sound]) -> Sound:
 
 
 def mix_choir(plan: ChoirPlan, take: Callable[[VoiceJob], Sound]) -> Sound:
-    """План и записи движка (``take`` отдаёт моно 48 кГц) → стерео, пик :data:`PEAK`. Без битбокса — зал."""
+    """План и записи движка (``take`` отдаёт моно 48 кГц) → стерео, пик :data:`PEAK`. Без битбокса — зал, а солист в
+    нём ближе: в общем эхе тонут слова."""
     desk = _sung(plan, take)
     if plan.beats:
         return desk.master(room(), 1.0, 0.95, HITS_PEAK if hits_apart(plan) else PEAK)
-    return desk.master(hall(), 2.2, 0.8)
+    desk.drier("lead", HALL_LEAD)
+    return desk.master(hall(), HALL_WET, 0.8)
 
 
-__all__: List[str] = ["RATE", "Desk", "hit_by_hit", "loudness", "mix_choir", "mix_loop", "ring", "seconds_of", "untint"]
+__all__: List[str] = ["RATE", "Desk", "at_speed", "hit_by_hit", "loudness", "mix_choir", "mix_loop", "ring",
+                      "seconds_of", "untint"]

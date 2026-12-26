@@ -15,6 +15,7 @@ import pytest
 
 from rob_box_mcp_tools.engine import choir_order as co
 from rob_box_mcp_tools.engine.choir_find import NAME_WAIT_S
+from rob_box_mcp_tools.engine.choir_say import ready_text
 from rob_box_mcp_tools.engine.engine_tools import SOURCE_DECLINED, DjSetTool, RequestMusicTool
 from rob_box_mcp_tools.engine.gen import choir as gc
 from rob_box_mcp_tools.engine.cut_in import CUT_IN_CUE_BEATS
@@ -135,7 +136,7 @@ def test_new_song_is_found_by_name_and_the_choir_replaces_the_synth_on_a_bar(sta
     assert result.success and result.data["pending"] == gc.KIND, result
     assert result.data["melody_id"] == "rideofth"  # поётся та же мелодия, что играет «сыграй валькирии»
     title = result.data["title"]
-    assert result.data["source_message"] == co.wait_text(title)
+    assert result.data["source_message"] == co.wait_text("валькирии")  # вслух — по-русски, как просили
     assert tool_outcome_line("request_music", True, result.data, None).endswith("принят, готовится: choir")
     assert len(stand.jobs) == 1 and not stand.render.orders  # счёт в фоне: ответ тула его не ждёт
     stand.rig.clock.run_until(stand.rig.clock.beat + 2)
@@ -164,7 +165,7 @@ def test_the_second_time_the_song_plays_from_disk(stand):
     for text in (RIDE_HEARD, "спой валькирий хором", "спой хором ещё раз"):
         result = _ask(stand, text)
         assert result.success and result.data["source"] == "cache" and "pending" not in result.data, (text, result)
-        assert result.data["source_message"] == co.ready_text(result.data["title"])
+        assert result.data["title"] == RIDE["title"] and result.data["source_message"] == ready_text("валькирии")
     assert not stand.jobs and len(stand.render.orders) == 1
 
 
@@ -239,7 +240,7 @@ def _ordered_lacrimosa(stand):
 def test_the_score_in_twelve_eight_is_sung_after_what_plays_now(stand):
     result, before = _ordered_lacrimosa(stand)
     assert result.success and result.data["pending"] == gc.KIND, result
-    assert result.data["source_message"] == co.wait_text(result.data["title"], False)
+    assert result.data["source_message"] == co.wait_text("лакримозу", False)
     assert "послушай мелодию" not in result.data["source_message"]
     assert stand.rig.owner.now_playing()["track_id"] == before  # что играло, то и играет, пока хор раскладывают
     stand.jobs[0]()

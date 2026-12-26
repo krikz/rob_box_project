@@ -5,9 +5,10 @@
 Заказ — JSON: ``title``; ноты — ``record`` (запись каталога рингтонов) или ``score`` (файл партитуры библиотеки), а у
 новой песни ``words`` (слова: ``arrange.new_song.SongText``), ``seed`` — зерно мелодии и, если просили, ``under`` — ноты
 известной мелодии, на которую лягут слова; у народной ``folk`` — её слова (:class:`.folk_words.FolkSong`); ``out`` —
-куда писать mp3; необязательные ``genres``, ``style``, ``seconds`` (сколько петь), ``threads``. Битбоксу ноты не нужны,
-вместо них ``beatbox``: ``style``, ``seed`` и ``seconds`` номера или ``loop`` — петля под рэп; ей ещё ``wav`` — тот же
-звук для деки, такты ровно, без долей, которые прибавляет mp3.
+куда писать mp3; необязательные ``genres``, ``style``, ``seconds`` (сколько петь), ``threads``. ``singer`` — зверь
+вместо солиста, ``guest`` — зверь, который споёт вступление и проигрыш; ``rap`` — слова ``words`` читают хором.
+Битбоксу ноты не нужны, вместо них ``beatbox``: ``style``, ``seed`` и ``seconds`` номера или ``loop`` — петля под рэп;
+ей ещё ``wav`` — тот же звук для деки, такты ровно, без долей, которые прибавляет mp3.
 Ответ — одна строка JSON в stdout: длина, темп, стиль, спеты ли слова партитуры, сколько записей спето и сколько
 секунд заняла каждая ступень.
 
@@ -35,6 +36,8 @@ from rob_box_music.arrange.beatbox import ROUTINE_SECONDS, rap_loop, routine
 from rob_box_music.arrange.choir import ChoirPlan
 from rob_box_music.arrange.choir_form import sing_form
 from rob_box_music.arrange.choir_parts import arrange_choir, choir_style
+from rob_box_music.arrange.creatures import led_by, with_guest
+from rob_box_music.arrange.rap_crew import crew_rap
 from rob_box_music.arrange.score_words import worded
 from rob_box_music.render.chimera import VoiceJob, plan_jobs
 
@@ -76,6 +79,14 @@ def song_plan(order: Mapping[str, Any], engine: str) -> ChoirPlan:
     return sing_form(song_form(order, syllables), style=str(order.get("style") or SONG_STYLE))
 
 
+def rap_plan(order: Mapping[str, Any], engine: str) -> ChoirPlan:
+    """Рэп хором: куплеты и припев из слов заказа, их слоги знает движок."""
+    text = order_text(order)
+    verse, second, chorus = ([line_syllables(engine, line) for line in part]
+                             for part in (text.verse, text.second, text.chorus))
+    return crew_rap((verse, second), chorus, seed=int(order.get("seed") or 0))
+
+
 def folk_plan(order: Mapping[str, Any], engine: str) -> Optional[ChoirPlan]:
     """Народная песня с её словами; слова на эту мелодию не ложатся — ``None``: её споют без них."""
     song = FolkSong(**order["folk"])
@@ -101,11 +112,19 @@ def beatbox_plan(asked: Mapping[str, Any]) -> ChoirPlan:
 
 
 def order_plan(order: Mapping[str, Any], engine: str = "") -> ChoirPlan:
-    """Раскладка песни на голоса; мелодии нет — :class:`ChoirFailed`."""
+    """Раскладка песни на голоса, со зверем, если его звали; мелодии нет — :class:`ChoirFailed`."""
+    plan = people_plan(order, engine)
+    if order.get("singer"):
+        return led_by(plan, str(order["singer"]))
+    return with_guest(plan, str(order["guest"])) if order.get("guest") else plan
+
+
+def people_plan(order: Mapping[str, Any], engine: str) -> ChoirPlan:
+    """Та же раскладка без зверей."""
     if order.get("beatbox"):
         return beatbox_plan(order["beatbox"])
     if order.get("words"):
-        return song_plan(order, engine)
+        return rap_plan(order, engine) if order.get("rap") else song_plan(order, engine)
     folk = folk_plan(order, engine) if order.get("folk") else None
     if folk is not None:
         return folk
@@ -214,4 +233,4 @@ if __name__ == "__main__":
 
 
 __all__ = ["ChoirFailed", "SECONDS", "THREADS", "beatbox_plan", "encode_mp3", "line_syllables", "order_plan",
-           "read_take", "render_order", "sing", "song_plan", "write_deck_wav"]
+           "people_plan", "rap_plan", "read_take", "render_order", "sing", "song_plan", "write_deck_wav"]

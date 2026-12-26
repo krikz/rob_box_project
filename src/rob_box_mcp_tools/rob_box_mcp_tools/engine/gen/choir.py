@@ -2,7 +2,8 @@
 
 Раскладывает и поёт дочерний процесс :mod:`.choir_render` (nice 19): нода, дека и речь его не ждут. Готовое — запись
 библиотеки генераций ``kind="choir"``: ключ — ноты и версия раскладки, теги — названия, которыми эту песню просили.
-Отменённая песня допевается впрок; просят другую — бросается на полуслове (:meth:`ChoirMaker.abandon`).
+Отменённая песня допевается впрок; просят другую — бросается на полуслове (:meth:`ChoirMaker.abandon`). Песня, где
+солирует зверь (:mod:`.beasts`), и рэп хором — отдельные записи: просьба «спой хором» их не берёт.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from rob_box_music.arrange.new_song import SongText
 
 from ...chimera_host.invoke import ChimeraHost
 from ..search import stem
+from .beasts import SINGS
 from .quota import enforce_quota
 
 _LOG = logging.getLogger(__name__)
@@ -38,6 +40,10 @@ ABANDON_WAIT_S = 3.0  # столько ждать, пока брошенная �
 POLL_S = 0.2  # как часто счёт смотрит, не бросили ли песню
 SHELF_ROWS = 10000
 _VERSION_MARK = f":v{VERSION}"
+#: Исполнитель записи (:func:`performer`), где слова читают хором, и чем ключи рэпа и зверя-солиста отличаются от ключа
+#: хора на тех же нотах.
+RAP = "rap"
+_SINGER_MARK, _RAP_MARK = ":by-", f":{RAP}"
 
 
 @dataclass(frozen=True)
@@ -46,7 +52,8 @@ class ChoirPiece:
     того же произведения: по ним в партитуре узнают тему. У новой песни — слова ``song``, зерно мелодии ``seed``,
     ``seconds`` — сколько ей звучать, и ``under`` — пьеса, на мелодию которой лягут слова. ``folk`` — народная песня со
     своими словами (:mod:`.folk_words`). ``names`` — названия, по которым готовый хор найдут снова; ``work`` —
-    произведение каталога: у него бывает несколько записей."""
+    произведение каталога: у него бывает несколько записей. ``singer`` — зверь-солист, ``guest`` — зверь, который
+    споёт вступление и проигрыш; ``rap`` — слова ``song`` читают, а не поют."""
 
     title: str
     source_id: str
@@ -61,15 +68,19 @@ class ChoirPiece:
     under: Optional["ChoirPiece"] = None
     theme: Tuple[str, ...] = ()
     folk: Any = None
+    singer: str = ""
+    guest: str = ""
+    rap: bool = False
 
     @property
     def request_key(self) -> str:
-        return f"{KIND}:{self.source_id}{_VERSION_MARK}"
+        way = f"{_SINGER_MARK}{self.singer}" if self.singer else _RAP_MARK if self.rap else ""
+        return f"{KIND}:{self.source_id}{way}{_VERSION_MARK}"
 
     @property
     def track_title(self) -> str:
         """Название записи в библиотеке."""
-        return f"{self.title} (хор)"
+        return f"{self.title} ({SINGS[self.singer] if self.singer else 'рэп хором' if self.rap else 'хор'})"
 
     @property
     def lyrics(self) -> str:
@@ -93,6 +104,8 @@ class ChoirPiece:
             what["seconds"] = self.seconds
         if self.under is not None:
             what["under"] = {"title": self.under.title, **self.under.notes}
+        what.update({name: value for name, value in (("singer", self.singer), ("guest", self.guest), ("rap", self.rap))
+                     if value})
         return {"title": self.title, "genres": self.genres, "out": str(out), **what}
 
 
@@ -103,6 +116,14 @@ class ChoirTrack:
     track_id: str = ""
     title: str = ""
     reason: str = ""
+
+
+def performer(row: Mapping[str, Any]) -> str:
+    """Кто поёт запись: зверь-солист, :data:`RAP` — её читают хором, обычный хор — пусто."""
+    key = str(row.get("request_key") or "").rsplit(":", 1)[0]
+    if key.endswith(_RAP_MARK):
+        return RAP
+    return key.rsplit(_SINGER_MARK, 1)[1] if _SINGER_MARK in key else ""
 
 
 def name_key(name: str) -> Tuple[str, ...]:
@@ -167,25 +188,26 @@ class ChoirMaker:
         self._quit = threading.Event()  # песню бросают
 
     # ── готовое ──
-    def shelf(self) -> List[Dict[str, Any]]:
-        """Готовые хоры этой версии раскладки, файл которых на диске; давно не петые — первыми."""
+    def shelf(self, singer: str = "") -> List[Dict[str, Any]]:
+        """Готовые хоры этой версии раскладки, файл которых на диске; давно не петые — первыми. ``singer`` — те, где
+        солирует этот зверь; рэп хором — не песня, на полке его нет."""
         library = self._library()
         if library is None:
             return []
         rows = library.list_tracks(tag=self.kind, limit=SHELF_ROWS).get("tracks", ())
         ready = [row for row in rows
                  if row.get("kind") == self.kind and str(row.get("request_key") or "").endswith(self.version_mark)
-                 and (library.root_dir / str(row["id"]) / "track.mp3").exists()]
+                 and performer(row) == singer and (library.root_dir / str(row["id"]) / "track.mp3").exists()]
         return sorted(ready, key=lambda row: str(row.get("last_played_at") or ""))
 
-    def named(self, names: Sequence[str]) -> Optional[Dict[str, Any]]:
+    def named(self, names: Sequence[str], singer: str = "") -> Optional[Dict[str, Any]]:
         """Готовый хор под одним из названий, в любом падеже: «инспектора гаджета» — тот же «инспектор гаджет»."""
-        shelf = [(row, {name_key(tag) for tag in row["tags"] if tag != self.kind}) for row in self.shelf()]
+        shelf = [(row, {name_key(tag) for tag in row["tags"] if tag != self.kind}) for row in self.shelf(singer)]
         return next((row for key in map(name_key, names) if key for row, known in shelf if key in known), None)
 
     def ready(self, piece: ChoirPiece) -> Optional[Dict[str, Any]]:
         """Готовый хор этих нот или другой записи того же произведения."""
-        shelf = self.shelf()
+        shelf = self.shelf(piece.singer)
         same = next((row for row in shelf if row["request_key"] == piece.request_key), None)
         return same or next((row for row in shelf if piece.work and row.get("work_id") == piece.work), None)
 
@@ -284,4 +306,5 @@ class ChoirMaker:
         return True
 
 
-__all__ = ["ChoirMaker", "ChoirPiece", "ChoirTrack", "KIND", "VERSION", "name_key", "render_answer"]
+__all__ = ["ChoirMaker", "ChoirPiece", "ChoirTrack", "KIND", "RAP", "VERSION", "name_key", "performer",
+           "render_answer"]
