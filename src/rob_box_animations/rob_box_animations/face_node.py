@@ -14,8 +14,8 @@ tempo),
 (low battery / charging), ``~/scene`` (debug: ``name`` or ``name:seconds``). No voice owner for
 ``voice_timeout_s`` (no messages, no voice publishers in
 the graph) -> ``sleep``; it is back -> ``wakeup`` -> idle. Nobody in a real frame and no utterance for
-``SOCIAL_SLEEP_AFTER_S`` (10 min, #3780 C), and the music is off -> the same ``sleep``; a face or an
-utterance -> a short ``wakeup``, then the ordinary face. Waking does not speak.
+``SOCIAL_SLEEP_AFTER_S`` (10 min, #3780 C), and the music is off -> the same ``sleep``; a face in two frames in a
+row or an utterance -> a short ``wakeup``, then the ordinary face. Waking does not speak.
 """
 from __future__ import annotations
 

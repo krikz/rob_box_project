@@ -52,6 +52,11 @@ MOOD_OF = {'happy': 'happy', 'victory': 'happy', 'wink': 'happy', 'talk_happy': 
 #: Requested scene without ``ttl_ms``: the same default as a show asked by a person in the dialogue (#4083).
 REQUEST_DEFAULT_S = FACE_SHOW_DEFAULT_S
 REQUEST_MAX_S = 60.0
+#: Человек в кадре — это два кадра подряд; зрение отдаёт их раз в 0,5 с. Одинокий кадр — ложное лицо в темноте: ночью
+#: 26.12.2026 оно мелькало раз в десять минут, и робот спал по 1–3 минуты в час. Лицо и человек приходят от двух узлов,
+#: ближе ``SEEN_APART_S`` — один и тот же кадр.
+SEEN_APART_S = 0.3
+SEEN_AGAIN_S = 1.5
 
 
 def parse_animation_request(text: str) -> Tuple[str, Optional[float]]:
@@ -312,6 +317,7 @@ class FaceDirector:
         self.social_sleep_after_s = SOCIAL_SLEEP_AFTER_S
         self._frame_clear = False       # no successful empty frame yet: absence is not "nobody"
         self._someone_at = now          # a face in frame or an utterance; the 10 min count from here
+        self._glimpse_at = -math.inf    # the last frame with a person, trusted or not yet
         self._wake_until = now + SCENES['wakeup'].period
         self._request: Optional[Tuple[str, float]] = None
         self._perk_until = -math.inf
@@ -347,9 +353,17 @@ class FaceDirector:
         self.theme.note_people(count, now)
 
     def note_frame(self, clear: bool, now: float) -> None:
-        """One camera frame ran. ``clear`` — nobody in it (not «the camera is down»)."""
-        self._frame_clear = clear
-        if not clear:
+        """One camera frame ran. ``clear`` — nobody in it (not «the camera is down»). A person is there when two frames
+        in a row show one: a lone frame is a false face in the dark (:data:`SEEN_AGAIN_S`)."""
+        if clear:
+            self._frame_clear = True
+            return
+        since = now - self._glimpse_at
+        if since < SEEN_APART_S:
+            return
+        self._glimpse_at = now
+        if since <= SEEN_AGAIN_S:
+            self._frame_clear = False
             self.note_someone(now)
 
     def on_speech_event(self, event, now: float) -> None:
