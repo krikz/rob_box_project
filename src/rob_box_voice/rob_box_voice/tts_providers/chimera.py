@@ -27,7 +27,8 @@
 адаптер подсказывает сам (:data:`OWN_STRESS`): «Говорю голосом Химера» — первое, что слышит человек.
 Знак, пришедший в тексте, не теряется. Текст, каким его получил движок, адаптер пишет в лог («Химера читает»):
 по строке видно, стояли ли ударения и какое слово прочитано не так.
-Пауз такта нет: рэп Химерой — без такта, строкой в логе (как у Silero и Yandex, :mod:`.beat`).
+Рэп — в такт (#5542): куплет из строк под подложку с тактом ``beat_s`` движок поёт по нотам, ударный слог на доле
+(:meth:`ChimeraTTSProvider.verse_np`, :mod:`.chimera_verse`). Одна строка и проза под музыку читаются обычной речью.
 """
 
 from __future__ import annotations
@@ -39,6 +40,7 @@ import re
 import subprocess
 import tempfile
 import wave
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, AsyncIterator, Callable, Iterator, List, Mapping, Optional, Sequence
 
 import numpy as np
@@ -46,9 +48,13 @@ import numpy as np
 from rob_box_llm.tts import TTSAudio, TTSChunk, TTSFormat, TTSSettings
 from rob_box_llm.tts_provider_base import BaseTTSProvider, TTSCapabilities, TTSVoice
 from rob_box_mcp_tools.chimera_host.invoke import FAST, TIMBRES, ChimeraHost
+from rob_box_music.arrange.choir import Clip
+from rob_box_music.arrange.rap import rap_flow
+from rob_box_music.render.chimera import clip_job
 
 from ..tts_normalizer import spell_out
-from .beat import without_beat
+from .beat import LOG_MARK
+from .chimera_verse import TAIL_S, THREADS, on_the_grid, verse_lines, verse_seed
 
 #: Частота рендера движка (``FS`` в его CLI): другой он не отдаёт.
 SAMPLE_RATE = 48000
@@ -245,6 +251,7 @@ class ChimeraTTSProvider(BaseTTSProvider):
         run: Run = subprocess.run,
         accent: Optional[Accent] = None,
         warm_accent: Optional[Callable[[], None]] = None,
+        load_accent: Optional[Callable[[], Any]] = None,
         warm: bool = True,
     ) -> None:
         self._logger = logger
@@ -254,6 +261,7 @@ class ChimeraTTSProvider(BaseTTSProvider):
         self._run = run
         self._accent = accent
         self._warm_accent = warm_accent if warm else None
+        self._load_accent = load_accent if warm else None
 
     # ---- доступность ----
 
@@ -276,15 +284,26 @@ class ChimeraTTSProvider(BaseTTSProvider):
     # ---- флаги и подготовка текста ----
 
     def capabilities(self) -> TTSCapabilities:
-        """Локальный движок, PCM; цифр не читает, ударений сам не ставит, пауз такта нет."""
+        """Локальный движок, PCM; цифр не читает, ударений сам не ставит, пауз такта нет: рэп он поёт по нотам."""
         return TTSCapabilities(audio_format_pcm=True, custom_endpoint=True)
 
     def prepare(self, text: str, beat_s: float = 0.0) -> str:
         """Числа и знаки — словами (русских цифр движок не читает), затем ударения расстановщиком (:func:`stressed`),
-        а пока его нет — своё имя (:func:`own_stressed`); такт рэпа не размечается (строка лога). Знак ударения,
-        пришедший в тексте, остаётся как есть."""
-        text = without_beat(self.name, text, beat_s, self._logger.info)
+        а пока его нет — своё имя (:func:`own_stressed`). Такт рэпа ``beat_s`` в текст не пишется: его берёт
+        :meth:`verse_np`, а расстановщика рэп дожидается — ударения и есть его ритм. Знак ударения, пришедший в
+        тексте, остаётся как есть."""
+        if beat_s > 0:
+            self._await_accent()
         return own_stressed(stressed(text if self.capabilities().reads_digits else spell_out(text), self._accent))
+
+    def _await_accent(self) -> None:
+        """Дождаться расстановщика ударений: первый рэп голосом Химеры застаёт модель незагруженной (5 с на плате)."""
+        if self._load_accent is None:
+            return
+        try:
+            self._load_accent()
+        except Exception as exc:  # noqa: BLE001 — без ударений рэп звучит хуже, но звучит
+            self._logger.warning(f"⚠️ Химера: расстановщик ударений не загрузился ({exc})")
 
     def _build_request_payload(
         self, text: str, settings: TTSSettings, voice_meta: Optional[TTSVoice]
@@ -313,13 +332,17 @@ class ChimeraTTSProvider(BaseTTSProvider):
             self._logger.warning(f"🦁 Химера: {errors[:300]}")
         return bytes(done.stdout or b"").decode("utf-8", "replace")
 
-    def _ipa(self, sentence: str) -> str:
-        """Предложение → фраза IPA через фронт-энд движка; без слогов (одни знаки) — пусто."""
+    def _syllables(self, sentence: str) -> List[Mapping[str, Any]]:
+        """Предложение → слоги фронт-энда движка; без слогов (одни знаки) — пусто."""
         try:
             syllables = json.loads(self._engine("syllables", sentence) or "[]")
         except ValueError as exc:
             raise ChimeraError("bad_syllables", str(exc)) from exc
-        return ipa_of(syllables) if isinstance(syllables, list) else ""
+        return syllables if isinstance(syllables, list) else []
+
+    def _ipa(self, sentence: str) -> str:
+        """Предложение → фраза IPA; без слогов — пусто."""
+        return ipa_of(self._syllables(sentence))
 
     # ---- синтез ----
 
@@ -345,6 +368,34 @@ class ChimeraTTSProvider(BaseTTSProvider):
         if not payload["ipa"]:
             raise ChimeraError("nothing_to_say")
         return self._render(payload["ipa"], payload["body"])
+
+    def verse_np(self, text: str, bar_s: float, *, voice: Optional[str] = None) -> np.ndarray:
+        """Куплет рэпа под такт ``bar_s`` секунд → float32 mono 48 кГц, начало записи — начало такта (#5542).
+
+        Слоги строк даёт фронт-энд движка, доли — ядро (``arrange.rap``), строки движок поёт по нотам, несколько разом.
+        Куплета в тексте нет (одна строка, проза) или движок строку не спел — обычная речь: робот не молчит."""
+        lines = [", ".join(sentences(line)) for line in verse_lines(text)]
+        try:
+            with ThreadPoolExecutor(max_workers=THREADS) as pool:
+                flow = rap_flow(list(pool.map(self._syllables, filter(None, lines))), bar_s,
+                                body_of(voice or self._default_voice), verse_seed(text), TAIL_S)
+                takes = list(pool.map(lambda line: self._sing(line[1], flow.bpm), flow.lines))
+        except (ChimeraError, ValueError) as exc:
+            self._logger.info(f"{LOG_MARK} chimera: такт {bar_s:.2f} с, без флоу ({exc}) — читаю речью")
+            return self.synthesize_np(text, voice=voice)
+        self._announce(text)
+        self._logger.info(f"{LOG_MARK} chimera: такт {bar_s:.2f} с, строк {len(flow.lines)}, тактов {flow.bars}")
+        return on_the_grid(flow, takes, SAMPLE_RATE)
+
+    def _sing(self, clip: Clip, bpm: float) -> np.ndarray:
+        """Строка нотами → float32 mono 48 кГц."""
+        job = clip_job(clip, bpm)
+        with tempfile.TemporaryDirectory(prefix="chimera-rap-") as folder:
+            stem = os.path.join(folder, "line")
+            with open(f"{stem}.json", "w", encoding="utf-8") as spec:
+                spec.write(job.spec)
+            self._engine("render", job.kind, f"{stem}.json", stem, *job.args, FAST)
+            return read_wav(f"{stem}.wav")
 
     def pieces(self, text: str, *, voice: Optional[str] = None) -> Iterator[np.ndarray]:
         """Синтез по предложениям: каждое — свой рендер, звук отдаётся, как только готов (float32 mono 48 кГц).

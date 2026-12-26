@@ -27,7 +27,9 @@ from rob_box_mcp_tools.engine.gen.library_play import play_library_track
 from rob_box_mcp_tools.engine.gen.song_post import SONG_FILE
 from rob_box_mcp_tools.engine.search import ThemeHits
 from rob_box_mcp_tools.engine.source_route import cache_tracks
+from rob_box_mcp_tools.registry import MCPToolRegistry
 from rob_box_mcp_tools.tool_outcome import tool_outcome_line
+from rob_box_music import knowledge as kn
 from rob_box_music.model import AudioTrack
 
 from .test_adr0158_pr8_gen_set import _lib, fake_ffmpeg
@@ -280,7 +282,10 @@ def _loops(stand):
 
 
 def _backing(stand, seconds=60.0, mood=dkn.BEATBOX_MOOD):
-    return stand.req.execute(intent="backing", text="", mood=mood, min_seconds=seconds)
+    """Бит заказывает код выступления — через реестр, как на роботе: с проверкой параметров тула."""
+    registry = MCPToolRegistry()
+    registry.register(stand.req)
+    return registry.execute("request_music", intent="backing", text="", mood=mood, min_seconds=seconds)
 
 
 def test_rap_goes_over_the_loop_and_the_grid_is_its_bars(stand):
@@ -305,6 +310,16 @@ def test_no_loop_yet_is_refused_so_the_plain_beat_takes_over(stand):
     assert not result.success and result.data["reason"] == "not_ready" and len(stand.jobs) == 1
     fallback = dkn.PERFORM_BACKING_MOODS["beatbox"][1]
     assert _backing(stand, mood=fallback).success
+
+
+def test_the_tool_takes_every_mood_of_the_performance_and_the_model_sees_only_its_own(stand):
+    """На роботе 26.12 рэп под битбокс брал синт: проверка параметров отвергала ``beatbox`` до самого тула."""
+    moods = {mood for chain in dkn.PERFORM_BACKING_MOODS.values() for mood in chain}
+    checked = {mood: stand.req.validate_parameters(intent="backing", text="", mood=mood) for mood in moods}
+    assert set(checked.values()) == {(True, None)}, checked
+    assert dkn.BEATBOX_MOOD not in repr(stand.req.to_openai_tool_format())
+    played = stand.req.execute(intent="track", text="поставь трек", mood=dkn.BEATBOX_MOOD)
+    assert played.success and played.data["energy"] == kn.ENERGY_WAVE[0]  # у обычного трека такого настроения нет
 
 
 def test_a_beat_for_the_man_who_reads_lasts_and_repeats_without_a_gap(stand):
