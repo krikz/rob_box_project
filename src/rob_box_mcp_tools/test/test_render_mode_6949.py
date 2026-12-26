@@ -24,7 +24,7 @@ from rob_box_dialog.turn import TurnEngine
 from rob_box_dialog_host.music_player_state import parse_music_state
 from rob_box_mcp_tools.engine import live_set
 from rob_box_mcp_tools.engine.dj_lines import TransitionLines
-from rob_box_mcp_tools.engine.engine_tools import DjSetTool, EditMusicTool, RequestMusicTool
+from rob_box_mcp_tools.engine.engine_tools import DjSetTool, EditMusicTool, GenerateMusicTool, RequestMusicTool
 from rob_box_mcp_tools.engine.evening import live_evening
 from rob_box_mcp_tools.engine.gen import gen_session as gs
 from rob_box_mcp_tools.engine.gen.library import GeneratedMusicLibrary
@@ -194,6 +194,17 @@ def test_taking_turns_starts_from_what_is_playing(tmp_path, order, sides):
     assert _sides(rig, 5) == sides and len(set(_tempos(rig)) - {kn.AUDIO_DEFAULT_BPM}) == 1 and _clean(rig)
 
 
+def test_a_mixed_set_ordered_over_other_music_takes_turns_from_its_first_track(tmp_path):
+    """Живой прогон 26.12, 06:26Z: «чередуй живые и готовые» заказали, пока играл другой трек, — первые два трека сета
+    были готовыми. Трек, который ещё ждёт своей доли, — сам первый, а не следующий за ним."""
+    rig = _studio(tmp_path)
+    assert rig.req.execute(intent="track", text="включи клубняк", heard_text="включи клубняк вживую").success
+    _started(rig)
+    assert rig.owner.is_playing()
+    _start(rig, "поставь сет на пять треков, чередуй живые и готовые")
+    assert _sides(rig, 5) == [READY, LIVE, READY, LIVE, READY]
+
+
 def test_the_way_can_change_back_and_forth(tmp_path):
     """Вживую и обратно: сторона собрана один раз, темп сета после первого живого трека один."""
     rig = _studio(tmp_path)
@@ -264,6 +275,18 @@ def test_the_whole_evening_live_until_told_otherwise(tmp_path):
     assert _hear(rig, "верни готовые") == kn.RENDER_PHRASES["both"][READY]
     _start(rig)
     assert _side(rig) == READY
+
+
+@pytest.mark.parametrize("heard, live", [
+    ("поставь трек про море", True),  # «сгенерируй» позвала модель, 26.12, 06:37Z: ушли кредиты
+    ("сгенерируй трек про море", False),  # путь назвал человек
+    ("спой песню про море", False),
+])
+def test_in_a_live_evening_the_tool_of_the_model_does_not_choose_the_way(tmp_path, heard, live):
+    rig = _studio(tmp_path)
+    _hear(rig, "сегодня всё играем вживую")
+    order = GenerateMusicTool(rig.dj.node, rig.req).execute(kind="robot_song", theme="море", heard_text=heard)
+    assert (order.data.get("source") == "synth") is live, order
 
 
 def test_words_of_the_order_are_stronger_than_the_evening(tmp_path):
