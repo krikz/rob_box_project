@@ -44,7 +44,7 @@ import os
 import threading
 import time
 from functools import partial
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # Issue #2442 — единый шов «Встреча» вместо самостоятельного
 # ``current_speaker_id``. См. ``_on_speaker_result`` ниже и ADR-0105 §3.
@@ -68,6 +68,7 @@ from .engine.gen.song import STARTED_WAIT_S, SongStudio, current_voice, harness_
 from .engine.player_owner import PlayerOwner
 from .engine.record_eq import RecordEq
 from .engine.renardo_adapter import V2_CLOCK_LATENCY_S, RenardoAdapter
+from .engine.music_levels import MUSIC_LEVELS_TOPIC, LevelFeed
 from .engine.renardo_runtime import RenardoRuntime
 from .engine.speech_duck import TICK_S, SpeechDuck, VoiceSource, duck_controls
 from .engine.reasoner import DEADLINE_S as V2_REASONER_DEADLINE_S, SetReasoner
@@ -225,12 +226,29 @@ V2_STARTED_WAIT_S = _dialog_kn.MUSIC_START_WAIT_S
 BEATBOX_WARM_S = 90.0
 
 
-def _teed_events(publish: Callable[[str], None], log: MusicEventLog) -> Callable[[str], None]:
-    """Публикация ``/voice/music/event`` + тот же поток в процессе: тулы v2 ждут ``started`` (ADR-0149 PR-6)."""
+def _teed_events(publish: Callable[[str], None], log: MusicEventLog,
+                 wake: Callable[[], None] = lambda: None) -> Callable[[str], None]:
+    """Публикация ``/voice/music/event`` + тот же поток в процессе: тулы v2 ждут ``started`` (ADR-0149 PR-6), а
+    ``wake`` заводит уровни для лица (#3780)."""
     def publish_event(text: str) -> None:
         publish(text)
         log.observe_json(text)
+        wake()
     return publish_event
+
+
+def _music_levels(node: Any) -> LevelFeed:
+    """#3780 — эквалайзер на лице: громкость музыки по частотам в :data:`MUSIC_LEVELS_TOPIC`, пока она играет."""
+    from std_msgs.msg import UInt8MultiArray  # noqa: PLC0415 — как Bool у приглушения: нужен только с музыкой
+
+    publisher = node.create_publisher(UInt8MultiArray, MUSIC_LEVELS_TOPIC, 10)
+
+    def publish(levels: List[int]) -> None:
+        msg = UInt8MultiArray()
+        msg.data = levels
+        publisher.publish(msg)
+
+    return LevelFeed((RenardoRuntime.SC_HOST, RenardoRuntime.SC_PORT), publish, logger=node.get_logger())
 
 
 def _chat_post(node: Any) -> Callable[..., None]:
@@ -409,9 +427,11 @@ def _attach_player_owner(node: Any, runtime: Any) -> Optional[PlayerOwner]:
     node.music_code_pub = node.create_publisher(String, MUSIC_CODE_TOPIC, code_qos)
     adapter = RenardoAdapter(runtime.context, runtime.known_synth_names, runtime.send_osc, latency_s=latency,
                              booting=lambda: bool(getattr(runtime, "booting", False)))  # #5636: подъём в фоне
-    events = MusicEventLog()
+    events, levels = MusicEventLog(), _music_levels(node)
     owner = PlayerOwner(adapter, _string_publisher(node.music_state_pub),
-                        _teed_events(_string_publisher(node.music_event_pub), events), logger=node.get_logger())
+                        _teed_events(_string_publisher(node.music_event_pub), events, levels.wake),
+                        logger=node.get_logger())
+    levels.playing = owner.is_playing
     runtime.osc_fail_listener = owner.on_server_fail
     node.music_state_pub = None  # писатель снимка — только владелец
 

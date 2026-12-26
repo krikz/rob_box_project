@@ -223,6 +223,7 @@ def _install_fake_mcp_server_dependencies(monkeypatch):
     rclpy_qos.DurabilityPolicy = DurabilityPolicy
     rcl_interfaces_msg.SetParametersResult = SetParametersResult
     std_msgs_msg.String = String
+    std_msgs_msg.UInt8MultiArray = type("UInt8MultiArray", (), {})  # уровни музыки (#3780)
     registry_module.MCPToolRegistry = MCPToolRegistry
     waypoint_store_module.WaypointStore = WaypointStore
     mapping_state_module.MappingState = MappingState

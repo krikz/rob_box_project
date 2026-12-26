@@ -81,8 +81,9 @@ def test_v2_owner_is_the_only_state_writer(monkeypatch):
     node, manager = _Node(), _manager()
     state_pub = node.music_state_pub
     owner = module._attach_player_owner(node, manager)
-    # code — #6949 Ж4; dialog/output — песня файлом в чат, где её просили (#5542)
-    assert owner is not None and node.created == ["/voice/music/event", "/voice/music/code", "/dialog/output"]
+    # code — #6949 Ж4; levels — эквалайзер на лице (#3780); dialog/output — песня файлом в чат, где её просили (#5542)
+    assert owner is not None and node.created == [
+        "/voice/music/event", "/voice/music/code", "/voice/music/levels", "/dialog/output"]
     assert manager.osc_fail_listener == owner.on_server_fail
     # PR-5: сет v2 поверх владельца; PR-6: одиночный club-трек v2
     assert [t.name for t in node.registry.tools] == ["dj_set", "request_music", "generate_music", "edit_music"]  # #4029
