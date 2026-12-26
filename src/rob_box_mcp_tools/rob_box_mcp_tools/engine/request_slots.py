@@ -64,7 +64,7 @@ from rob_box_music import knowledge as kn
 from rob_box_music import request_slots as rs
 from rob_box_music.works import WorkRef, WorkWord
 
-from ..core.rtttl_library import artist_named
+from ..core.rtttl_library import artist_named, named_records
 from ..core.ru_song_groups import group_words, ru_group
 from ..core.ru_song_names import ru_song
 from ..core.title_kind import bare_title
@@ -132,6 +132,21 @@ class Catalog:
         """Исполнитель архива, если ``name`` — его имя и больше ничего («Dr. Dre», «Mister President»), иначе «»:
         названия у него может и не быть, искать его записи надо по всему имени («Iron Maiden», а не «Maiden»)."""
         return artist_only(self._library(), name)
+
+    def beside(self, author: str, words: Sequence[Term]) -> Tuple[str, ...]:
+        """Слова, которые стоят хоть в одной пьесе автора ``author``. Остальные рядом с ним не ищутся: Queen и «дон ти
+        **стоп** ми нау» — «Ice Queen» чужой группы."""
+        name = [(part,) for part in title_key(author).split()]
+        by = (WorkWord((author.lower(),), (author.lower(),)),)
+
+        def stands(term: Term) -> bool:
+            found = named_records(self._library(), [*name, term.alts])
+            if any(same_artist(author, record.get("artist") or "") for record in found):
+                return True
+            scores = self._scores.work_candidates(WorkRef(by, (work_word(term),))) if self._scores is not None else ()
+            return any(score.title_match > 0 for score in scores)
+
+        return tuple(term.word for term in words if term.alts and stands(term))
 
     def called(self, words: Sequence[Term]) -> bool:
         """Есть запись, которая зовётся или подписана ровно словами ``words`` (:func:`.full_names.called`)."""
@@ -466,10 +481,11 @@ def _prepared(code: rs.RequestSlots, answer: Mapping[str, Any], words: Sequence[
 
 
 def _left(code: rs.RequestSlots, answer: Mapping[str, Any], words: Sequence[Term]) -> str:
-    """Известные слова заказа, кроме обращения и слов имени: «мистер президент коко джамбо» — «коко»."""
+    """Известные слова заказа, кроме обращения и слов имени: «мистер президент коко джамбо» — «коко». Назван автор —
+    только слова из его пьес (:meth:`Catalog.beside`)."""
     known = [t for t in words if t.word not in code.unknown and not address(t.word)]
     if answer["composer"]:
-        known = beyond(known, answer["composer"])
+        known = [t for t in beyond(known, answer["composer"]) if t.word in answer["beside"]]
     return " ".join(t.word for t in known)
 
 
@@ -567,7 +583,7 @@ def missing_title(slots: rs.RequestSlots) -> str:
     """Название словами человека, когда автора заказа каталог знает, а названной пьесы в нём нет: сыграет другая
     пьеса автора, и голос так и скажет («My Name Is Jonas» — Weezer). Иначе — пусто."""
     absent = any(reason.startswith("work=") for reason in slots.rejected)
-    return slots.work if slots.composer and absent and not slots.work_confirmed else ""
+    return said_title(slots.work) if slots.composer and absent and not slots.work_confirmed else ""
 
 
 def doubt_text(heard: str) -> str:

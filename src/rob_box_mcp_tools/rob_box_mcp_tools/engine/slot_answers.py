@@ -198,10 +198,14 @@ class SlotAnswers:
             return None
 
     def _checked(self, key: str, fields: Mapping[str, Any], think: bool) -> Dict[str, Any]:
-        """Проверка каталогом ответа LLM ``fields``: ``{поле: значение, work_confirmed, rejected, said, thought}``
-        (``said`` — название от LLM как есть: сверка с находкой на слух, ``request_slots``; ``thought`` — ответ с
+        """Проверка каталогом ответа LLM ``fields``: ``{поле: значение, work_confirmed, rejected, said, beside,
+        thought}`` (``said`` — название от LLM как есть: сверка с находкой на слух, ``request_slots``; ``beside`` —
+        слова заказа, которые есть в пьесах автора, когда названной среди них нет; ``thought`` — ответ с
         рассуждением)."""
-        return {**(self._artist(fields, key) or self._piece(fields, key, think)), "thought": think}
+        answer = self._artist(fields, key) or self._piece(fields, key, think)
+        alone = bool(answer["composer"]) and not answer["work"]
+        beside = self._catalog.beside(answer["composer"], self._words(key)) if alone else ()
+        return {**answer, "beside": beside, "thought": think}
 
     def _artist(self, fields: Mapping[str, Any], key: str) -> Optional[Dict[str, Any]]:
         """LLM записала исполнителя архива в поле «произведение» («доктора дре» — work «Dr. Dre», «битлов» — «Beatles»):

@@ -224,3 +224,13 @@ def test_no_ready_answer_takes_the_name_of_our_song():
 def test_famous_music_is_ready(work, answer):
     """Файл пакета читается; подтверждает ли каталог робота каждый ответ, меряет проба заказов — партитур здесь нет."""
     assert SlotMemory().ready(work)[0]["work"] == answer
+
+
+@pytest.mark.parametrize("name, form", [
+    ("сумерки", "сумерек"), ("крёстный отец", "крёстного отца"), ("ходячий замок", "ходячего замка"),
+    ("король лев", "короля льва"), ("друзья", "друзей"), ("джек воробей", "джека воробья"),
+    ("черепашки ниндзя", "черепашек ниндзя"), ("грязные танцы", "грязных танцев"),
+])
+def test_a_film_is_known_in_any_case(name, form):
+    """Гласная выпадает («отец» — «отца»), а окончания «-ые» и «-ых» поиск не срезает: ответ всё равно один."""
+    assert SlotMemory().ready(f"из {form}") == SlotMemory().ready(name) is not None
