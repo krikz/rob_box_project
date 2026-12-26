@@ -7,8 +7,7 @@
 **Связанные документы:**
 - `docs/adr/removed.md#0003-minimax-tts-architecture` — ADR, описывающее уже принятую интеграцию
 - `docs/adr/removed.md#0002-minimax-provider` — ADR верхнего уровня (Accepted)
-- `docs/architecture/minimax-provider.md` — разбор PR #907, as-is → target
-- `docs/architecture/minimax-tts-architecture.md` — reference по нашему `MiniMaxTTSProvider`
+- `src/rob_box_voice/README.md` — как голос робота устроен сейчас
 - `docs/research/agent-harnesses-best-practices.md` — общий research по харнесам
 - Исходники референсной реализации (уже в `feature/harness-p0-foundation`):
   - `src/rob_box_llm/rob_box_llm/tts.py` — ABC `TTSProvider`, value objects (`TTSSettings`, `TTSAudio`, `TTSChunk`, `TTSFormat`)

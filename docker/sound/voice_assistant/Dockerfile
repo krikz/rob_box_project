@@ -222,7 +222,6 @@ COPY src/rob_box_mcp_tools/resource /ws/src/rob_box_mcp_tools/resource
 # Шаг 5: Копируем launch файлы и конфигурации
 COPY src/rob_box_voice/launch /ws/src/rob_box_voice/launch
 COPY src/rob_box_voice/config /ws/src/rob_box_voice/config
-COPY src/rob_box_voice/prompts /ws/src/rob_box_voice/prompts
 
 
 # ============================================================
