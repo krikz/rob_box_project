@@ -374,3 +374,13 @@ def test_the_chat_of_a_song_file_is_the_one_that_asked(tool, asked) -> None:
     llm = {**asked, "chat": "telegram:1"}
     assert apply_turn_context(tool, llm, lambda: {"chat": "telegram:42"}) == {**asked, "chat": "telegram:42"}
     assert apply_turn_context(tool, llm, lambda: {"chat": None}) == asked
+
+
+def test_what_the_robot_has_read_comes_from_the_turn() -> None:
+    """#5542: «хором спой эту песню» после рэпа — слова рэпа приносит ход; присланное LLM вырезается."""
+    from rob_box_mcp_tools.llm_adapter import apply_turn_context
+
+    asked = {"intent": "melody", "text": "эту песню хором"}
+    llm = {**asked, "recited": "слова модели"}
+    assert apply_turn_context("request_music", llm, lambda: {"recited": "Раз\nДва"}) == {**asked, "recited": "Раз\nДва"}
+    assert apply_turn_context("request_music", llm, lambda: {}) == asked

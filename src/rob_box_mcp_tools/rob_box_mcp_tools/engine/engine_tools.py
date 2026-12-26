@@ -978,26 +978,28 @@ class RequestMusicTool(MCPTool):
     def execute(self, intent: str = "track", text: str = "", mood: Optional[str] = None,
                 genre: Optional[str] = None, turn_id: Optional[str] = None,
                 heard_text: Optional[str] = None, min_seconds: Optional[float] = None,
-                engine: Optional[str] = None, chat: Optional[str] = None) -> MCPToolResult:
-        """``turn_id``, ``heard_text`` и ``chat`` — скрытые аргументы хода (``llm_adapter.TURN_CONTEXT_ARGS``): сет
-        этого хода не снимается; инструмент («на балалайке») — из реплики хода (:func:`lead_for`), LLM его не
-        выбирает; ``chat`` — чат Телеграма, откуда просят (туда уходит запись песни). ``backing`` и ``known`` —
-        вызовы кода, не модели (:func:`code_call`)."""
+                engine: Optional[str] = None, chat: Optional[str] = None,
+                recited: Optional[str] = None) -> MCPToolResult:
+        """``turn_id``, ``heard_text``, ``chat`` и ``recited`` — скрытые аргументы хода
+        (``llm_adapter.TURN_CONTEXT_ARGS``): сет этого хода не снимается; инструмент («на балалайке») — из реплики хода
+        (:func:`lead_for`), LLM его не выбирает; ``chat`` — чат Телеграма, откуда просят (туда уходит запись песни);
+        ``recited`` — что робот только что прочёл («спой хором эту песню»). ``backing`` и ``known`` — вызовы кода, не
+        модели (:func:`code_call`)."""
         asked = code_call(self, intent, text, mood, min_seconds)
         if asked is not None:
             return asked
         heard_text = song_words(heard_text)  # «…и поздравь всех» говорит ход, в названии его нет (#5542)
         result = self.breaks.told(
-            self.order(intent, text, mood, genre, turn_id, heard_text, engine=engine, chat=chat))
+            self.order(intent, text, mood, genre, turn_id, heard_text, engine=engine, chat=chat, recited=recited))
         return with_level(result, heard_text or text, self.level, self._log())  # «негромко» в заказе - код, #4136
 
     def order(self, intent: str = "track", text: str = "", mood: Optional[str] = None, genre: Optional[str] = None,
               turn_id: Optional[str] = None, heard_text: Optional[str] = None,
               ask: Optional[SourceAsk] = None, gen_failed: str = "", engine: Optional[str] = None,
-              chat: Optional[str] = None) -> MCPToolResult:
+              chat: Optional[str] = None, recited: Optional[str] = None) -> MCPToolResult:
         """Заказ: путь музыки решает код (ADR-0158 PR-3) по просьбе ``ask`` (нет — слова реплики хода), затем
         синтез/пьеса как раньше, трек кэша (:meth:`_play_cache`) или честный отказ с фразой кода."""
-        early = early_answer(self, self._dj.started_in_turn(turn_id), intent, text, heard_text, turn_id, chat)
+        early = early_answer(self, self._dj.started_in_turn(turn_id), intent, text, heard_text, turn_id, chat, recited)
         if early is not None:
             return early
         said = (intent, text, mood, genre, turn_id, heard_text)  # песне и инструменталу срок нужен словами заказа
@@ -1211,7 +1213,8 @@ def code_call(tool: RequestMusicTool, intent: str, text: str, mood: Optional[str
 
 
 def early_answer(tool: RequestMusicTool, set_id: Optional[str], intent: str, text: str, heard_text: Optional[str],
-                 turn_id: Optional[str], chat: Optional[str] = None) -> Optional[MCPToolResult]:
+                 turn_id: Optional[str], chat: Optional[str] = None,
+                 recited: Optional[str] = None) -> Optional[MCPToolResult]:
     """Заказ, который до выбора пути не доходит: в этом ходе уже запущен сет ``set_id`` или просили хор — «спой хором
     X», «сочини и спой хором» (#5542), «сыграй X и спой» (#4014). Хора нет (``tool.choir``) — путь прежний, с честным
     отказом. «Сыграй вживую» под сетом меняет, чем он играет, а не ставит вместо него трек (#6949)."""
@@ -1223,7 +1226,7 @@ def early_answer(tool: RequestMusicTool, set_id: Optional[str], intent: str, tex
     if turned is not None:
         return MCPToolResult(success=True, data=turned)
     asked = choir_words(intent, text, heard_text) if tool.choir is not None else None
-    return tool.choir.start(tool, *asked, turn_id, chat=chat) if asked is not None else None
+    return tool.choir.start(tool, *asked, turn_id, chat=chat, recited=recited or "") if asked is not None else None
 
 
 def classic_outcome(owner: Any, work: str, chosen: Tuple[Any, Dict[str, Any], List[str], int],

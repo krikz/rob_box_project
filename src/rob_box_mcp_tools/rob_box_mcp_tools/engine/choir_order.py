@@ -8,8 +8,9 @@
 
 Просят сочинить («придумай песню про … и спой хором») или вместо названия — рассказ, о чём петь: слова пишет модель
 (:mod:`.gen.choir_words`), мелодию, гармонию и форму — код (``rob_box_music.arrange.new_song``); «… под доктор дре» —
-слова ложатся на ноты этой песни. Что просят, разбирает :mod:`.choir_request`: там же срок («на пять минут») и просьба
-прислать файл в чат. Ноты по названию ищет :mod:`.choir_find`.
+слова ложатся на ноты этой песни. «Хором спой эту песню» после рэпа — хор поёт сам рэп (``recited``,
+``rob_box_music.arrange.given_words``). Что просят, разбирает :mod:`.choir_request`: там же срок («на пять минут») и
+просьба прислать файл в чат. Ноты по названию ищет :mod:`.choir_find`.
 """
 
 from __future__ import annotations
@@ -17,10 +18,12 @@ from __future__ import annotations
 import logging
 import math
 import time
+import zlib
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple
 
 from rob_box_dialog.words import name_tokens
+from rob_box_music.arrange.given_words import sing_given
 from rob_box_music.arrange.song_words import AskAll, write_song
 from rob_box_music.source import CACHE
 
@@ -64,6 +67,33 @@ def deck_name(now: Mapping[str, Any]) -> str:
     return spoken_name(str(known or "")) if now.get("playing") else ""
 
 
+def deck_names(tool: Any) -> Tuple[str, ...]:
+    """Название того, что на деке заказа, для поиска; тихо или без мелодии — пусто."""
+    name = deck_name(tool._owner.now_playing())  # noqa: SLF001 — дека заказа
+    return (name,) if name else ()
+
+
+def asks_again(said: str) -> bool:
+    return bool(AGAIN_WORDS & set(name_tokens(said)))
+
+
+def sings_recited(asked: ChoirRequest, deck: Sequence[str]) -> bool:
+    """«Эту песню» — о том, что робот читал, а не о мелодии на деке и не о прошлом хоре."""
+    return asked.recited and not deck and not asks_again(asked.said)
+
+
+def recital_name(given: str) -> str:
+    """Имя, под которым спетое прочитанное лежит в библиотеке: те же слова второй раз не раскладывают."""
+    return f"прочитанное {zlib.crc32(given.encode('utf-8')):08x}"
+
+
+def known_as(asked: ChoirRequest, tune: Tune, given: str) -> Tuple[str, ...]:
+    """Под каким ещё именем новую песню найдут снова; слова на известную мелодию — по просьбе целиком."""
+    if given:
+        return (recital_name(given),)
+    return asked.names if tune.piece else ()
+
+
 def ready_text(title: str) -> str:
     return f"Пою хором «{title}»." if title else "Пою хором."
 
@@ -83,6 +113,11 @@ def compose_text(tune: Tune, searched: bool = False) -> str:
     if tune.piece is not None and tune.piece.title:
         lead += f" на мелодию «{tune.piece.title}»"
     return soon_text(lead, bool(tune.found and tune.found[0].found)) + tune.why
+
+
+def recited_text() -> str:
+    """Обещание спеть то, что робот только что читал."""
+    return soon_text("Перекладываю это на голоса", False)
 
 
 def file_text(to: Listener) -> str:
@@ -116,10 +151,12 @@ def declined(message: str) -> Any:
 
 
 def deck_mark(tool: Any) -> str:
-    """Что на деке: сет (треки в нём меняются сами; уступил деку заказу — вернётся) или трек; тихо — пусто."""
+    """Что на деке: сет (треки в нём меняются сами; уступил деку заказу — вернётся) или трек; тихо — пусто. Бит под
+    чтение — тоже пусто: он уходит вместе с чтением, и хор, заказанный посреди рэпа, входит после него."""
     show, now = tool._dj.status(), tool._owner.now_playing()  # noqa: SLF001 — дека заказа
-    ours = show["active"] or show.get("waiting")
-    return str(show["set_id"] if ours else now.get("track_id") or now.get("pending") or "")
+    if show["active"] or show.get("waiting"):
+        return str(show["set_id"])
+    return "" if now.get("backing") else str(now.get("track_id") or now.get("pending") or "")
 
 
 class OpenDeck:
@@ -157,29 +194,27 @@ class ChoirOrder:
         self._still = ""  # что сказать другой просьбе, пока песня готовится
         self._missed = ("", -math.inf)  # чего не нашли и когда
 
-    def start(self, tool: Any, text: str, heard: Optional[str], turn: Optional[str], chat: Optional[str] = None) -> Any:
-        """``tool`` — ``RequestMusicTool``: у него поиск мелодии и мост; ``turn`` — ход просьбы, ``chat`` — его чат."""
+    def start(self, tool: Any, text: str, heard: Optional[str], turn: Optional[str], chat: Optional[str] = None,
+              recited: str = "") -> Any:
+        """``tool`` — ``RequestMusicTool``: у него поиск мелодии и мост; ``turn`` — ход просьбы, ``chat`` — его чат;
+        ``recited`` — что робот читает или только что прочёл."""
         if self._maker.ordered_in(turn):
             return tool_result({"ok": True, "pending": self._pending, "source_message": self._promise}, WHAT)
-        asked, deck = choir_request(text, heard), self._deck(tool)
+        asked, deck = choir_request(text, heard), deck_names(tool)
         to = Listener(chat or "", asked.file, asked.seconds)
-        ready, names = self._choose(tool, asked, deck)
+        given = recited if sings_recited(asked, deck) else ""
+        ready, names = (self._maker.named((recital_name(given),)), ()) if given else self._choose(tool, asked, deck)
         self._log().info(f"🎶 [choir] просьба: {asked.how} названия={list(asked.names)} тема={asked.topic!r} "
-                         f"мелодия={asked.tune!r} срок={asked.seconds} файл={asked.file} "
+                         f"мелодия={asked.tune!r} прочитанное={len(given)} зн срок={asked.seconds} файл={asked.file} "
                          f"готовый={ready['id'] if ready else '—'} ноты={list(names)}")
         if ready is not None:
             return self._sing(ready, to)
         why = self._cannot()
         if why:
             return declined(why)
-        if asked.how in (NEW, TOPIC):
-            return self._compose(tool, asked, turn, to)
+        if given or asked.how in (NEW, TOPIC):
+            return self._compose(tool, asked, turn, to, given=given)
         return self._order(tool, asked, names, turn, to)
-
-    @staticmethod
-    def _deck(tool: Any) -> Tuple[str, ...]:
-        name = deck_name(tool._owner.now_playing())  # noqa: SLF001 — заказ того же тула
-        return (name,) if name else ()
 
     def _choose(self, tool: Any, asked: ChoirRequest,
                 deck: Tuple[str, ...]) -> Tuple[Optional[Dict[str, Any]], Tuple[str, ...]]:
@@ -196,10 +231,9 @@ class ChoirOrder:
 
     def _unnamed(self, said: str, deck: Tuple[str, ...]) -> Optional[Dict[str, Any]]:
         """Готовый хор без названия: повтор, затем то, что играет, затем давно не петый. ``None`` — раскладывать."""
-        if AGAIN_WORDS & set(name_tokens(said)):
-            again = self._maker.last()
-            if again is not None:
-                return again
+        again = self._maker.last() if asks_again(said) else None
+        if again is not None:
+            return again
         return self._maker.named(deck) if deck else self._maker.fresh()
 
     def _cannot(self) -> str:
@@ -248,25 +282,27 @@ class ChoirOrder:
         return declined(missing_text(names, self._maker.shelf()) + offer)
 
     def _compose(self, tool: Any, asked: ChoirRequest, turn: Optional[str], to: Listener,
-                 searched: bool = False) -> Any:
-        """Новая песня: слова и голоса — в фоне. На деке пока её мелодия, если она известна, или то, что звучало."""
+                 searched: bool = False, given: str = "") -> Any:
+        """Новая песня: слова и голоса — в фоне. На деке пока её мелодия, если она известна, или то, что звучало.
+        ``given`` — слова уже есть: их робот только что читал."""
         if self._ask is None:
             return declined(refusal_text("words"))
         missed, at = self._missed
-        topic = asked.topic or (missed if time.monotonic() - at < MISSED_S else "")
+        topic = "" if given else asked.topic or (missed if time.monotonic() - at < MISSED_S else "")
         tune = self._tune(tool, asked.tune)
 
         def source() -> Optional[ChoirPiece]:
-            song = write_song(self._ask, asked.said, topic)
+            song = sing_given(self._ask, asked.said, given) if given else write_song(self._ask, asked.said, topic)
             if song is None:
                 return None
-            piece = song_piece(song, topic, to.seconds, tune.piece, asked.names if tune.piece else ())
-            self._tell(to, f"Придумал: «{piece.title}». Распеваемся.")
+            piece = song_piece(song, topic, to.seconds, tune.piece, known_as(asked, tune, given))
+            self._tell(to, f"{'Назвал' if given else 'Придумал'}: «{piece.title}». Распеваемся.")
             return piece
 
         about = f"«{topic}»" if topic and len(topic.split()) <= TITLE_WORDS_MAX else "песню"
         return self._launch(tool, topic or "новая песня", source, turn, tune.found, to, {
-            "pending": NEW_SONG, "title": topic, "source_message": compose_text(tune, searched)
+            "pending": NEW_SONG, "title": topic,
+            "source_message": recited_text() if given else compose_text(tune, searched)
         }, f"Ещё сочиняю {about}")
 
     def _tune(self, tool: Any, name: str) -> Tune:
@@ -335,4 +371,4 @@ class ChoirOrder:
 
 
 __all__ = ["ChoirOrder", "Listener", "NEW_SONG", "OpenDeck", "SONG_FILE", "compose_text", "deck_name", "file_text",
-           "missing_text", "ready_text", "refusal_text", "soon_text", "wait_text"]
+           "missing_text", "ready_text", "recited_text", "refusal_text", "soon_text", "wait_text"]

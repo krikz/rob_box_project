@@ -17,7 +17,7 @@ from rob_box_dialog import knowledge as kn
 from rob_box_dialog import phrases
 from rob_box_dialog.command import Performance
 from rob_box_llm.provider import ToolResult
-from rob_box_voice.core.perform_host import PerformHost
+from rob_box_voice.core.perform_host import RECITED_S, PerformHost, recited
 
 M = install_dialog_msgs_stub()
 #: Тип ``builtin_interfaces/Time`` той сборки сообщений, что под рукой (rosidl в CI, заглушка без ROS).
@@ -580,3 +580,40 @@ def test_earlier_song_and_background_music_do_not_stop_the_reading(loop, ts, fie
     assert node.cancels() == [] and not host.block.ended
     _read_to_the_end(host, node)
     assert host.block.ended and host.block.end_reason == "done"
+
+
+# --- #5542: «хором спой эту песню» — о том, что робот читает или только что прочёл -------------------------------------
+
+VERSES = Performance(kind="rap", segments=("Шифу держит плату<br/>Я держу провода", "Мы собрали хату. И зажгли города."),
+                     backing="none")
+LINES = "Шифу держит плату\nЯ держу провода\nМы собрали хату.\nИ зажгли города."
+
+
+def test_what_is_read_is_told_by_lines(loop):
+    """Строки — те же, что звучат: по переводам строк, а без них — по предложениям; фразы кода («Поехали!») не в счёт."""
+    host, node, _, _ = _host(loop, STARTED)
+    assert recited(host) is None and recited(None) is None
+    host.start(VERSES, "t1")
+    assert recited(host) == LINES
+    host.start(RAP, "t2")  # другое выступление — о нём и речь
+    _settle(loop)
+    assert recited(host).startswith("Я комар, звеню всю ночь.")
+
+
+def test_the_last_reading_is_remembered_for_a_while(loop):
+    host, node, _, _ = _host(loop, STARTED)
+    host.start(VERSES, "t1")
+    _read_to_the_end(host, node)
+    assert host.block.ended
+    node.now_s += RECITED_S
+    assert recited(host) == LINES
+    node.now_s += 1.0
+    assert recited(host) is None
+
+
+def test_a_reading_cut_short_is_still_this_song(loop):
+    """Посреди рэпа «хватит» или другая песня: спеть просят весь текст, а не его начало."""
+    host, node, _, _ = _host(loop, STARTED)
+    host.start(VERSES, "t1")
+    assert host.halt() and host.block.ended
+    assert recited(host) == LINES

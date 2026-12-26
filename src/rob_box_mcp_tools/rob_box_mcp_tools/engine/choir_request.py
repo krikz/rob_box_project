@@ -56,6 +56,13 @@ SENT_WORDS = FILE_WORDS | frozenset((
     "телеграмме", "телегу", "тг", "личку", "лс", "потом", "пожалуйста", "готовую", "готовый", "эту", "этот",
     "результат", "виде"))
 SEND_JOINS = frozenset(("и", "а", "потом", "затем"))
+#: «Эту песню», «этот рэп», «то, что ты читал» — о том, что робот читал перед просьбой: названия в ней нет, одни эти
+#: слова («песню» разбор названия выбрасывает сам).
+RECITED_WORDS = frozenset((
+    "этот", "эту", "это", "эти", "тот", "ту", "то", "его", "ее", "их", "свой", "свою", "твой", "твою", "же", "самое",
+    "все", "весь", "всю", "стих", "стихи", "стишок", "стихотворение", "поэму", "рэп", "рэпчик", "репчик", "текст",
+    "слова", "сказку", "историю", "рассказ", "что", "как", "ты", "он", "робот", "сейчас", "только", "читал", "прочитал",
+    "прочел", "зачитал", "рассказывал", "рассказал"))
 #: В конце просьбы хватает их одних: «спой хором калинку файлом», «… в файл».
 AS_FILE = frozenset(("файл", "файлом", "файликом", "аудиофайл", "аудиофайлом"))
 
@@ -64,7 +71,8 @@ AS_FILE = frozenset(("файл", "файлом", "файликом", "аудио
 class ChoirRequest:
     """``names`` — названия, по которым ищут готовое и ноты: слова модели, затем человека; ``said`` — реплика без слов о
     сроке и файле; ``how`` — :data:`NEW`, :data:`TOPIC`, :data:`EITHER` или :data:`FIND`; ``topic`` — о чём новая песня,
-    ``tune`` — на какую известную мелодию; ``seconds`` — сколько петь; ``file`` — прислать запись в чат."""
+    ``tune`` — на какую известную мелодию; ``seconds`` — сколько петь; ``file`` — прислать запись в чат; ``recited`` —
+    человек ничего не назвал или говорит о том, что робот только что читал («эту песню», «этот рэп»)."""
 
     names: Tuple[str, ...]
     said: str
@@ -73,6 +81,7 @@ class ChoirRequest:
     tune: str = ""
     seconds: Optional[float] = None
     file: bool = False
+    recited: bool = False
 
 
 def choir_request(text: str, heard: Optional[str] = None) -> ChoirRequest:
@@ -90,7 +99,8 @@ def choir_request(text: str, heard: Optional[str] = None) -> ChoirRequest:
     about, tune = _on_tune(topic, how)
     if tune and how == EITHER:  # новые слова на известную мелодию: песни с таким названием нет
         how = TOPIC
-    return ChoirRequest(names, said, how, about, tune, seconds or model_seconds, file)
+    return ChoirRequest(names, said, how, about, tune, seconds or model_seconds, file,
+                        recited=new is None and set(name_tokens(named[1])) <= RECITED_WORDS)
 
 
 def without_file(text: str) -> Tuple[str, bool]:

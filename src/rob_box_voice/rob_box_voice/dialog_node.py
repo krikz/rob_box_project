@@ -385,6 +385,12 @@ def voice_turn_context(
     return context
 
 
+def recited_context(node: Any) -> Dict[str, Any]:
+    """``recited`` — что робот читает или только что прочёл: «спой хором эту песню» — об этом (#5542). Смотрится при
+    вызове тула: к тому времени чтение уже остановлено, а текст его ещё помнится."""
+    return {"recited": functools.partial(plan_host.recited, node)}
+
+
 def _voice_name(speakers: Any, uid: str) -> Optional[str]:
     """Имя, под которым биометрия уверенно узнала голос фразы ``uid``; результата нет или голос не уверенный - ``None``."""
     return confident_name(speakers.peek(uid))
@@ -816,10 +822,8 @@ class DialogNode(Node):
             return
         greeting = greeting_window.take_reply(self, decision.source, heard)
         self._interrupt(decision.text, uid, "utterance")
-        turn = in_tool_turn(
-            voice_turn_context(self._speakers, uid, decision.text, self._wake),
-            self._turn(decision, greeting, snap.epoch),
-        )
+        context = voice_turn_context(self._speakers, uid, decision.text, self._wake)
+        turn = in_tool_turn({**context, **recited_context(self)}, self._turn(decision, greeting, snap.epoch))
         self.last_turn = self._turns.add(asyncio.run_coroutine_threadsafe(turn, self._loop), uid)
 
     def _on_chat(self, chat_id: int, text: str, now: float, ref: str = "") -> None:
@@ -830,7 +834,7 @@ class DialogNode(Node):
             interrupt_chat(self, chat_id, decision.text)
             end = chat_turn_end(self, chat_id, ref)
             context = {"heard_text": decision.text, "chat": channel_ref(chat_id)}  # чат — куда прислать песню (#5542)
-            turn = in_tool_turn(context, chat_turn(self, chat_id, decision, ref, end))
+            turn = in_tool_turn({**context, **recited_context(self)}, chat_turn(self, chat_id, decision, ref, end))
             future = asyncio.run_coroutine_threadsafe(turn, self._loop)
             future.add_done_callback(end.on_done)  # отмена до первого шага: тело хода и его finally не исполняются
             self.last_chat_turn = self._chat_turns.add(chat_id, ref, future)
