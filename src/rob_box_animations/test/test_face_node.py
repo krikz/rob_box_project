@@ -202,6 +202,15 @@ def test_people_of_one_frame_are_counted_by_its_stamp():
     assert 'party' in node.director.theme._facts
 
 
+def test_node_listens_to_the_levels_of_the_music():
+    """``/voice/music/levels`` (#7274): восемь полос звука доходят до эквалайзера лица как есть."""
+    node = _face_node()
+    heard = []
+    node.director.on_music_levels = lambda values, now: heard.append(list(values))
+    dict(node.subscriptions)['/voice/music/levels'](types.SimpleNamespace(data=[1, 2, 3, 4, 5, 6, 7, 8]))
+    assert heard == [[1, 2, 3, 4, 5, 6, 7, 8]]
+
+
 def test_expression_request_is_answered_with_started_for_a_known_scene():
     node = _face_node()
     node._on_expression(_expression(emotion='listening', ttl_ms=8000))

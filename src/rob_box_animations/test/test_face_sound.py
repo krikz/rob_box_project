@@ -89,18 +89,3 @@ def test_director_hands_the_bands_to_the_music_face_and_the_mouth_follows_them()
     assert len(ctx.bands) == 8
     mouth = d.tick(now).mouth.max(axis=2)
     assert mouth[2].min() > 0 and np.allclose(mouth, mouth[:, ::-1])
-
-
-def test_node_listens_to_the_levels_of_the_music():
-    import types
-
-    from rob_box_animations.face_node import FaceNode
-
-    node = FaceNode()
-    callback = dict(node.subscriptions).get('/voice/music/levels') if isinstance(getattr(node, 'subscriptions', None), list) else None
-    if callback is None:
-        pytest.skip('real rclpy: the subscription is checked on the robot')
-    heard = []
-    node.director.on_music_levels = lambda values, now: heard.append(list(values))
-    callback(types.SimpleNamespace(data=[1, 2, 3, 4, 5, 6, 7, 8]))
-    assert heard == [[1, 2, 3, 4, 5, 6, 7, 8]]
