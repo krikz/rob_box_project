@@ -16,6 +16,8 @@ from .gen.library import utc_iso
 
 #: Спетое за это время гости ещё помнят: вместо повтора раскладывается новая песня.
 REST = timedelta(hours=12)
+#: Какими словами просят военные песни и как назван гимн.
+WAR_SONGS, ANTHEM = "военную песню", "гимн"
 #: Готовый хор и песни, о которых говорит каждое его имя.
 Shelved = Tuple[Dict[str, Any], List[Tuple[str, ...]]]
 
@@ -51,4 +53,10 @@ def choir_of_group(said: str, shelf: Sequence[Dict[str, Any]], can_arrange: Call
     return ready, ""
 
 
-__all__ = ["REST", "choir_of_group"]
+def solemn(names: Sequence[str]) -> bool:
+    """Песня военных лет или гимн: звериного гостя в неё не зовут. Попросят зверя сами — споёт."""
+    war = set(group(WAR_SONGS))
+    return any(ANTHEM in name.split() or war & set(called(name)) for name in names)
+
+
+__all__ = ["REST", "choir_of_group", "solemn"]
