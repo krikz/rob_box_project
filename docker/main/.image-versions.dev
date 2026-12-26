@@ -1,11 +1,11 @@
 # Main Pi image versions — staging (develop branch)
 # Managed automatically by CI (L-Build Single Service workflow)
 
-TWIST_MUX_TAG=dev-1f84519
-ROBOT_STATE_PUBLISHER_TAG=dev-1f84519
-RTABMAP_TAG=dev-1f84519
-ROS2_CONTROL_TAG=dev-1f84519
-LSLIDAR_TAG=dev-1f84519
-PERCEPTION_TAG=dev-1f84519
-NAV2_TAG=dev-1f84519
-TELEOP_TAG=dev-1f84519
+TWIST_MUX_TAG=dev-13efe0f
+ROBOT_STATE_PUBLISHER_TAG=dev-13efe0f
+RTABMAP_TAG=dev-13efe0f
+ROS2_CONTROL_TAG=dev-13efe0f
+LSLIDAR_TAG=dev-13efe0f
+PERCEPTION_TAG=dev-13efe0f
+NAV2_TAG=dev-13efe0f
+TELEOP_TAG=dev-13efe0f
