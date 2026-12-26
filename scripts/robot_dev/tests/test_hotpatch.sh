@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Регресс-тест scripts/robot_dev/hotpatch.sh: dirty-флаг chuangong (фаза C, ADR-0168 §2.4).
+# Регресс-тест scripts/robot_dev/hotpatch.sh: dirty-флаг chuangong (ADR-0168 §3).
 #
 # Ни робота, ни сети: SSH подменён массивом/фейком в PATH. Флаг пишется в
 # CHUANGONG_DIRTY_FLAG (временный путь), не в /var/lib на машине разработчика.

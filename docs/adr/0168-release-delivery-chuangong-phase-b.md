@@ -92,8 +92,8 @@ systemd-таймеру раз в 5 минут.
   список `.chuangong-images`, а уборка считает эти образы занятыми, пока каталог лежит на плате и релиз не отменён
   (#4375). Проверено в docker-in-docker на 28.5.2 и 29.10.1; на плате режим `stage` не включался.
 - **Входы будущих условий** (в отчёт, ни на что не влияют): замок HIL `/tmp/hil.lock` на Main Pi
-  (тот же, что проверяет `scripts/deploy/check_hil_lock.sh`); `dirty` — флаг `/var/lib/chuangong/dirty` (hotpatch его
-  пока не ставит, фаза C) или контейнер с меткой `/ws/HOTPATCH` (её пишет `scripts/robot_dev/hotpatch.sh push`).
+  (тот же, что проверяет `scripts/deploy/check_hil_lock.sh`); `dirty` — флаг `/var/lib/chuangong/dirty` (его ставит и
+  снимает `scripts/robot_dev/hotpatch.sh`) или контейнер с меткой `/ws/HOTPATCH` (её пишет `scripts/robot_dev/hotpatch.sh push`).
   Ещё — `legacy_running`: образы запущенных контейнеров, чтобы видеть, на чём робот реально стоит.
 - **Ключ состояния по узлу**, а не один `robots/<id>/ops/chuangong/state` из ADR-0003: в фазе B старшего агента нет,
   три Pi писали бы в один ключ. Сводный ключ без узла оставлен за агентом Main Pi в фазе C. Ключ

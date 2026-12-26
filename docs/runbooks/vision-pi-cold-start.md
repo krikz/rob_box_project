@@ -87,8 +87,8 @@ compose про registry для этих ресурсов не знает и от
 
 **Что делать:**
 
-1. Это **нормальный частичный запуск** (issue #2610, ADR-0111 §2.1,
-   уточнено ADR-0126). Музыкальные сэмплы не работают, но диалог/зрение — да.
+1. Это **нормальный частичный запуск** (issue #2610, ADR-0125).
+   Музыкальные сэмплы не работают, но диалог/зрение — да.
 2. Догнать Ресурсный пак на хосте (сеть нужна ЕМУ, не docker compose):
    ```bash
    ssh pi@vision-pi 'sudo bash ~/rob_box_project/docker/vision/scripts/resource_pack/apply_resource_pack.sh && \
@@ -111,7 +111,7 @@ compose про registry для этих ресурсов не знает и от
    ```
 2. Если устройств нет (Vision Pi без камеры в dev-режиме):
    `docker compose stop oak-d ceiling-camera` — стек остальных сервисов
-   должен подняться (частичный cold-start по ADR-0111).
+   должен подняться (частичный cold-start, issue #2610).
 3. Если устройства есть, но контейнер не видит — проверить
    `privileged: true` в compose и `MEM_LOW`/cgroup.
 

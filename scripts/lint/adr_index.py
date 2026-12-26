@@ -19,7 +19,7 @@
     python3 scripts/lint/adr_index.py --check   # CI: ничего не писать, выйти с 1, если порядок нарушен
 
 Проверяется: имя и номер файла, номер в заголовке, что номер не занят дважды и не взят у снятого решения, шапка,
-свежесть README.md и пути ``docs/adr/<файл>.md`` во всём репозитории.
+свежесть README.md, пути ``docs/adr/<файл>.md`` и ссылки ``ADR-NNNN §X`` во всём репозитории.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ import argparse
 import re
 import subprocess
 import sys
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -63,6 +64,13 @@ REMOVED_ROW = re.compile(r"^\| (?:<a id=\"[^\"]*\"></a>)?((?:AF-)?\d{4}) \|")
 FIRST_UNIQUE = 181
 ADR_PATH = re.compile(r"(\S*)\badr/((?:AF-)?\d{4}-[a-z0-9-]+\.md)")
 SIBLING_LINK = re.compile(r"\]\(((?:AF-)?\d{4}-[a-z0-9-]+\.md)")
+#: Номер раздела: «3», «2.10», «2а», «5.5.7».
+SECTION = r"\d{1,2}[a-zа-я]?(?:\.\d{1,2}[a-zа-я]?)*"
+#: Раздел начинает заголовок или абзац, который открывается жирным номером: «**9.2.3 Общий динамик.**».
+SECTION_HEAD = re.compile(rf"^(?:#+ +|(?:[-*] )?\*\*)(?:§ ?)?({SECTION})(?=[\s.:)]|$)")
+SECTION_ITEM = re.compile(r"^ {0,3}(\d{1,2})[.)] ")
+#: «ADR-0150 §5.1, §6.2–§6.3»: номер решения и все его разделы подряд.
+SECTION_LINK = re.compile(rf"ADR-(\d{{4}})[)»\"'`]*\s?((?:§§? ?{SECTION}[\s,;/и–-]*)+)")
 
 
 @dataclass(frozen=True)
@@ -173,10 +181,10 @@ def ours(prefix: str, content: str) -> bool:
     return "krikz/rob_box_project/" in prefix and ("/blob/develop/" in prefix or "/blob/main/" in prefix)
 
 
-def lost_paths(root: Path) -> list[str]:
-    """Упоминания ``docs/adr/<файл>.md``, которых в каталоге нет. Чужие репозитории и заготовки тестов не в счёт."""
+def grep(root: Path, pattern: str) -> Iterator[tuple[str, str, str]]:
+    """Строки файлов git с образцом: файл, номер строки, текст."""
     listing = subprocess.run(
-        ["git", "grep", "-n", "-I", "-E", r"(adr/|\]\()(AF-)?[0-9]{4}-[a-z0-9-]+\.md"],
+        ["git", "grep", "-n", "-I", "-E", pattern],
         cwd=root,
         capture_output=True,
         text=True,
@@ -184,9 +192,15 @@ def lost_paths(root: Path) -> list[str]:
         errors="replace",
         check=False,
     ).stdout
-    lost = []
     for line in listing.splitlines():
         place, number, content = line.split(":", 2)
+        yield place, number, content
+
+
+def lost_paths(root: Path) -> list[str]:
+    """Упоминания ``docs/adr/<файл>.md``, которых в каталоге нет. Чужие репозитории и заготовки тестов не в счёт."""
+    lost = []
+    for place, number, content in grep(root, r"(adr/|\]\()(AF-)?[0-9]{4}-[a-z0-9-]+\.md"):
         if place.rsplit("/", 1)[-1].startswith("test_") or place == f"docs/adr/{REMOVED}":
             continue
         names = [name for prefix, name in ADR_PATH.findall(content) if ours(prefix, content)]
@@ -198,14 +212,46 @@ def lost_paths(root: Path) -> list[str]:
     return lost
 
 
+def sections(text: str) -> set[str]:
+    """Номера разделов решения. Пункт списка — тоже раздел: «§9.1» бывает и подразделом, и пунктом 1 раздела 9."""
+    found: set[str] = set()
+    chapter = ""
+    for line in text.splitlines():
+        head = SECTION_HEAD.match(line)
+        item = SECTION_ITEM.match(line)
+        if head:
+            found.add(head.group(1))
+            chapter = head.group(1) if line.startswith("#") else chapter
+        elif item and chapter:
+            found.add(f"{chapter}.{item.group(1)}")
+    return found
+
+
+def lost_sections(root: Path) -> list[str]:
+    """Ссылки «ADR-NNNN §X» на раздел, которого в решении нет: его убрали или номер решения не тот."""
+    known = {
+        path.name[:4]: sections(path.read_text(encoding="utf-8")) for path in (root / "docs/adr").glob("[0-9]*.md")
+    }
+    gone = removed_numbers(root / "docs/adr")
+    lost = []
+    for place, number, content in grep(root, r"ADR-[0-9]{4}"):
+        for link in SECTION_LINK.finditer(content):
+            adr = link.group(1)
+            for section in re.findall(rf"§ ?({SECTION})", link.group(2)):
+                if adr in known and section not in known[adr]:
+                    twin = f"; под этим номером было и снятое — docs/adr/{REMOVED}" if adr in gone else ""
+                    lost.append(f"{place}:{number}: в ADR-{adr} нет раздела {section}{twin}")
+    return lost
+
+
 def check(root: Path) -> list[str]:
-    """Все нарушения порядка: каталог, список, номера снятых, пути."""
+    """Все нарушения порядка: каталог, список, номера снятых, пути, разделы."""
     adr_dir = root / "docs/adr"
     found, problems = collect(adr_dir)
     readme = adr_dir / README
     if not problems and (not readme.exists() or readme.read_text(encoding="utf-8") != render(found)):
         problems.append("docs/adr/README.md отстал от файлов: python3 scripts/lint/adr_index.py")
-    return problems + lost_paths(root)
+    return problems + lost_paths(root) + lost_sections(root)
 
 
 def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
