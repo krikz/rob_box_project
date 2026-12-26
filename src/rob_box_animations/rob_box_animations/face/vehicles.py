@@ -1,7 +1,7 @@
 """Emergency and driving scenes in the face's visual language.
 
-The grille doubles as a light bar (each tooth cell is a segment), the eyes
-either stay Bender's eyes lit by the flashers or turn into rotating beacons.
+The mouth doubles as a light bar of six segments, the eyes either stay the
+robot's eyes lit by the flashers or turn into rotating beacons.
 Beacons, flashers, flash patterns, the fire and the ECG are ros2leds
 ``led_matrix_effects.signals``; here they are put on the face.
 """
@@ -18,19 +18,16 @@ from led_matrix_effects.signals import (AMBER, BLUE, CHEVRON, CROSS, DISC, ECG, 
                                         fire_color, flasher, police_pattern, roadworks_pattern)
 from led_matrix_effects.signals import LAMP_R as _D
 
-from .face import EYE, EYE_RIM, Eye, Frame, Mouth, clamp, col, draw_eye, draw_mouth
+from .face import EYE, TEETH, Eye, Frame, Mouth, clamp, col, draw_eye, draw_mouth
 
 CELLS = [(1, 3), (5, 7), (9, 11), (13, 15), (17, 19), (21, 23)]
 
 
 # ------------------------------------------------------------ building blocks
 def lightbar(arr, colors, base_dim=0.15):
-    """colors: 6 entries (None = dark segment). Keeps the grille readable."""
-    draw_mouth(arr, Mouth(bright=base_dim))
-    for k, c in enumerate(colors):
-        if c is None:
-            continue
-        x0, x1 = CELLS[k]
+    """colors: 6 entries (None = dark segment)."""
+    for (x0, x1), c in zip(CELLS, colors):
+        c = TEETH * base_dim if c is None else c
         for y in (0, 1, 3, 4):
             for x in range(x0, x1 + 1):
                 if x in (1, 23) and y in (0, 4):
@@ -41,13 +38,13 @@ def lightbar(arr, colors, base_dim=0.15):
 
 # ------------------------------------------------------------ police
 def police(ticks, T=7.2):
-    """'Bender on patrol': stern eyes lit red/blue by the light bar mouth."""
+    """The robot on patrol: stern eyes lit red/blue by the light bar mouth."""
     for t in ticks:
         left, right, segs = police_pattern(t)
         f = Frame()
-        base = Eye(top=1.9, slant=1.0, gy=0.4, gx=0)
-        el = replace(base, color=EYE * 0.3 + RED * 0.7 if left else EYE * 0.8, rim=EYE_RIM * 0.7)
-        er = replace(base, color=EYE * 0.25 + BLUE * 0.75 if right else EYE * 0.8, rim=EYE_RIM * 0.7)
+        base = Eye(top=1.4, slant=1.0, gy=0.4)
+        el = replace(base, color=EYE * 0.3 + RED * 0.7 if left else EYE * 0.8)
+        er = replace(base, color=EYE * 0.25 + BLUE * 0.75 if right else EYE * 0.8)
         draw_eye(f.eye_l, el, 'l')
         draw_eye(f.eye_r, er, 'r')
         lightbar(f.mouth, segs)
@@ -71,7 +68,7 @@ def fire_truck(ticks, T=7.0):
             if int(p / 0.5) % 2:
                 segs = [s if i in (0, 5, 2, 3) else None for i, s in enumerate(segs)]
             lightbar(f.mouth, segs)
-        else:         # "огонь!" — the grille turns into flames
+        else:         # "огонь!" — the mouth turns into flames
             doom_fire(heat, rng)
             for y in range(5):
                 for x in range(25):
@@ -146,7 +143,7 @@ def road_service(ticks, T=6.0, direction=1):
 
 # ------------------------------------------------------------ roadworks beacon
 def roadworks_beacon(ticks, T=4.8):
-    """'Roadworks': amber/yellow strobe beacons instead of the eyes and rear lights, the grille is a yellow-black
+    """'Roadworks': amber/yellow strobe beacons instead of the eyes and rear lights, the mouth is a yellow-black
     hazard board crawling slowly; the flashing side of the board lights up with its beacon. Proximity alarm (#4365)."""
     for t in ticks:
         left, right = roadworks_pattern(t)
@@ -169,10 +166,10 @@ def roadworks_beacon(ticks, T=4.8):
 def accelerating(ticks, T=5.0):
     for t in ticks:
         f = Frame()
-        e = Eye(top=2.4, slant=0.6, gy=0)
+        e = Eye(top=2.2, slant=0.8, bot=6.4)
         draw_eye(f.eye_l, e, 'l')
         draw_eye(f.eye_r, e, 'r')
-        draw_mouth(f.mouth, Mouth(curve=1.0, grid=0.0, color=col(25, 25, 22)))
+        draw_mouth(f.mouth, Mouth(open=0.6, wide=0.95, smile=0.45, teeth=True))
         for arr, seed in ((f.rear_l, 1), (f.rear_r, 2)):
             r = random.Random(int(t * 30) * 7 + seed)
             ring = (_D > 3.1) & DISC
@@ -199,15 +196,15 @@ def turn(ticks, side='left', T=4.0):
         f = Frame()
         g = 2.0 if side == 'left' else -2.0
         on = (t % 0.75) < 0.45
-        e = Eye(top=0.8, gx=g, gy=0)
-        amber_eye = replace(e, color=EYE * 0.3 + AMBER * 0.7, rim=AMBER * 0.5) if on else e
+        e = Eye(gx=g)
+        amber_eye = replace(e, color=EYE * 0.3 + AMBER * 0.7) if on else e
         if side == 'left':
             draw_eye(f.eye_l, e, 'l')
             draw_eye(f.eye_r, amber_eye, 'r')
         else:
             draw_eye(f.eye_l, amber_eye, 'l')
             draw_eye(f.eye_r, e, 'r')
-        draw_mouth(f.mouth, Mouth())
+        draw_mouth(f.mouth, Mouth(smirk=0.7 if side == 'left' else -0.7, bright=0.75))
         f.rear_l, f.rear_r = R.turn_signal(t, side)
         yield f
 
@@ -216,13 +213,12 @@ def victory(ticks, T=6.0):
     fw = R.Fireworks(5)
     for t in ticks:
         f = Frame()
-        bounce = (t * 2.5) % 1.0 < 0.25
-        squeeze = 0.5 + 0.5 * math.cos(t * math.tau * 2.5)
-        e = Eye(top=0.0, bot=6.2, bot_arc=2.9 + 0.8 * squeeze, gy=-1, bot_lid_dark=True)
+        cheer = 0.5 + 0.5 * math.cos(t * math.tau * 2.5)
+        e = Eye(arc=1.0)
         draw_eye(f.eye_l, e, 'l')
         draw_eye(f.eye_r, e, 'r')
-        draw_mouth(f.mouth, Mouth(curve=1.0, shape='E1' if bounce else 'C'))
-        # party grille: a rainbow wave rolls across the teeth
+        draw_mouth(f.mouth, Mouth(open=0.6 + 0.35 * cheer, wide=0.8, smile=0.7))
+        # a rainbow wave rolls across the lips
         for x in range(25):
             h = (x / 25 - t * 0.8) % 1.0
             rgb = np.array([abs(h * 6 - 3) - 1, 2 - abs(h * 6 - 2), 2 - abs(h * 6 - 4)])

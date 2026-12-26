@@ -49,7 +49,7 @@ def _director_with_scene():
 
 
 def test_director_keeps_the_llm_scene_over_speech_with_the_voice_mouth():
-    """Сцена LLM на лице во время речи - ``face_dsl`` с уровнем рта по огибающей, а не ``talk_jaw`` без эмоции."""
+    """Сцена LLM на лице во время речи - ``face_dsl`` с уровнем рта по огибающей, а не ``talk`` без эмоции."""
     d, now = _director_with_scene()
     d.on_envelope('s1', now + 0.5, 40, [0.6] * 50, [], now)
     key, ctx = d.choose(now + 1.0)

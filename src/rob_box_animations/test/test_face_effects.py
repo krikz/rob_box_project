@@ -11,7 +11,7 @@ from rob_box_dialog import knowledge as kn
 from rob_box_animations.face import effects as E
 from rob_box_animations.face.face import IDLE_MA, SCENE_LIT_LIMIT_MA, FPS, Frame, frame_ma, tint_of
 from rob_box_animations.face.layout import CANVAS_AT, GROUP_OF, GROUP_SIZE
-from rob_box_animations.face.scene import IDLE, FaceContext, Scene
+from rob_box_animations.face.scene import FaceContext, Scene
 from rob_box_animations.face.states import SCENES
 from rob_box_animations.face_director import FaceDirector
 
@@ -22,16 +22,8 @@ EFFECTS = [('bg', v) for v in E.BACKGROUNDS] + [('fx', v) for v in E.PULSES] + [
 HEAVY = {'eyes': 'wide', 'mouth': 'teeth'}
 
 
-def scenes_peak_ma() -> float:
-    """Нынешний максимум светящейся части среди всех сцен лица (один проход каждой)."""
-    peak = 0.0
-    for spec in SCENES.values():
-        scene = Scene(spec)
-        peak = max(peak, max(frame_ma(scene.frame(i / FPS, IDLE)) - IDLE_MA for i in range(int(spec.period * FPS))))
-    return peak
-
-
-SCENES_PEAK_MA = scenes_peak_ma()
+#: Светящаяся часть сцены с фоном или чертой, мА: до предела ``SCENE_LIT_LIMIT_MA`` остаётся запас на разовый импульс.
+STEADY_MA = 900.0
 
 
 def run(slots, seconds=4.0):
@@ -84,15 +76,15 @@ def test_every_effect_renders_every_group_at_its_size_in_levels(slot, value):
 
 
 @pytest.mark.parametrize('slot, value', EFFECTS)
-def test_current_stays_under_the_heaviest_scene_pulses_only_peak_briefly(slot, value):
+def test_current_keeps_a_reserve_and_only_a_pulse_may_take_it_for_a_moment(slot, value):
     for base in ({}, HEAVY, {'eyes': 'shades', 'mouth': 'eq', 'rear': 'party'}):
         frames, _ = run({**base, slot: value})
         lit = [frame_ma(f) - IDLE_MA for f in frames]
         if slot == 'fx':
-            over = sum(m > SCENES_PEAK_MA for m in lit)
+            over = sum(m > STEADY_MA for m in lit)
             assert over <= int(E.PULSE_S[value] * FPS) + 1 and max(lit) < SCENE_LIT_LIMIT_MA, (value, base, max(lit))
         else:
-            assert max(lit) <= SCENES_PEAK_MA, (value, base, max(lit), SCENES_PEAK_MA)
+            assert max(lit) <= STEADY_MA, (value, base, max(lit))
 
 
 @pytest.mark.parametrize('bg', list(E.BACKGROUNDS))
