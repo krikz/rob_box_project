@@ -415,7 +415,7 @@ def quick_decide(text, *, source, active_group, clock) -> QuickVerdict
 
 **Step 1: Тест** — `task_delta(group_id, ops[])` валидирует операции,
 недоступный scheduler → честная ошибка (`success=False`), не молчаливая
-деградация (`docs/architecture/tts-extension-points.md`, `capability-honest`).
+деградация (`capability-honest`).
 `execution_type = FAST`, `destructive = False`.
 
 **Step 2: Реализовать** — тонкая обёртка над `TaskScheduler.update`.

@@ -9,7 +9,7 @@
 | Дата | 21.11.2026 |
 | Инициатор | Товарищ Шифу |
 | Основание | [Карточка #5014 с двумя пользовательскими сценариями](https://github.com/krikz/rob_box_project/issues/5014), [сводка шисюна с замерами, SHA и поправками](https://github.com/krikz/rob_box_project/issues/5014#issuecomment-7066724951) |
-| Связанные решения | [Провайдер и приёмник речи](0160-speech-rendering-plain-text-sink-renderer-provider-adapter.md), [границы ядра, робота и колонки](0167-dialog-core-repo-and-station-repo.md), [партитуры и лицензии](0154-score-material-for-arranger-v2.md), [честное описание возможностей TTS](../architecture/tts-extension-points.md) |
+| Связанные решения | [Провайдер и приёмник речи](0160-speech-rendering-plain-text-sink-renderer-provider-adapter.md), [границы ядра, робота и колонки](0167-dialog-core-repo-and-station-repo.md), [партитуры и лицензии](0154-score-material-for-arranger-v2.md), [как добавить голосовой сервис](../../src/rob_box_voice/README.md#как-добавить-голосовой-сервис) |
 
 ## Что получает человек
 

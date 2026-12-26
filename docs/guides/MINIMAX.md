@@ -10,7 +10,7 @@
 > типовые сценарии и troubleshooting.
 >
 > Гайд по **TTS** через MiniMax (отдельный HTTP endpoint `t2a_v2`) —
-> [`docs/guides/MINIMAX_TTS.md`](MINIMAX_TTS.md). Не путайте: это два
+> [`src/rob_box_voice/README.md`](../../src/rob_box_voice/README.md). Не путайте: это два
 > разных адаптера, два разных endpoint'а, общий только секрет `MINIMAX_API_KEY`.
 
 ---
@@ -97,7 +97,7 @@
 > smoke-теста хватает нескольких десятков запросов к `MiniMax-M3`.
 
 > **Важно.** Один и тот же ключ используется и для chat, и для TTS.
-> Если вы уже настраивали TTS-ноду (см. `MINIMAX_TTS.md`), ключ у вас
+> Если голос робота через MiniMax уже работает, ключ у вас
 > есть — повторно создавать его не нужно.
 
 ---
@@ -586,12 +586,10 @@ API key в любой record после его разрешения из ENV. Е
   MiniMax-интеграция (Accepted).
 * [ADR-0001](../adr/removed.md#0001-harness-architecture) — целевая архитектура
   харнесов (P0 foundation).
-* [`docs/guides/MINIMAX_TTS.md`](MINIMAX_TTS.md) — пользовательский гайд
-  для **MiniMax TTS** (отдельный endpoint, общий API key).
+* [`src/rob_box_voice/README.md`](../../src/rob_box_voice/README.md) — голос робота, в том числе
+  **MiniMax TTS** (отдельный endpoint, общий API key).
 * [`docs/guides/examples/minimax_llm.yaml`](examples/minimax_llm.yaml) —
   копируемый YAML-шаблон factory-конфига.
-* [`docs/guides/examples/minimax_tts.yaml`](examples/minimax_tts.yaml) —
-  yaml-шаблон для TTS-ноды.
 * [MiniMax OpenAI SDK ref](https://platform.minimax.io/docs/api-reference/text-openai-api) —
   официальный reference для Chat Completions.
 * [MiniMax Models](https://platform.minimax.io/docs/guides/models-intro) —

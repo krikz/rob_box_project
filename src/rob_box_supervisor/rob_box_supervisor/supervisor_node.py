@@ -231,8 +231,7 @@ def _dialogue_control_publisher(node: Any) -> Any:
 
 
 # AV-27 / issue #1919 — TTS picker топики (симметрично /avatar/set_voice_mode).
-# Payload — JSON в std_msgs/String, как принято в supervisor_node. См.
-# docs/architecture/tts-picker-ros-path.md §128-150.
+# Payload — JSON в std_msgs/String, как принято в supervisor_node.
 SET_VOICE_TOPIC: str = "/avatar/set_voice"
 PREVIEW_VOICE_TOPIC: str = "/avatar/preview_voice"
 PREVIEW_VOICE_RESULT_TOPIC: str = "/avatar/preview_voice/result"

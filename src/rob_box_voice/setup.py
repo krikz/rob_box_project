@@ -34,12 +34,6 @@ setup(
             existing('config/*.yaml', 'config/*.json')),
         # Пресеты стиля речи (voice_presets.yaml + voice_presets/*.txt) — в профиле робота docker/sound/config
         # (ADR-0167 Ш1а-2), в share пакета их больше нет.
-        # Prompts
-        (os.path.join('share', package_name, 'prompts'),
-            existing('prompts/*.txt', 'prompts/*.yaml')),
-        # Service definitions
-        (os.path.join('share', package_name, 'srv'),
-            existing('srv/*.srv')),
     ],
     install_requires=[
         'setuptools',

@@ -157,7 +157,7 @@
 - `docs/adr/0162-current-agent-process.md` — почему процесс один и что из hermes/agent-flow выведено.
 - `docs/adr/0163-docs-structure-and-spec-driven-deprecation.md` — карта документации, одна точка входа.
 - `docs/adr/AF-0013-incremental-delivery-over-big-bang.md` — правила размера PR.
-- `docs/architecture/tts-extension-points.md` — `capability-honest` (no silent degradation) в TTS.
+- `src/rob_box_voice/README.md` — голос робота: сервис обещает только то, что умеет, отказ слышен, а не молчит.
 - `docs/README.md` — карта документации.
 - `CONTEXT.md` — словарь терминов проекта.
 - `docs/shifu-decisions.md` — решения товарища Шифу по датам и тегам.

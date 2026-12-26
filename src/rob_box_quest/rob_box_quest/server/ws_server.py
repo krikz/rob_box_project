@@ -572,7 +572,6 @@ class Bridge(Protocol):
     #   /voice/tts/provider_state (republish tts_node на смену параметра).
     # - preview_voice: публикуем в /avatar/preview_voice — supervisor гонит синтез
     #   и публикует результат в /avatar/preview_voice/result + /avatar/preview_voice/audio.
-    # См. docs/architecture/tts-picker-ros-path.md.
     def list_voices_snapshot(self) -> dict[str, Any]:
         """Sync-снимок кэша: {voices:[VoiceInfo], active_provider, active_voice[, error]}.
 

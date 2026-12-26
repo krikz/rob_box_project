@@ -2,29 +2,16 @@
 
 Документация пакетов проекта Rob Box.
 
-## 🎤 Voice Assistant - rob_box_voice
+## 🎤 Слух и голос — rob_box_voice
 
-**Полная документация:** [`src/rob_box_voice/docs/`](../../src/rob_box_voice/docs/)
+Узлы, выбор распознавателя и голоса, как добавить новый голос — [**README.md**](../../src/rob_box_voice/README.md).
 
-AI голосовой ассистент с DeepSeek, Vosk STT, Silero TTS.
-
-### Основные документы:
-- [**README.md**](../../src/rob_box_voice/README.md) - Обзор пакета
-- [**ARCHITECTURE_OVERVIEW.md**](../../src/rob_box_voice/docs/ARCHITECTURE_OVERVIEW.md) - Архитектура системы
-- [**PHASE3_STT_IMPLEMENTATION.md**](../../src/rob_box_voice/docs/PHASE3_STT_IMPLEMENTATION.md) - STT нода
-- [**PHASE4_SOUND_IMPLEMENTATION.md**](../../src/rob_box_voice/docs/PHASE4_SOUND_IMPLEMENTATION.md) - Sound нода
-- [**PHASE5_COMMAND_IMPLEMENTATION.md**](../../src/rob_box_voice/docs/PHASE5_COMMAND_IMPLEMENTATION.md) - Command нода + Nav2
-
-### Руководства пользователя:
+Рядом:
 - [**SOUND_EFFECTS_QUICKSTART.md**](SOUND_EFFECTS_QUICKSTART.md) - Быстрый старт со звуками
 - [**SOUND_EFFECTS_INTEGRATION.md**](SOUND_EFFECTS_INTEGRATION.md) - Интеграция звуковых эффектов
 - [**MAPPING_COMMANDS.md**](MAPPING_COMMANDS.md) - Голосовые команды картографии
 - [**MAPPING_COMMANDS_SUMMARY.md**](MAPPING_COMMANDS_SUMMARY.md) - Краткое резюме команд
 - [**MAPPING_COMMANDS_TESTING.md**](MAPPING_COMMANDS_TESTING.md) - Тестирование команд
-
-### Разработка:
-- [**SILERO_QUICK_START.md**](../../src/rob_box_voice/docs/SILERO_QUICK_START.md) - Быстрый старт Silero TTS
-- [**STT_TTS_QUICK_REFERENCE.md**](../../src/rob_box_voice/docs/STT_TTS_QUICK_REFERENCE.md) - Справочник STT/TTS
 
 ## 🎨 Animations - rob_box_animations
 

@@ -465,11 +465,8 @@ Gate: golden metadata tests для sample rate/format, fallback tests, суще�
 TTS-специфичные вопросы — маппинг `TTSSettings` ↔ MiniMax T2A v2 body,
 контракт выходных данных `/voice/audio/speech`, retry-стратегия
 на стороне `tts_node`, sync vs streaming решение (sync) и raw-bytes
-vs base64 (raw hex-decode) — вынесены в отдельные документы:
-
-- [`docs/adr/removed.md#0003-minimax-tts-architecture`](docs/adr/removed.md#0003-minimax-tts-architecture) — ADR с обоснованием решений и trade-offs.
-- [`docs/architecture/minimax-tts-architecture.md`](docs/architecture/minimax-tts-architecture.md) — реализационный справочник: полные таблицы маппинга, цепочки преобразований, схема конфигурации.
-- [`docs/diagrams/minimax-tts-sequence.mmd`](docs/diagrams/minimax-tts-sequence.mmd) — sequence-диаграмма end-to-end потока.
+vs base64 (raw hex-decode) — в снятом [ADR-0003](../docs/adr/removed.md#0003-minimax-tts-architecture). Как голос устроен сейчас —
+[`src/rob_box_voice/README.md`](../src/rob_box_voice/README.md).
 
 **Ключевые решения, зафиксированные в ADR-0003:**
 
