@@ -60,6 +60,11 @@ class ChoirPiece:
         return f"{KIND}:{self.source_id}{_VERSION_MARK}"
 
     @property
+    def track_title(self) -> str:
+        """Название записи в библиотеке."""
+        return f"{self.title} (хор)"
+
+    @property
     def lyrics(self) -> str:
         """Слова новой песни для записи библиотеки."""
         parts = (self.song.verse, self.song.chorus, self.song.second) if self.song is not None else ()
@@ -109,7 +114,11 @@ def render_answer(stdout: bytes, stderr: bytes) -> Dict[str, Any]:
 
 
 class ChoirMaker:
-    """``library`` — ленивый доступ к библиотеке генераций (она поднимается позже движка), ``host`` — движок голосов."""
+    """``library`` — ленивый доступ к библиотеке генераций (она поднимается позже движка), ``host`` — движок голосов.
+    Вид записей и конец их ключа с версией раскладки — у класса: так же поётся и битбокс (:mod:`.beatbox`)."""
+
+    kind = KIND
+    version_mark = _VERSION_MARK
 
     def __init__(self, library: Callable[[], Any], *, host: Any = None, log: Callable[[], Any] = lambda: _LOG,
                  run: Callable[..., Any] = subprocess.run, clock: Callable[[], float] = time.monotonic,
@@ -126,15 +135,15 @@ class ChoirMaker:
         library = self._library()
         if library is None:
             return []
-        rows = library.list_tracks(tag=KIND, limit=SHELF_ROWS).get("tracks", ())
+        rows = library.list_tracks(tag=self.kind, limit=SHELF_ROWS).get("tracks", ())
         ready = [row for row in rows
-                 if row.get("kind") == KIND and str(row.get("request_key") or "").endswith(_VERSION_MARK)
+                 if row.get("kind") == self.kind and str(row.get("request_key") or "").endswith(self.version_mark)
                  and (library.root_dir / str(row["id"]) / "track.mp3").exists()]
         return sorted(ready, key=lambda row: str(row.get("last_played_at") or ""))
 
     def named(self, names: Sequence[str]) -> Optional[Dict[str, Any]]:
         """Готовый хор под одним из названий, в любом падеже: «инспектора гаджета» — тот же «инспектор гаджет»."""
-        shelf = [(row, {name_key(tag) for tag in row["tags"] if tag != KIND}) for row in self.shelf()]
+        shelf = [(row, {name_key(tag) for tag in row["tags"] if tag != self.kind}) for row in self.shelf()]
         return next((row for key in map(name_key, names) if key for row, known in shelf if key in known), None)
 
     def ready(self, piece: ChoirPiece) -> Optional[Dict[str, Any]]:
@@ -171,24 +180,30 @@ class ChoirMaker:
             out = Path(folder) / "choir.mp3"
             answer = self._render(piece, Path(folder) / "order.json", out)
             if not answer.get("ok"):
-                self._log().warning(f"⚠️ [choir] «{piece.title}» {piece.source_id} не спет: {answer.get('error')}")
+                self._log().warning(f"⚠️ [{self.kind}] «{piece.title}» {piece.source_id} не спет: "
+                                    f"{answer.get('error')}")
                 return ChoirTrack(title=piece.title, reason="render")
             saved = library.save_track(
-                out.read_bytes(), prompt=piece.title, title=f"{piece.title} (хор)", kind=KIND, gen_provider=PROVIDER,
-                request_key=piece.request_key, work_id=piece.work, tags=[KIND, *piece.names], sample_rate=48000,
+                out.read_bytes(), prompt=piece.title, title=piece.track_title, kind=self.kind, gen_provider=PROVIDER,
+                request_key=piece.request_key, work_id=piece.work, tags=[self.kind, *piece.names], sample_rate=48000,
                 duration_ms=int(float(answer["seconds"]) * 1000), bpm_nominal=int(answer["bpm"]),
                 lyrics=piece.lyrics)
+            if saved.get("success"):
+                self.keep(Path(folder), Path(str(saved["path"])))
         if not saved.get("success"):
-            self._log().warning(f"⚠️ [choir] «{piece.title}» не сохранён: {saved.get('error')}")
+            self._log().warning(f"⚠️ [{self.kind}] «{piece.title}» не сохранён: {saved.get('error')}")
             return ChoirTrack(title=piece.title, reason="no_track")
         track_id = str(saved["id"])
         library.generated.note(track_id)  # «этот трек» (#4216): сделанный сейчас
         enforce_quota(library, protect=[track_id])
-        self._log().info(f"🎶 [choir] «{piece.title}» {piece.source_id}: {answer['seconds']} с песни за "
+        self._log().info(f"🎶 [{self.kind}] «{piece.title}» {piece.source_id}: {answer['seconds']} с песни за "
                          f"{self._clock() - started:.0f} с ({answer.get('voices')} партий, {answer.get('spent')}, "
                          f"рингтонов темы {len(piece.theme)}, слова партитуры: {'да' if answer.get('words') else 'нет'})"
                          f" → {track_id}")
         return ChoirTrack(track_id, piece.title)
+
+    def keep(self, folder: Path, mp3: Path) -> None:
+        """Что ещё из папки заказа положить рядом с записью ``mp3``: хору — ничего."""
 
     def _render(self, piece: ChoirPiece, order: Path, out: Path) -> Dict[str, Any]:
         order.write_text(json.dumps(piece.order(out), ensure_ascii=False), encoding="utf-8")
@@ -213,7 +228,7 @@ class ChoirMaker:
                 piece = source()
                 made = self.make(piece) if piece is not None else ChoirTrack(title=title, reason="words")
             except Exception as exc:  # noqa: BLE001 — сбой не роняет ноду, но и не молчит
-                self._log().error(f"❌ [choir] «{title}»: {type(exc).__name__}: {exc}")
+                self._log().error(f"❌ [{self.kind}] «{title}»: {type(exc).__name__}: {exc}")
                 made = ChoirTrack(title=title, reason="internal")
             finally:
                 self._title = ""

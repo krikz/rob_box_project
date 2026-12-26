@@ -41,6 +41,7 @@ from dataclasses import replace
 from functools import partial
 from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
+from rob_box_dialog.knowledge import beatbox_asked
 from rob_box_music import knowledge as kn
 from rob_box_music.instruments import LeadChoice, lead_choice
 from rob_box_music.dj_line import persona_title, set_not_found_text, tracks_word
@@ -899,6 +900,8 @@ class RequestMusicTool(MCPTool):
         self.backing: Optional[BackingDeck] = None
         #: «Спой хором …» (#5542): мелодия голосами Химеры — ``choir_order.ChoirOrder``, ставит ``mcp_server``.
         self.choir: Any = None
+        #: «Зачитай битбокс» (#5542) — ``beatbox_order.BeatboxOrder``, ставит ``mcp_server``.
+        self.beatbox: Any = None
         #: Громкость музыки по словам заказа («только негромко»): шаг мастер-фейдера ставит ``mcp_server`` (``order_level``).
         self.level: Optional[LevelSetter] = None
         #: Правка играющего (#4029) — тул ``edit_music``: редактор один с сетом (#6949), как и способ играть, и
@@ -1215,13 +1218,16 @@ def code_call(tool: RequestMusicTool, intent: str, text: str, mood: Optional[str
 def early_answer(tool: RequestMusicTool, set_id: Optional[str], intent: str, text: str, heard_text: Optional[str],
                  turn_id: Optional[str], chat: Optional[str] = None,
                  recited: Optional[str] = None) -> Optional[MCPToolResult]:
-    """Заказ, который до выбора пути не доходит: в этом ходе уже запущен сет ``set_id`` или просили хор — «спой хором
-    X», «сочини и спой хором» (#5542), «сыграй X и спой» (#4014). Хора нет (``tool.choir``) — путь прежний, с честным
-    отказом. «Сыграй вживую» под сетом меняет, чем он играет, а не ставит вместо него трек (#6949)."""
+    """Заказ, который до выбора пути не доходит: в этом ходе уже запущен сет ``set_id``, просили битбокс (#5542) или
+    хор — «спой хором X», «сочини и спой хором» (#5542), «сыграй X и спой» (#4014). Хора нет (``tool.choir``) — путь
+    прежний, с честным отказом. «Сыграй вживую» под сетом меняет, чем он играет, а не ставит вместо него трек
+    (#6949)."""
     if set_id is not None:
         return tool_result({"ok": False, "reason": SET_PLAYING, "set_id": set_id,
                             "detail": "сет запущен в этом ходе и играет — заказ его не заменяет"},
                            "музыка не заменена")
+    if tool.beatbox is not None and beatbox_asked(text):
+        return tool.beatbox.start(tool, text, turn_id, chat=chat)
     turned = tool.render.instead_of_order(heard_text or text)
     if turned is not None:
         return MCPToolResult(success=True, data=turned)

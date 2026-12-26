@@ -10,7 +10,7 @@ from typing import Any, Dict, Optional, Tuple
 
 #: Значения ``data["pending"]``, при которых тул только ПРИНЯЛ фоновый заказ, а не исполнил его.
 #: «выполнен успешно» про такой заказ — ложь: исход скажет поток, когда закончит (#5092, ADR-0148).
-PENDING_ORDERS = ("song", "instrumental", "choir", "choir_song")
+PENDING_ORDERS = ("song", "instrumental", "choir", "choir_song", "beatbox")
 #: ``data["status"]`` результата, при котором действие идёт, а исход придёт событием владельца: клип Химеры зазвучал
 #: (``chimera_perform``, стадия ``started``), «спел» скажет событие конца. Тот же статус читает диалог
 #: (``rob_box_dialog.execute.owner_event``). «завершился с ошибкой: None» про такое действие — ложь (#5542).
