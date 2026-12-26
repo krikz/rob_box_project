@@ -18,7 +18,8 @@ from rob_box_mcp_tools.engine.choir_order import asked_piece, piece_of
 from rob_box_mcp_tools.engine.known_piece import knows_order
 from rob_box_mcp_tools.engine.request_slots import Catalog
 from rob_box_mcp_tools.engine.search import find
-from rob_box_music.rtttl import parse_rtttl
+from rob_box_music.arrange.hook import from_rtttl
+from rob_box_music.rtttl import parse_rtttl, rtttl_meter
 
 from .test_issue_3609_title_by_words import Model, _order, _parse, _title, piece_chain, score_catalog, slot_parser
 
@@ -63,6 +64,19 @@ def test_a_song_is_a_whole_melody(song):
 
 def test_every_song_has_its_own_record():
     assert len(records()) == len(songs())
+
+
+def test_the_notes_say_the_meter():
+    """По нему хук сета знает: пауза в начале записи — место первой ноты в такте."""
+    said = {name: rtttl_meter(record["rtttl"]) for name, record in records().items()}
+    assert said == {slug(song["names"][0]): tuple(map(int, song["meter"].split("/"))) for song in songs()}
+
+
+def test_a_set_puts_the_strong_beat_under_the_kick():
+    """«В ле-су ро-ди-лась»: на «раз» — «ле-», а не затакт «в». Раньше так сдвигались 49 песен из 101."""
+    hook, _key = from_rtttl(records()["v_lesu_rodilas_yolochka"]["rtttl"], "x", 100, 0, "major")
+    top = hook.notes[0].midi
+    assert [(note.beat, note.midi - top) for note in hook.notes[:4]] == [(0.0, 0), (0.5, 0), (1.0, -2), (1.5, 0)]
 
 
 # ── Имена ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
