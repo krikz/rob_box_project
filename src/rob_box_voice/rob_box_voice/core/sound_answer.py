@@ -1,16 +1,12 @@
-"""Режим «отвечай звуками» (ADR-0175 §1.2): решение хода, не второй путь звука.
+"""Режим «отвечай звуками» (ADR-0175 §1.2): вместо слов — крик зверя. Решение хода, не второй путь звука.
 
-Хост публикует набор клипов манифестом (идентификатор → файл, версия, sha256).
-Код сопоставляет короткую реакцию с идентификатором и просит штатный
-``play_sound`` (``/voice/sound/trigger`` → ``SoundEvent``). Файлов здесь нет:
-пока каталог ``sound_answer_clip_dir`` пуст, владелец честно отвечает
-``skipped{not_found}``, и фраза успеха из этого не строится.
+Набор криков — манифест (идентификатор → файл, версия, sha256) и файлы в ``sound_answer_clip_dir``. Код сопоставляет
+реакцию с идентификатором и просит штатный ``play_sound`` (``/voice/sound/trigger`` → ``SoundEvent``). Файла нет —
+робот отвечает словами.
 
-Режим живёт в сессии разговора. «Стоп» рвёт текущий клип (штатный
-``/voice/sound/stop``). «Обычным голосом» режим снимает; фразу об этом уже
-строит ``set_voice``, вторая реплика не добавляется. Ответ с числом, именем
-или причиной ошибки звуком не подменяется. Звуковая реакция не подтверждает
-другое действие: «спел» / «сказал» — только из фактического ``finished``.
+Режим живёт в сессии разговора. «Стоп» рвёт текущий крик (штатный ``/voice/sound/stop``). «Обычным голосом» режим
+снимает; фразу об этом уже строит ``set_voice``, вторая реплика не добавляется. Ответ с числом, именем или причиной
+ошибки звуком не подменяется. Крик — весь ответ: слов после него нет.
 """
 
 from __future__ import annotations
@@ -21,27 +17,12 @@ import os
 import unicodedata
 import uuid
 from dataclasses import dataclass
-from typing import Any, Mapping, Optional, Sequence, Tuple
+from typing import Any, Optional, Sequence, Tuple
 
-from rob_box_dialog_msgs.msg import SoundEvent
-
-#: Кадр сессии. В запиненном ядре v0.7.14 его нет в ``SCENE_KINDS`` — хост держит режим сам
-#: и снимает его на ``reset`` (новая сессия: ``session_generation`` +1) и на «обычным голосом».
-SCENE_KIND = "SoundAnswer"
-#: Имя параметра ноды: каталог файлов манифеста. Пустой — пакета §0.1 ещё нет.
+#: Имя параметра ноды: каталог файлов манифеста. Пустой — криков нет, робот отвечает словами.
 CLIP_DIR_PARAM = "sound_answer_clip_dir"
 #: Имя параметра: путь манифеста. Путь по умолчанию — файл пакета, не чужой каталог.
 MANIFEST_PARAM = "sound_answer_manifest"
-#: Пять идентификаторов заглушки, пока пакета §0.1 нет. Других здесь не появляется.
-STUB_IDS: Tuple[str, ...] = ("bird", "seal", "elephant", "alligator", "growl")
-#: Роль реакции → идентификатор заглушки. Роль выбирает код, не модель.
-ROLE_CLIPS: Mapping[str, str] = {
-    "greeting": "bird",
-    "surprise": "seal",
-    "confirm": "elephant",
-    "question": "alligator",
-    "refuse": "growl",
-}
 #: Закрытые формы включения. Не регекс: сверка по словам после вейка.
 ENABLE_FORMS: Tuple[Tuple[str, ...], ...] = (
     ("отвечай", "звуками"),
@@ -144,13 +125,7 @@ _ERROR_FORMS = frozenset(
         "сбоя",
     }
 )
-#: Подпись клипа в данных действия. Фразу успеха из неё строить нельзя — только из ``finished``.
-CLIP_FIELD = "clip_id"
-FINISHED_FIELD = "playback"
-FINISHED_VALUE = "finished"
 
-_KIND_FINISHED = int(getattr(SoundEvent, "KIND_FINISHED", 1))
-_KIND_SKIPPED = int(getattr(SoundEvent, "KIND_SKIPPED", 2))
 _NUMBER_WORDS = frozenset(NUMBER_WORDS)
 
 
@@ -165,7 +140,7 @@ class Clip:
 
 @dataclass(frozen=True)
 class Manifest:
-    """Опубликованный набор: версия, sha256 и клипы. Пустой набор — честный «пакета нет»."""
+    """Опубликованный набор: версия, sha256 и клипы. Пустой набор — криков нет, робот отвечает словами."""
 
     version: str
     sha256: str
@@ -191,9 +166,8 @@ class AnswerChoice:
 class ModeOutcome:
     """Исход шага режима. Фразу лога строит код из этих полей, не из текста ответа.
 
-    ``action`` — что сделал код: ``enabled`` / ``disabled`` / ``clip`` / ``no_clip`` /
-    ``stopped``. ``clip_id`` пуст, когда клипа в этом шаге нет. ``reason`` — почему так
-    вышло (``catalog_empty``, ``precise``, ``no_file``, роль клипа, форма команды).
+    ``action`` — что сделал код: ``enabled`` / ``disabled`` / ``clip`` / ``no_clip``. ``clip_id`` пуст, когда клипа
+    в этом шаге нет. ``reason`` — почему так вышло (``no_catalog``, ``precise``, ``no_file``, роль клипа).
     """
 
     action: str
@@ -210,7 +184,6 @@ _ACTION_LINES = {
 }
 #: Фраза исхода «клипа нет» по причине. Нет причины в таблице — причина пишется как есть.
 _NO_CLIP_LINES = {
-    "catalog_empty": "клипа нет (каталог пуст)",
     "no_catalog": "клипа нет (каталог пуст)",
     "precise": "клипа нет (точный текст)",
 }
@@ -222,15 +195,13 @@ def log_line(outcome: ModeOutcome) -> str:
         return f"{LOG_PREFIX} {_ACTION_LINES[outcome.action]}"
     if outcome.action == "clip":
         return f"{LOG_PREFIX} клип '{outcome.clip_id}'"
-    if outcome.action == "stopped":
-        return f"{LOG_PREFIX} '{outcome.reason}' оборвал клип"
     if outcome.reason == "no_file":
         return f"{LOG_PREFIX} клипа нет (файла нет: '{outcome.clip_id}')"
     return f"{LOG_PREFIX} {_NO_CLIP_LINES.get(outcome.reason, 'клипа нет (' + outcome.reason + ')')}"
 
 
 def default_manifest() -> str:
-    """Манифест-заглушка из пакета. На роботе его подменяет конфиг, смонтированный томом.
+    """Манифест из пакета.
 
     Вне ROS-рантайма (тесты) — файл пакета рядом с модулем. Ноду звука за этим путём не
     импортируем: она на импорте требует ``audio_common_msgs``.
@@ -324,21 +295,6 @@ def choose(text: str, manifest: Manifest, known_names: Sequence[str] = ()) -> An
     return AnswerChoice(clip.clip_id, False, clip.role)
 
 
-def finished_phrase(kind: int, reason: str = "") -> Optional[str]:
-    """«Сказал» — только из фактического ``finished``. ``started`` и ``skipped`` молчат.
-
-    Пропуск не подтверждает действие: причины разные, фразы успеха нет ни у одной.
-    """
-    if int(kind) != _KIND_FINISHED or reason:
-        return None
-    return "Сказал."
-
-
-def skipped(kind: int) -> bool:
-    """Исход — пропуск, а не конец проигрывания."""
-    return int(kind) == _KIND_SKIPPED
-
-
 def _clips(raw: object) -> Tuple[Clip, ...]:
     if not isinstance(raw, list):
         return ()
@@ -424,9 +380,9 @@ class Mode:
 
 
 class SoundAnswerGate:
-    """Решение хоста: клип вместо речи, точный текст остаётся речью, фраза успеха — только из ``finished``.
+    """Решение хоста: крик вместо речи, точный текст остаётся речью.
 
-    Каталог читается с диска на каждое решение: конфиг смонтирован томом, пакет §0.1 подъедет без пересборки.
+    Каталог читается с диска на каждое решение: он смонтирован томом, набор можно сменить без пересборки.
     """
 
     def __init__(
@@ -438,7 +394,6 @@ class SoundAnswerGate:
         # Вызов без аргументов → имена, известные диалогу сейчас. Статический кортеж его не заменяет.
         self.name_source = name_source
         self.mode = Mode()
-        self._pending: dict = {}
         # Последний исход, который хост ещё не залогировал. ``None`` — логировать нечего.
         self.last_outcome: Optional[ModeOutcome] = None
 
@@ -450,8 +405,6 @@ class SoundAnswerGate:
     def observe(self, text: str, session_id: str, session_generation: int) -> str:
         """Команда человека до хода. ``stop`` режим не снимает: рвётся только текущий клип.
 
-        Ожидание клипа ``stop`` тоже не чистит — это делает :meth:`stop_pending`, когда обрыв
-        реально дошёл до владельца клипа. Команда без обрыва «Сказал.» не отменяет.
         Исход включения и снятия остаётся в :attr:`last_outcome` — строку лога строит хост.
         """
         self._drop_if_new_session(session_id, session_generation)
@@ -467,110 +420,55 @@ class SoundAnswerGate:
     def active(self, session_id: str, session_generation: int) -> bool:
         return self.mode.live(session_id, session_generation)
 
-    def instead_of_speech(self, text: str, session_id: str, session_generation: int, request_id: str) -> Optional[str]:
+    def instead_of_speech(self, text: str, session_id: str, session_generation: int) -> Optional[str]:
         """Идентификатор клипа вместо этой реплики, либо ``None`` — реплика звучит речью.
 
         Точный текст (число, имя, причина ошибки) клипом не подменяется и в пару к клипу не идёт.
-        Клипа нет в каталоге или файла нет — тоже речь: врать «сказал» нечем. Почему клипа нет,
-        остаётся в :attr:`last_outcome` — строку лога из него строит хост, не этот модуль.
+        Клипа нет в каталоге или файла нет — тоже речь. Почему клипа нет, остаётся в :attr:`last_outcome` —
+        строку лога из него строит хост, не этот модуль.
         """
         if not self.mode.live(session_id, session_generation) or not (text or "").strip():
             return None
         if classify(text):
             return None
-        choice = choose(text, load_manifest(self.manifest_path), self.names())
-        if choice.precise:
-            self.last_outcome = ModeOutcome("no_clip", reason="precise")
-            return None
+        manifest = load_manifest(self.manifest_path)
+        choice = choose(text, manifest, self.names())
         if choice.clip_id is None:
-            self.last_outcome = ModeOutcome("no_clip", reason=choice.reason or "no_catalog")
+            self.last_outcome = ModeOutcome("no_clip", reason=choice.reason)
             return None
-        clip = load_manifest(self.manifest_path).by_id(choice.clip_id)
+        clip = manifest.by_id(choice.clip_id)
         if clip is None or not file_ready(self.clip_dir, clip):
             self.last_outcome = ModeOutcome("no_clip", clip_id=choice.clip_id, reason="no_file")
             return None
-        self._pending[request_id] = choice.clip_id
         self.last_outcome = ModeOutcome("clip", clip_id=choice.clip_id, reason=choice.reason)
         return choice.clip_id
-
-    def stop_pending(self) -> Tuple[str, ...]:
-        """«Стоп» дошёл до владельца клипа: ждущие клипы больше не подтверждаются «Сказал.»."""
-        pending = tuple(self._pending)
-        self._pending.clear()
-        return pending
 
     def take_outcome(self) -> Optional[ModeOutcome]:
         """Забрать последний исход и забыть его. Хост логирует каждый исход один раз."""
         outcome, self.last_outcome = self.last_outcome, None
         return outcome
 
-    def trigger_payload(self, clip_id: str, request_id: str) -> str:
-        """Тело ``/voice/sound/trigger``: тот же JSON, что у ``play_sound``."""
-        return json.dumps({"sound": clip_id, "request_id": request_id}, ensure_ascii=False)
-
-    def new_request_id(self) -> str:
-        return uuid.uuid4().hex[:8]
-
-    def on_finished(self, request_id: str, kind: int, reason: str = "") -> Optional[str]:
-        """Фраза кода, когда клип этого режима доиграл. ``started`` ещё не конец — ожидание живёт.
-
-        Чужой звук и любой пропуск молчат. Пропуск ожидание снимает: второй фразы из него не будет.
-        """
-        if request_id not in self._pending:
-            return None
-        if int(kind) not in (_KIND_FINISHED, _KIND_SKIPPED):
-            return None
-        self._pending.pop(request_id, None)
-        return finished_phrase(kind, reason)
-
     def _drop_if_new_session(self, session_id: str, session_generation: int) -> None:
-        """``reset`` поднимает поколение сессии при том же ``session_id`` — режим и ожидание снимаются."""
+        """``reset`` поднимает поколение сессии при том же ``session_id`` — режим снимается."""
         if self.mode.session_id and (
             self.mode.session_id != session_id or int(session_generation) != self.mode.generation
         ):
             self.mode = Mode(False, session_id, int(session_generation))
-            self._pending.clear()
-
-
-class StopFlag:
-    """Поколение «стоп». ``sd.stop()`` гасит и естественный конец, поэтому конец клипа им не доказывается.
-
-    ``set`` до старта потока не теряется: ``arm`` флаг не снимает, ``aborted`` видит поколение,
-    которое стоп уже поднял. ``clear`` остаётся для теста и для конца проигрывания, не для старта.
-    """
-
-    def __init__(self) -> None:
-        self.generation = 0
-        self._set = False
-
-    def set(self) -> None:
-        self._set = True
-        self.generation += 1
-
-    def clear(self) -> None:
-        self._set = False
-
-    def is_set(self) -> bool:
-        return self._set
 
 
 class SpeechAsClip:
-    """``ports.say``: в режиме неточный ответ уходит клипом, точный — прежней речью, второй реплики нет.
+    """``ports.say``: в режиме неточный ответ уходит криком, точный — прежней речью, второй реплики нет.
 
-    Хост ставит это вместо метода порта. ``stopped`` — поколение обрыва: «стоп» поднимает его, поток
-    проигрывания сверяет и не публикует ``finished`` на оборванный клип.
+    Хост ставит этот объект вместо метода порта. Параметры названы поимённо: ядро по ним узнаёт, что порт понимает
+    ``boundary`` (#4207). За ``*args`` их не видно, и «хватит» рвало счёт посередине числа.
     """
 
-    def __init__(
-        self, gate: SoundAnswerGate, say: Any, publish: Any, session: Any, stopped: Optional[Any] = None
-    ) -> None:
+    def __init__(self, gate: SoundAnswerGate, say: Any, publish: Any, session: Any, log: Any) -> None:
         self.gate = gate
         self._say = say
         self._publish = publish
         self._session = session
-        self.stopped = stopped if stopped is not None else StopFlag()
-        self.clips: list = []
-        self.spoken: list = []
+        self._log = log
 
     def __call__(
         self,
@@ -582,76 +480,26 @@ class SpeechAsClip:
         boundary: str = "none",
     ) -> str:
         snap = self._session.snapshot
-        request_id = self.gate.new_request_id()
         # Поколение сессии, не эпоха: стоп эпохи поднимает, режим после него жив (ADR-0175 §1.2).
-        clip_id = self.gate.instead_of_speech(text, snap.session_id, _session_generation(snap), request_id)
-        # Исход шага забирает хост (:func:`take_speech_outcome`) и пишет его в лог. Здесь логгера нет.
+        clip_id = self.gate.instead_of_speech(text, snap.session_id, _session_generation(snap))
+        self.report()
         if clip_id is None:
-            self.spoken.append(text)
             if boundary != "none":
                 return self._say(turn_id, epoch, text, voice, emotion, boundary=boundary)
             return self._say(turn_id, epoch, text, voice, emotion)
-        self.clips.append(clip_id)
-        self._publish(self.gate.trigger_payload(clip_id, request_id))
+        self._publish(trigger_payload(clip_id))
         return ""
 
-    def stop(self) -> None:
-        """«Стоп» текущего клипа: поколение обрыва, по которому поток не скажет ``finished``."""
-        self.stopped.set()
-
-    def say_finished(self, turn_id: str, epoch: int, phrase: str) -> str:
-        """Фраза кода из ``finished`` — исходной речью, не клипом. Иначе «Сказал.» сам станет звуком."""
-        self.spoken.append(phrase)
-        return self._say(turn_id, epoch, phrase)
+    def report(self) -> None:
+        """Строка лога из последнего исхода режима. Исхода нет — строки нет: тишина тоже честная."""
+        outcome = self.gate.take_outcome()
+        if outcome is not None:
+            self._log(log_line(outcome))
 
 
-def take_speech_outcome(clip: Any) -> Optional[ModeOutcome]:
-    """Исход последнего шага обёртки. Хост логирует его и забывает — второй строки из того же шага нет."""
-    gate = getattr(clip, "gate", None)
-    take = getattr(gate, "take_outcome", None)
-    return take() if take is not None else None
-
-
-def phrase_from_event(clip: Any, msg: Any) -> Optional[str]:
-    """Фраза кода из события звука, если это клип режима и исход — ``finished`` без причины. Иначе ``None``."""
-    return clip.gate.on_finished(
-        str(getattr(msg, "request_id", "") or ""), int(getattr(msg, "kind", -1)), str(getattr(msg, "reason", "") or "")
-    )
-
-
-def aborted(stopped: Any, generation: int) -> bool:
-    """Поток клипа оборван, если «стоп» случился после старта этого проигрывания.
-
-    «Стоп» до входа в поток поколение не сбрасывает: он запоминается и виден здесь же.
-    """
-    return bool(getattr(stopped, "is_set", lambda: False)()) and int(generation) <= _generation(stopped)
-
-
-def arm(stopped: Any) -> int:
-    """Поколение на старте проигрывания. «Стоп» до входа в поток не забывается.
-
-    Раньше флаг здесь снимался: STOP, пришедший между запросом и стартом потока, клип
-    доигрывал и подтверждался. Теперь ранний стоп остаётся стопом.
-    """
-    return _generation(stopped)
-
-
-def clip_outcome(stopped: Any, generation: Optional[int], played: bool) -> Optional[str]:
-    """Исход клипа режима: ``stopped`` / ``finished`` / ``None`` (это не клип режима).
-
-    ``generation is None`` — обычный эффект: «стоп» рации его исход не перекрашивает,
-    решает то, что вернул ``play_audio``. Клип режима с поднятым флагом — ``stopped``,
-    даже если устройство отчиталось об успешном конце (``sd.stop()`` гасит и естественный).
-    """
-    if generation is None:
-        return None
-    if aborted(stopped, generation):
-        return "stopped"
-    return "finished" if played else None
-
-
-def _generation(stopped: Any) -> int:
-    return int(getattr(stopped, "generation", 0))
+def trigger_payload(clip_id: str) -> str:
+    """Тело ``/voice/sound/trigger``: тот же JSON, что у ``play_sound``."""
+    return json.dumps({"sound": clip_id, "request_id": uuid.uuid4().hex[:8]}, ensure_ascii=False)
 
 
 def _session_generation(snapshot: Any) -> int:

@@ -10,7 +10,7 @@ YAML узлов здесь **нет** (#6302, опись уборки §3.3/§15
 | Файл | Кто читает |
 |---|---|
 | `accent_replacements.json` | словарь ударений TTS |
-| `sound_answer_manifest.json` | `core/sound_answer.py` — манифест звуковых ответов (ADR-0175) |
+| `sound_answer_manifest.json` | `core/sound_answer.py` — крики режима «отвечай звуками» (ADR-0175) |
 
 ## Правило (1:1, ADR-0004, issue #1004)
 

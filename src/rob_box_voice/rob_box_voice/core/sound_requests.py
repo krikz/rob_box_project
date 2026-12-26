@@ -38,6 +38,8 @@ SKIP_SILENCED = "silenced"
 #: Причины пропуска звука (``SoundEvent.reason``).
 SKIP_BUSY, SKIP_VOICE_STREAM, SKIP_NOT_FOUND, SKIP_ERROR = "busy", "voice_stream", "not_found", "error"
 SKIP_SUPERSEDED = "superseded"
+#: Звук оборван стопом: Химера или клип режима «отвечай звуками».
+SKIP_CANCELLED = "cancelled"
 #: Ждущий запрос: (файл звука, триггер, request_id). Источник («chimera») лежит в ``_queued_source``
 #: по ``request_id``: ``_pending_source`` к доигрыванию очереди уже сброшен, и обрыв потерял бы метку.
 Queued = Tuple[str, str, str]
@@ -98,10 +100,11 @@ class SoundRequestsMixin:
         return ""
 
     def abort_request(self, request_id: str) -> bool:
-        """Оборвать звук Химеры по ``request_id``. ``True`` — он играл и поток прерван.
+        """Оборвать звук по ``request_id``: клип Химеры или режима «отвечай звуками». ``True`` — он играл и поток
+        прерван.
 
-        Голый ``STOP`` рации сюда не входит: тот закрывает голосовой стрим, а не эффект. Чужой звук (не этот
-        ``request_id``) не трогается. Поток, увидев пометку, публикует ``skipped``, а не ``finished``.
+        Чужой звук (не этот ``request_id``) не трогается. Поток, увидев пометку, публикует ``skipped``, а не
+        ``finished``.
         """
         with self._play_lock:
             current = getattr(self, "_request_id", "")
@@ -113,11 +116,11 @@ class SoundRequestsMixin:
         manager = getattr(self, "playback_manager", None)
         stop = getattr(manager, "stop_playback", None)
         if stop is not None:
-            stop("chimera")
+            stop("sound_node")
         return True
 
     def aborted(self, request_id: str) -> bool:
-        """Поток Химеры оборван стопом, а не доиграл."""
+        """Звук оборван стопом, а не доиграл."""
         return bool(request_id) and getattr(self, "_aborted", "") == request_id
 
     def release_channel(self) -> None:
