@@ -20,6 +20,7 @@ import pytest
 
 from rob_box_mcp_tools.engine.gen import choir as gc
 from rob_box_mcp_tools.engine.gen.beatbox import BeatPiece
+from rob_box_mcp_tools.engine.gen.choir_lips import kept_vowels
 from rob_box_music.arrange.beatbox import rap_loop
 from rob_box_music.arrange.choir import NA, Beat, ChoirPlan, ChoirSong, Clip, Voice
 from rob_box_music.material import SungPart, from_json, to_json
@@ -233,6 +234,8 @@ def test_a_ringtone_order_is_sung_mixed_and_encoded(studio, tmp_path):
     assert len(engine.sung) == len(set(engine.sung)) == answer["jobs"] <= answer["voices"] + 2 * answer["bars"]
     assert len(engine.encoded) / cm.RATE == pytest.approx(answer["seconds"], abs=0.06) and engine.encoded.any()
     assert set(answer["spent"]) == {"plan", "sing", "mix", "encode"}
+    lips = kept_vowels(str(out))  # губы под пение - окно на 40 мс, от первой доли
+    assert len(lips) == pytest.approx(answer["seconds"] * 25, abs=2) and lips.index("1") in (8, 9)
 
 
 def test_a_score_order_is_sung_in_its_own_meter(studio, tmp_path):

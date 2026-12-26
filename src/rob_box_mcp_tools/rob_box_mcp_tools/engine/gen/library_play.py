@@ -24,6 +24,7 @@ from .audio import LOOP_KIND, AudioUnavailable, audio_track, pass_seconds, play_
 from .beatbox import KIND as BEATBOX_KIND
 from .choir import KIND as CHOIR_KIND
 from .choir_levels import choir_levels, repeated_levels
+from .choir_lips import kept_vowels
 
 #: Запуск трека кэша мостом ожидания: ``(AudioTrack, Program петли, факты снимка) -> результат play``.
 HoldStart = Callable[[Any, Any, Mapping[str, Any]], Dict[str, Any]]
@@ -47,6 +48,16 @@ def content_fact(info: Mapping[str, Any]) -> Dict[str, str]:
     if kind in ("instrumental", LOOP_KIND):
         return {}
     return {"content": MUSIC_PIECE if kind == "cover" else MUSIC_SONG}
+
+
+def mouth(info: Mapping[str, Any], track: Any) -> Dict[str, str]:
+    """Чем рот робота движется с записью, где поёт или стучит голос: громкость и, если записаны, гласные. Другой
+    записи — ничего."""
+    levels = choir_levels(track.path) if info.get("kind") in (CHOIR_KIND, BEATBOX_KIND) else ""
+    if not levels:
+        return {}
+    rows = {"choir_levels": levels, "choir_vowels": kept_vowels(str(info["path"]))}
+    return {name: repeated_levels(row, track.passes, pass_seconds(track)) for name, row in rows.items()}
 
 
 def play_library_track(node: Any, library: Any, track_id: str, clock: Callable[[], float] = time.time,
@@ -77,18 +88,13 @@ def play_library_track(node: Any, library: Any, track_id: str, clock: Callable[[
     title = str(info.get("title") or "")
     facts = {"enabled": False, "title": title, "source": "generated", "library_id": track_id,
              "bpm": info.get("bpm_nominal") or None, **description_facts(info), **({} if hold else content_fact(info))}
-    voiced = info.get("kind") in (CHOIR_KIND, BEATBOX_KIND)  # рот робота движется с записью
-    levels = choir_levels(track.path) if hold is None and voiced else ""
-    levels = repeated_levels(levels, track.passes, pass_seconds(track))
     dj_set = getattr(node, "_dj_set_tool", None)
     if dj_set is not None:
         dj_set.give_way("music_library")
     if hold:
         started = hold(track, program, facts)
-    elif levels:
-        started = owner.play(program, dj=facts, once=True, choir_levels=levels)
     else:
-        started = owner.play(program, dj=facts, once=True)
+        started = owner.play(program, dj=facts, once=True, **mouth(info, track))
     result = confirmed(started, getattr(node, "_music_confirm", None))
     data = {**result, "library_id": track_id, "title": title, "duration_s": round(play_seconds(track), 1)}
     if not result.get("ok"):
