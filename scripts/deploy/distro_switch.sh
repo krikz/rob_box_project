@@ -33,7 +33,6 @@
 #   DISTRO_SWITCH_SSH   команда до платы, слова через пробел; адрес и команда платы добавляются в конец
 #                       (по умолчанию ssh)
 #   DISTRO_SWITCH_ROOT  корень чекаута раннера (по умолчанию — от места скрипта); для тестов
-#   DISTRO_SWITCH_SUDO_PASSWORD  пароль sudo на плате для снимка данных (файлы данных принадлежат root)
 #
 # Коды возврата: 0 — можно продолжать; 1 — отказ, причина в строке ::error; 2 — скрипт вызван неверно.
 # Тесты: scripts/deploy/tests/test_distro_switch.py, шаги выкатки — scripts/ci/tests/test_deploy_distro_switch_step.py.
@@ -133,8 +132,7 @@ echo "DISTRO_LEFT=$left"
 if [ -n "@SNAP@" ] && [ "$left" -eq 0 ]; then
   if [ -z "$(echo $dirs)" ]; then
     echo DISTRO_SNAPSHOT=none
-  elif SUDO_PASSWORD="@PASS@" DATA_SNAPSHOT_DIRS="$dirs" \
-    bash ../../scripts/deploy/data_snapshot.sh take @SNAP@ @ROLE@; then
+  elif DATA_SNAPSHOT_DIRS="$dirs" bash ../../scripts/deploy/data_snapshot.sh take @SNAP@ @ROLE@; then
     echo DISTRO_SNAPSHOT=taken
   else
     echo DISTRO_SNAPSHOT=failed
@@ -142,8 +140,7 @@ if [ -n "@SNAP@" ] && [ "$left" -eq 0 ]; then
 fi'
     template="${template//@ROLE@/$1}"
     template="${template//@LABEL@/$2}"
-    template="${template//@SNAP@/${3:-}}"
-    printf '%s' "${template//@PASS@/${DISTRO_SWITCH_SUDO_PASSWORD:-}}"
+    printf '%s' "${template//@SNAP@/${3:-}}"
 }
 
 check() {
@@ -205,8 +202,6 @@ stop() {
         # Имя уходит в команду оболочки на плате и в имя каталога: только строчные буквы, цифры, точка, дефис.
         snapshot="$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9._-' '-')"
         [[ "$snapshot" =~ ^[a-z0-9] ]] || usage "stop --snapshot: имя снимка '$2' начинается не с буквы или цифры"
-        [[ "${DISTRO_SWITCH_SUDO_PASSWORD:-}" =~ ^[A-Za-z0-9._@%+=:,-]*$ ]] \
-            || usage "DISTRO_SWITCH_SUDO_PASSWORD: только буквы, цифры и знаки . _ @ % + = : , -"
         shift 2
     fi
     parse_boards "$@"

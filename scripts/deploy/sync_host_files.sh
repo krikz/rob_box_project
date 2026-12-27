@@ -92,6 +92,9 @@
 #      заменяется целиком (#5400). Ставит host/common/ssh/install_authorized_keys.sh: он проверяет список до замены,
 #      негодный не ставит, прежний оставляет рядом (authorized_keys.prev). sudo не нужен: файл принадлежит ros2.
 #      sshd не перезапускается, открытые сеансы не рвутся. Как добавить или снять ключ — docs/runbooks/ssh-keys.md.
+#  15. sudo без пароля. host/common/sudo/robbox-ros2 → /etc/sudoers.d/ (#5400): выкатка получает на плате права root
+#      без пароля. До замены файл читает visudo: с ошибкой в /etc/sudoers.d sudo на плате может перестать работать,
+#      а поправить её без sudo нечем. Правило видит только root, поэтому и сравнение идёт через sudo.
 #
 # Юнит и агента, которых на плате нет, скрипт не ставит: первая установка —
 # дело scripts/setup/setup_node.sh. Файл needrestart ставится и тогда, когда его
@@ -106,14 +109,14 @@
 # обновляется, только если оно на плате уже стоит: первый раз его ставит setup_node.sh. Юнит ровной
 # отправки ставится и тогда, когда его на плате ещё нет (признак — программа /usr/sbin/tc). Файл ARP
 # ставится, если на плате есть каталог /etc/sysctl.d. Запись загрузки — если ядро платы считает давление
-# (/proc/pressure/io). Ключи ssh — если на плате есть каталог /home/ros2.
+# (/proc/pressure/io). Ключи ssh — если на плате есть каталог /home/ros2. Правило sudo — если есть /etc/sudoers.d;
+# первый раз его ставит setup_node.sh или человек с паролем: docs/runbooks/ssh-keys.md, раздел 8.
 #
 # Параметры:
 #   --role <роль>    main | vision | sound
 #   --apply          записать (нужен sudo); без него — только показать
 #   --root <каталог> корень, под которым лежат /etc и /opt (для тестов)
 # Переменные:
-#   SUDO_PASSWORD    пароль sudo, если нет TTY (так зовёт деплой)
 #   SYNC_HOST_SUDO   команда повышения прав (по умолчанию sudo)
 #
 # Коды возврата: 0 — совпадает или приведено; 1 — привести не удалось;
@@ -198,22 +201,17 @@ AUTHORIZED_KEYS_SRC="$REPO/host/common/ssh/authorized_keys"
 AUTHORIZED_KEYS_INSTALLER="$REPO/host/common/ssh/install_authorized_keys.sh"
 AUTHORIZED_KEYS_HOME="$root/home/ros2"
 AUTHORIZED_KEYS_DST="$AUTHORIZED_KEYS_HOME/.ssh/authorized_keys"
+SUDO_RULE_SRC="$REPO/host/common/sudo/robbox-ros2"
+SUDO_RULE_DIR="$root/etc/sudoers.d"
+SUDO_RULE_DST="$SUDO_RULE_DIR/robbox-ros2"
 
 pending=0
 synced=0
 failed=0
 
-# Пароль sudo без TTY подаётся на stdin каждой команде (`sudo -S`), а не кладётся в кэш один раз.
-# Без TTY кэш sudo привязан к pid родителя: команда из подоболочки или конвейера его не видит и
-# просит пароль снова (замер 09.12.2026 на трёх платах, sudo 1.9.15 и 1.9.16). С паролем на stdin
-# вызов не зависит от того, откуда его сделали. Команды под sudo здесь stdin не читают.
+# Пароля у выкатки нет: на плате стоит правило sudo из шага 15 (#5400).
 as_root() {
-    if [ -n "$sudo_cmd" ] && [ -n "${SUDO_PASSWORD:-}" ]; then
-        # shellcheck disable=SC2086  # команда повышения прав может быть из двух слов
-        printf '%s\n' "$SUDO_PASSWORD" | $sudo_cmd -S -p '' "$@"
-        return
-    fi
-    # shellcheck disable=SC2086  # пустая команда повышения прав — запуск как есть (тесты)
+    # shellcheck disable=SC2086  # команда повышения прав из двух слов или пустая (тесты)
     $sudo_cmd "$@"
 }
 
@@ -1118,6 +1116,37 @@ sync_authorized_keys() {
     synced=$((synced + 1))
 }
 
+sync_sudo_rule() {
+    local name="правило sudo robbox-ros2"
+    if [ ! -f "$SUDO_RULE_SRC" ]; then
+        echo "= $name: в чекауте нет host/common/sudo/robbox-ros2 — пропуск"
+        return 0
+    fi
+    if [ ! -d "$SUDO_RULE_DIR" ]; then
+        echo "— $name: на плате нет /etc/sudoers.d — пропуск"
+        return 0
+    fi
+    if as_root cmp -s "$SUDO_RULE_SRC" "$SUDO_RULE_DST"; then
+        echo "= $name: совпадает с чекаутом"
+        return 0
+    fi
+    echo "~ $name: на плате не установлено или отличается от чекаута"
+    if [ "$apply" -ne 1 ]; then
+        pending=$((pending + 1))
+        return 0
+    fi
+    if ! as_root visudo -cf "$SUDO_RULE_SRC" > /dev/null; then
+        echo "✗ $name: visudo не принял файл из чекаута — на плате прежнее" >&2
+        return 1
+    fi
+    if ! as_root install -m 0440 "$SUDO_RULE_SRC" "$SUDO_RULE_DST"; then
+        echo "✗ $name: установка не удалась" >&2
+        return 1
+    fi
+    synced=$((synced + 1))
+    echo "  установлено $SUDO_RULE_DST: sudo у ros2 не спрашивает пароль"
+}
+
 sync_unit || failed=$((failed + 1))
 sync_agent || failed=$((failed + 1))
 sync_needrestart || failed=$((failed + 1))
@@ -1132,9 +1161,10 @@ sync_arp_sysctl || failed=$((failed + 1))
 sync_boot_trace || failed=$((failed + 1))
 sync_masked_units || failed=$((failed + 1))
 sync_authorized_keys || failed=$((failed + 1))
+sync_sudo_rule || failed=$((failed + 1))
 
 if [ "$failed" -ne 0 ]; then
-    echo "sync_host_files: не удалось привести к чекауту: $failed из 14. Плата работает на прежних файлах" >&2
+    echo "sync_host_files: не удалось привести к чекауту: $failed из 15. Плата работает на прежних файлах" >&2
     exit 1
 fi
 if [ "$pending" -ne 0 ]; then

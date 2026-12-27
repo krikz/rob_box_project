@@ -418,6 +418,26 @@ jobs:
             exit 1
           fi
 
+      # #5400: пароля sudo у выкатки нет, root на плате даёт правило host/common/sudo/robbox-ros2. Плата без него
+      # остановила бы выкатку на полпути, поэтому правило спрашивают до любых изменений. `-k` — кэш sudo не в счёт.
+      - name: "[All Pi] sudo without a password (#5400)"
+        if: '!inputs.dry_run'
+        run: |
+          failed=0
+          for pair in "Main Pi:${{ env.main_pi_ip }}" "Vision Pi:${{ env.vision_pi_ip }}" "Sound Pi:${{ env.sound_pi_ip }}"; do
+            label="${pair%%:*}"; target="${pair#*:}"
+            if ssh $SSH_OPTS ros2@"$target" 'sudo -k -n true'; then
+              echo "✅ $label: sudo не спрашивает пароль"
+            else
+              echo "::error title=sudo (#5400)::$label: sudo спрашивает пароль, а у выкатки его нет. Что делать — docs/runbooks/ssh-keys.md, раздел 8."
+              failed=1
+            fi
+          done
+          if [ "$failed" -ne 0 ]; then
+            echo "❌ Деплой остановлен до каких-либо действий на платах."
+            exit 1
+          fi
+
       # Эпик #4371: при включённом HIL (scripts/hil/hil.sh on) ros2-control на Main Pi
       # намеренно остановлен, а стек навигации едет по Gazebo. Деплой (down + up -d)
       # поднял бы моторы рядом со вторым /controller_manager. Шаг стоит ДО любых
@@ -585,9 +605,9 @@ jobs:
           else
             echo "⚠️  Vision Pi systemd/health state устарел или source изменился — переустанавливаем"
             ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
-              'set -e; export USER=ros2 HOME=/home/ros2 SUDO_PASSWORD=open; \
+              'set -e; export USER=ros2 HOME=/home/ros2; \
                bash ~/rob_box_project/scripts/setup/reinstall_vision_pi_systemd.sh && \
-               echo "open" | sudo -S systemctl daemon-reload && \
+               sudo -n systemctl daemon-reload && \
                echo "✅ systemd units + health-timer reinstalled"
             '
           fi
@@ -605,7 +625,7 @@ jobs:
         if: ${{ !inputs.dry_run && (github.ref_name == 'develop' || github.ref_name == 'main' || startsWith(github.ref_name, 'trial/lyrical-')) }}
         run: |
           ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
-            "cd ~/rob_box_project && SUDO_PASSWORD=open bash scripts/deploy/sync_host_files.sh --role vision --apply" \
+            "cd ~/rob_box_project && bash scripts/deploy/sync_host_files.sh --role vision --apply" \
             || echo "::warning title=Host files sync (#4375)::Vision Pi: юнит автозапуска, агент chuangong или список ключей ssh не приведены к чекауту — плата работает на прежних файлах"
 
       - name: "[Vision Pi] Ensure Hailo PCIe driver (#3090)"
@@ -615,7 +635,7 @@ jobs:
           echo "🔧 Checking Hailo PCIe driver for running kernel"
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
-            "cd ~/rob_box_project && echo 'open' | sudo -S bash scripts/setup/ensure_hailo_driver.sh"
+            "cd ~/rob_box_project && sudo -n bash scripts/setup/ensure_hailo_driver.sh"
 
       - name: "[Vision Pi] Ensure HEF models (#2398, #2599) — Ресурсный пак"
         if: '!inputs.dry_run'
@@ -660,7 +680,7 @@ jobs:
           # старый пак поверх нового — её сняли руками через минуту. Недоставленный пак без маркера `.complete`
           # ставится следующей выкаткой заново.
           ssh -tt $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
-            "echo 'open' | sudo -S bash $RESOURCE_PACK --only yolov8n-hef,retinaface-hef,arcface-hef" || rp_rc=$?
+            "sudo -n bash $RESOURCE_PACK --only yolov8n-hef,retinaface-hef,arcface-hef < /dev/null" || rp_rc=$?
 
           HEF_MISSING=""
           for hef in "yolov8n.hef" "retinaface_mobilenet_v1.hef" "arcface_mobilefacenet.hef"; do
@@ -748,7 +768,7 @@ jobs:
         if: ${{ !inputs.dry_run && (github.ref_name == 'develop' || github.ref_name == 'main' || startsWith(github.ref_name, 'trial/lyrical-')) }}
         run: |
           ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
-            "cd ~/rob_box_project && SUDO_PASSWORD=open bash scripts/deploy/sync_host_files.sh --role sound --apply" \
+            "cd ~/rob_box_project && bash scripts/deploy/sync_host_files.sh --role sound --apply" \
             || echo "::warning title=Host files sync (#4375)::Sound Pi: юнит автозапуска, агент chuangong или список ключей ssh не приведены к чекауту — плата работает на прежних файлах"
 
       # docker/sound/.env.secrets (MIMO/DEEPSEEK/YANDEX/KIE/MINIMAX-ключи для
@@ -808,7 +828,7 @@ jobs:
           # старый пак поверх нового — её сняли руками через минуту. Недоставленный пак без маркера `.complete`
           # ставится следующей выкаткой заново.
           ssh -tt $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
-            "echo 'open' | sudo -S bash $RESOURCE_PACK --only vosk-ru-small,silero-tts-v5-ru,voice-id-campplus-zh-en" || rp_rc=$?
+            "sudo -n bash $RESOURCE_PACK --only vosk-ru-small,silero-tts-v5-ru,voice-id-campplus-zh-en < /dev/null" || rp_rc=$?
 
           # Проверяем ФАКТ наличия, а не только код возврата (§11.5 плана):
           # sentinel-файлы те же, что проверял Dockerfile до переезда.
@@ -876,7 +896,7 @@ jobs:
           # старый пак поверх нового — её сняли руками через минуту. Недоставленный пак без маркера `.complete`
           # ставится следующей выкаткой заново.
           ssh -tt $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
-            "echo 'open' | sudo -S bash $RESOURCE_PACK --only renardo-samples,dj-dave-samples,sonicpi-samples,muldjord-kit,score-library" || rp_rc=$?
+            "sudo -n bash $RESOURCE_PACK --only renardo-samples,dj-dave-samples,sonicpi-samples,muldjord-kit,score-library < /dev/null" || rp_rc=$?
 
           # Факт наличия проверяем отдельно от кода возврата (§11.5 плана):
           # маркер тот же, на котором стоит идемпотентность фетчера.
@@ -945,7 +965,7 @@ jobs:
         if: ${{ !inputs.dry_run && (github.ref_name == 'develop' || github.ref_name == 'main' || startsWith(github.ref_name, 'trial/lyrical-')) }}
         run: |
           ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
-            "cd ~/rob_box_project && SUDO_PASSWORD=open bash scripts/deploy/sync_host_files.sh --role main --apply" \
+            "cd ~/rob_box_project && bash scripts/deploy/sync_host_files.sh --role main --apply" \
             || echo "::warning title=Host files sync (#4375)::Main Pi: юнит автозапуска, агент chuangong или список ключей ssh не приведены к чекауту — плата работает на прежних файлах"
 
       # #4579: сабмодули после reset --hard должны стоять на записанных коммитах.
@@ -1012,10 +1032,9 @@ jobs:
           SWITCH_FROM: ${{ steps.distro_switch.outputs.from }}
           SWITCH_TO: ${{ steps.distro_switch.outputs.to }}
         run: |
-          DISTRO_SWITCH_SSH="ssh $SSH_OPTS" DISTRO_SWITCH_SUDO_PASSWORD=open \
-            bash scripts/deploy/distro_switch.sh stop \
-              --snapshot "switch-${SWITCH_FROM}-to-${SWITCH_TO}-${GITHUB_RUN_ID}" \
-              "main=ros2@${{ env.main_pi_ip }}" "sound=ros2@${{ env.sound_pi_ip }}" "vision=ros2@${{ env.vision_pi_ip }}"
+          DISTRO_SWITCH_SSH="ssh $SSH_OPTS" bash scripts/deploy/distro_switch.sh stop \
+            --snapshot "switch-${SWITCH_FROM}-to-${SWITCH_TO}-${GITHUB_RUN_ID}" \
+            "main=ros2@${{ env.main_pi_ip }}" "sound=ros2@${{ env.sound_pi_ip }}" "vision=ros2@${{ env.vision_pi_ip }}"
 
       # ==================== TIME SYNC ====================
 
@@ -1035,7 +1054,7 @@ jobs:
 
           ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
             "if [ -f ~/rob_box_project/scripts/maintenance/sync_time.sh ]; then \
-               echo 'open' | sudo -S bash ~/rob_box_project/scripts/maintenance/sync_time.sh || true; \
+               sudo -n bash ~/rob_box_project/scripts/maintenance/sync_time.sh || true; \
              else \
                echo '⚠️  sync_time.sh not found (old code) — skipping'; \
              fi" \
@@ -1134,7 +1153,7 @@ jobs:
           # клиент Main Pi, как vision), без chrony настраивает timesyncd.
           ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
             "if [ -f ~/rob_box_project/scripts/maintenance/sync_time.sh ]; then \
-               echo 'open' | sudo -S bash ~/rob_box_project/scripts/maintenance/sync_time.sh || true; \
+               sudo -n bash ~/rob_box_project/scripts/maintenance/sync_time.sh || true; \
              else \
                echo '⚠️  sync_time.sh not found (old code) — skipping'; \
              fi" \
@@ -1155,7 +1174,7 @@ jobs:
         run: |
           answer="$(printf '%s\n%s\n%s\n%s\n' "$QUIET_MINUTES" "$QUIET_SET_BY" "$QUIET_REASON" "$QUIET_RUN_ID" \
             | ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
-              'SUDO_PASSWORD=open bash ~/rob_box_project/scripts/deploy/quiet_start_marker.sh set --stdin' || true)"
+              'bash ~/rob_box_project/scripts/deploy/quiet_start_marker.sh set --stdin' || true)"
           printf '%s\n' "$answer"
           result="$(printf '%s\n' "$answer" | sed -n 's/^QUIET_START_RESULT=//p' | tail -n 1)"
           text="$(printf '%s\n' "$answer" | sed -n 's/^QUIET_START_TEXT=//p' | tail -n 1)"
@@ -1277,7 +1296,7 @@ jobs:
 
           ssh $SSH_OPTS ros2@${{ env.main_pi_ip }} \
             "if [ -f ~/rob_box_project/scripts/maintenance/sync_time.sh ]; then \
-               echo 'open' | sudo -S bash ~/rob_box_project/scripts/maintenance/sync_time.sh || true; \
+               sudo -n bash ~/rob_box_project/scripts/maintenance/sync_time.sh || true; \
              else \
                echo '⚠️  sync_time.sh not found (old code) — skipping'; \
              fi" \

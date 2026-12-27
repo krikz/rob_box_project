@@ -343,7 +343,7 @@ dialog_node.md §6.3 #2 указывает «LLM provider fail-over (timeout →
 **Предложение:** в L2 entry point добавить:
 
 ```bash
-git_rev=$(sshpass -p open ssh ros2@10.1.1.21 \
+git_rev=$(sshpass -p <пароль> ssh ros2@10.1.1.21 \
   'docker exec voice-assistant bash -c "cd /ws && git rev-parse HEAD 2>/dev/null || echo unknown"')
 echo "git_rev=$git_rev" >> $ARTIFACTS/state.json
 ```
@@ -385,7 +385,7 @@ echo "git_rev=$git_rev" >> $ARTIFACTS/state.json
 ARTIFACTS=$1  # например tests/e2e/_artifacts/live_20260806_120000/
 mkdir -p $ARTIFACTS
 ROBOT=10.1.1.21
-SSHPASS=open
+SSHPASS=<пароль>
 
 # 1. Робот: docker ps, uptime, git rev
 sshpass -p $SSHPASS ssh ros2@$ROBOT 'docker ps --format "{{.Names}}\t{{.Status}}\t{{.Image}}"' \

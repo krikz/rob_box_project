@@ -44,8 +44,8 @@
 Прямой SSH на `10.1.1.21` то работает, то нет. Надёжный путь — через катану:
 
 ```
-paramiko → ros2@ros2-katana-gf66-11ud (пароль open)
-  → sshpass -p open ssh ros2@10.1.1.21
+paramiko → ros2@ros2-katana-gf66-11ud (вход по паролю)
+  → sshpass -p <пароль> ssh ros2@10.1.1.21
 ```
 
 Готовые скрипты (`k.py` + `v.sh`) лежат в scratchpad-каталогах сессий; проще
