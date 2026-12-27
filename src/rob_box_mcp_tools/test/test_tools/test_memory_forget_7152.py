@@ -2,7 +2,8 @@
 
 Контракт:
   1. Стирает только записи того, кто говорит (``speaker_id`` кладёт диалог); без собеседника - ``no_person``.
-  2. Всё разом - после согласия: без ``confirm`` отказ ``needs_forget_confirmation`` с числом записей.
+  2. Всё разом - после согласия: сначала отказ ``needs_forget_confirmation`` с числом записей; ``confirm`` без вопроса
+     этому же человеку или в ту же секунду - снова вопрос.
   3. Успех - ``forgot``, тексты, которые стёрла память; ``fact`` - они же строкой для фразы «Забыл: …».
   4. Стирать нечего - отказ со своей причиной, а не успех; тексты стёртого в журнал не попадают.
 """
@@ -52,16 +53,29 @@ def memory(tmp_path):
     store.close()
 
 
+class Clock:
+    now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
 @pytest.fixture
-def tool(module, memory):
-    made = module.MemoryForgetTool(SimpleNamespace(voice_memory=memory))
+def clock():
+    return Clock()
+
+
+@pytest.fixture
+def tool(module, memory, clock):
+    made = module.MemoryForgetTool(SimpleNamespace(voice_memory=memory), clock=clock)
     made.logged = []
     made.log_info = made.logged.append
     return made
 
 
 def _facts(memory, speaker_id):
-    return [row["fact"] for row in memory.conn.execute("SELECT fact FROM voice_facts WHERE speaker_id = ?", (speaker_id,))]
+    rows = memory.conn.execute("SELECT fact FROM voice_facts WHERE speaker_id = ?", (speaker_id,))
+    return [row["fact"] for row in rows]
 
 
 def test_one_record_goes_and_is_named(tool, memory):
@@ -73,13 +87,28 @@ def test_one_record_goes_and_is_named(tool, memory):
     assert has_evidence(kn.MEMORY_FORGET_TOOL, result.data)
 
 
-def test_everything_asks_and_then_erases(tool, memory):
+def test_everything_asks_and_then_erases(tool, memory, clock):
     asked = tool.execute(everything=True, speaker_id=SASHA)
     assert not asked.success and asked.data == {"status": "rejected", "reason": kn.FORGET_CONFIRM_REASON, "count": 2}
     assert len(_facts(memory, SASHA)) == 2, "до «да» не стёрто ничего"
+    clock.now += 5
     done = tool.execute(everything=True, confirm=True, speaker_id=SASHA)
     assert done.success and done.data["everything"] is True and done.data["count"] == 2
     assert _facts(memory, SASHA) == [] and _facts(memory, BORIS) == [TEA]
+
+
+def test_the_model_cannot_erase_everything_in_one_call(tool, memory, clock):
+    """``confirm`` от модели без вопроса, сразу за ним и на вопрос другому человеку - снова вопрос."""
+    everything = {"everything": True, "confirm": True}
+    assert tool.execute(speaker_id=SASHA, **everything).data["reason"] == kn.FORGET_CONFIRM_REASON
+    assert tool.execute(speaker_id=SASHA, **everything).data["reason"] == kn.FORGET_CONFIRM_REASON
+    clock.now += 5
+    assert tool.execute(speaker_id=BORIS, **everything).data["reason"] == kn.FORGET_CONFIRM_REASON
+    clock.now += 5
+    assert tool.execute(speaker_id=SASHA, **everything).data["reason"] == kn.FORGET_CONFIRM_REASON
+    clock.now += 200
+    assert tool.execute(speaker_id=SASHA, **everything).data["reason"] == kn.FORGET_CONFIRM_REASON, "вопрос устарел"
+    assert len(_facts(memory, SASHA)) == 2 and len(_facts(memory, BORIS)) == 1
 
 
 @pytest.mark.parametrize("args,reason", [
@@ -108,7 +137,8 @@ def test_many_records_are_named_by_three_and_a_number(tool, memory):
 
 
 def test_the_log_does_not_keep_what_was_forgotten(tool):
-    tool.execute(everything=True, confirm=True, speaker_id=SASHA)
+    tool.execute(fact="чай", speaker_id=SASHA)
+    tool.execute(fact="орехи", speaker_id=SASHA)
     assert tool.logged and not any("чай" in line.lower() or "орех" in line.lower() for line in tool.logged)
 
 

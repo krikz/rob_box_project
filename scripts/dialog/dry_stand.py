@@ -322,7 +322,7 @@ class FakeTools:
             node = self._stand.ros_node
             self._memory_tools = {"memory_save": mod.MemorySaveTool(node), "memory_search": mod.MemorySearchTool(node),
                                   "memory_context": mod.MemoryContextTool(node),
-                                  "memory_forget": mod.MemoryForgetTool(node)}
+                                  "memory_forget": mod.MemoryForgetTool(node, clock=self._stand.clock.now)}
         return self._memory_tools[name]
 
     async def execute(self, call: Any) -> ToolResult:

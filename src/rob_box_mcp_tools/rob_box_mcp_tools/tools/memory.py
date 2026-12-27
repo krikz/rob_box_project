@@ -24,12 +24,14 @@ from __future__ import annotations
 
 import inspect
 import re
-from typing import Any, List, Mapping, Optional, Sequence, Tuple
+import time
+from typing import Any, Callable, List, Mapping, Optional, Sequence, Tuple
 
 from rob_box_dialog import knowledge as kn
 from rob_box_dialog_host.fact_forget import count_facts, forget_facts
 
 from ..base import MCPTool, MCPToolParameter, MCPToolResult
+from ..confirm_question import DeleteConfirmation
 from . import face_notes
 
 #: Отказ тула памяти без собеседника (#4023): в вызове нет ``speaker_id``. Раньше запись шла в общие факты, а поиск и
@@ -230,13 +232,19 @@ def _forget_refused(reason: str, message: str, count: int = 0) -> MCPToolResult:
 class MemoryForgetTool(MCPTool):
     """«Забудь, что я люблю чай», «сотри всё, что знаешь обо мне»: стереть записанное о собеседнике (#7152).
 
-    Стирает только записи того, кто говорит (:func:`_person`); чужие и общие - никогда. Всё разом - после согласия: без
-    ``confirm`` тул отвечает ``needs_forget_confirmation`` с числом записей, а вопрос и «да, забудь» - дело диалога
-    (``knowledge.TOOL_QUESTIONS``). Что стёрто, говорит код по ``forgot`` - списку, который вернула память.
+    Стирает только записи того, кто говорит (:func:`_person`); чужие и общие - никогда. Всё разом - после согласия:
+    тул отвечает ``needs_forget_confirmation`` с числом записей, а вопрос и «да, забудь» - дело диалога
+    (``knowledge.TOOL_QUESTIONS``); ``confirm=true`` без вопроса этому же человеку не засчитывается
+    (:class:`DeleteConfirmation`): модель одним вызовом память не сотрёт. Что стёрто, говорит код по ``forgot`` -
+    списку, который вернула память.
     """
 
     #: forgot[...] - ответ fact_forget.forget_facts
     event_source = "inproc:voice_memory"
+
+    def __init__(self, node: Any = None, clock: Callable[[], float] = time.time) -> None:
+        super().__init__(node)
+        self._question = DeleteConfirmation(clock)
 
     @property
     def name(self) -> str:
@@ -300,7 +308,7 @@ class MemoryForgetTool(MCPTool):
 
         try:
             count = count_facts(memory, speaker_id) if everything else 0
-            if count and not kwargs.get("confirm"):
+            if count and not self._question.settle(speaker_id, bool(kwargs.get("confirm"))):
                 return _forget_refused(kn.FORGET_CONFIRM_REASON, f"Стереть все записи о собеседнике ({count})?", count)
             forgot = forget_facts(memory, speaker_id, None if everything else fact)
         except Exception as e:
