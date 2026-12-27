@@ -615,13 +615,13 @@ def test_count_keeps_its_sentence_boundary_through_the_mode_wrapper_4207(node):
 
 
 def _clip_going(log, request_id):
-    """Запись хода о клипе Химеры, что зазвучал: исход тула ``pending`` с id запроса звука в данных."""
+    """Запись хода о крике зверя, что зазвучал: исход тула ``pending`` с id запроса звука в данных."""
     from rob_box_dialog import knowledge as kn
     from rob_box_dialog.respond import ActionResult
 
-    data = {"action": "call", "creature": "битбокс", "call": "качающий", "status": "pending", "reason": "started",
+    data = {"creature": "слон", "call": "труба", "status": "pending", "reason": "started",
             kn.OWNER_REQUEST_FIELD: request_id}
-    log.begin("t-clip", 0, "битбокс")
+    log.begin("t-clip", 0, "изобрази слона")
     log.result("t-clip", ActionResult("t-clip/0", 0, "personality", kn.CHIMERA_TOOL,
                                       kn.TOOL_CLASSES[kn.CHIMERA_TOOL], "pending", "started", data))
 
@@ -630,7 +630,7 @@ def _clip_said(log):
     return [e.text() for e in log.window() if e.role == "assistant"]
 
 
-CLIP_HEAD_5748 = "[ответ действием: chimera_perform call (creature: битбокс; call: качающий)"
+CLIP_HEAD_5748 = "[ответ действием: chimera_perform слон (call: труба)"
 
 
 def test_sound_event_of_the_finished_clip_closes_its_record_in_the_turn_window_5748(node):

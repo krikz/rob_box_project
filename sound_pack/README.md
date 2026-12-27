@@ -238,7 +238,8 @@ SOUND_GROUPS = {
 - **make_backup_beep.py** - бипер заднего хода (`backup_beep.mp3`, `backup_beep_fast.mp3`), сгенерирован кодом
 - **muffled.mp3** + **make_muffled.py** - earcon тишины (#3984): короткий низкий приглушённый звук вместо «услышал»,
   пока робот молчит; сгенерирован кодом (numpy + ffmpeg), в `sound_catalog.json` не входит (звук кода, не выбор LLM)
-- **sound_answer/** + **make_animal_answers.py** - крики зверей режима «отвечай звуками»; кричит Химера
+- **sound_answer/**, **chimera/** + **make_animal_cries.py** - крики зверей: ответы режима «отвечай звуками» и
+  «изобрази слона»; кричит Химера
 - **54 MP3** - все звуки робота
 
 ---

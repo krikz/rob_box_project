@@ -7,7 +7,7 @@ sound.py - Инструменты для управления звуковыми
 - GetSoundInfoTool: Получить информацию о доступных звуках
 """
 
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Tuple
 import json
 from pathlib import Path
 
@@ -144,29 +144,32 @@ class PlaySoundTool(MCPTool):
                 success=False, error=f"Неизвестный звук: {sound}", message=f"Доступные: {', '.join(self._available_sounds[:10])}..."
             )
 
-        from std_msgs.msg import String
-
-        def publish(request_id: str) -> None:
-            msg = String()
-            msg.data = json.dumps({"sound": sound, "request_id": request_id}, ensure_ascii=False)
-            self.sound_pub.publish(msg)
-
-        request_id, event = self._events().ask(publish, sound_deadline_s())
+        request_id, event = ask_sound(self.node, self.sound_pub, sound)
         status, reason = sound_outcome(event)
         self.log_info(f"Звук '{sound}' (request {request_id[:8]}): {status} {reason or ''}".rstrip())
         data = {"sound": sound, "request_id": request_id, "status": status, "reason": reason,
                 "duration": self._duration_map.get(sound, 1.5)}
-        phrase = sound_phrase(status, reason, sound)
+        phrase = outcome_phrase(self.name, status, reason, sound=sound)
         # При отказе модель видит только ``error`` (живой прогон 21.10: голое «busy»): туда же - фраза кода. Успех -
         # без фразы: в результате только данные исхода, нечего пересказывать.
         return MCPToolResult(success=status == "done", data=data, error=None if status == "done" else phrase,
                              message=phrase)
 
-    def _events(self) -> OwnerEvents:
-        from rob_box_dialog_msgs.msg import SoundEvent
 
-        return owner_events(self.node, "sound", lambda: OwnerEvents(
-            self.node, SoundEvent, EVENT_TOPIC, key_of=lambda m: m.request_id))
+def ask_sound(node: Any, publisher: Any, sound: str, **about: str) -> Tuple[str, Optional[Any]]:
+    """Попросить ``sound_node`` сыграть ``sound`` и дождаться первого её события: ``(id запроса, событие | None)``.
+    ``about`` - поля запроса сверх обязательных (``source`` - чей это звук)."""
+    from rob_box_dialog_msgs.msg import SoundEvent
+    from std_msgs.msg import String
+
+    def publish(request_id: str) -> None:
+        msg = String()
+        msg.data = json.dumps({"sound": sound, "request_id": request_id, **about}, ensure_ascii=False)
+        publisher.publish(msg)
+
+    events = owner_events(node, "sound", lambda: OwnerEvents(
+        node, SoundEvent, EVENT_TOPIC, key_of=lambda m: m.request_id))
+    return events.ask(publish, sound_deadline_s())
 
 
 def sound_deadline_s() -> float:
@@ -185,17 +188,17 @@ def sound_outcome(event: Optional[Any]) -> tuple:
     return "done", None
 
 
-def sound_phrase(status: str, reason: Optional[str], sound: str) -> Optional[str]:
+def outcome_phrase(tool: str, status: str, reason: Optional[str], **slots: str) -> Optional[str]:
     """Фраза исхода - каталог ``phrases/ru.yaml`` тем же ключом, что строит ``respond`` (код, не LLM); успех -
     ``None``: звук сам себе доказательство (``knowledge.SILENT_DONE_TOOLS``)."""
     from rob_box_dialog import phrases
     from rob_box_dialog.respond import ActionResult, phrase_key
     from rob_box_dialog import knowledge as kn
 
-    result = ActionResult(turn_id="", epoch=0, agent="personality", tool="play_sound",
-                          cls=kn.TOOL_CLASSES["play_sound"], status=status, reason=reason)
+    result = ActionResult(turn_id="", epoch=0, agent="personality", tool=tool,
+                          cls=kn.TOOL_CLASSES[tool], status=status, reason=reason)
     key = phrase_key(result)
-    return None if key is None else phrases.text(key, sound=sound)
+    return None if key is None else phrases.text(key, **slots)
 
 
 class GetSoundInfoTool(MCPTool):

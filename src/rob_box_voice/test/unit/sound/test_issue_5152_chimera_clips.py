@@ -13,8 +13,8 @@ from pathlib import Path
 from rob_box_mcp_tools.chimera_package import package_dir, verified_clip
 from rob_box_voice.sound_node import load_chimera_clips
 
-BIRD = "bird_chirps_16k_notail.wav"
-SEAL = "seal_zap_16k_notail.wav"
+BIRD = "bird_chirp.wav"
+SEAL = "seal_bark.wav"
 
 
 def _repo_clips() -> Path:
@@ -32,8 +32,8 @@ def _repo_clips() -> Path:
 
 
 REPO_CLIPS = _repo_clips()
-#: Файлы, которые объявляет профиль поставки. Число клипов берётся отсюда, а не цифрой в тесте:
-#: поставка растёт (битбокс, #5492), а правило одно — грузится всё сверенное и ничего сверх.
+#: Файлы, которые объявляет профиль поставки. Число клипов берётся отсюда, а не цифрой в тесте: поставка растёт, а
+#: правило одно — грузится всё сверенное и ничего сверх.
 DECLARED = [row["file"] for row in json.loads((REPO_CLIPS / "profile.json").read_text(encoding="utf-8"))["calls"]]
 
 
@@ -57,7 +57,8 @@ def test_sound_node_loads_only_verified_clips_from_package_dir(tmp_path, monkeyp
     root = tmp_path / "chimera"
     shutil.copytree(REPO_CLIPS, root)
     seal = root / SEAL
-    seal.write_bytes(seal.read_bytes()[:-1] + b"\x00")
+    whole = seal.read_bytes()
+    seal.write_bytes(whole[:-1] + bytes([whole[-1] ^ 1]))
     (root / "чужой.wav").write_bytes(b"RIFF")
     monkeypatch.setenv("CHIMERA_PACKAGE_DIR", str(root))
 
