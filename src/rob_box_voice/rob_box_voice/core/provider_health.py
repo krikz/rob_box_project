@@ -52,7 +52,7 @@ def tts_failure_class(error: BaseException, permanent: bool) -> str:
         return "auth"
     if isinstance(error, TTSConnectionError):
         return "network"
-    if isinstance(error, TTSTimeoutError):
+    if isinstance(error, (TTSTimeoutError, TimeoutError)):  # встроенный - первый кусок не дождались (tts_pieces)
         return "timeout"
     return "down"
 
