@@ -111,7 +111,7 @@ class Ride:
 
     async def drive(self, call: Any) -> ToolResult:
         place = str(call.arguments.get(kn.NAV_WAYPOINT_ARG) or "") or self.place_at(call.arguments)
-        if place not in SPOTS:
+        if place not in self.way and place != START:
             return self.answer(call, False, {"outcome": "unknown_target", "reason": "unknown_target", "target": place})
         self.halt(kn.NAV_PREEMPTED)
         mine = self.goal = asyncio.get_running_loop().create_future()
