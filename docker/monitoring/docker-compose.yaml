@@ -42,7 +42,6 @@ services:
       - "robot-router:${ROBOT_ROUTER_ADDRESS:-192.0.2.1}"
     volumes:
       - ./config/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - ./config/prometheus_rules.yml:/etc/prometheus/prometheus_rules.yml:ro
       # Цели робота (file_sd). Каталог, а не файл: Prometheus видит правку файла целей без перезапуска.
       - ./config/targets/${ROBOT_SCRAPE_PATH:-direct}:/etc/prometheus/targets:ro
       - prometheus-data:/prometheus

@@ -5,7 +5,6 @@ Checks YAML syntax and required fields.
 """
 
 import os
-import re
 import sys
 import yaml
 import json
@@ -202,7 +201,7 @@ def test_robot_target_sets_have_same_labels(project_root):
     """Оба набора описывают одни цели: метки job/instance/host/service совпадают до последней.
 
     Если наборы разойдутся, после смены пути ряды метрик получат другие метки: панели покажут разрыв,
-    правило с absent() сработает на живом контейнере, ТАРС скажет «лежит».
+    ТАРС скажет «лежит».
     """
     identity = {}
     for name in ROBOT_TARGET_SETS:
@@ -220,14 +219,7 @@ def test_robot_target_sets_have_same_labels(project_root):
     jobs = {dict(key)["job"] for key in direct}
     assert jobs == ROBOT_JOBS, (
         f"задания в наборах целей {sorted(jobs)} не совпадают с ожидаемыми {sorted(ROBOT_JOBS)}")
-
-    rules = yaml.safe_load(
-        (project_root / "docker/monitoring/config/prometheus_rules.yml").read_text(encoding="utf-8"))
-    expressions = [rule.get("expr", "") for group in rules.get("groups", []) for rule in group.get("rules", [])]
-    rule_jobs = set(re.findall(r'job="([^"]+)"', "\n".join(expressions)))
-    assert rule_jobs and rule_jobs <= jobs, (
-        f"prometheus_rules.yml ссылается на задания {sorted(rule_jobs - jobs)}, которых нет в наборах целей")
-    print(f"  ✓ наборы direct и port-forward: {len(direct)} целей, метки совпадают; правила знают свои задания")
+    print(f"  ✓ наборы direct и port-forward: {len(direct)} целей, метки совпадают")
 
 
 def test_robot_targets_addresses(project_root):
@@ -336,17 +328,11 @@ def main():
         required_keys=["apiVersion", "datasources"]
     ))
 
-    # Актуальный стек мониторинга (docker/monitoring/) — Prometheus с alert rules
-    # (ADR-0017, SL-2): prometheus.yml подключает rule_files, rules-файл содержит
-    # алерты на падение zenoh-router (Main/Vision Pi).
+    # Актуальный стек мониторинга (docker/monitoring/). Правил тревоги у Prometheus нет: рассылать их некому, о сбоях
+    # пишет сторож на Sound Pi (ADR-0017).
     results.append(test_yaml_file(
         project_root / "docker/monitoring/config/prometheus.yml",
-        required_keys=["global", "rule_files", "scrape_configs"]
-    ))
-
-    results.append(test_yaml_file(
-        project_root / "docker/monitoring/config/prometheus_rules.yml",
-        required_keys=["groups"]
+        required_keys=["global", "scrape_configs"]
     ))
 
     # Наборы целей робота (file_sd, issue #4375): прямой путь и путь через пробросы портов.
