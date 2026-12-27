@@ -1301,7 +1301,7 @@ jobs:
       - name: Old results — off the disk
         if: ${{ always() }}
         continue-on-error: true
-        run: find /tmp -mindepth 1 -maxdepth 1 -name 'e2e_*' -mtime +14 -exec rm -rf {} +
+        run: find /tmp -mindepth 1 -maxdepth 1 \( -name 'e2e_*' -o -name 'dialog_e2e_*' \) -mtime +14 -exec rm -rf {} +
 
       # Ключи не остаются на сборочной машине между прогонами (#5400). Шаг последний: ssh идёт до конца работы.
       - name: Remove the keys (#5400)
