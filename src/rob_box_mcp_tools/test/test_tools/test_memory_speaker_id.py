@@ -6,16 +6,14 @@ Strategy: import the module file directly via importlib + spec_from_file_locatio
 bypassing the package __init__. This lets us test the speaker_id plumbing
 on CI builders that don't have rclpy installed.
 """
-import asyncio
 import importlib.util
 import sys
 import types
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from rob_box_harness.encounter import EncounterChannel, EncounterSeam
-from rob_box_harness.identity import Acquaintance, MemoryIdentitySeam
-from rob_box_harness.memory import InMemoryStore
+import pytest
 
 
 # ---------------------------------------------------------------------------
@@ -280,21 +278,8 @@ class _FakeMemory:
 
 
 class _FakeNode:
-    def __init__(self, current_speaker_id=None) -> None:
+    def __init__(self) -> None:
         self.voice_memory = _FakeMemory()
-        # Issue #2442 — фоллбэк в tools/memory.py теперь читает
-        # ``EncounterSeam.current()`` вместо приватного поля
-        # ``current_speaker_id``. Идентичность — эфемерная (InMemoryStore),
-        # как и в реальном mcp_server.
-        self._encounter_seam = EncounterSeam(MemoryIdentitySeam(InMemoryStore()))
-        if current_speaker_id:
-            asyncio.run(
-                self._encounter_seam.observe(
-                    EncounterChannel.VOICE,
-                    Acquaintance(id=current_speaker_id),
-                    1.0,
-                )
-            )
         # Real ``MCPTool.log_info``/``log_error`` calls ``self.node.get_logger()``.
         self._logs: list[str] = []
 
@@ -323,16 +308,8 @@ class TestMemorySaveSpeakerScope:
         assert result.data["speaker_id"] == "denchik-uuid"
         assert node.voice_memory._facts[0]["speaker_id"] == "denchik-uuid"
 
-    def test_save_falls_back_to_node_current_speaker_id(self):
-        node = _FakeNode(current_speaker_id="denchik-uuid")
-        tool = MemorySaveTool(node)
-        result = tool.execute(fact="Денчик любит лыжи")
-        assert result.success
-        assert result.data["speaker_id"] == "denchik-uuid"
-        assert node.voice_memory._facts[0]["speaker_id"] == "denchik-uuid"
-
     def test_save_without_any_speaker_is_refused_not_global(self):
-        """#4023: «кто сейчас» пуст (незнакомец, спорный голос) и id нет - факт никому не пишется (раньше - общий)."""
+        """#4023: собеседника в вызове нет - факт никому не пишется (раньше - общий)."""
         node = _FakeNode()
         result = MemorySaveTool(node).execute(fact="глобальный факт")
         assert not result.success
@@ -353,17 +330,6 @@ class TestMemorySearchSpeakerScope:
         assert any("лыжи" in c for c in contents)
         assert not any("Саша" in c for c in contents)
 
-    def test_search_falls_back_to_node_current_speaker_id(self):
-        node = _FakeNode(current_speaker_id="denchik")
-        node.voice_memory.save_turn("user", "Денчик про лыжи", speaker_id="denchik")
-        node.voice_memory.save_turn("user", "Саша про музыку", speaker_id="sasha")
-        tool = MemorySearchTool(node)
-        result = tool.execute(query="про")
-        assert result.success
-        assert result.data["speaker_id"] == "denchik"
-        contents = [r["content"] for r in result.data["results"]]
-        assert all("Саша" not in c for c in contents)
-
 
 class TestMemoryContextSpeakerScope:
     def test_context_filters_facts_by_explicit_speaker_id(self):
@@ -377,21 +343,9 @@ class TestMemoryContextSpeakerScope:
         assert any("лыжи" in t for t in fact_texts)
         assert not any("Саша" in t for t in fact_texts)
 
-    def test_context_falls_back_to_node_current_speaker_id(self):
-        node = _FakeNode(current_speaker_id="denchik")
-        node.voice_memory.save_fact("Денчик любит лыжи", speaker_id="denchik")
-        node.voice_memory.save_fact("Саша любит музыку", speaker_id="sasha")
-        tool = MemoryContextTool(node)
-        result = tool.execute()
-        assert result.success
-        assert result.data["speaker_id"] == "denchik"
-        fact_texts = [f["fact"] for f in result.data["facts"]]
-        assert not any("Саша" in t for t in fact_texts)
-
 
 class TestNoPersonNoWholeMemory:
-    """#4023: без ``speaker_id`` и без «кто сейчас» (``mcp_server`` при contested/tentative/незнакомце ставит ∅)
-    память о людях не читается и не пишется: ни поиска, ни контекста по памяти ВСЕХ людей."""
+    """#4023: без ``speaker_id`` память о людях не читается и не пишется: ни поиска, ни контекста по памяти ВСЕХ."""
 
     @staticmethod
     def _filled(node):
@@ -416,16 +370,23 @@ class TestNoPersonNoWholeMemory:
         assert not result.success
         assert result.data == {"status": "rejected", "reason": "no_person"}
 
-    def test_node_without_encounter_seam_is_nobody_too(self):
-        node = _node_with()  # узел без шва Встречи (speaker_id_enabled=false)
-        for tool, args in ((MemorySaveTool, {"fact": "x"}), (MemorySearchTool, {"query": "x"}),
-                           (MemoryContextTool, {})):
-            result = tool(node).execute(**args)
-            assert not result.success and result.data["reason"] == "no_person", tool.__name__
-        assert node.voice_memory._facts == []
+    @pytest.mark.parametrize("agent", ["telegram", "operator"])
+    def test_chat_and_operator_get_a_refusal_not_the_memory_of_whoever_talks_nearby(self, agent):
+        """Чат и ТАРС собеседника по голосу не имеют, диалог их вызов отдаёт без ``speaker_id``. Сервер подставлял в
+        него того, кто последние 30 с говорил рядом с роботом: чат читал его факты и писал ему свои (27.12.2026)."""
+        from rob_box_dialog.memory import bind_person
 
-    def test_explicit_speaker_id_still_scopes_without_current_speaker(self):
-        """Диалог v2 кладёт собеседника снимка сам (#3705): «кто сейчас» узла ему не нужен."""
+        node = self._filled(_FakeNode())
+        for tool, args in ((MemorySaveTool, {"fact": "я держу собаку"}), (MemorySearchTool, {"query": "чай"}),
+                           (MemoryContextTool, {})):
+            call = SimpleNamespace(tool=tool(node).name, args=args)
+            sent = bind_person(call, SimpleNamespace(agent=agent, speaker=None))
+            result = tool(node).execute(**sent)
+            assert not result.success and result.data["reason"] == "no_person", tool.__name__
+        assert len(node.voice_memory._facts) == 2, "к чужим фактам ничего не добавилось"
+
+    def test_explicit_speaker_id_scopes(self):
+        """Собеседника кладёт сам диалог (#3705)."""
         node = self._filled(_FakeNode())
         found = MemorySearchTool(node).execute(query="чай", speaker_id="sasha")
         assert found.success and found.data["speaker_id"] == "sasha" and found.data["total"] >= 1
@@ -589,7 +550,6 @@ class TestFaceNotes:
 def _node_with(turn=None):
     node = MagicMock()
     node.voice_memory = _FakeMemory()
-    node._encounter_seam = None
     if turn:
         node.voice_memory.save_turn("user", turn, speaker_id="s1")
     return node
