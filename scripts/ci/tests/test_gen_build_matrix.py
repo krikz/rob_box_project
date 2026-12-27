@@ -9,8 +9,7 @@ guard-тестом (scripts/ci/tests/test_service_manifest_sync.py).
 
 scripts/ci/ — не пакет (нет __init__.py, в отличие от scripts/lint/),
 поэтому модуль импортируется напрямую по пути, как это уже делается для
-других standalone-скриптов репозитория (см. tests/unit/scripts/test_tars_stats.py,
-scripts/testing/test_patch_rtabmap_launch.py).
+других standalone-скриптов репозитория (см. scripts/testing/test_patch_rtabmap_launch.py).
 """
 
 from __future__ import annotations

@@ -206,44 +206,6 @@ def _minimax_call_limit_s(node) -> Optional[float]:
     return http_call_limit_s(_minimax_http_timeout())
 
 
-# Issue #2158, ADR-0114 — сбор STT-семплов с wake-сегментов шлема для
-# эмпирического пополнения wake-листа ТАРС. Kill-switch через переменную
-# ``ROBBOX_STT_COLLECT=1``; по умолчанию модуль no-op (см. ADR §2.2).
-# Pure-Python, тестируется отдельно в test_tars_sample_logger.py.
-# Делаем ленивый lookup функции на каждый вызов: в юнит-тестах среда
-# может подменить переменную окружения, и тогда первый же вызов увидит
-# обновлённое значение. Никаких «импорт как имя» — это лечит проблему
-# Pyright с re-export type-mismatch в fallback-пути ``ImportError``.
-def _maybe_emit_tars_sample(
-    *,
-    raw_text,
-    has_operator_wake,
-    duration_s,
-    attempts,
-    operator_wake_words,
-):
-    """Site-channel: пишет wake-сегмент шлема в JSONL при ROBBOX_STT_COLLECT=1.
-
-    Ничего не делает, если модуль сборщика недоступен или env не выставлен.
-    Не бросает — файл/диск не должны ронять STT-ноду.
-    """
-    import os as _os
-
-    if _os.environ.get("ROBBOX_STT_COLLECT") != "1":
-        return False
-    try:
-        from rob_box_voice.core import tars_sample_logger as _tsl
-    except ImportError:
-        return False
-    return _tsl.append_sample(
-        raw_text=raw_text,
-        has_operator_wake=has_operator_wake,
-        duration_s=duration_s,
-        attempts=_tsl.build_attempts_snapshot(attempts),
-        operator_wake_words=operator_wake_words,
-    )
-
-
 # Issue #1160 — Prometheus metrics (этап 1 observability).
 # ``prometheus_client`` — optional dep; если её нет, всё превращается в
 # no-op и старт сервера тихо возвращает ``False``.
@@ -620,9 +582,6 @@ class STTNode(Node):
         self._operator_followup_until: float = 0.0
         # #1990 — источник текущей обрабатываемой фразы (для barge-гейтов).
         self._active_source: str = _SRC_RESPEAKER
-        # ADR-0114: последние STT-попытки (используется side-channel-сборщиком
-        # wake-семплов; см. _route_wake_result / _log_wake_rejection).
-        self._last_attempts: list = []
         self.yandex_timeout_s: float = float(self.get_parameter("yandex_timeout_s").value)
         self.yandex_timeout_per_audio_s = float(self.get_parameter("yandex_timeout_per_audio_s").value)
         self.yandex_timeout_margin_s = float(self.get_parameter("yandex_timeout_margin_s").value)
@@ -1037,10 +996,6 @@ class STTNode(Node):
         if _STT_FALLBACK_AVAILABLE:
             with start_span("stt.recognize") as _stt_span:
                 text, attempts = _recognize_for_source(self, audio_bytes, source)
-                # ADR-0114: сохраняем попытки для side-channel-сборщика
-                # wake-сегментов (вызывается ниже в _route_wake_result /
-                # _log_wake_rejection). Никуда больше не уходит.
-                self._last_attempts = list(attempts)
                 # Issue #979 — final_text передаём только если фраза реально
                 # ПРИНЯТА: иначе rejected(short) («не» от Vosk) залогируется как
                 # «accepted» — ложь, вводит в заблуждение при отладке.
@@ -1081,8 +1036,6 @@ class STTNode(Node):
             # случиться в нашем пакете, но пусть будет legacy-fallback).
             text = self._recognize_legacy(audio_bytes)
             attempts = []
-            # ADR-0114: фиксируем пустые попытки для wake-сборщика.
-            self._last_attempts = []
 
         # Эхо собственной речи робота (core/echo_window.py): голос звучал только в эхо-окне (#4072), короткий обрывок
         # при речи (ревью #4122) или слова фразы повторяют звучавшую рядом реплику робота (#4145). Ясный стоп с вейком
@@ -1178,17 +1131,6 @@ class STTNode(Node):
         Длительность сегмента в строке — чтобы такой перекос было видно
         сразу, без сопоставления с соседним «🎤 Получена фраза».
         """
-        # ADR-0114: side-channel. Пусто/короткое на wake — это ровно тот
-        # случай, когда STT «не расслышал» или «съел первую букву». Пишем
-        # его как семпл (с raw_text=None или коротким text), чтобы в сводке
-        # увидеть «а сколько вообще сегментов пропадает молча».
-        _maybe_emit_tars_sample(
-            raw_text=text,
-            has_operator_wake=False,
-            duration_s=duration,
-            attempts=getattr(self, "_last_attempts", None),
-            operator_wake_words=self.operator_wake_words,
-        )
         if text:
             self.get_logger().info(
                 f"🔇 [wake] Сегмент {duration:.2f}с: STT вернул короткое "
@@ -1226,21 +1168,7 @@ class STTNode(Node):
         began = operator_wake.phrase_began(getattr(self, "_phrase_started_at", 0), duration)  # окно — по голосу (#6116)
         routed = operator_wake.route(self, text, time.monotonic(), spoken, wall=time.time(), during=during, began=began)
         if routed.command is None:
-            # ADR-0114: side-channel для эмпирического сбора STT-семплов
-            # шлема. Никак не меняет маршрутизацию — это side-channel.
-            # Длительность сегмента: пишем «от последней фразы до текущего
-            # момента». self._phrase_started_at обнуляется между сегментами
-            # в ``_process_audio`` (инициализируется при старте каждой
-            # фразы). Если ноль (тест) — 0.0, что ОК для сортировки.
-            _started = getattr(self, "_phrase_started_at", 0)
-            _duration = (time.monotonic() - _started) if _started > 0 else 0.0
-            _maybe_emit_tars_sample(
-                raw_text=text,
-                has_operator_wake=routed.woke,
-                duration_s=_duration,
-                attempts=getattr(self, "_last_attempts", None),
-                operator_wake_words=self.operator_wake_words,
-            )
+            # Не ТАРСу: эту строку читают, когда ищут, как распознавание коверкает «тарс» (wake_words.yaml, operator)
             self.get_logger().info(routed.line)
             return
         payload = json.dumps(

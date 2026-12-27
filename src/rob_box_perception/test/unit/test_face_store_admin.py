@@ -2,9 +2,7 @@
 
 ``scripts/maintenance/`` — не пакет (нет ``__init__.py``), поэтому модуль
 импортируется напрямую по пути importlib'ом — тот же приём, что
-``scripts/ci/tests/test_gen_build_matrix.py`` (см. его докстринг: «см.
-tests/unit/scripts/test_tars_stats.py, scripts/testing/
-test_patch_rtabmap_launch.py»).
+``scripts/ci/tests/test_gen_build_matrix.py``.
 
 Работаем ТОЛЬКО с синтетическими записями на ``tmp_path`` — ADR-0123 §5 /
 докстринг ``test_face_store.py``: «Тесты режимов — тесты FaceStore, без
