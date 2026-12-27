@@ -482,15 +482,13 @@ class TestTelegramBridge(unittest.IsolatedAsyncioTestCase):
     def test_forward_to_stt_adds_source_marker(self) -> None:
         """``forward_to_stt(text, chat_id=...)`` кладёт источник и chat_id в
         поля (issue #1195, ADR-0150 PR-2), текст остаётся без префикса
-        ``[TG:id]``, активный чат запоминается."""
+        ``[TG:id]``."""
         from rob_box_dialog_msgs.msg import Utterance
 
         pub = self._publisher_for("/voice/stt/utterance")
-        self.assertIsNone(self.node._active_chat_id)
 
         self.node.forward_to_stt("продолжай", chat_id=-5269346516)
 
-        self.assertEqual(self.node._active_chat_id, -5269346516)
         self.assertEqual(pub.publish.call_count, 1)
         published = pub.publish.call_args.args[0]
         self.assertIsInstance(published, Utterance)
@@ -541,13 +539,6 @@ class TestTelegramBridge(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(args[0], queue.put_nowait)
         self.assertEqual(args[1][0], 7)
         self.assertIn("Не озвучил", args[1][1])
-
-    def test_set_active_chat_records_chat(self) -> None:
-        """``set_active_chat`` must store the chat for echo routing."""
-
-        self.assertIsNone(self.node._active_chat_id)
-        self.node.set_active_chat(12345)
-        self.assertEqual(self.node._active_chat_id, 12345)
 
     def test_replies_come_from_dialog_output_only(self) -> None:
         """Эха v1 ``/voice/dialogue/response`` нет (#4354 A3), ответ в чат — ``/dialog/output``."""
@@ -1289,20 +1280,16 @@ class TestAvatarCommandResult(unittest.IsolatedAsyncioTestCase):
         item = self.node._response_queue.get_nowait()
         self.assertEqual(item, (777, "⚠️ agent_unavailable"))
 
-    async def test_unroutable_falls_back_to_active_chat(self) -> None:
-        """uuid4-request_id (malformed) → fallback на active-чат."""
+    async def test_an_answer_to_another_transport_stays_out_of_the_chats(self) -> None:
+        """Живой робот 27.12.2026: ответ ТАРС голосу из шлема уходил в чат, который писал роботу последним."""
+        self.node.forward_to_stt("привет", chat_id=42)
         self.node._telegram_loop = asyncio.get_running_loop()
         self.node._response_queue = asyncio.Queue()
-        self.node._active_chat_id = 42
-        msg = types.SimpleNamespace(
-            data=json.dumps(
-                {"request_id": "aabbccdd", "ok": True, "summary": "ok"}
-            )
-        )
-        self.node._on_avatar_command_result(msg)
+        for request_id in ("quest:abc:1766821234567", "aabbccdd", ""):
+            msg = types.SimpleNamespace(data=json.dumps({"request_id": request_id, "ok": True, "summary": "Батарея 80 %"}))
+            self.node._on_avatar_command_result(msg)
         await asyncio.sleep(0)
-        item = self.node._response_queue.get_nowait()
-        self.assertEqual(item, (42, "ok"))
+        self.assertTrue(self.node._response_queue.empty())
 
     async def test_empty_summary_dropped(self) -> None:
         """Пустой summary не уходит в чат."""

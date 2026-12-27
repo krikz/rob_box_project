@@ -432,9 +432,6 @@ async def say_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
 
     node = _node(context)
-    # Issue #1195 — echo path: remember the chat so the TTS output of
-    # /say is also echoed into the right chat.
-    node.set_active_chat(update.effective_chat.id)
     result = node.publish_tts_with_floor(text, receipt_chat_id=update.effective_chat.id)
     if not result.granted:
         held = result.held_by or "другим оператором"
@@ -462,10 +459,6 @@ async def playvoice_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     Плодить второй механизм для одной задачи запрещено (ADR-0021),
     но это РАЗНЫЕ задачи: playvoice = STT→TTS echo, radio = raw passthrough.
     """
-    # Issue #1195 — echo path: remember the chat so the played voice
-    # text is echoed into the right chat.
-    node = _node(context)
-    node.set_active_chat(update.effective_chat.id)
     context.user_data["playvoice_mode"] = True
     await update.message.reply_text(
         "🎤 Режим озвучки активирован.\n"
