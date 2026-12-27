@@ -57,6 +57,8 @@ HOME_S = 150.0
 POLL_S = 1.0
 #: Номер процесса, который читает позу модели в контейнере Gazebo.
 FOLLOWER_PID = "/tmp/hil_talk.pid"
+#: Настройка хозяина, которую меняет сцена «с подтверждением»: стенд работает на памяти робота, а не на своей.
+OWNER_MODE = "/data/trip_confirm.json"
 
 
 class Place(NamedTuple):
@@ -163,6 +165,16 @@ SCENES: Tuple[Scene, ...] = (
             Step("Робот, поезжай в столовую"),
             Step("Робот, подожди, пропусти человека", after=9.0, halts=True),
             Step("Робот, поехали дальше", after=3.0),
+        ),
+        stands=CANTEEN,
+    ),
+    Scene(
+        "с подтверждением",
+        (
+            Step("Робот, всегда спрашивай перед поездкой", said="спр[ао][шс]"),
+            Step("Робот, поезжай в столовую", after=4.0, said="столов.*(да|поех)", waits=True),
+            Step("да", after=1.0),
+            Step("Робот, не переспрашивай", after="(?i)приехал", said="."),
         ),
         stands=CANTEEN,
     ),
@@ -305,6 +317,16 @@ class Stand:
             self._ssh(self._sandbox, f"docker exec {self._gazebo} bash -c 'kill $(cat {FOLLOWER_PID})'\n", 30.0)
             self._follower.terminate()
 
+    def owner_mode(self) -> str:
+        """Режим подтверждения поездок, каким его оставил хозяин; пусто - он о нём не говорил."""
+        return self._ssh(self._sound, f"docker exec voice-assistant cat {OWNER_MODE} 2>/dev/null\n", 30.0)
+
+    def give_back(self, mode: str) -> None:
+        """Вернуть режим хозяина. Узел прочтёт файл, когда ``hil.sh off`` пересоздаст контейнер голоса."""
+        packed = base64.b64encode(mode.encode("utf-8")).decode("ascii")
+        change = f"echo {packed} | base64 -d > {OWNER_MODE}" if mode else f"rm -f {OWNER_MODE}"
+        self._ssh(self._sound, f"docker exec voice-assistant bash -c '{change}'\n", 30.0)
+
     def say(self, phrase: str) -> Tuple[float, float]:
         """Сказать; когда - по часам платы и по здешним."""
         packed = base64.b64encode(phrase.encode("utf-8")).decode("ascii")
@@ -391,7 +413,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     arguments.out.mkdir(parents=True, exist_ok=True)
     rows: List[str] = []
-    failed = 0
+    failed, mode = 0, stand.owner_mode()
     stand.follow()
     try:
         if not wait_for(lambda: bool(stand.track), 30.0):
@@ -410,6 +432,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"стенд: {error}", file=sys.stderr)
         return 2
     finally:
+        stand.give_back(mode)
         stand.close()
         (arguments.out / "track.csv").write_text(
             "t,x,y\n" + "".join(f"{place.at:.1f},{place.x:.3f},{place.y:.3f}\n" for place in stand.track),

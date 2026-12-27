@@ -109,8 +109,21 @@ def test_scenes_are_well_formed():
     assert len(names) == len(set(names))
     for scene in talk.SCENES:
         for step in scene.steps:
-            assert step.say.startswith("Робот, ")
+            assert step.say.startswith("Робот, ") or step.say == "да", "без имени слышно только ответ на вопрос робота"
             for pattern in (step.said, step.after if isinstance(step.after, str) else ""):
                 re.compile(pattern)
-    cue = next(step.after for scene in talk.SCENES for step in scene.steps if isinstance(step.after, str))
-    assert re.search(cue, "Доехал: столовая. Дальше: 101 аудитория.")
+    by_name = {scene.name: scene for scene in talk.SCENES}
+    assert re.search(by_name["не надо туда"].steps[1].after, "Доехал: столовая. Дальше: 101 аудитория.")
+    asked = by_name["с подтверждением"].steps[1].said
+    assert re.search(asked, "Поехать: столовая? Скажи «да» — поеду.") and not re.search(asked, "Еду в столовую.")
+
+
+def test_the_mode_of_the_owner_is_given_back(monkeypatch):
+    """Утром 27.12 проверка оставила роботу чужой голос: что сцена поменяла, она и возвращает."""
+    sent = []
+    stand = talk.Stand("sound", "sandbox", "gazebo")
+    monkeypatch.setattr(stand, "_ssh", lambda host, script, timeout_s: sent.append((host, script)) or "")
+    stand.give_back("")
+    stand.give_back('{"confirm": "always"}')
+    assert sent[0] == ("sound", f"docker exec voice-assistant bash -c 'rm -f {talk.OWNER_MODE}'\n")
+    assert "base64 -d > /data/trip_confirm.json" in sent[1][1]
