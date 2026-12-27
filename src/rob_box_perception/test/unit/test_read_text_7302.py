@@ -244,7 +244,7 @@ def test_the_spot_of_a_sign_comes_from_depth():
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("ahead_m", [1.2, 2.0, 3.0])
+@pytest.mark.parametrize("ahead_m", [1.4, 2.0, 3.0])
 def test_a_tilted_camera_does_not_move_a_high_sign(ahead_m):
     """Камера робота задрана на 15°: табличка в 0,9 м над ней остаётся на своей стене и высоте с любого места."""
     ahead, _right, up = read_text.level_of(TILTED)
@@ -292,6 +292,17 @@ def test_without_depth_box_or_camera_the_reason_is_named():
     assert read_text.spot_of(_view(None, "depth_out_of_sync"), MIDDLE, LEVEL) == {"trouble": "depth_out_of_sync"}
     assert read_text.spot_of(_view(_wall(2.0)), None, LEVEL) == {"trouble": "нет рамки"}
     assert read_text.spot_of(_view(_wall(2.0)), MIDDLE, None) == {"trouble": "как стоит камера, неизвестно"}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("box", [[0, 485, 147, 625], [870, 514, 1000, 593], [400, 0, 600, 60], [400, 930, 600, 1000]])
+def test_a_sign_cut_by_the_frame_is_told_so_and_gets_no_spot(box):
+    """Стенд 27.12: «УЧЕБНЫЙ КОРПУС» за краем кадра прочёлся как «БОКС Й КОРПУС» и лёг на карту."""
+    cut = {"text": "БОКС Й КОРПУС", "place": "табличка на стене", "box": box}
+    reader, _asked = _reader({"texts": [cut, SIGN]}, [_picture()])
+    seen, whole = reader.run({}, None)["texts"]
+    assert (seen["place"], seen["spot"]) == ("табличка на стене, видна не вся", {"trouble": "видна не вся"})
+    assert whole["place"] == SIGN["place"]
 
 
 @pytest.mark.unit

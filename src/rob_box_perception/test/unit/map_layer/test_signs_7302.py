@@ -208,19 +208,29 @@ def test_a_sign_goes_to_the_topic_and_survives_a_restart(node, tmp_path):  # noq
     assert reborn.said[-1]["signs"] == [sign]
 
 
-def test_a_sign_waits_until_the_pose_is_proven(node):  # noqa: F811
-    """Робот стоит, привязок нет: верна ли поза, не узнать. Привязался — надпись на карте."""
+def test_a_sign_just_read_is_on_the_map_at_once_but_not_in_its_file(node, tmp_path):  # noqa: F811
+    """Стенд 27.12: робот прочёл девять надписей и, пока стоял, отвечал «ни одной ещё не прочитал»."""
     node.localize()
     read(node, link=False)
-    assert node.said[-1]["signs"] == []
+    (draft,) = node.said[-1]["signs"]
+    assert (draft["text"], draft["x"]) == ("Осторожно, ступенька", pytest.approx(2.0))
+    said = len(node.said)
+    node.wait()
+    assert len(node.said) == said  # черновик не меняется - и тема молчит
+    node.runner.stop()
+    beside = Node(tmp_path)
+    beside.wait()
+    assert beside.said[-1]["signs"] == []
     node.frame()
-    assert [sign["text"] for sign in node.said[-1]["signs"]] == ["Осторожно, ступенька"]
+    assert node.said[-1]["signs"] == [draft]
 
 
 def test_a_sign_read_with_a_wrong_pose_stays_off_the_map(node):  # noqa: F811
     node.localize()
     read(node, link=False)
     node.runner.on_pose_set(node.now)
+    node.wait()
+    assert node.said[-1]["signs"] == []
     node.frame()
     node.frame()
     assert node.said[-1]["signs"] == []
