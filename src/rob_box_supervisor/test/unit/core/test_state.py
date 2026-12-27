@@ -186,8 +186,7 @@ def test_msgpack_contract_external_unpackb_decodes_pack():
     raw = msgpack.unpackb(data, raw=False, strict_map_key=False)
 
     assert isinstance(raw, dict)
-    # Страница консоли до №35 кадр без строки mode не разбирает: поле держим, пока она не обновится.
-    assert raw["mode"] == "off"
+    assert set(raw) == {"teleop_floor", "voice_floor", "last_event", "since_ms", "version"}
     assert raw["version"] == SCHEMA_VERSION
     assert raw["teleop_floor"]["client_id"] == "quest"
     assert raw["voice_floor"] is None
