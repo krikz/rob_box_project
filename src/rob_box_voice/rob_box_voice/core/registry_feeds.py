@@ -28,6 +28,12 @@
 
 * :data:`POSE_TOPIC` - издатель ``rtabmap``, ``geometry_msgs/PoseWithCovarianceStamped`` в кадре ``map``, около раза в
   секунду. Свежесть и «ещё не локализован» - ``rob_box_dialog_host.robot_pose``.
+
+И дела на потом (ADR-0182), чей срок подошёл, - «через пять минут поезжай в столовую», «Напоминаю: …»:
+
+* :data:`LATER_TOPIC` - издатель ``mcp_server`` (тул ``later``), по событию. Ход начинает ``rob_box_dialog_host.later_turns``;
+* :data:`LATER_PLAN_TOPIC` - он же, весь список при каждом изменении, ``TRANSIENT_LOCAL``: на «больше не надо» и «сколько
+  осталось?» ход знает, что запланировано (``rob_box_dialog_host.later_registry``).
 """
 
 from __future__ import annotations
@@ -41,6 +47,8 @@ PEOPLE_TOPIC = "/perception/people/names"
 MAP_ITEMS_TOPIC = "/map_layer/items"
 TRIP_LEFT_TOPIC = "/navigation/trip_left"
 POSE_TOPIC = "/rtabmap/localization_pose"
+LATER_TOPIC = "/dialog/later"
+LATER_PLAN_TOPIC = "/dialog/later/list"
 
 
 def latched_qos() -> Any:
@@ -66,6 +74,8 @@ def pose_feeder(pose: Any) -> Callable[[Any], None]:
 
 
 __all__ = [
+    "LATER_PLAN_TOPIC",
+    "LATER_TOPIC",
     "MAP_ITEMS_TOPIC",
     "PEOPLE_TOPIC",
     "POSE_TOPIC",

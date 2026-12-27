@@ -410,6 +410,24 @@ topics:
     # через шлюз площадки). Слово вызова в режиме снимает ядро (address.decide_in_session), тема - для оператора
     writers_allowed: [dialog_node]
     readers: []
+  /dialog/later:
+    owner: mcp_server
+    type: std_msgs/String
+    status: live
+    introduced_by: "ADR-0182"
+    # дело на потом, чей срок подошёл (тул later): JSON rob_box_dialog.later.Due. Ход начинает диалог: напоминание и
+    # таймер говорит код, отложенную просьбу исполняет модель. Слушателя нет - дело ждёт, а не теряется
+    writers_allowed: [mcp_server]
+    readers: [dialog_node]
+  /dialog/later/list:
+    owner: mcp_server
+    type: std_msgs/String
+    status: live
+    introduced_by: "ADR-0182"
+    # всё, что запланировано (rob_box_dialog.later_deed.listed); защёлкнутая, при каждом изменении. Без неё диалог на
+    # «хватит, больше не объезжай» не знал, что отменять
+    writers_allowed: [mcp_server]
+    readers: [dialog_node]
   /dialog/chat/stop:
     owner: telegram_node
     type: std_msgs/String

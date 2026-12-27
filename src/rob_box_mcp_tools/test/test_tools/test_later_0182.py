@@ -1,0 +1,144 @@
+"""Тул ``later`` (ADR-0182): дела на потом ставит ядро, а тул носит их диалогу - сам список и дело, чей срок подошёл.
+
+Без ROS: темы - на записывающих издателях, часы - свои.
+"""
+
+import ast
+import importlib.util
+import inspect
+import json
+import sys
+import types
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from rob_box_core.tool_catalog import get_tool
+from rob_box_dialog.later import Later, heard
+from rob_box_dialog_host import later_registry, later_turns
+
+_PKG = Path(__file__).resolve().parents[2] / "rob_box_mcp_tools"
+KETTLE = {"do": "remind", "when": "через 10 минут", "what": "выключить чайник"}
+
+
+class _String:
+    data = ""
+
+
+class _Topic:
+    """Издатель: что ушло и слушает ли кто-нибудь."""
+
+    def __init__(self):
+        self.sent, self.listeners = [], 1
+
+    def publish(self, message):
+        self.sent.append(message.data)
+
+    def get_subscription_count(self):
+        return self.listeners
+
+
+class _Node:
+    """Узел ``mcp_server``: по издателю на тему."""
+
+    def __init__(self):
+        self.topics = {}
+
+    def create_publisher(self, _type, topic, _qos):
+        return self.topics.setdefault(topic, _Topic())
+
+    def get_logger(self):
+        return MagicMock()
+
+
+@pytest.fixture
+def module(monkeypatch):
+    messages = types.ModuleType("std_msgs.msg")
+    messages.String = _String
+    for name, stub in (("std_msgs", MagicMock()), ("std_msgs.msg", messages), ("rclpy", MagicMock()), ("rclpy.qos", MagicMock())):
+        monkeypatch.setitem(sys.modules, name, stub)
+    package = types.ModuleType("rob_box_mcp_tools.tools")
+    package.__path__ = [str(_PKG / "tools")]
+    monkeypatch.setitem(sys.modules, "rob_box_mcp_tools.tools", package)
+    spec = importlib.util.spec_from_file_location("rob_box_mcp_tools.tools.later", _PKG / "tools" / "later.py")
+    loaded = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, loaded)
+    spec.loader.exec_module(loaded)
+    return loaded
+
+
+@pytest.fixture
+def robot(module):
+    """Узел с тулом: часы идут, только когда их толкнут."""
+    node = _Node()
+    tool = module.LaterTool(node)
+    tool.now = 1_798_389_600.0
+    tool.book = Later("", lambda: tool.now, steady=lambda: tool.now, tell=tool._tell)
+    return node, tool
+
+
+@pytest.mark.unit
+def test_the_dialog_gets_the_list_at_once_and_after_every_change(module, robot):
+    node, tool = robot
+    lists = node.topics[later_registry.TOPIC].sent
+    assert lists[-1] == "[]", "перезапущенный диалог не должен помнить старое"
+    reply = tool.execute(**KETTLE, chat="telegram:7", known_speaker_name="Маша")
+    assert reply.success and reply.message == "Напомню через десять минут: выключить чайник."
+    [deed] = json.loads(lists[-1])
+    assert (deed["text"], deed["chat"], deed["who"]) == ("выключить чайник", "telegram:7", "Маша")
+    tool.execute(do="cancel", heard_text="отмени напоминание", chat="telegram:7")
+    assert lists[-1] == "[]"
+
+
+@pytest.mark.unit
+def test_the_deed_goes_to_the_dialog_in_time(robot):
+    node, tool = robot
+    assert tool.tick_s <= 1, "часы узла (_attach_later) смотрят на срок каждую секунду"
+    tool.execute(**KETTLE)
+    tool.tick()
+    events = node.topics[later_turns.TOPIC]
+    assert events.sent == []
+    tool.now += 600
+    tool.tick()
+    assert [heard(line).say for line in events.sent] == ["Напоминаю: выключить чайник."]
+    assert json.loads(node.topics[later_registry.TOPIC].sent[-1]) == []
+
+
+@pytest.mark.unit
+def test_the_deed_waits_for_the_dialog_that_restarts(robot):
+    node, tool = robot
+    tool.execute(**KETTLE)
+    tool.tick()
+    events = node.topics[later_turns.TOPIC]
+    tool.now, events.listeners = tool.now + 600, 0
+    tool.tick()
+    assert events.sent == [] and tool.book.items
+    events.listeners = 1
+    tool.tick()
+    assert len(events.sent) == 1
+
+
+@pytest.mark.unit
+def test_a_refusal_is_a_phrase_not_an_error(robot):
+    _, tool = robot
+    reply = tool.execute(do="remind", when="когда придёт Маша", what="поздороваться")
+    assert (reply.success, reply.error) == (False, "later_no_time") and reply.data["summary"].startswith("Не понял")
+
+
+@pytest.mark.unit
+def test_the_words_for_the_model_are_the_same_in_the_core(module):
+    """Каталог ядра без каталога робота - на стендах и у других продуктов: описание одно."""
+    tool, core = module.LaterTool(), get_tool("later")
+    assert tool.description == core.description
+    assert [parameter.name for parameter in tool.parameters] == list(core.parameters["properties"])
+    assert tool.parameters[0].enum == core.parameters["properties"]["do"]["enum"]
+
+
+@pytest.mark.unit
+def test_the_hidden_words_of_the_turn_reach_the_tool(module):
+    """Чат, голос и слова человека даёт ход, а не модель: имена - те, что ждёт ``execute``."""
+    adapter = ast.parse((_PKG / "llm_adapter.py").read_text(encoding="utf-8"))
+    [table] = [node.value for node in adapter.body if isinstance(node, ast.AnnAssign) and node.target.id == "TURN_CONTEXT_ARGS"]
+    hidden = set(ast.literal_eval(table)["later"])
+    assert hidden == {"chat", "heard_text", "known_speaker_name"} <= set(inspect.signature(module.LaterTool.execute).parameters)

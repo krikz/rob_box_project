@@ -10,7 +10,8 @@ Executor → respond``, :class:`rob_box_dialog.turn.TurnEngine`); транспо
   ``/voice/music/event`` (снимок плеера, подложка выступления), ``/voice/providers/state`` (доска провайдеров),
   ``/dialog/interrupt_request`` (ясный стоп рвёт речь эпохи и ход в полёте), ``/dialog/chat/stop`` (кнопка чата) и
   ``/dialog/intent`` (движение остановили не отсюда) — ``core.chat_stop``; сервис ``/dialog/control``
-  (hold/resume/reset), ``/vision/hailo/events`` (встреча лицом и ``FaceSightings``, ``core.dialog_v2_parity``, #3912);
+  (hold/resume/reset), ``/vision/hailo/events`` (встреча лицом и ``FaceSightings``, ``core.dialog_v2_parity``, #3912),
+  ``/dialog/later`` и ``/dialog/later/list`` (дела на потом: чей срок подошёл и что запланировано, ADR-0182);
 * публикации: latched ``/dialog/session``, ``/dialog/turn_event`` и рефлексы, ``/dialog/intent``, ``/dialog/plan_event``
   (через ``plan_host``), речь — ``speech_client``; ``ActionRequest`` не публикуется (подписчика нет, см. ports);
 * latched ``/voice/llm_status`` и ``/voice/wake_words`` (экран ТАРС, #3912);
@@ -51,7 +52,7 @@ import logging
 import threading
 import time
 import uuid
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import rclpy
@@ -86,6 +87,7 @@ from rob_box_dialog.chats import PROGRESS_KIND, ChatPorts, ChatTurns, channel_re
 from rob_box_dialog.e2e_events import open_events
 from rob_box_dialog.execute import transport_timeouts
 from rob_box_dialog.interrupt import TurnsInFlight, on_interrupt
+from rob_box_dialog.later import heard as later_due
 from rob_box_dialog.memory import profiled_person
 from rob_box_dialog.music_state import MusicStateMemory, music_ref
 from rob_box_dialog.pickup_parties import rights_speaker
@@ -101,9 +103,11 @@ from rob_box_dialog.voice_warmth import WarmVoices
 from rob_box_dialog.way_back import WayBack
 from rob_box_dialog.window_reset import REASON_E2E_OFF, REASON_E2E_ON, reset_if_idle
 from rob_box_dialog_host.dialog_v2_ports import CallCounter, V2Ports, assemble_llm
+from rob_box_dialog_host.later_registry import LaterRegistry
+from rob_box_dialog_host.later_turns import LaterTurns
 from rob_box_dialog_host.map_item_registry import MapItemRegistry
 from rob_box_dialog_host.music_player_state import MUSIC_EVENT_TOPIC, MUSIC_STATE_TOPIC, parse_music_state
-from rob_box_dialog_host.now_section import now_section
+from rob_box_dialog_host.now_section import now_section, robot_zone
 from rob_box_dialog_host.speaker_memory import SpeakerMemory
 from rob_box_dialog_host.tts_voice_registry import robot_default_voice
 from rob_box_dialog_host.people_registry import PeopleRegistry
@@ -517,6 +521,7 @@ def build_chats(
             map_items=node._map_items.names,  # «покажи Барсика» (#4369)
             trip_confirm=node._trip_confirm,  # режим один у голоса и чатов (ADR-0165 §9.3)
             way_back=node._way_back,
+            planned=functools.partial(node._later_plan.planned, channel_ref(chat_id)),  # свои напоминания (ADR-0182)
         )
         ports = ChatPorts(base, chat_id, send, log, hold, robot, progress)
         chats.adopt(base.executor, chat_id)  # по чату - чьи озвучки снимает его стоп (#3868)
@@ -586,6 +591,32 @@ async def chat_turn(node: Any, chat_id: int, decision: Addressed, ref: str, end:
             return await node._chats.run(chat_id, decision)
     finally:
         end.finish()
+
+
+async def later_turn(node: Any, addressed: Addressed) -> None:
+    """Ход Личности по делу, чей срок подошёл (ADR-0182): «стоп» рвёт его, как ход реплики (``TurnsInFlight``)."""
+    turn = asyncio.run_coroutine_threadsafe(node._turn(addressed), node._loop)
+    await asyncio.wrap_future(node._turns.add(turn))
+
+
+async def later_chat_turn(node: Any, chat_id: int, addressed: Addressed) -> None:
+    """То же для дела, о котором просили из чата: ход этого чата. Сообщения человека у него нет, а конец есть - по нему в чате
+    гаснет индикатор; кнопка «стоп» его отменяет."""
+    end = chat_turn_end(node, chat_id, "")
+    turn = asyncio.run_coroutine_threadsafe(chat_turn(node, chat_id, addressed, "", end), node._loop)
+    turn.add_done_callback(end.on_done)
+    await asyncio.wrap_future(node._chat_turns.add(chat_id, "", turn))
+
+
+def on_later(node: Any, msg: Any) -> None:
+    """``/dialog/later``: подошёл срок дела на потом - таймер, напоминание, «через пять минут поезжай в столовую» (ADR-0182).
+    Тулы его хода видят слова просьбы и чат, из которого её дали, - как у реплики."""
+    due = later_due(msg.data)
+    if due is None:
+        node.get_logger().warning(f"⏰ [later] дело не разобрано: {str(msg.data)[:120]!r}")
+        return
+    context = {"heard_text": due.text, **({"chat": due.chat} if due.chat else {}), **recited_context(node)}
+    asyncio.run_coroutine_threadsafe(in_tool_turn(context, node._later.work(due)), node._loop)
 
 
 class DialogNode(Node):
@@ -680,6 +711,9 @@ class DialogNode(Node):
         self.create_subscription(PoseWithCovarianceStamped, registry_feeds.POSE_TOPIC,
                                  registry_feeds.pose_feeder(pose), 1)
         self._way_back = WayBack(pose.spot, self._waypoints.map_name, lambda: self._trip_left.meters() is not None)
+        self._later_plan = LaterRegistry(robot_zone())  # что запланировано: «отмени», «сколько осталось?» (ADR-0182)
+        self.create_subscription(String, registry_feeds.LATER_PLAN_TOPIC, registry_feeds.feeder(self._later_plan),
+                                 registry_feeds.latched_qos())
         self._ports = V2Ports(
             self,
             llm,
@@ -697,6 +731,7 @@ class DialogNode(Node):
             trip_starts=lambda: self._trip_left.starts,
             trip_confirm=self._trip_confirm,
             way_back=self._way_back,
+            planned=self._later_plan.planned,
         )
         self._sound_answer = wire_sound_answer(self)
         self._reporter = ProviderStateReporter(
@@ -727,6 +762,9 @@ class DialogNode(Node):
             late_outcome, self._engine, functools.partial(say_late, self._engine)
         )  # поздний итог (#3960)
         self._ports.on_quiet = functools.partial(late_outcome, self._engine, no_words)  # он же без слов (#5824)
+        self._later = LaterTurns(lambda: self._engine, functools.partial(later_turn, self),
+                                 SimpleNamespace(run=functools.partial(later_chat_turn, self)), self.get_logger().info,
+                                 moving=lambda: self._trip_left.meters() is not None)
         self._subscribe()
         # Паритет с v1 (#3912): статус LLM/вейков для ТАРС, приветствие по встрече лицом, стартовая фраза.
         self._tars_status_feeds = parity.start_v2_status_feeds(self, String)
@@ -767,6 +805,7 @@ class DialogNode(Node):
         # Кнопка «стоп» чата (#4243); стоп движения от кого угодно гасит вереницы всех разговоров (#3868).
         self.create_subscription(String, chat_reply.STOP_TOPIC, functools.partial(on_chat_stop, self), 10)
         self.create_subscription(IntentMsg, "/dialog/intent", functools.partial(on_motion_stop, self), 10)
+        self.create_subscription(String, registry_feeds.LATER_TOPIC, functools.partial(on_later, self), 10)
 
     # -- вход ---------------------------------------------------------------------------------------------------
 
@@ -787,6 +826,7 @@ class DialogNode(Node):
             return
         if isinstance(decision, NotAddressed):
             greeting_window.not_a_reply(self, heard)  # окно после приветствия открыто, а фраза не ответ (#3776)
+            self._later.overheard(heard.text)  # «спасибо» на напоминание: повторять его не нужно (ADR-0182)
             self._backlog.add(heard)
             self._mind.heard(heard.text, decision.reason)  # #5895: услышано, но не роботу
             voice = self._speakers.peek(uid) if uid else None
@@ -796,6 +836,7 @@ class DialogNode(Node):
                 f"[backlog] accumulated reason={decision.reason} entries=" f"{self._backlog.background_phrases(now)}"
             )
             return
+        self._later.heard()
         greeting = greeting_window.take_reply(self, decision.source, heard)
         self._interrupt(decision.text, uid, "utterance")
         context = voice_turn_context(self._speakers, uid, decision.text, self._wake)

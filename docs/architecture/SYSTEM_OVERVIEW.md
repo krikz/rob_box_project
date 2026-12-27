@@ -282,6 +282,8 @@ map ──(rtabmap)──► icp_odom ──(odom_tf_ahead)──► odom ──
 | `/map_layer/items` | Где на карте стоит мебель и где стены; копит ли узел мебель и почему нет | `perception` | `mcp_server` и `dialog_node` в `voice-assistant`, `vision-hailo`, консоль |
 | `/map_layer/portraits` | Как выглядит предмет карты и какая у него кличка — ответ облачной модели — и сам снимок | `vision-hailo` | `perception` |
 | `/navigation/trip_left` | Поездка началась и сколько метров пути осталось | `mcp_server` в `voice-assistant` | `dialog_node` в `voice-assistant` |
+| `/dialog/later` | Подошёл срок дела на потом: таймер, напоминание, отложенная просьба ([ADR-0182](../adr/0182-later-deeds.md)) | `mcp_server` в `voice-assistant` | `dialog_node` в `voice-assistant` |
+| `/dialog/later/list` | Всё, что запланировано на потом | `mcp_server` в `voice-assistant` | `dialog_node` в `voice-assistant` |
 | `/perception/context_update` | Сводка обстановки для диалога | `perception` | `mcp_server` в `voice-assistant` |
 | `/sensors/data` | Показания платы датчиков, JSON раз в секунду | `sensor-bridge` | — |
 | `/tof/points` | Низкие препятствия от дальномеров у пола; пока выключены | `sensor-bridge` | `nav2`, `proximity-guard` |
