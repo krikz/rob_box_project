@@ -198,6 +198,10 @@ class Ride:
             return {"waypoints": [{"name": name} for name in self.way], "count": len(self.way)}
         if call.name == "get_perception_context" and self.left is None:
             return ONE_PERSON
+        if call.name == kn.FACE_GROUP_TOOL:
+            return {"kind": "turn", "source": "lidar", "group": call.arguments.get("expected") or 1, "turned_deg": 180}
+        if call.name == kn.APPROACH_TOOL and self.left is None:
+            return {"outcome": "succeeded", "arrival": kn.NAV_ARRIVED}
         return None
 
 
@@ -221,6 +225,11 @@ def went(*places: str) -> Callable[[Ride], bool]:
 def came(*places: str) -> Callable[[Ride], bool]:
     """Приехал туда и в этом порядке."""
     return lambda ride: ride.came == list(places)
+
+
+def through(*places: str) -> Callable[[Ride], bool]:
+    """Приехал туда в этом порядке, а потом - куда угодно: гид возвращается и прощается."""
+    return lambda ride: ride.came[:len(places)] == list(places)
 
 
 def drove(ride: Ride) -> bool:
@@ -307,6 +316,10 @@ SCENES: Mapping[str, Scene] = {
         (0, "Робот, объедь столовую и аудиторию сто один, в каждой предложи людям газету"),
         (TALK, "Погоди, кошелёк найду"), ("talk+15", "Нашёл, давай одну")),
         stayed_for("Нашёл, давай одну", came("столовая", "аудитория 101"))),
+    "meet_lead": Scene("«встреть гостей и проводи их в столовую»", (
+        (0, "Робот, поезжай в холл, встреть гостей и проводи их в столовую"),), through("холл", "столовая")),
+    "show": Scene("«покажи гостям столовую и аудиторию»", (
+        (0, "Робот, поедем, покажи гостям столовую и аудиторию сто один"),), through("столовая", "аудитория 101")),
     "one_wait": Scene("одно место: «подожди» и «поехали»", (
         (0, "Робот, поезжай в столовую"), (10, "Робот, подожди минутку"), (18, "Робот, поехали")),
         told("метр", came("столовая"))),
