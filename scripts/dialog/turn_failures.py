@@ -78,6 +78,8 @@ TURN_OPEN, TURN_END, TIER1, EXECUTED, SPEECH, PERFORM = (
     "perform",
 )
 PASSED = "passed"
+#: Режим «отвечай звуками»: вместо слов хода сыгран крик (``rob_box_voice.core.sound_answer``).
+SOUND_ANSWER = "sound_answer"
 #: Ход по приезде на остановку маршрута (``knowledge.STOP_SOURCE``).
 STOP_TURN = "stop_turn"
 MUSIC_ON, MUSIC_OFF = "on", "off"
@@ -324,6 +326,13 @@ class TurnWatch:
     def _perform(self, event: Event) -> None:
         self._turn_of(event).performing = True
 
+    def _sound_answer(self, event: Event) -> None:
+        """Крик вместо слов — ответ хода. Живой робот 27.12.2026 05:14Z: два ответа криками посчитаны ходами без речи.
+        В строке нет id хода — это последний открытый ход, чья льгота не прошла."""
+        turn = self._latest
+        if turn is not None and (turn.ended is None or event.ts <= turn.ended + SPEECH_GRACE_S):
+            turn.performing = True
+
     def _stop_turn(self, event: Event) -> None:
         self._turn_of(event).arrival = True
 
@@ -370,6 +379,7 @@ _HANDLERS = {
     EXECUTED: TurnWatch._executed,
     SPEECH: TurnWatch._speech,
     PERFORM: TurnWatch._perform,
+    SOUND_ANSWER: TurnWatch._sound_answer,
     MUSIC: TurnWatch._music_state,
     PASSED: TurnWatch._passed,
     STOP_TURN: TurnWatch._stop_turn,
@@ -397,6 +407,7 @@ _TIER1 = re.compile(r"tier1 kind=(\S+) .*\bturn=([0-9a-f]{12})")
 _EXECUTED = re.compile(r"📨 \[execute\] событие (\S+) ([0-9a-f]{12})(?:/c\d+)?/\d+ (\S+)")
 _PERFORM = re.compile(r"выступление старт .*\bturn=([0-9a-f]{12})")
 _PASSED = re.compile(r"\bpassed=\S+ addressed=False\b")
+_SOUND_ANSWER = "[sound-answer] клип '"  # «клипа нет (…)» — крика не было
 _STOP_TURN = re.compile(r"вереница: ход остановки .*\bturn=([0-9a-f]{12}) вереница=")
 _MUSIC = re.compile(r"🎵 \[music\] (started|finished|stop) ")
 _SPEECH = re.compile(r"SpeechEvent (queued|started|rejected|cancelled) speech_id=(\S+)")
@@ -442,6 +453,8 @@ def _dialog_event(ts: float, line: str) -> Optional[Event]:
         return Event(ts, NO_WAKE)
     if _PASSED.search(line):
         return Event(ts, PASSED)
+    if _SOUND_ANSWER in line:
+        return Event(ts, SOUND_ANSWER)
     found = _TURN_ID.search(line)
     return Event(ts, TURN_OPEN, found.group(1)) if found else None
 

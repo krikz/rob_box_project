@@ -17,7 +17,7 @@ import log_watch as lw  # noqa: E402
 
 B = 1793743000.0
 SECRET = "СЕКРЕТНАЯ_РЕПЛИКА_ЧЕЛОВЕКА"
-PHRASE = "всох в глуши музыку"
+PHRASE = "хватид музыку"
 CLEAN = "включи музыку громче"
 
 
@@ -59,7 +59,7 @@ DEAF = [
 ODD = [
     _accepted(B + 100.0, PHRASE),
     _accepted(B + 130.0, PHRASE),
-    _accepted(B + 400.0, "хватит глушу"),
+    _accepted(B + 400.0, "глуж музыку"),
 ]
 
 
@@ -149,15 +149,28 @@ def test_different_distortion_is_another_case():
     codes = {c.code for c in cases}
     assert len(cases) == 2, codes
     assert all(c.kind == "odd_stt" for c in cases)
-    assert all("глуш" in c.code for c in cases)
-    assert all("всох" not in c.code and "глушу" not in c.code for c in cases)
+    assert all("музык" in c.code for c in cases)
+    assert all("хватид" not in c.code and "глуж" not in c.code for c in cases)
+
+
+@pytest.mark.parametrize("phrase", [
+    "робот говорю нормально", "Говорю медленнее", "всох в глуши музыку", "робот всё глушу музыку",
+])
+def test_a_command_the_core_heard_itself_is_not_a_case(phrase):
+    """Распознаватель пишет «говорю» вместо «говори» каждый раз (#7152), ядро это чинит: робот команду выполнил."""
+    assert lc.build_cases([_accepted(B, phrase)])[0] == []
+
+
+def test_the_name_of_the_robot_does_not_hide_a_misheard_command():
+    cases, _ = lc.build_cases([_accepted(B, "робот хватид музыку"), _accepted(B + 5.0, PHRASE)])
+    assert [case.count for case in cases] == [2]
 
 
 def test_default_output_has_no_phrase_text():
     summary = lc.cases_summary(DEAF + ODD, B - 10, B + 3000)
     dumped = json.dumps(summary, ensure_ascii=False)
     assert SECRET not in dumped and PHRASE not in dumped
-    for word in ("всох", "глушу"):
+    for word in ("хватид", "глуж"):
         assert word not in dumped
     assert PHRASE not in lc.render_cases(summary)
     assert all("samples" not in item for item in summary["cases"]["items"])

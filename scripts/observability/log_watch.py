@@ -44,7 +44,7 @@ CONTAINER = "voice-assistant"
 LINE_FILTER = (
     r"stt_attempt|\[echo\] фраза|accumulated reason=no_wake|turn_id=|turn=|tier1 kind=|\[execute\] событие"
     r"|выступление старт|addressed=False|SpeechEvent|\[music\] (started|finished|stop) |tool_not_available|\[e2e\]"
-    r"|TTS: speech_id=|LLM RESPONSE"
+    r"|TTS: speech_id=|LLM RESPONSE|\[sound-answer\]"
 )
 CHUNK_S = 6 * 3600  # окна по 6 ч: за сутки одним запросом Loki отвечает 429
 PAGE_LIMIT = 1000

@@ -65,6 +65,7 @@ EVENT_LINES = {
     tf.EXECUTED: _dialog(B, "📨 [execute] событие stop_music 0123456789ab/0 done - ход_ждёт=True"),
     tf.PERFORM: _dialog(B, "🧭 [turn-v2] выступление старт kind=tale backing=none → {} turn=0123456789ab"),
     tf.PASSED: _dialog(B, "🧭 [turn-v2] passed=unclear addressed=False"),
+    tf.SOUND_ANSWER: _dialog(B, "🔇 [sound-answer] клип 'alligator'"),
     tf.SPEECH: f"[tts_node-4] [INFO] [{B:.9f}] [tts_node]: 🗣️ SpeechEvent queued speech_id=769a9f3f agent=personality",
     tf.MUSIC: f"[mcp_server-9] [INFO] [{B:.9f}] [mcp_server]: 🎵 [music] started track_id=x clock_beat=1",
     tf.STOP_TURN: _dialog(B, "🧭 [turn-v2] вереница: ход остановки move «x» turn=0123456789ab вереница=ba9876543210"),
