@@ -103,12 +103,14 @@ from rob_box_core.provider_publisher import ProviderStatePublisher
 from rob_box_core.utterance import missing_tts_request_fields
 from rob_box_dialog.knowledge import SPEECH_OUTPUT_LATENCY_MS
 from .core.provider_health import record_tts_death, tts_provider_states
-from .core.voice_owner import attach_voice_owner, operator_voice_state, robot_voice_of, robot_voice_request
+from .core.voice_owner import (
+    attach_voice_owner, minimax_voice, operator_voice_state, robot_voice_of, robot_voice_request,
+)
 from .core.provider_recovery import attach_recovery_watch
 
 # ADR-0150 PR-3 (#3688) — tts_node владелец речи: SpeechRequest/Cancel/Event,
 # огибающая. Старых JSON-входов речи нет (PR-15 часть 15-core, #3711).
-from .core import headset_audio, play_order, tts_cut, tts_pieces, tts_stream
+from .core import headset_audio, phrase_store, play_order, tts_cut, tts_pieces, tts_stream
 from .core.minimax_warmup import start_minimax_warmup
 from .core.speech_owner import SpeechOwner, owner_of
 from .core.speech_timing import PREFETCH_PROVIDER
@@ -1280,6 +1282,7 @@ class TTSNode(Node):
         self._minimax_shutdown_requested = False
         # #5749: провайдер, его клиент и TTS-loop - в фоне сразу, а не внутри срока первого звука первой фразы.
         self._minimax_warmup = start_minimax_warmup(self)
+        self._phrase_store = phrase_store.open_store()  # готовые реплики на диске
         # Typed-проекции для читаемости / unit-тестов:
         self.minimax_pitch = _parse_optional_int(self.minimax_pitch_raw)
         self.minimax_volume = _parse_optional_float(self.minimax_volume_raw)
@@ -3692,6 +3695,7 @@ class TTSNode(Node):
             )
 
         finally:
+            phrase_store.keep(self, ctx)  # прозвучала целиком — в следующий раз с диска
             # #3930 — поток, не дошедший до динамика (FIFO отверг, ошибка), бросаем;
             # сыгранному/отменённому это no-op.
             tts_stream.drop(ctx["audio_np"])
@@ -3837,6 +3841,8 @@ class TTSNode(Node):
         cloud_deadline = time.monotonic() + cloud_budget_s
         # #3728: фолбек не читает то, что отказался бы читать гард (иероглифы Yandex/Silero бормочут).
         provider_chain = _tts_guard_readable_chain(chain_for_line(voice, provider_chain), text)
+        if phrase_store.take(self, provider_chain, voice, language, text, sink, ctx):
+            return  # эту реплику робот уже говорил: звучит с диска, облака не спрашиваем
         for provider_name in provider_chain:
             # Кэш «мёртвых» (issue #1083): не долбим провайдера, который
             # недавно упал (квота/сеть/таймаут) — пропускаем до TTL.
@@ -3902,38 +3908,10 @@ class TTSNode(Node):
         # Issue #1160 — Prometheus metrics: замер MiniMax-synthesis.
         _minimax_metric_start = time.monotonic()
         _minimax_succeeded = False
-        # Issue #1219 — голос LLM резолвим для РЕАЛЬНОГО провайдера:
-        # если запрошенный голос недоступен у MiniMax — дефолт
-        # MiniMax (voice_used фиксируется для лога/метрик).
-        #
-        # bug(#2183) — приоритет: явный voice в запросе (LLM/DJ-персона,
-        # напр. zahar через set_voice tool) > настроенный параметр ноды
-        # (self.minimax_voice, живой через parameters_callback) > дефолт
-        # реестра (DEFAULT_VOICES). Раньше voice=None шёл в resolve_voice
-        # напрямую и ловил ЖЁСТКУЮ константу реестра, полностью игнорируя
-        # оператора. ``resolve_voice`` намеренно не знает о состоянии
-        # ноды (чистая registry-функция со своими тестами в
-        # test_voice_registry.py) — приоритет между "запрошено явно" и
-        # "настроено на ноде" решаем здесь, на вызывающей стороне.
-        _mm_requested = voice or getattr(self, "minimax_voice", None)
-        try:
-            from rob_box_dialog_host.tts_voice_registry import resolve_voice as _resolve_voice
-
-            _mm_voice, _mm_fell = _resolve_voice("minimax", _mm_requested)
-        except Exception:  # noqa: BLE001 — registry недоступен
-            _mm_voice, _mm_fell = (
-                _mm_requested
-                or getattr(self, "minimax_voice", None)
-                or "male-qn-qingse"
-            ), False
-        if _mm_fell and _mm_requested:
-            # Логируем ВСЕГДА, когда действительно произошла деградация
-            # (запрошенный ЛИБО настроенный голос не найден у провайдера),
-            # а не только для явно переданного в запросе voice — иначе
-            # неправильный/устаревший self.minimax_voice фоллбечится тихо
-            # (issue #2183, причина 3 — "no silent degradation").
+        _mm_voice, _mm_refused = minimax_voice(self, voice)
+        if _mm_refused:
             self.get_logger().warning(
-                f"⚠️ [issue 1219] Голос '{_mm_requested}' недоступен у MiniMax — "
+                f"⚠️ [issue 1219] Голос '{_mm_refused}' недоступен у MiniMax — "
                 f"использую дефолтный '{_mm_voice}'"
             )
         try:
