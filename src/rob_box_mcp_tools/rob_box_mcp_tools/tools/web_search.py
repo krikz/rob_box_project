@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from typing import List, Optional
 
 from rob_box_core.web_search import WebSearch
@@ -78,6 +79,10 @@ class SearchWebTool(MCPTool):
     @property
     def destructive(self) -> bool:
         return False
+
+    def keep_home_forecast(self) -> None:
+        """Прогноз дома (``HOME_PLACE``) — заранее, своим потоком: «какая погода» не ждёт сети, даже медленной (#7011)."""
+        threading.Thread(target=self._search.keep_home_forecast, name="rbx-home-forecast", daemon=True).start()
 
     def execute(self, query: str, max_results: int = 5) -> MCPToolResult:
         found = self._search.find(query, max_results)
