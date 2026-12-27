@@ -206,6 +206,10 @@ class LayerFeed:
         ready, self._readings = self._settled(self._readings)
         return ready
 
+    def unproven(self) -> List[Reading]:
+        """Надписи, которые ещё ждут привязки. Повода не верить позе их кадра пока нет."""
+        return [reading for reading, doubts in self._readings if doubts == self._gate.doubts]
+
     def _settled(self, waiting: List[Tuple[Any, Optional[int]]]) -> Tuple[List[Any], List[Tuple[Any, Optional[int]]]]:
         """Кто дождался привязки или потерял позу — и кто ждёт дальше."""
         ready, still = [], []

@@ -181,7 +181,9 @@ class SignBoard:
         for seen in reading.sightings:
             known = self._known(seen)
             if known is None:
-                sign = Sign(uuid.uuid4().hex, first_read=reading.stamp, last_read=reading.stamp, **vars(seen))
+                # Номер - из самого чтения: черновик и подтверждённая надпись - одна и та же.
+                sign_id = uuid.uuid5(uuid.NAMESPACE_OID, repr((reading.stamp, seen))).hex
+                sign = Sign(sign_id, first_read=reading.stamp, last_read=reading.stamp, **vars(seen))
                 events.append(SignEvent(NEW, sign))
             else:
                 self._signs.remove(known)
@@ -245,8 +247,17 @@ class SignDesk:
         self._board = SignBoard(signs)
 
     def signs(self) -> Tuple[Sign, ...]:
-        """Надписи карты."""
+        """Надписи карты: им место в её файле."""
         return self._board.signs()
+
+    def shown(self, suspected: bool) -> Tuple[Sign, ...]:
+        """Они же и черновик - надписи, которые ждут привязки. Стоящий робот её не получает, а к табличке, которую
+        только что прочёл, ехать уже может: и она, и он - в одной системе, верна поза или нет. Слой подозревает, что
+        неверна (``suspected``), - черновику места нет."""
+        board = SignBoard(self._board.signs())
+        for reading in () if suspected else self._feed.unproven():
+            board.put(reading)
+        return board.signs()
 
     def on_frame(self, frame: MapFrame) -> None:
         """Кадр детектора: где камера."""

@@ -313,12 +313,13 @@ class MapLayerRunner:
         status = self._status(now)
         if status != self._shown.status:
             self._log("info", _status_line(status))
-        news = events or (status, self._walls) != (self._shown.status, self._shown.walls)
+        written = self._signs.shown(self._layer.suspected)
+        news = events or (status, self._walls, written) != (self._shown.status, self._shown.walls, self._shown.signs)
         if not news and now < self._shown_at + _REFINED_SEC:
             return
         self._shown_at = now
         wanted = self._layer.wanted(now) if status.collecting else ()
-        shown = _Shown(status, self._items(), wanted, self._walls, self._signs.signs())
+        shown = _Shown(status, self._items(), wanted, self._walls, written)
         if shown != self._shown:
             self._shown = shown
             items, walls = map(asdict, shown.items), (wall._asdict() for wall in shown.walls)
