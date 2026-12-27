@@ -2,8 +2,8 @@
 
 Закрытые артефакты HailoRT (`.deb`, `.whl`, `.so`) **не лежат в git и не
 зеркалируются никуда**. Канонический экземпляр живёт в `/opt/rob_box/vendor/`
-на build-хосте. Этот документ — единственная инструкция, как его собрать
-самому и как починить ситуацию, когда пак недоступен.
+на build-хосте; с 27.12.2026 там все пять файлов. Этот документ — единственная
+инструкция, как его собрать самому и как починить ситуацию, когда пак недоступен.
 
 Решение не размножать эти файлы принято владельцем проекта 2026-09-16:
 артефакты Hailo Developer Zone выдаются по аккаунту, и проект не создаёт
@@ -13,7 +13,8 @@ git-lfs, release-ассеты) — `docs/plans/2026-09-15-resource-pack.md` §4.
 
 > Следствие, которое надо принимать осознанно: `/opt/rob_box/vendor` на
 > katana — единственная копия. При потере диска пак восстанавливается
-> только повторным заходом в Developer Zone по этой инструкции.
+> повторным заходом в Developer Zone или, пока жива Vision Pi, из
+> установленных на ней пакетов (§3а).
 
 ---
 
@@ -24,8 +25,8 @@ git-lfs, release-ассеты) — `docs/plans/2026-09-15-resource-pack.md` §4.
 
 | Файл | Откуда берётся | Кому нужен |
 |---|---|---|
-| `hailort-pcie-driver_4.24.0_all.deb` | Developer Zone, скачивание | **Vision Pi**, хостовый DKMS-драйвер |
-| `hailort_4.24.0_arm64.deb` | Developer Zone, скачивание | **Vision Pi** (`hailortcli`) и как источник `.so` |
+| `hailort-pcie-driver_4.24.0_all.deb` | Developer Zone, скачивание; нет доступа — §3а | **Vision Pi**, хостовый DKMS-драйвер |
+| `hailort_4.24.0_arm64.deb` | Developer Zone, скачивание; нет доступа — §3а | **Vision Pi** (`hailortcli`) и как источник `.so` |
 | `hailort-4.24.0-cp310-cp310-linux_aarch64.whl` | Developer Zone, скачивание | **build-хост**, Python-биндинг `hailo_platform` в образ Humble (Python 3.10, до переключения) |
 | `hailort-4.24.0-cp314-cp314-linux_aarch64.whl` | **собирается из исходников** hailo-ai/hailort v4.24.0, §8 | **build-хост**, `hailo_platform` в образ Lyrical (Python 3.14) |
 | `libhailort.so.4.24.0` | **извлекается вручную** из `hailort_4.24.0_arm64.deb` | **build-хост**, рантайм-библиотека в образ |
@@ -73,6 +74,39 @@ find /tmp/hailort-extract -name 'libhailort.so*'
 
 ---
 
+## 3а. `.deb` из установленного пакета
+
+Файлы потеряны, а на плате пакет стоит и цел (`dpkg -V hailort hailort-pcie-driver`
+молчит) — его собирает обратно `dpkg-repack`. С платы только читаем, `sudo` не нужен:
+
+```bash
+# Vision Pi → katana: файлы пакетов, их сценарии и запись о них в dpkg
+ssh ros2@10.1.1.11 'cd / && { dpkg -L hailort hailort-pcie-driver | sed "s#^/##"; \
+  ls var/lib/dpkg/info/hailort.* var/lib/dpkg/info/hailort-pcie-driver.*; echo var/lib/dpkg/status; } \
+  | sort -u | tar --no-recursion --owner=0 --group=0 -czf - -T - 2>/dev/null' > hailo.tar.gz
+
+docker run --rm -v "$PWD:/w" ubuntu:24.04 bash -c '
+  apt-get update -qq && apt-get install -y -qq dpkg-repack >/dev/null
+  mkdir -p /r/usr/lib /r/var/lib/dpkg/updates && ln -s usr/lib /r/lib
+  tar xzf /w/hailo.tar.gz -C /r --keep-directory-symlink
+  cd /tmp && dpkg-repack --root=/r hailort hailort-pcie-driver
+  for deb in *.deb; do                       # dpkg-repack пишет conffiles дважды
+    dpkg-deb -R $deb /x && sort -u /x/DEBIAN/conffiles -o /x/DEBIAN/conffiles
+    dpkg-deb --root-owner-group --build /x /w/$deb && rm -rf /x
+  done'
+```
+
+Сумма такого файла своя: время сборки в нём другое. Содержимое сверяется с суммами
+поставщика, они лежат внутри пакета: `dpkg-deb -x`, затем `md5sum -c` по
+`/var/lib/dpkg/info/<пакет>.md5sums` с платы.
+
+Так 27.12.2026 собраны оба `.deb` в `/opt/rob_box/vendor` на katana: 41 и 66 файлов
+сошлись, сценарии установки те же, `libhailort.so.4.24.0` внутри — тот же, что в паке.
+Проверены в чистой arm64-системе: `hailortcli --version` отвечает 4.24.0, драйвер из
+пакета собирается под ядро платы, `6.8.0-1068-raspi`.
+
+---
+
 ## 4. Раскладка по хостам
 
 ### 4.1 Build-хост (katana)
@@ -110,12 +144,12 @@ docker exec build-github-runner-1 ls /opt/rob_box/vendor
 
 ### 4.2 Vision Pi
 
-Нужны оба `.deb`:
+Нужны оба `.deb`, они лежат в паке на katana:
 
 ```bash
+scp 'ros2@192.168.2.122:/opt/rob_box/vendor/*.deb' /tmp/
 sudo mkdir -p /opt/rob_box/vendor
-sudo cp hailort-pcie-driver_4.24.0_all.deb /opt/rob_box/vendor/
-sudo cp hailort_4.24.0_arm64.deb /opt/rob_box/vendor/
+sudo mv /tmp/hailort-pcie-driver_4.24.0_all.deb /tmp/hailort_4.24.0_arm64.deb /opt/rob_box/vendor/
 ```
 
 Дальше их ставит `setup_hailo_ai_hat()` в `scripts/setup/setup_node.sh:707`
@@ -143,19 +177,10 @@ hailortcli scan          # ожидается устройство hailo8
 
 ### Контрольные суммы
 
-Эталонные sha256 файлов Developer Zone в проекте пока **не зафиксированы**.
-Снять их надо один раз, при следующем контакте с Developer Zone, и записать
-в манифест ресурсов, когда он появится. Колесо cp314 собираем сами — его
-сумма зафиксирована в §8.
-
-```bash
-sha256sum hailort-pcie-driver_4.24.0_all.deb \
-          hailort_4.24.0_arm64.deb \
-          hailort-4.24.0-cp310-cp310-linux_aarch64.whl \
-          libhailort.so.4.24.0
-```
-
-До тех пор «тот ли это файл» проверяется только по имени и версии.
+Записаны в списке ресурсного пака, `docker/vision/scripts/resource_pack/manifest.yaml`.
+У обоих `.deb` это суммы нашей сборки (§3а), у колеса cp314 — тоже своей (§8), у
+`libhailort.so.4.24.0` — файла поставщика. Скачаете `.deb` из Developer Zone — их сумма
+будет другой: впишите её в список вместе с файлом.
 
 ---
 
@@ -177,7 +202,8 @@ sha256sum hailort-pcie-driver_4.24.0_all.deb \
 Автоматики нет — процедура ручная, и это принятая цена решения не
 зеркалировать вендорные файлы:
 
-1. §2 — скачать три файла из Developer Zone (нужен аккаунт).
+1. §2 — скачать три файла из Developer Zone (нужен аккаунт). Аккаунта нет, а
+   Vision Pi жива — §3а.
 2. §3 — извлечь `libhailort.so.4.24.0` из `.deb`.
 3. §4.1 — разложить wheel и `.so` в `/opt/rob_box/vendor/`.
 4. §5 — проверить наличие и снять sha256.

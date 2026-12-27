@@ -187,12 +187,8 @@ def test_open_entries_have_contract_fields() -> None:
         assert res.get("unpack", "none") in ("none", "zip"), res["name"]
 
 
-def test_gated_entries_are_declared_placeholders() -> None:
-    """gated — заготовки Этапа 4: sha256 пуст, но поля-обязательства на месте.
-
-    sha256 считает человек на машине с артефактом (план §7 Этап 4 п.1), и это
-    честно записано пустой строкой, а не выдуманным значением.
-    """
+def test_gated_entries_are_complete() -> None:
+    """gated — закрытые файлы, их кладёт человек: в списке — на какую машину, какой файл и какая у него сумма."""
     data = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
     gated = [r for r in data["resources"] if r.get("type") == "gated"]
     assert gated, "gated-записи пропали из манифеста"
@@ -200,6 +196,7 @@ def test_gated_entries_are_declared_placeholders() -> None:
         assert res["target_host"] in ("vision-pi", "katana"), res["name"]
         assert "vendor_file" in res and "version" in res, res["name"]
         assert res["required"] in ("hard", "soft"), res["name"]
+        assert res["sha256"], f"{res['name']}: сумма не записана"
 
 
 def test_sha256_fields_are_lowercase_hex_or_empty() -> None:
