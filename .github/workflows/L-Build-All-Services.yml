@@ -264,7 +264,7 @@ jobs:
       # Три шага ниже — ПОСЛЕДНИЕ в последнем job'е и все с continue-on-error: провал релиза не красит
       # Build All и ничего не меняет для L: Deploy and Verify (деплой берёт .image-versions.* как раньше,
       # release.py их не трогает). На робота ничего не ставится: релиз только кладётся в registry katana
-      # (`krikz/rob_box/release:<релиз>` и тег канала `dev`); агент chuangong на Pi не установлен.
+      # (`krikz/rob_box/release:<релиз>` и тег канала `dev`); агент chuangong на платах его только видит.
       # Откат — удалить эти три шага. Гард: scripts/ci/tests/test_build_all_release_step.py.
       - name: "Release: gate (ADR-0168)"
         id: release-gate
