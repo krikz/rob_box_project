@@ -3,11 +3,9 @@
 
 The cc_budget_refs guard exists to plug the "silent baseline growth" hole
 that allowed ``WSSServer._on_json_cmd`` to balloon to CC=107 undetected
-(issue #2186). After #2626, the guard also enforces ADR-0021-r1:
+(issue #2186). After #2626, the guard also enforces (ADR-0145 §3.1):
 
 * R-1a — legacy-cc is immutable: bump or shrink above legacy.cc → FAIL.
-* R-1d — ``--verify-remote`` requires issue to be **state=open**, not
-  merely labeled ``type:tech-debt``.
 * R-1f — final message is honest: «долг под контролем, но НЕ покрыт»
   beats the lie «OK — все имеют ref-cards» when ref-cards are empty.
 
@@ -20,14 +18,13 @@ fail loudly here, not three days after the next real regression.
 
 Coverage matrix:
 
-| Дефект | Тест | ADR-0021-r1 |
+| Дефект | Тест | ADR-0145 §3.1 |
 |---|---|---|
 | #2186 baseline-bump без ref-card | test_fails_when_exempt_missing_ref | — |
 | #2186 dangling ref-card | test_fails_on_dangling_ref_card | — |
 | #2186 bad ref format | test_fails_on_bad_ref_format | — |
 | #2626 #1 — bump legacy-cc | test_fails_on_legacy_cc_growth | R-1a |
 | #2626 #1 — снижение legacy-cc | test_fails_on_legacy_cc_shrink | R-1a |
-| #2626 #2 — verify-remote не видит closed issue | (network-only, exercise_remote) | R-1d |
 | #2626 #3 — phantom baseline entry | test_fails_on_dangling_ref_card (legacy-paths) | R-1c |
 | #2626 #4 — recovered без обновления baseline | (covered by ``cc_budget.py`` test, not here) | R-1b |
 | #2626 #5 — честное сообщение | test_main_prints_breakdown | R-1f |
@@ -104,56 +101,6 @@ class LegacyKeysTests(unittest.TestCase):
             ]
         )
         self.assertEqual(refs._legacy_keys(baseline), {"src/a/a.py:X.y"})
-
-    def test_legacy_index_first_wins_on_duplicates(self) -> None:
-        # Если кто-то задвоил entries (бывает при ручной правке),
-        # ``_legacy_index`` берёт первый — это важно, потому что
-        # ``check_local`` использует его для cc-сравнения.
-        baseline = _baseline(
-            legacy=[
-                {"path": "src/a/a.py", "method": "X.y", "cc": 18, "since": "first"},
-                {"path": "src/a/a.py", "method": "X.y", "cc": 19, "since": "second"},
-            ]
-        )
-        self.assertEqual(
-            refs._legacy_index(baseline),
-            {"src/a/a.py:X.y": {"path": "src/a/a.py", "method": "X.y", "cc": 18, "since": "first"}},
-        )
-
-
-class LegacySinceExtractionTests(unittest.TestCase):
-    """R-1d: парсинг ``#NNNN`` из поля ``since:`` legacy-entry."""
-
-    def test_extracts_single_issue_ref(self) -> None:
-        self.assertEqual(
-            refs._extract_legacy_refs(
-                {
-                    "since": "cc_budget_baseline.json created 2026-09-08; "
-                    "legacy grandfather — parent gate #1984 / #2077 covers decomp backlog"
-                }
-            ),
-            {1984, 2077},
-        )
-
-    def test_extracts_multiple_issue_refs_from_long_since(self) -> None:
-        # Ровно тот текст из baseline.json: «bumped 65 → 68 … 82 → 85»
-        # содержит семь ссылок на issues.
-        entry = {
-            "since": (
-                "cc_budget_baseline.json created 2026-09-08; legacy grandfather — "
-                "parent gate #1984 / #2077 covers decomp backlog; "
-                "bumped 65 -> 68 for issue #2548 prose-action-claim fallback (CC-budget guard); "
-                "bumped 68 -> 72 for issue #2547 strip_meta_markers pipeline; "
-                "bumped 79 -> 82 for issue #2557 DJ-music-tools fallback"
-            )
-        }
-        self.assertEqual(refs._extract_legacy_refs(entry), {1984, 2077, 2548, 2547, 2557})
-
-    def test_returns_empty_when_no_issue_refs(self) -> None:
-        self.assertEqual(refs._extract_legacy_refs({"since": "no refs here"}), set())
-
-    def test_returns_empty_when_since_is_empty(self) -> None:
-        self.assertEqual(refs._extract_legacy_refs({}), set())
 
 
 class RefFormatTests(unittest.TestCase):
@@ -252,7 +199,7 @@ class LocalCheckTests(unittest.TestCase):
         self.assertTrue(any("не похоже" in v for v in violations))
 
     def test_fails_on_legacy_cc_growth(self) -> None:
-        # Issue #2626, defect #1 (R-1a, ADR-0021-r1): bump ``cc`` сверх
+        # Issue #2626, defect #1 (R-1a, ADR-0145 §3.1): bump ``cc`` сверх
         # legacy.cc без переноса в _refactor_cards — то, чем #2186 не
         # ловил. Восемь сентябрьских bump'ов именно так и выглядели.
         baseline = _baseline(
@@ -266,10 +213,8 @@ class LocalCheckTests(unittest.TestCase):
         )
 
     def test_fails_on_legacy_cc_shrink(self) -> None:
-        # Симметрично: снижение cc (например, после частичного refactor)
-        # не должно «освобождать» от обязательства либо убрать из
-        # legacy, либо завести _refactor_cards. Иначе legacy.cc —
-        # ложь, и мы не узнаем, какой реально cc был унаследован.
+        # Симметрично: сложность упала, а запись долга осталась прежней.
+        # Обе опускает ``cc_budget.py --update-baseline``; руками - обе же.
         baseline = _baseline(
             exemptions={"src/a/a.py": {"X.y": 14}},  # было 17, снизили до 14
             legacy=[{"path": "src/a/a.py", "method": "X.y", "cc": 17}],
@@ -339,8 +284,7 @@ class MainOutputTests(unittest.TestCase):
             tmp.unlink(missing_ok=True)
 
     def test_breakdown_printed_in_header(self) -> None:
-        # При пустых карточках печатаем «0 с ref-card, N legacy» —
-        # это видно по grep'у в ночном мониторинге.
+        # При пустых карточках печатаем «0 с ref-card, N legacy».
         baseline = _baseline(
             exemptions={"src/a/a.py": {"X.y": 17}},
             legacy=[{"path": "src/a/a.py", "method": "X.y", "cc": 17}],

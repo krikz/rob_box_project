@@ -3,7 +3,7 @@
 # репозитория ядра krikz/rob_box_dialog_core, #4932.)
 #
 # Targets:
-#   make lint-cc          — run the ADR-0021 CC-budget guard locally (CI mirror).
+#   make lint-cc          — run the ADR-0145 CC-budget guard locally (CI mirror).
 #   make stt-tars-stats   — empirical STT-distortion summary for helm
 #                           wake-word «ТАРС» (ADR-0114 §2.3).
 #
@@ -23,7 +23,7 @@
 
 help:
 	@echo "Available targets:"
-	@echo "  make lint-cc            Run ADR-0021 CC-budget guard (dialogue_node.py + new voice nodes)"
+	@echo "  make lint-cc            Run ADR-0145 CC-budget guard (src/rob_box_*)"
 	@echo "  make stt-tars-stats     Empirical STT-distortion summary for helm wake-word «ТАРС» (ADR-0114)."
 	@echo "                            Pass JSONL=<path> and/or YAML=<path>. Use --diff for candidates."
 	@echo ""
@@ -33,7 +33,7 @@ help:
 	@echo "CI checks locally (scripts/ci/run_workflow_job.py — runs the workflow's own run: steps):"
 	@echo "  make ci-list | lint | audit | ci WF='G-Run Tests' [JOB=id] [CI_FLAGS='--with-install']"
 
-# ADR-0021 R1 (issue #1984): CC<=15 for methods, CC<=20 for __init__.
+# ADR-0145 §3.1 (issue #1984): CC<=15 for methods, CC<=20 for __init__.
 # Baseline exemptions live in scripts/lint/cc_budget_baseline.json; run
 # ``python scripts/lint/cc_budget.py --update-baseline`` after a refactor
 # that shrinks a grandfathered method.

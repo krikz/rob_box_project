@@ -33,7 +33,6 @@
 | `G-WebXR-gltf-verify.yml` | PR, push, вручную | 3D-модели консоли сжаты и открываются; типы и тесты клиента |
 | `G-Check-Container-Status-Tests.yml` | PR, вручную | Тесты скриптов, которыми выкатка проверяет контейнеры и журналы |
 | `G-Vision-Cold-Start-Tests.yml` | PR, вручную | Vision Pi поднимается после перезагрузки, даже если реестр недоступен (#2610) |
-| `G-CC-Ref-Remote-Verify.yml` | по часам, вручную | Раз в сутки: issue, на которые ссылается `cc_budget_baseline.json`, открыты |
 | `codeql.yml` | PR, push, по часам | Поиск уязвимостей CodeQL, только main |
 | `defender-for-devops.yml` | PR, push, по часам | Поиск уязвимостей Microsoft Defender, только main |
 
@@ -67,7 +66,6 @@
 | `G-Auto-merge Feature to Develop.yml` | push | Открывает PR в develop для веток `feature/**`, `feat/**`, `copilot/**`. Сам ничего не вливает |
 | `G-Auto-merge to Main.yml` | push | Держит открытым PR из develop в main. Вливает его владелец |
 | `G-Auto-close Issues on Develop Merge.yml` | PR, вручную | После мёржа в develop закрывает issue, названные в PR словами `Closes`, `Fixes`, `Resolves` |
-| `G-PR-Contract-Drift-Bot.yml` | после другого, вручную | Когда проверки PR красные, пишет в него, что чинить: код или отставшую ветку |
 
 ## Команды
 

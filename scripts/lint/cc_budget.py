@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""CC-budget guard (ADR-0021 R1) for the active rob_box_* packages (see ``_PACKAGE_ROOTS``).
+"""CC-budget guard (ADR-0145 §3.1) for the active rob_box_* packages (see ``_PACKAGE_ROOTS``).
 
 Cyclomatic complexity budget:
   * regular methods  -> CC <= 15
   * ``__init__``     -> CC <= 20  (feature-flag conditionals)
 
-Current over-limit methods are grandfathered via ``cc_budget_baseline.json``
-(old code is OK until its refactor card lands, ADR-0021 stage 4).  The check
-fails only on *new* violations: a method that exceeds the limit and is either
-not in the baseline or has grown past its recorded grandfather value.
+Current over-limit methods are grandfathered via ``cc_budget_baseline.json``.
+The check fails on *new* violations (a method over the limit that is not in the
+baseline or has grown past its recorded value) and on a stale baseline (the
+method got simpler or is gone, but the record still claims the old value).
 
 Scope: every Python module under the active development packages
 (``src/rob_box_voice/rob_box_voice``, ``src/rob_box_supervisor/rob_box_supervisor``,
@@ -16,15 +16,10 @@ Scope: every Python module under the active development packages
 ``src/rob_box_perception/rob_box_perception``, ``src/rob_box_telegram/rob_box_telegram``). The dialog core
 packages (core, harness, llm, dialog, music) left this repo with #4932: their budget is the core repository's
 guard (krikz/rob_box_dialog_core).
-ADR-0021 explicitly applies the rule to "``dialogue_node.py`` and any new voice
-nodes in ``rob_box_voice``"; extending it to the sibling packages is the
-least-surprise scope: these are where active development is happening, and any
-new method added there must respect the budget. ``rob_box_quest`` (Meta Quest
-telepresence, ADR-0080) was added in issue #2186 — without it the gate silently
-fixes CC growth instead of stopping it (the ``WSSServer._on_json_cmd`` blast
-balloon reached CC=107 undetected). perception/telegram/llm/core were added on
-2026-09-29 after the architecture audit (their over-limit methods are
-grandfathered, see ``_legacy_acknowledged`` in the baseline).
+``rob_box_quest`` was added in issue #2186: without it ``WSSServer._on_json_cmd``
+reached CC=107 undetected. perception and telegram were added on 2026-09-29 after
+the architecture audit (their over-limit methods are grandfathered, see
+``_legacy_acknowledged`` in the baseline).
 
 When run with explicit paths only the scanned files are considered: phantom
 detection and ``--update-baseline`` never touch baseline entries of files
@@ -56,15 +51,14 @@ _PACKAGE_ROOTS = (
     "src/rob_box_supervisor/rob_box_supervisor",
     "src/rob_box_mcp_tools/rob_box_mcp_tools",
     "src/rob_box_quest/rob_box_quest",
-    # Scope extension 2026-09-29 (architecture audit, G run 36577898577; ADR-0145):
-    # god classes also live here (MiniMaxTTSProvider.stream CC=38 ...).
+    # Scope extension 2026-09-29 (architecture audit, ADR-0145).
     "src/rob_box_perception/rob_box_perception",
     "src/rob_box_telegram/rob_box_telegram",
 )
 DEFAULT_TARGETS: tuple[Path, ...] = tuple(REPO_ROOT / p for p in _PACKAGE_ROOTS)
 
-METHOD_LIMIT = 15  # ADR-0021 R1
-INIT_LIMIT = 20  # ADR-0021 R1, __init__ exemption
+METHOD_LIMIT = 15  # ADR-0145 §3.1
+INIT_LIMIT = 20  # ADR-0145 §3.1, __init__ exemption
 HARD_EXEMPT_CC = 30  # R-1e: 2x METHOD_LIMIT, ADR anchor required above this
 
 _SKIP_DIR_NAMES = {"__pycache__", ".git"}
@@ -193,7 +187,7 @@ def cmd_update_baseline(files: list[Path], base_sha: str) -> int:
       ``_adr_reference`` ...) is preserved.
     * Exemptions of files outside the scanned set are left untouched.
     * ``_legacy_acknowledged[].cc`` follows the measured value only when it went
-      DOWN; if it went UP the update is refused (ADR-0021-r1 R-1a).
+      DOWN; if it went UP the update is refused (ADR-0145 R-1a).
     * Legacy / ref-card entries of scanned methods that are no longer over-limit
       are dropped (and printed).
     * R-1e: a NEW exemption with CC>30 needs ``_adr_reference["path:method"]``.
@@ -219,7 +213,7 @@ def cmd_update_baseline(files: list[Path], base_sha: str) -> int:
             if prev is not None and cc > prev:
                 errors.append(
                     f"{rel}:{name} legacy CC grew {prev} -> {cc}; legacy cc is immutable upwards "
-                    f"(ADR-0021-r1 R-1a): reduce the method, or move it out of _legacy_acknowledged "
+                    f"(ADR-0145 R-1a): reduce the method, or move it out of _legacy_acknowledged "
                     f"into _refactor_cards with a real issue"
                 )
             is_new = name not in old_exempt.get(rel, {})
@@ -227,7 +221,7 @@ def cmd_update_baseline(files: list[Path], base_sha: str) -> int:
                 errors.append(
                     f"{rel}:{name} is a NEW exemption with CC={cc} > {HARD_EXEMPT_CC}; add "
                     f'"{rel}:{name}": "docs/adr/NNNN-..." to _adr_reference in the baseline '
-                    f"(ADR-0021-r1 R-1e)"
+                    f"(ADR-0145 R-1e)"
                 )
     if errors:
         for err in errors:
@@ -300,7 +294,7 @@ def cmd_update_baseline(files: list[Path], base_sha: str) -> int:
 def cmd_check(files: list[Path], baseline: dict) -> int:
     """Report exceedances; fail on phantom/under-baseline/growth.
 
-    Failure modes (ADR-0021 R1 baseline + R1-r1 ratchets, issue #2626):
+    Failure modes (ADR-0145 §3.1, issue #2626):
 
     1. CC > limit and method not in baseline — new violation, refuse.
     2. CC > baseline entry — grew past grandfathered value, refuse.
@@ -337,7 +331,7 @@ def cmd_check(files: list[Path], baseline: dict) -> int:
                     print(
                         f"  [FAIL] {rel}:{name} CC={cc} recovered below "
                         f"baseline {allowed[name]}; refresh baseline with "
-                        f"--update-baseline in the same PR (ADR-0021-r1 R-1b)"
+                        f"--update-baseline in the same PR (ADR-0145 R-1b)"
                     )
                 continue
             if name not in allowed:
@@ -347,7 +341,7 @@ def cmd_check(files: list[Path], baseline: dict) -> int:
                     print(
                         f"  [FAIL] {rel}:{name} CC={cc} exceeds limit {limit} "
                         f"and is not in baseline; CC>{HARD_EXEMPT_CC} requires "
-                        f"an ADR per ADR-0021-r1 R-1e"
+                        f"an ADR per ADR-0145 R-1e"
                     )
                 else:
                     print(f"  [FAIL] {rel}:{name} CC={cc} exceeds limit {limit} and is not in baseline")
@@ -362,7 +356,7 @@ def cmd_check(files: list[Path], baseline: dict) -> int:
                     f"  [FAIL] {rel}:{name} CC={cc} dropped below baseline "
                     f"{allowed[name]} (limit {limit}); refresh baseline with "
                     f"--update-baseline in the same PR to lock the gain "
-                    f"(ADR-0021-r1 R-1b)"
+                    f"(ADR-0145 R-1b)"
                 )
             else:
                 print(f"  [ok ] {rel}:{name} CC={cc} (limit {limit}, baseline {allowed[name]})")
@@ -383,7 +377,7 @@ def cmd_check(files: list[Path], baseline: dict) -> int:
                 print(
                     f"  [FAIL] {rel}:{name} — phantom baseline entry "
                     f"(file no longer exists); remove from "
-                    f"cc_budget_baseline.json:exemptions (ADR-0021-r1 R-1c)"
+                    f"cc_budget_baseline.json:exemptions (ADR-0145 R-1c)"
                 )
             continue
         measured = measured_per_file[rel]
@@ -393,7 +387,7 @@ def cmd_check(files: list[Path], baseline: dict) -> int:
                 print(
                     f"  [FAIL] {rel}:{name} — phantom baseline entry "
                     f"(method not found in source); remove from "
-                    f"cc_budget_baseline.json:exemptions (ADR-0021-r1 R-1c)"
+                    f"cc_budget_baseline.json:exemptions (ADR-0145 R-1c)"
                 )
 
     total = len(violations)
