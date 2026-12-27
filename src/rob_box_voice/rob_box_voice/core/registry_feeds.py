@@ -13,10 +13,15 @@
 
 * :data:`MAP_ITEMS_TOPIC` - издатель ``map_layer`` (``rob_box_perception.map_layer.runner``), на Main Pi.
 
-Все ``TRANSIENT_LOCAL``, depth 1: подписка той же QoS получает последнее сообщение сразу. Точки и имена приходят при
-изменении и не реже раза в 5 с, предметы карты - только при изменении. Разбор и свежесть - в ядре
+Эти три - ``TRANSIENT_LOCAL``, depth 1: подписка той же QoS получает последнее сообщение сразу. Точки и имена приходят
+при изменении и не реже раза в 5 с, предметы карты - только при изменении. Разбор и свежесть - в ядре
 (``rob_box_dialog_host.waypoint_registry``, ``people_registry``: тема молчит дольше 15 с или пусто - ход не сверяет;
 ``map_item_registry`` - без срока). Подписки создаёт хост (``dialog_node``) с константами тем.
+
+Так же приходит остаток пути идущей поездки (ADR-0165 §9.5) - «далеко ещё?», «Ещё метров 15 — и столовая.»:
+
+* :data:`TRIP_LEFT_TOPIC` - издатель ``mcp_server`` (``rob_box_mcp_tools.trip_left_topic``), раз в секунду, пока робот
+  едет; прошлое сообщение подписчику не нужно - QoS обычная. Разбор - ``rob_box_dialog_host.trip_left``.
 """
 
 from __future__ import annotations
@@ -26,6 +31,7 @@ from typing import Any, Callable
 WAYPOINTS_TOPIC = "/navigation/waypoints"
 PEOPLE_TOPIC = "/perception/people/names"
 MAP_ITEMS_TOPIC = "/map_layer/items"
+TRIP_LEFT_TOPIC = "/navigation/trip_left"
 
 
 def latched_qos() -> Any:
@@ -40,4 +46,4 @@ def feeder(registry: Any) -> Callable[[Any], None]:
     return lambda message: registry.feed(getattr(message, "data", None))
 
 
-__all__ = ["MAP_ITEMS_TOPIC", "PEOPLE_TOPIC", "WAYPOINTS_TOPIC", "feeder", "latched_qos"]
+__all__ = ["MAP_ITEMS_TOPIC", "PEOPLE_TOPIC", "TRIP_LEFT_TOPIC", "WAYPOINTS_TOPIC", "feeder", "latched_qos"]
