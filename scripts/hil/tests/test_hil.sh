@@ -894,6 +894,12 @@ for bad in "HIL_SIM_DEPTH=true" "HIL_SIM_VISION=true HIL_SIM_DEPTH=yes"; do
         '[ "$rc" -ne 0 ] && grep -q "HIL_SIM_DEPTH=" "$WORK/out.log" && [ ! -s "$WORK/ssh.log" ]'
 done
 reset_state
+printf '%s\n' '# чекаут песочницы до #7302' > "$WORK/sbx/docker/sim/compose.yaml"
+run_hil on HIL_SIM_CAMERA=true HIL_SIM_VISION=true HIL_SIM_DEPTH=true; rc=$?
+check "on с глубиной: compose песочницы её не передаёт — отказ (rc=$rc) до замка и остановки моторов" \
+    '[ "$rc" -ne 0 ] && grep -q "не передаёт SIM_DEPTH" "$WORK/out.log" && ! grep -q "lock-take" "$WORK/ssh.log" && ! grep -q "remote_pi.sh .stop." "$WORK/ssh.log"'
+cp "$REPO_ROOT/docker/sim/compose.yaml" "$WORK/sbx/docker/sim/compose.yaml"
+reset_state
 run_hil on HIL_SIM_CAMERA=true HIL_SIM_VISION=true HIL_SIM_DEPTH=true FAKE_SIM_NO_DEPTH=1; rc=$?
 check "on с глубиной: образ сима её не знает — отказ (rc=$rc) до замка и остановки моторов" \
     '[ "$rc" -ne 0 ] && grep -q "нет сенсора oak_depth_sensor" "$WORK/out.log" && ! grep -q "lock-take" "$WORK/ssh.log" && ! grep -q "remote_pi.sh .stop." "$WORK/ssh.log"'
