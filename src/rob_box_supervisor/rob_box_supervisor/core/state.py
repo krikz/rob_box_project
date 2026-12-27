@@ -62,10 +62,6 @@ SCHEMA_VERSION: int = 1
 #: Метка вида в строке ``/avatar/state``: за ней base64 от msgpack-кадра.
 WIRE_PREFIX: str = "b64:"
 
-#: Режимов аватара нет (ADR-0028 §4.1), а поле ``mode`` в кадре остаётся на один набор: страница консоли до №35
-#: кадр без него не разбирает, и руль в шлеме стал бы «неизвестен», пока консоль площадки не обновится.
-LEGACY_MODE: str = "off"
-
 
 class StateVersionError(ValueError):
     """Raised when an incoming payload has a higher schema version than we know.
@@ -131,7 +127,6 @@ def pack(state: AvatarState) -> bytes:
     future fields.
     """
     payload: Dict[str, Any] = {
-        "mode": LEGACY_MODE,
         "teleop_floor": _floor_to_dict(state.teleop_floor),
         "voice_floor": _floor_to_dict(state.voice_floor),
         "last_event": _event_to_dict(state.last_event),

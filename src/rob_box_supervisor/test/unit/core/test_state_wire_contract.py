@@ -139,8 +139,7 @@ class TestStateWireContract:
         )
         legacy_wire = pack(idle).decode("latin-1")
         delivered = ros_string_as_delivered(legacy_wire)
-        assert len(legacy_wire) == 76
-        assert len(delivered) == 59, "кадр обрезан по первому нулевому байту"
+        assert delivered == legacy_wire[: legacy_wire.index("\x00")], "кадр обрезан по первому нулевому байту"
         with pytest.raises(StateTransportError, match="без метки"):
             decode_from_ros_string(delivered)
         # А новый вид того же состояния доходит целиком.
