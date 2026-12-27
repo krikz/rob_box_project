@@ -253,10 +253,10 @@ def test_real_lint_workflow_plans_every_shard_of_the_unit_tree(capsys):
         for line in out.splitlines()
         if line.strip().startswith("PLAN unit-tree-tests[shard=")
     ]
-    assert len(planned) == 4, out
-    for number in (1, 2, 3, 4):
+    assert len(planned) == 2, out
+    for number in (1, 2):
         assert (
-            f"PLAN unit-tree-tests[shard={number}] › tests/unit offline tests (ADR-0057 class), доля {number} из 4"
+            f"PLAN unit-tree-tests[shard={number}] › tests/unit offline tests (ADR-0057 class), доля {number} из 2"
             in out
         )
     assert "SKIP" not in out, out

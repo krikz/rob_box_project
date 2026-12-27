@@ -39,7 +39,7 @@ def test_every_file_has_one_shard_between_one_and_total(total: int) -> None:
 
 
 def test_files_spread_over_the_shards() -> None:
-    """Счёт, который сложил бы все файлы в одну долю, тесты не потерял бы, но вернул бы прежние 12 минут."""
+    """Счёт, который сложил бы все файлы в одну долю, тесты не потерял бы, но доля шла бы вдвое дольше."""
     files = [f"tests/unit/d{index % 7}/test_{index:03d}.py" for index in range(400)]
     counts = [sum(shards.shard_number(name, 4) == number for name in files) for number in (1, 2, 3, 4)]
     assert sum(counts) == 400 and min(counts) >= 70 and max(counts) <= 130, counts
@@ -47,27 +47,22 @@ def test_files_spread_over_the_shards() -> None:
 
 def test_shard_of_a_file_is_pinned() -> None:
     """Доля - от пути файла. Смена счёта или добавки перекладывает все файлы разом; делать её можно только намеренно."""
-    assert shards.shard_number("tests/unit/test_ci_covers_unit_dirs.py", 4) == 3
-    assert shards.shard_number("tests/unit/e2e_scripts/test_e2e_voice_test_gate1.py", 4) == 3
-    assert shards.shard_number("tests/unit/e2e_scripts/test_harness_batch_11_wake_replay.py", 4) == 4
+    assert shards.shard_number("tests/unit/test_ci_covers_unit_dirs.py", 2) == 1
+    assert shards.shard_number("tests/unit/e2e_scripts/test_e2e_voice_test_gate1.py", 2) == 2
+    assert shards.shard_number("tests/unit/e2e_scripts/test_harness_batch_11_wake_replay.py", 2) == 1
 
 
-def test_four_longest_files_go_to_four_different_shards() -> None:
-    """Добавка SHARD_SALT подобрана по времени в CI: четыре файла харнесса e2e по 58-95 с не идут вдвоём в одной доле.
-
-    До добавки два из них делили долю 1, и она шла 279 с при 35 с у доли 4.
-    """
+def test_two_longest_files_go_to_different_shards() -> None:
+    """Добавка SHARD_SALT подобрана по времени в CI: файлы на 206 и 102 с не идут в одной доле."""
     longest = (
+        "tests/unit/docker/test_main_trial_checks.py",
         "tests/unit/e2e_scripts/test_issue_4951_stt_inject_fallback.py",
-        "tests/unit/e2e_scripts/test_issue_3989_recover.py",
-        "tests/unit/e2e_scripts/test_harness_batch_11_wake_replay.py",
-        "tests/unit/e2e_scripts/test_e2e_voice_test_gate1.py",
     )
     for name in longest:
         assert (CONFTEST.parents[2] / name).is_file(), f"{name}: файла нет - добавку пора подбирать заново"
-    assert sorted(shards.shard_number(name, 4) for name in longest) == [1, 2, 3, 4]
-    without_salt = [shards.shard_number(name, 4, salt="") for name in longest]
-    assert len(set(without_salt)) < 4, "без добавки долгие файлы делят доли - иначе добавка не нужна"
+    assert sorted(shards.shard_number(name, 2) for name in longest) == [1, 2]
+    without_salt = {shards.shard_number(name, 2, salt="") for name in longest}
+    assert len(without_salt) == 1, "без добавки долгие файлы делят долю - иначе добавка не нужна"
 
 
 def test_shard_key_is_parsed() -> None:
@@ -114,8 +109,9 @@ def tree(tmp_path: Path) -> tuple[Path, Path]:
 
 
 def _run(root: Path, *extra: str) -> subprocess.CompletedProcess:
-    env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
-    env.pop("PYTEST_ADDOPTS", None)
+    # В CI этот файл сам идёт в потоке pytest-xdist: его отметок вложенному прогону не передаём.
+    env = {key: value for key, value in os.environ.items() if not key.startswith("PYTEST_")}
+    env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
     command = [sys.executable, "-m", "pytest", "tests", *PYTEST_ARGS, *extra]
     return subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
 
@@ -155,6 +151,22 @@ def test_all_shards_together_run_every_test_exactly_once(tree, total: int) -> No
     assert len({(name, test) for name, test, _pid in ran}) == len(ran), "каждый тест - ровно один раз"
     for name in FILES:
         assert len({pid for other, _test, pid in ran if other == name}) == 1, "тесты одного файла идут в одной доле"
+
+
+def test_shard_in_threads_runs_every_test_once_and_keeps_a_file_together(tree) -> None:
+    """Так доли идут в CI: потоки берут файлы целиком, тесты файла не расходятся по процессам."""
+    pytest.importorskip("xdist")
+    if os.name != "posix":
+        pytest.skip("журнал пишут несколько процессов разом: строки целы только в POSIX")
+    root, log = tree
+    for number in (1, 2):
+        done = _run(root, "--shard", f"{number}/2", "-n", "3", "--dist", "loadfile")
+        assert done.returncode == OK, done.stdout + done.stderr
+    ran = _ran(root, log)
+    assert len({(name, test) for name, test, _pid in ran}) == len(ran) == len(FILES) * TESTS_PER_FILE
+    for name in FILES:
+        assert len({pid for other, _test, pid in ran if other == name}) == 1, "тесты одного файла идут в одном потоке"
+    assert len({pid for _name, _test, pid in ran}) > 2, "тесты идут в несколько потоков"
 
 
 def test_every_shard_imports_every_file(tree) -> None:
