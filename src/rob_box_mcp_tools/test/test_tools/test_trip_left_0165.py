@@ -33,7 +33,9 @@ def nav(monkeypatch):
     tools_pkg.__path__ = [str(_PKG / "tools")]
     monkeypatch.setitem(sys.modules, "rob_box_mcp_tools.tools", tools_pkg)
     monkeypatch.delitem(sys.modules, "rob_box_mcp_tools.tools.navigation", raising=False)
-    spec = importlib.util.spec_from_file_location("rob_box_mcp_tools.tools.navigation", _PKG / "tools" / "navigation.py")
+    spec = importlib.util.spec_from_file_location(
+        "rob_box_mcp_tools.tools.navigation", _PKG / "tools" / "navigation.py"
+    )
     module = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, module)
     spec.loader.exec_module(module)
