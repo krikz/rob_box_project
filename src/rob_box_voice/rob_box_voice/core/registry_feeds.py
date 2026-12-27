@@ -22,16 +22,24 @@
 
 * :data:`TRIP_LEFT_TOPIC` - издатель ``mcp_server`` (``rob_box_mcp_tools.trip_left_topic``), раз в секунду, пока робот
   едет; прошлое сообщение подписчику не нужно - QoS обычная. Разбор - ``rob_box_dialog_host.trip_left``.
+
+И где робот стоит (ADR-0165 §9.7) - «съезди в холл и вернись сюда» ведёт обратно по этому месту:
+
+* :data:`POSE_TOPIC` - издатель ``rtabmap``, ``geometry_msgs/PoseWithCovarianceStamped`` в кадре ``map``, около раза в
+  секунду. Свежесть и «ещё не локализован» - ``rob_box_dialog_host.robot_pose``.
 """
 
 from __future__ import annotations
 
 from typing import Any, Callable
 
+from rob_box_dialog_host.robot_pose import yaw
+
 WAYPOINTS_TOPIC = "/navigation/waypoints"
 PEOPLE_TOPIC = "/perception/people/names"
 MAP_ITEMS_TOPIC = "/map_layer/items"
 TRIP_LEFT_TOPIC = "/navigation/trip_left"
+POSE_TOPIC = "/rtabmap/localization_pose"
 
 
 def latched_qos() -> Any:
@@ -46,4 +54,23 @@ def feeder(registry: Any) -> Callable[[Any], None]:
     return lambda message: registry.feed(getattr(message, "data", None))
 
 
-__all__ = ["MAP_ITEMS_TOPIC", "PEOPLE_TOPIC", "TRIP_LEFT_TOPIC", "WAYPOINTS_TOPIC", "feeder", "latched_qos"]
+def pose_feeder(pose: Any) -> Callable[[Any], None]:
+    """Колбэк подписки на :data:`POSE_TOPIC`: место, курс и дисперсия ``x`` - в ``RobotPose``."""
+
+    def feed(message: Any) -> None:
+        spot, turned = message.pose.pose.position, message.pose.pose.orientation
+        pose.feed(spot.x, spot.y, yaw(turned.x, turned.y, turned.z, turned.w), message.pose.covariance[0])
+
+    return feed
+
+
+__all__ = [
+    "MAP_ITEMS_TOPIC",
+    "PEOPLE_TOPIC",
+    "POSE_TOPIC",
+    "TRIP_LEFT_TOPIC",
+    "WAYPOINTS_TOPIC",
+    "feeder",
+    "latched_qos",
+    "pose_feeder",
+]

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import json
+import math
 from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,6 +22,7 @@ import pytest
 from rob_box_dialog_host import map_item_registry, people_registry, trip_left, waypoint_registry
 from rob_box_dialog_host.map_item_registry import MapItemRegistry
 from rob_box_dialog_host.people_registry import PeopleRegistry
+from rob_box_dialog_host.robot_pose import RobotPose
 from rob_box_dialog_host.trip_left import TripLeft
 from rob_box_dialog_host.waypoint_registry import WaypointRegistry
 from rob_box_nav_common import map_layer_status
@@ -42,6 +44,7 @@ def test_the_topics_are_the_ones_the_owners_publish_and_the_core_reads():
     assert registry_feeds.PEOPLE_TOPIC == people_registry.TOPIC == "/perception/people/names"
     assert registry_feeds.MAP_ITEMS_TOPIC == map_item_registry.TOPIC == map_layer_status.TOPIC == "/map_layer/items"
     assert registry_feeds.TRIP_LEFT_TOPIC == trip_left.TOPIC == "/navigation/trip_left"
+    assert registry_feeds.POSE_TOPIC == "/rtabmap/localization_pose", "издатель - rtabmap, кадр map"
 
 
 def test_messages_of_the_topics_reach_the_registries_of_the_turn():
@@ -72,6 +75,23 @@ def test_way_left_of_the_trip_reaches_the_turn():
     assert left.meters() is None, "поездка кончилась"
 
 
+def pose_message(variance=0.01):
+    """``geometry_msgs/PoseWithCovarianceStamped``: робот в (4.5, 1.5), повёрнут на 90° влево."""
+    half = math.sqrt(0.5)
+    pose = SimpleNamespace(position=SimpleNamespace(x=4.5, y=1.5, z=0.0),
+                           orientation=SimpleNamespace(x=0.0, y=0.0, z=half, w=half))
+    return SimpleNamespace(pose=SimpleNamespace(pose=pose, covariance=[variance] + [0.0] * 35))
+
+
+def test_the_place_of_the_robot_reaches_the_turn():
+    """По нему робот возвращается, откуда послали (ADR-0165 §9.7); rtabmap ещё не нашёл себя (9999) - места нет."""
+    pose = RobotPose()
+    registry_feeds.pose_feeder(pose)(pose_message())
+    assert pose.spot() == pytest.approx((4.5, 1.5, math.pi / 2))
+    registry_feeds.pose_feeder(pose)(pose_message(variance=9999.0))
+    assert pose.spot() is None
+
+
 def ports_of(tree, marker):
     """Аргументы того ``V2Ports(...)``, у которого есть ``marker``: портов в узле двое, Личности и чата."""
     found = [node for node in ast.walk(tree) if isinstance(node, ast.Call) and ast.unparse(node.func) == "V2Ports"
@@ -99,6 +119,17 @@ def test_chat_knows_the_same_nicknames():
     """«Покажи Барсика» в чате: без клички ядро не дало бы ходу тулы предметов - слова «диван» в просьбе нет."""
     ports = ports_of(ast.parse(NODE.read_text(encoding="utf-8")), "agent")
     assert (ports["agent"], ports["map_items"]) == ("kn.TEXT_CHANNEL_AGENT", "node._map_items.names")
+
+
+def test_voice_and_chat_return_to_one_place():
+    """«Съезди в холл» сказали голосом, «вернись обратно» написали в чат: место старта одно (ADR-0165 §9.7)."""
+    tree = ast.parse(NODE.read_text(encoding="utf-8"))
+    calls = [ast.unparse(node) for node in ast.walk(tree) if isinstance(node, ast.Call)]
+    assert ("self.create_subscription(PoseWithCovarianceStamped, registry_feeds.POSE_TOPIC, "
+            "registry_feeds.pose_feeder(pose), 1)") in calls
+    assert ports_of(tree, "performer")["way_back"] == "self._way_back"
+    chat = ports_of(tree, "agent")
+    assert (chat["way_back"], chat["waypoints"]) == ("node._way_back", "node._waypoints.names")
 
 
 def test_voice_and_chat_ask_before_a_trip_by_one_mode():

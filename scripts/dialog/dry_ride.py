@@ -41,12 +41,17 @@ from env_files import load_env_files  # noqa: E402
 from rob_box_dialog import knowledge as kn  # noqa: E402
 from rob_box_dialog.address import NotAddressed, decide_in_session, heard_from  # noqa: E402
 from rob_box_dialog.turn import settle  # noqa: E402
+from rob_box_dialog.way_back import WayBack  # noqa: E402
 from rob_box_dialog_host.trip_confirm_store import TripConfirmStore  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 #: Точки карты и сколько до каждой ехать, м.
 WAY: Mapping[str, float] = {"столовая": 9.0, "аудитория 101": 8.0, "холл": 10.0, "кухня": 6.0}
 DRIVES: Tuple[str, ...] = ("navigate_to_waypoint", "navigate_to_coordinates")
+#: Где на карте робот стоит в начале сцены и где точки: туда он ездит по координатам («вернись сюда», ``way_back``).
+START = "откуда послали"
+SPOTS: Mapping[str, Tuple[float, float, float]] = {
+    name: (10.0 * number, 5.0, 0.0) for number, name in enumerate((START, *WAY))}
 #: Скорость езды, м/с, и шаг часов поездки, с. Робот под Nav2 едет до 0,2 м/с.
 SPEED = 0.25
 TICK_S = 0.25
@@ -92,7 +97,7 @@ class Ride:
     lines: List[str] = field(default_factory=list)
     gone: List[str] = field(default_factory=list)
     came: List[str] = field(default_factory=list)
-    at: str = ""
+    at: str = START
     said: List[str] = field(default_factory=list)
     left: Optional[float] = None
     goal: Any = None
@@ -105,13 +110,13 @@ class Ride:
     # -- езда -----------------------------------------------------------------------------------------------------
 
     async def drive(self, call: Any) -> ToolResult:
-        place = str(call.arguments.get(kn.NAV_WAYPOINT_ARG) or "")
-        if place not in self.way:
+        place = str(call.arguments.get(kn.NAV_WAYPOINT_ARG) or "") or self.place_at(call.arguments)
+        if place not in self.way and place != START:
             return self.answer(call, False, {"outcome": "unknown_target", "reason": "unknown_target", "target": place})
         self.halt(kn.NAV_PREEMPTED)
         mine = self.goal = asyncio.get_running_loop().create_future()
         self.gone.append(place)
-        left = self.left = 0.0 if place == self.at else self.way[place]
+        left = self.left = 0.0 if place == self.at else self.way.get(place, 10.0)
         self.at = ""
         self.note("езда", f"поехал: {place}, {left:.0f} м")
         while left > 0:
@@ -124,6 +129,11 @@ class Ride:
         self.came.append(place)
         self.note("езда", f"приехал: {place}")
         return self.answer(call, True, {"outcome": "succeeded", "arrival": kn.NAV_ARRIVED, "target": place})
+
+    @staticmethod
+    def place_at(goal: Mapping[str, Any]) -> str:
+        """Чьи это координаты."""
+        return next((name for name, spot in SPOTS.items() if spot[:2] == (goal.get("x"), goal.get("y"))), "")
 
     def halt(self, why: str) -> bool:
         """Снять идущую цель; ``False`` - робот и так стоял."""
@@ -188,6 +198,7 @@ class Ride:
         ports._waypoints = lambda: tuple(self.way)  # noqa: SLF001 - реестр точек, на роботе - темой
         ports._trip_left = lambda: self.left  # noqa: SLF001 - остаток пути, на роботе - темой
         ports.trip_confirm = TripConfirmStore()  # спрашивать ли перед поездкой; на роботе - файл
+        ports.way_back = WayBack(lambda: SPOTS.get(self.at))  # где робот стоит; на роботе - темой
         return self
 
     def known(self, call: Any) -> Optional[Mapping[str, Any]]:
@@ -330,6 +341,12 @@ SCENES: Mapping[str, Scene] = {
         told("метр", came("столовая"))),
     "one_else": Scene("одно место: «поезжай лучше в холл»", (
         (0, "Робот, поезжай в столовую"), (12, "Робот, поезжай лучше в холл")), came("холл")),
+    "come_back": Scene("«съезди в холл и вернись сюда»", (
+        (0, "Робот, съезди в холл и вернись сюда"),), came("холл", START)),
+    "report_back": Scene("«посмотри, кто на кухне, и доложи мне»", (
+        (0, "Робот, съезди на кухню, посмотри, кто там, и доложи мне"),), came("кухня", START)),
+    "way_back": Scene("приехал, а потом «вернись обратно»", (
+        (0, "Робот, поезжай в холл"), (50, "Робот, вернись обратно")), came("холл", START)),
     "ask_yes": Scene("«всегда спрашивай»: два раза «да»", (
         (0, ASK_FIRST), (6, "Робот, поезжай на кухню"), (15, "да"), (46, "Робот, а теперь поезжай в холл"), (55, "да")),
         asked("кухня?", asked("холл?", came("кухня", "холл")))),
