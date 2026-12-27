@@ -953,7 +953,8 @@ def _await_goal(
 
     started = time.monotonic()
     result_future = goal_handle.get_result_async()
-    tell_left = trip_left_topic.teller(node)
+    # Шаг на метр и поворот (срока по длине пути у них нет) - не дорога: остаток пути о них не говорит.
+    tell_left = trip_left_topic.teller(node) if ceiling is not None else (lambda left_m: None)
     try:
         # #7025: «стой», пока цель летела к Nav2, застал бы её непринятой - снимаем сразу после приёма.
         with CALLS.cancel_on_end(lambda: goal_handle.cancel_goal_async(), nav2_replaces=True):
