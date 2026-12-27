@@ -778,10 +778,8 @@ def _persist_registration(
 
     # Issue #2748 — до этой правки нода НИЧЕГО не публиковала в момент
     # регистрации, КРОМЕ служебного ack выше (``event: "registered"``),
-    # который dialog_node и
-    # rob_box_harness.encounter.voice_adapter.VoiceEncounterAdapter
-    # намеренно трактуют как «не сигнал присутствия» (см. их код) — то
-    # есть vision_face_node._on_speaker_result (гейт на
+    # который dialog_node намеренно трактует как «не сигнал присутствия»
+    # (см. его код) — то есть vision_face_node._on_speaker_result (гейт на
     # ``payload.get('is_known')``) никогда не видел момент регистрации,
     # и имя не долетало до лицевой записи, даже когда в кадре было
     # ровно одно лицо. Публикуем ВТОРЫМ, отдельным сообщением полноценный
