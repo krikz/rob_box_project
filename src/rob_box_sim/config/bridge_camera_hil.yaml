@@ -3,9 +3,15 @@
 # (640×360 RGB — 0.69 МБ на кадр). Наружу отдаёт rob_box_sim.camera_stream: только JPEG, в тему настоящей
 # OAK-D /camera/camera/color/image_raw/compressed, с ограничением частоты.
 # camera_info в HIL не мостится: консоль шлема её не читает, а apriltag в HIL не поднимается.
+# Глубина (SIM_DEPTH=true, #7302) идёт так же: сырая - в частную тему, наружу - PNG. Сенсора нет - тема молчит.
 ---
 - ros_topic_name: /sim/camera/color/image_raw
   gz_topic_name: /camera/color/image_raw
+  ros_type_name: sensor_msgs/msg/Image
+  gz_type_name: gz.msgs.Image
+  direction: GZ_TO_ROS
+- ros_topic_name: /sim/camera/depth/image_raw
+  gz_topic_name: /camera/depth/image_raw
   ros_type_name: sensor_msgs/msg/Image
   gz_type_name: gz.msgs.Image
   direction: GZ_TO_ROS

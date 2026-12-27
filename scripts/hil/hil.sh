@@ -36,8 +36,8 @@
 #      включаются; не включились за HIL_CONTROLLERS_TRIES проб — отказ, робот возвращается в бой;
 #   8. при HIL_SIM_VISION=true (#5801) — зрение на кадре камеры сима: на Vision Pi поднимается декодер
 #      (JPEG камеры сима → сырой кадр), после его первого кадра — vision-hailo и vision-face с оверлеем
-#      docker/vision/compose.hil.yaml (без глубины, галерея лиц стенда HIL_FACE_STORE). Боевая галерея
-#      лиц сверяется: отпечаток до on и перед возвратом узлов в off;
+#      docker/vision/compose.hil.yaml (галерея лиц стенда HIL_FACE_STORE; глубина сима - при HIL_SIM_DEPTH=true).
+#      Боевая галерея лиц сверяется: отпечаток до on и перед возвратом узлов в off;
 #   9. при HIL_SIM_CEILING_CAMERA=true (#5877) — потолочная камера сима: до замка проверяется, что образ сима
 #      и чекаут песочницы её знают; в конце on ceiling-camera на Vision Pi пересоздаётся с оверлеем
 #      docker/vision/compose.hil-ceiling.yaml (без usb_cam: кормушка и детектор меток на кадре сима, JPEG кадра
@@ -493,6 +493,12 @@ check_hil_vision() {
         true | false) ;;
         *) die "HIL_SIM_VISION='$HIL_SIM_VISION' — true или false" ;;
     esac
+    case "$HIL_SIM_DEPTH" in
+        true | false) ;;
+        *) die "HIL_SIM_DEPTH='$HIL_SIM_DEPTH' — true или false" ;;
+    esac
+    [ "$HIL_SIM_DEPTH" = false ] || [ "$HIL_SIM_VISION" = true ] \
+        || die "HIL_SIM_DEPTH=true без HIL_SIM_VISION=true — глубину сима читать некому: включи зрение"
     [ "$HIL_SIM_VISION" = true ] || return 0
     [ "$HIL_SIM_CAMERA" = true ] \
         || die "HIL_SIM_VISION=true без HIL_SIM_CAMERA=true — узлам зрения нечего читать: включи камеру сима"
@@ -739,7 +745,7 @@ vision_verify_faces() {
 # docker compose на Vision Pi с оверлеем зрения. Образ декодера — закреплённый образ узлов зрения: pin подменяет
 # образы только сервисов боевого compose, декодеру его передаёт переменная.
 vision_compose() {  # vision_compose <args compose>...
-    rsh "$HIL_VISION_HOST" "cd $(q "$HIL_VISION_DIR") && HIL_VISION_IMAGE=$(q "$VISION_IMAGE") HIL_FACE_STORE=$(q "$HIL_FACE_STORE") HIL_DECODER_SCRIPT=$(q "$VISION_DECODER_SCRIPT") HIL_SIM_VISION_HZ=$(q "$HIL_SIM_VISION_HZ") docker compose -f docker-compose.yaml -f $(q "$HIL_REMOTE_DIR/vision.images.yaml") -f $(q "$VISION_HIL_OVERLAY") $*"
+    rsh "$HIL_VISION_HOST" "cd $(q "$HIL_VISION_DIR") && HIL_VISION_IMAGE=$(q "$VISION_IMAGE") HIL_FACE_STORE=$(q "$HIL_FACE_STORE") HIL_DECODER_SCRIPT=$(q "$VISION_DECODER_SCRIPT") HIL_SIM_VISION_HZ=$(q "$HIL_SIM_VISION_HZ") HIL_SIM_DEPTH=$(q "$HIL_SIM_DEPTH") docker compose -f docker-compose.yaml -f $(q "$HIL_REMOTE_DIR/vision.images.yaml") -f $(q "$VISION_HIL_OVERLAY") $*"
 }
 
 # on, последний шаг перед «HIL включён»: камера сима уже идёт. Декодер → его первый кадр → узлы зрения →
@@ -764,7 +770,7 @@ vision_sim_up() {
         fi
         sleep 3
     done
-    log "Vision: поднимаю ${VISION_SIM[*]} — без глубины, галерея лиц стенда $HIL_FACE_STORE"
+    log "Vision: поднимаю ${VISION_SIM[*]} — глубина сима: $HIL_SIM_DEPTH, галерея лиц стенда $HIL_FACE_STORE"
     vision_compose up -d --no-deps --pull never "${VISION_SIM[@]}" \
         || die "Vision: ${VISION_SIM[*]} с оверлеем зрения не поднялись; hil.sh off"
     store=$(rpi "$HIL_VISION_HOST" env vision-face FACE_STORE_ROOT)
@@ -844,6 +850,8 @@ sim_env() {
     printf ' SIM_CAMERA=%s SIM_CAMERA_HZ=%s SIM_CAMERA_WIDTH=%s SIM_CAMERA_HEIGHT=%s SIM_CAMERA_STREAM_HZ=%s SIM_CAMERA_STREAM_QUALITY=%s' \
         "$(q "$HIL_SIM_CAMERA")" "$(q "$HIL_SIM_CAMERA_HZ")" "$(q "$HIL_SIM_CAMERA_WIDTH")" "$(q "$HIL_SIM_CAMERA_HEIGHT")" \
         "$(q "$HIL_SIM_CAMERA_HZ")" "$(q "$HIL_SIM_CAMERA_QUALITY")"
+    # Глубина к кадру камеры (#7302): сенсор в URDF сима, частота - как у сырых кадров узлам зрения.
+    printf ' SIM_DEPTH=%s SIM_DEPTH_HZ=%s' "$(q "$HIL_SIM_DEPTH")" "$(q "$HIL_SIM_VISION_HZ")"
     # Наклон камеры (#5790): URDF сима поворачивает camera_link; тот же угол main_sim_up отдаёт URDF робота.
     printf ' SIM_CAMERA_TILT_UP_DEG=%s' "$(q "$HIL_CAMERA_TILT_UP_DEG")"
     # Потолочная камера (#5877): SIM_CEILING_CAMERA читают и URDF сенсора, и команда launch (мост кадра).
@@ -1295,6 +1303,19 @@ check_ceiling_camera_support() {
     log "потолочная камера сима: образ $HIL_SIM_IMAGE и чекаут песочницы её знают ($HIL_SIM_CEILING_CAMERA_HZ кадров в секунду)"
 }
 
+# Глубина сима (#7302): так же — сенсор в URDF образа, флаг в compose песочницы. Без них узлы зрения ждали бы глубину,
+# которой не будет, а расстояний и места на карте у предметов не было бы молча.
+check_depth_support() {
+    local sim_xacro=/ws/install/rob_box_description/share/rob_box_description/urdf/rob_box.xacro
+    local sensors
+    rsh "$HIL_SANDBOX_HOST" "grep -q 'SIM_DEPTH:' $(q "$HIL_SANDBOX_REPO/docker/sim/compose.yaml")" \
+        || die "глубина сима: compose песочницы ($HIL_SANDBOX_REPO/docker/sim/compose.yaml) не передаёт SIM_DEPTH — обнови чекаут песочницы до develop или запусти с HIL_SIM_DEPTH=false"
+    sensors=$(rsh "$HIL_SANDBOX_HOST" "docker run --rm -e SIM_CAMERA=true -e SIM_DEPTH=true --entrypoint bash $(q "$HIL_SIM_IMAGE") -c 'source /opt/ros/$HIL_ROS_DISTRO/setup.bash && source /ws/install/setup.bash && xacro $sim_xacro sim:=true' | grep -c 'oak_depth_sensor'") || sensors=0
+    [ "${sensors:-0}" -ge 1 ] \
+        || die "глубина сима: в URDF образа $HIL_SIM_IMAGE нет сенсора oak_depth_sensor — собери образ сима с develop (docker build -f docker/sim/Dockerfile -t $HIL_SIM_IMAGE .) или запусти с HIL_SIM_DEPTH=false"
+    log "глубина сима: образ $HIL_SIM_IMAGE и чекаут песочницы её знают ($HIL_SIM_VISION_HZ кадров в секунду)"
+}
+
 # Перелокализация по меткам потолка (#5896): узел и его флаг в launch — в образе perception на Main Pi. В старом образе
 # флаг никто не прочёл бы, и это выяснилось бы только в конце on, когда моторы уже остановлены. Здесь, до замка.
 # Назван образ кандидата — спрашиваем его: на стенде будет он, а не боевой контейнер.
@@ -1406,6 +1427,9 @@ preflight() {
     check_lidar_geometry
     if [ "$HIL_SIM_CEILING_CAMERA" = true ]; then
         check_ceiling_camera_support
+    fi
+    if [ "$HIL_SIM_DEPTH" = true ]; then
+        check_depth_support
     fi
     check_candidate_images
     if [ "$HIL_CEILING_RELOC" = true ]; then

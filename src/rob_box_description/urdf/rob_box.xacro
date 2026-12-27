@@ -605,6 +605,32 @@
 			</camera>
 		</sensor>
 	</gazebo>
+	<!-- Глубина к цветному кадру (#7302): второй сенсор с той же позой, углом и размером. На роботе её считает OAK-D, с  -->
+	<!-- шумом и дырами; здесь она точная. Рендер второго кадра - только при sim_depth:=true (переменная SIM_DEPTH).     -->
+	<xacro:arg name="sim_depth" default="$(optenv SIM_DEPTH false)"/>
+	<xacro:if value="${'$(arg sim_depth)'.lower() in ('true', '1')}">
+	<gazebo reference="camera_rgb_camera_frame">
+		<sensor name="oak_depth_sensor" type="depth_camera">
+			<always_on>1</always_on>
+			<update_rate>$(optenv SIM_DEPTH_HZ 5)</update_rate>
+			<pose>0 0 0 0 0 $(optenv SIM_CAMERA_YAW_ERROR 0)</pose>
+			<topic>camera/depth/image_raw</topic>
+			<frame_id>camera_color_optical_frame</frame_id>
+			<camera>
+				<horizontal_fov>1.2165</horizontal_fov>
+				<image>
+					<width>$(optenv SIM_CAMERA_WIDTH 640)</width>
+					<height>$(optenv SIM_CAMERA_HEIGHT 360)</height>
+					<format>R_FLOAT32</format>
+				</image>
+				<clip>
+					<near>0.45</near>
+					<far>15</far>
+				</clip>
+			</camera>
+		</sensor>
+	</gazebo>
+	</xacro:if>
 	</xacro:if>
 	<!-- Сим: потолочная камера (#5877) - метки AprilTag на потолке мира стенда. Только при sim_ceiling_camera:=true    -->
 	<!-- (по умолчанию - переменная окружения SIM_CEILING_CAMERA, иначе false): рендер дорог, RTF без неё не трогаем.    -->

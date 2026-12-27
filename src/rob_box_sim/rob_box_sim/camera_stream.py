@@ -13,6 +13,10 @@
 * только пока у темы есть подписчик — консоль подписывается, когда шлем смотрит поток; без зрителя кадры не
   кодируются и никуда не уходят.
 
+Глубина (сенсор ``oak_depth_sensor``, ``SIM_DEPTH=true``) идёт тем же путём: сырой кадр 1280×720 — это 3,7 МБ, по сети
+робота вместо него уходит PNG в миллиметрах, 16 бит, — столько же, сколько хранит OAK-D. На Vision Pi его раскрывает
+``scripts/hil/vision/camera_decoder.py``.
+
 Решения «отдавать ли кадр» и «как его сжать» — чистые функции (ADR-0148), тест tests/unit/sim/test_sim_camera_stream.py.
 Узел — тонкая rclpy-обёртка :func:`main`.
 
@@ -27,6 +31,10 @@ from typing import Optional
 
 RAW_TOPIC = "/sim/camera/color/image_raw"
 OUT_TOPIC = "/camera/camera/color/image_raw/compressed"
+RAW_DEPTH_TOPIC = "/sim/camera/depth/image_raw"
+OUT_DEPTH_TOPIC = "/camera/camera/depth/image_rect_raw/compressed"
+#: Больше в 16 бит не войдёт, мм.
+DEPTH_MAX_MM = 65535
 DEFAULT_HZ = 5.0
 DEFAULT_QUALITY = 70
 #: Доля периода, которую кадру прощают: штампы сенсора Gazebo дрожат на наносекунды, а частота сенсора в HIL
@@ -97,6 +105,24 @@ def encode_jpeg(width: int, height: int, step: int, encoding: str, data: bytes, 
     return encoded.tobytes() if done else None
 
 
+def encode_depth(width: int, height: int, step: int, encoding: str, data: bytes) -> Optional[bytes]:
+    """PNG глубины в миллиметрах, 16 бит, как у OAK-D: пусто, ближе и дальше пределов сенсора — ноль.
+
+    Gazebo отдаёт метры ``32FC1`` вдоль оси камеры и бесконечность там, где ничего нет. ``None`` — кадр не разобрать.
+    """
+    import cv2
+    import numpy
+
+    if encoding != "32FC1" or width <= 0 or height <= 0 or step < width * 4 or len(data) < step * height:
+        return None
+    metres = numpy.frombuffer(data, dtype=numpy.float32, count=step * height // 4).reshape(height, step // 4)[:, :width]
+    seen = numpy.isfinite(metres) & (metres > 0)
+    millimetres = numpy.zeros((height, width), dtype=numpy.uint16)
+    millimetres[seen] = numpy.minimum(numpy.rint(metres[seen] * 1000.0), DEPTH_MAX_MM)
+    done, encoded = cv2.imencode(".png", millimetres, [int(cv2.IMWRITE_PNG_COMPRESSION), 1])
+    return encoded.tobytes() if done else None
+
+
 def main(argv: Optional[list] = None) -> int:
     parser = argparse.ArgumentParser(description="JPEG-поток камеры сима для мостика шлема (HIL)")
     parser.add_argument("--hz", type=float, default=DEFAULT_HZ, help="наибольшая частота кадров по sim-времени, Гц")
@@ -115,17 +141,15 @@ def main(argv: Optional[list] = None) -> int:
     rclpy.init()
     node = rclpy.create_node("camera_stream", namespace="/sim")
     # Тот же профиль, что у подписки консоли (quest_node._CAMERA_QOS): надёжно, без истории, один кадр.
-    publisher = node.create_publisher(
-        CompressedImage,
-        OUT_TOPIC,
-        QoSProfile(
-            reliability=ReliabilityPolicy.RELIABLE,
-            durability=DurabilityPolicy.VOLATILE,
-            history=HistoryPolicy.KEEP_LAST,
-            depth=1,
-        ),
+    reliable = QoSProfile(
+        reliability=ReliabilityPolicy.RELIABLE,
+        durability=DurabilityPolicy.VOLATILE,
+        history=HistoryPolicy.KEEP_LAST,
+        depth=1,
     )
-    state = {"last": None, "in": 0, "out": 0, "bytes": 0, "unknown": None}
+    publisher = node.create_publisher(CompressedImage, OUT_TOPIC, reliable)
+    depth_publisher = node.create_publisher(CompressedImage, OUT_DEPTH_TOPIC, reliable)
+    state = {"last": None, "in": 0, "out": 0, "bytes": 0, "unknown": None, "depth": 0}
 
     def on_image(message: Image) -> None:
         state["in"] += 1
@@ -152,19 +176,31 @@ def main(argv: Optional[list] = None) -> int:
         state["out"] += 1
         state["bytes"] += len(jpeg)
 
-    node.create_subscription(
-        Image,
-        RAW_TOPIC,
-        on_image,
-        QoSProfile(reliability=ReliabilityPolicy.BEST_EFFORT, history=HistoryPolicy.KEEP_LAST, depth=1),
-    )
+    def on_depth(message: Image) -> None:
+        """Глубина идёт с частотой своего сенсора: прореживать нечего."""
+        if depth_publisher.get_subscription_count() == 0:
+            return
+        png = encode_depth(message.width, message.height, message.step, message.encoding, bytes(message.data))
+        if png is None:
+            return
+        compressed = CompressedImage()
+        compressed.header = message.header
+        compressed.format = "16UC1; png"
+        compressed.data = png
+        depth_publisher.publish(compressed)
+        state["depth"] += 1
+
+    latest = QoSProfile(reliability=ReliabilityPolicy.BEST_EFFORT, history=HistoryPolicy.KEEP_LAST, depth=1)
+    node.create_subscription(Image, RAW_TOPIC, on_image, latest)
+    node.create_subscription(Image, RAW_DEPTH_TOPIC, on_depth, latest)
 
     def report() -> None:
         node.get_logger().info(
             f"поток камеры: кадров сима {state['in']}, отдано {state['out']} ({state['bytes'] // 1024} КиБ) за 10 с; "
-            f"зрителей {publisher.get_subscription_count()}, не чаще {arguments.hz:g} Гц sim, JPEG {quality}"
+            f"зрителей {publisher.get_subscription_count()}, не чаще {arguments.hz:g} Гц sim, JPEG {quality}; "
+            f"глубины отдано {state['depth']}"
         )
-        state["in"] = state["out"] = state["bytes"] = 0
+        state["in"] = state["out"] = state["bytes"] = state["depth"] = 0
 
     node.create_timer(10.0, report)
     try:
