@@ -260,6 +260,8 @@ def test_runner_gives_first_middle_last_phases_and_no_legacy_hold(tmp_path):
     assert phases.count("first") == 1 and phases.count("last") == 1
     assert set(phases[1:-1]) == {"middle"}
     assert not [d for d in dispatches if "e2e_hold_for_next_act" in d], "старый per-act hold не должен идти вместе с фазами"
+    # Роли разведены только голосами MiniMax: у Yandex Саша и Борис склеиваются (ADR-0134 §2.2).
+    assert all("inputs[tts_provider]=minimax" in d for d in dispatches), dispatches
     assert "не дойдя до акта last" not in proc.stdout
 
 
