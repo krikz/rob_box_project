@@ -315,17 +315,24 @@ def _lock_refusal(tool, what: str) -> Optional[MCPToolResult]:
 #: объезд) - там остаётся наибольшее: срок считается от старта, и длинный путь робот уже ехал.
 _START_SETTLE_SEC = 3.0
 _START_JUMP_M = 1.0
+#: До цели больше стольких метров пути - робот поехал, и диалогу пора говорить «Еду к точке …». Ближе он доедет раньше,
+#: чем договорит: там звучит один итог («Я уже на точке …», «Приехал …»), как и без этого слова.
+_ON_THE_WAY_M = 1.0
 
 
-def _distance_feedback(distances: List[float], latest: Optional[List[float]] = None):
+def _distance_feedback(
+    distances: List[float], latest: Optional[List[float]] = None, on_way: Callable[[], None] = lambda: None
+):
     """Обратная связь Nav2 → ``distance_remaining`` в ``distances`` (путь до цели в начале поездки, #4344).
 
     В списке остаётся одно число — наибольшее из пришедших (его и берёт ``start_distance``): обратная связь идёт с
     частотой дерева навигации (``bt_loop_duration`` 10 мс), а поездка с #5632 длится до потолка срока.
     Исключение — начало поездки (#5760): остаток, упавший скачком, заменяет наибольшее — оно было путём прежней цели.
     ``latest`` (#5741) — последняя обратная связь: ``[остаток пути, момент прихода по часам модуля]``.
+    ``on_way`` — «поехал», один раз: первый остаток больше ``_ON_THE_WAY_M``. Пока путь не посчитан, Nav2 шлёт ноль.
     """
     first_at: List[float] = []
+    going: List[bool] = []
 
     def on_feedback(message) -> None:
         value = getattr(getattr(message, "feedback", None), "distance_remaining", None)
@@ -334,6 +341,9 @@ def _distance_feedback(distances: List[float], latest: Optional[List[float]] = N
         now = time.monotonic()
         if latest is not None:
             latest[:] = [float(value), now]
+        if value > _ON_THE_WAY_M and not going:
+            going.append(True)
+            on_way()
         if not distances:
             distances.append(float(value))
             first_at.append(now)
@@ -938,7 +948,10 @@ def _await_goal(
     """Отправить цель с меткой ``mark`` и дождаться исхода; правила — в :func:`_drive_to_goal`."""
     distances: List[float] = []
     latest: List[float] = []
-    send_future = nav_client.send_goal_async(goal, feedback_callback=_distance_feedback(distances, latest))
+    # Шаг на метр и поворот (срока по длине пути у них нет) - не дорога: ни «поехал», ни остатка пути о них не говорим.
+    tell_left = trip_left_topic.teller(node) if ceiling is not None else (lambda left_m, started=False: None)
+    feedback = _distance_feedback(distances, latest, lambda: tell_left(None, started=True))
+    send_future = nav_client.send_goal_async(goal, feedback_callback=feedback)
     if not wait_future(send_future, timeout_sec=_GOAL_ACCEPT_TIMEOUT_SEC) or send_future.result() is None:
         _GOAL_LEDGER.withdrawn(mark)
         return _halt_after(_nav_failure(NAV_NO_RESPONSE), halt, NAV_NO_RESPONSE)
@@ -953,8 +966,6 @@ def _await_goal(
 
     started = time.monotonic()
     result_future = goal_handle.get_result_async()
-    # Шаг на метр и поворот (срока по длине пути у них нет) - не дорога: остаток пути о них не говорит.
-    tell_left = trip_left_topic.teller(node) if ceiling is not None else (lambda left_m: None)
     try:
         # #7025: «стой», пока цель летела к Nav2, застал бы её непринятой - снимаем сразу после приёма.
         with CALLS.cancel_on_end(lambda: goal_handle.cancel_goal_async(), nav2_replaces=True):

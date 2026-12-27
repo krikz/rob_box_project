@@ -69,6 +69,8 @@ def test_nicknames_are_read_from_the_item_as_the_layer_writes_it():
 
 def test_way_left_of_the_trip_reaches_the_turn():
     left = TripLeft()
+    registry_feeds.feeder(left)(SimpleNamespace(data=trip_left.payload(None, started=True)))
+    assert left.starts == 1 and left.meters() is None
     registry_feeds.feeder(left)(SimpleNamespace(data=trip_left.payload(12.5)))
     assert left.meters() == 12.5
     registry_feeds.feeder(left)(SimpleNamespace(data=trip_left.payload(None)))
@@ -108,9 +110,10 @@ def test_the_node_subscribes_and_gives_the_names_to_the_ports_of_the_personality
         assert (f"self.create_subscription(String, registry_feeds.{topic}, registry_feeds.feeder(self.{registry}), "
                 "registry_feeds.latched_qos())") in calls
     assert ("self.create_subscription(String, registry_feeds.TRIP_LEFT_TOPIC, "
-            "registry_feeds.feeder(self._trip_left), 1)") in calls
+            "registry_feeds.feeder(self._trip_left), 5)") in calls, "«поехал» и конец прежней поездки приходят разом"
     ports = ports_of(tree, "performer")  # исполнитель выступлений есть только у Личности
     assert ports["trip_left"] == "self._trip_left.meters"
+    assert ports["trip_starts"] == "lambda: self._trip_left.starts"
     assert ports["waypoints"] == "self._waypoints.names" and ports["people"] == "self._people.names"
     assert ports["map_items"] == "self._map_items.names"
 

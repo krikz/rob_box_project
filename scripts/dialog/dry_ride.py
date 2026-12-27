@@ -100,6 +100,7 @@ class Ride:
     at: str = START
     said: List[str] = field(default_factory=list)
     left: Optional[float] = None
+    starts: int = 0
     goal: Any = None
     free_at: float = 0.0
     timers: Dict[str, Tuple[Any, Any]] = field(default_factory=dict)
@@ -118,6 +119,7 @@ class Ride:
         self.gone.append(place)
         left = self.left = 0.0 if place == self.at else self.way.get(place, 10.0)
         self.at = ""
+        self.starts += left > 0
         self.note("езда", f"поехал: {place}, {left:.0f} м")
         while left > 0:
             await asyncio.wait({mine}, timeout=TICK_S)
@@ -197,6 +199,7 @@ class Ride:
         ports.say, ports.cancel_speech, ports.show, ports.intent = self.say, self.cut_speech, self.show, intent
         ports._waypoints = lambda: tuple(self.way)  # noqa: SLF001 - реестр точек, на роботе - темой
         ports._trip_left = lambda: self.left  # noqa: SLF001 - остаток пути, на роботе - темой
+        ports.trip_starts = lambda: self.starts  # «поехал», на роботе - та же тема
         ports.trip_confirm = TripConfirmStore()  # спрашивать ли перед поездкой; на роботе - файл
         ports.way_back = WayBack(lambda: SPOTS.get(self.at))  # где робот стоит; на роботе - темой
         return self

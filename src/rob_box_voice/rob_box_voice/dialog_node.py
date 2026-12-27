@@ -674,7 +674,7 @@ class DialogNode(Node):
         self.create_subscription(String, registry_feeds.MAP_ITEMS_TOPIC, registry_feeds.feeder(self._map_items),
                                  registry_feeds.latched_qos())
         self._trip_left = TripLeft()  # остаток пути поездки: «далеко ещё?», слова по дороге (ADR-0165 §9.5)
-        self.create_subscription(String, registry_feeds.TRIP_LEFT_TOPIC, registry_feeds.feeder(self._trip_left), 1)
+        self.create_subscription(String, registry_feeds.TRIP_LEFT_TOPIC, registry_feeds.feeder(self._trip_left), 5)
         # откуда послали: «съезди в холл и вернись сюда», «вернись обратно» (ADR-0165 §9.7) - одно у голоса и чатов
         pose = RobotPose()
         self.create_subscription(PoseWithCovarianceStamped, registry_feeds.POSE_TOPIC,
@@ -694,6 +694,7 @@ class DialogNode(Node):
             people=self._people.names,
             map_items=self._map_items.names,
             trip_left=self._trip_left.meters,
+            trip_starts=lambda: self._trip_left.starts,
             trip_confirm=self._trip_confirm,
             way_back=self._way_back,
         )
