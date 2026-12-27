@@ -333,7 +333,8 @@ flowchart TD
   (`src/rob_box_dialog/rob_box_dialog/profile.py:47-61`, `load_profile` `:106`); профиль робота лежит у робота
   (`docker/sound/config/assistant.yaml`). Колонка — отдельный репо `rob_box_station` на том же ядре (ADR-0167 §2.3).
 - **Сухой стенд**: консоль `scripts/dialogue/chat.py` и сухой марафон `scripts/dialog/dry_marathon.py` гоняют тот же
-  ход и ту же сборку LLM без ROS (`chat.py:1-18`, `dialog_v2_ports.py:362-364`).
+  ход и ту же сборку LLM без ROS (`chat.py:1-18`, `dialog_v2_ports.py:362-364`). Сухой объезд `scripts/dialog/dry_ride.py`
+  возит робота по маршруту по часам: что модель делает со словами человека в дороге и на остановках.
 
 ## 5. Метрики и логи
 
