@@ -1,12 +1,15 @@
-"""read_text.py - «что тут написано?» (#7302): самый резкий кадр, вопрос визуальной модели, разбор ответа - без ROS.
+"""read_text.py - «что тут написано?» (#7302): резкие кадры, вопрос визуальной модели, разбор ответа - без ROS.
 
 Владелец 26.12.2026 (Telegram, 20:21Z) на «робот читает таблички»: «да, это должно быть как-то в контексте ну или в
-карте где такое было написано». Кадр - передняя камера, 1280×720; модель - та же облачная, что у «понаблюдай» и кличек
-(``vision_llm``). Проба 26.12 на рисованных кадрах: MiniMax-M4 читает буквы от 8 пикселей (3 см с двух метров - 14
-пикселей), рамки точные до 1 % кадра, на кадре без надписей отвечает пустым списком; 3-16 с, 0,15-0,45 цента.
+карте где такое было написано». Кадр - передняя камера, 1280×720; облако - то же, что у «понаблюдай» и кличек
+(``vision_llm``), а модель своя, без рассуждения: на кадрах этажа, где надписей много, рассуждающая не отвечала вовсе.
+Проба 27.12 на них и на рисованных табличках: читает буквы от 8 пикселей (3 см с двух метров - 14), рамки точные до 1 %
+кадра, на кадре без надписей отвечает пустым списком; два чтения разом - 3-9 с, 0,4 цента.
 
-* :func:`sharpest` - из кадров за :data:`FRAMES_WINDOW_S` берём самый резкий: робот или лист в руках могли дрогнуть;
+* :func:`enlarged` - из кадров за :data:`FRAMES_WINDOW_S` берём самые резкие (робот или лист в руках могли дрогнуть) и
+  увеличиваем: модель режет картинку на клетки, и мелкой букве их достаётся больше;
 * :func:`prompt`, :data:`SCHEMA`, :func:`parse_texts` - вопрос модели и разбор ответа;
+* :mod:`read_agree` - читаем :data:`READINGS` раза и отвечаем тем, на чём чтения сошлись;
 * :func:`spot_of` - где надпись от камеры: по рамке и глубине; по ней слой карты ставит её на карту;
 * :class:`TextReader` - одно чтение: кадр, модель, итог словарём для темы результата.
 """
@@ -16,6 +19,7 @@ from __future__ import annotations
 import json
 import math
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from .observation_frames import RigidTransform
@@ -28,6 +32,7 @@ from .observe_runner import (
     Archive,
     Describe,
 )
+from .read_agree import agreed
 
 #: Темы чтения (``std_msgs/String``, JSON): запрос ``{"request_id", "what"}`` и итог. Издатель итога - ``observe_node``,
 #: читают тул ``read_text`` и слой карты.
@@ -37,8 +42,10 @@ RESULT_TOPIC = "/perception/read/result"
 #: Сколько собираем кадры, с: камера даёт 5 кадров в секунду, смазанный один из пяти-шести роли не играет.
 FRAMES_WINDOW_S = 1.0
 FRAMES_POLL_S = 0.05
-#: Кадр уходит модели целиком: уменьшенный теряет мелкие буквы.
-FRAME_MAX_SIDE = 1280
+#: Кадр уходит модели целиком и увеличенным вдвое: так она прочла стикеры, которые на обычном придумывала.
+FRAME_ZOOM = 2
+#: Сколько раз читаем - разом, по своему кадру.
+READINGS = 2
 #: Надписей в ответе и знаков в одной - не больше: витрина или газета вслух всё равно не читается.
 TEXTS_MAX = 20
 TEXT_MAX_CHARS = 300
@@ -234,13 +241,17 @@ def sharpness(rgb: Any) -> float:
     return float(cv2.Laplacian(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY), cv2.CV_64F).var())
 
 
-def sharpest(views: Sequence[View]) -> View:
-    """Самый резкий кадр из собранных (не пустых)."""
-    return max(views, key=lambda view: sharpness(view.rgb))
+def enlarged(rgb: Any) -> Optional[bytes]:
+    """JPEG кадра, увеличенного в :data:`FRAME_ZOOM`."""
+    import cv2  # noqa: PLC0415 - тяжёлая зависимость, есть в образе узла
+
+    height, width = rgb.shape[:2]
+    size = (width * FRAME_ZOOM, height * FRAME_ZOOM)
+    return encode_crop(cv2.resize(rgb, size, interpolation=cv2.INTER_CUBIC), None, max_side=max(size))
 
 
 class TextReader:
-    """Одно чтение: собрать кадры, выбрать резкий, спросить модель, вернуть итог."""
+    """Ответ на «что тут написано?»: собрать кадры, выбрать резкие, прочесть их, сверить чтения, вернуть итог."""
 
     def __init__(
         self,
@@ -269,17 +280,19 @@ class TextReader:
         views = self._collect()
         if not views:
             return {"ok": False, "reason": REASON_CAMERA_SILENT}
-        chosen = sharpest(views)
-        jpeg = encode_crop(chosen.rgb, None, max_side=FRAME_MAX_SIDE)
-        if jpeg is None:
+        sharp = sorted(views, key=lambda view: sharpness(view.rgb), reverse=True)
+        chosen = sharp[0]
+        frames = [enlarged(view.rgb) for view in (sharp * READINGS)[:READINGS]]
+        if None in frames:
             return {"ok": False, "reason": REASON_NO_FRAME}
-        if not self._budget.try_acquire(self._wall()):
+        paid = [frame for frame in frames if self._budget.try_acquire(self._wall())]
+        if not paid:
             return {"ok": False, "reason": REASON_BUDGET}
-        result = {**self._ask(jpeg, str(request.get("what") or "")), "stamp": chosen.stamp, "frames": len(views)}
+        result = {**self._ask(paid, str(request.get("what") or "")), "stamp": chosen.stamp, "frames": len(views)}
         camera = self._camera(chosen.frame_id) if result.get("texts") else None
         for row in result.get("texts", ()):
             row["spot"] = spot_of(chosen, row["box"], camera)
-        self._keep(result, archive, jpeg)
+        self._keep(result, archive, frames[0])
         return result
 
     def _collect(self) -> List[View]:
@@ -296,20 +309,32 @@ class TextReader:
                 return views
             self._sleep(FRAMES_POLL_S)
 
-    def _ask(self, jpeg: bytes, what: str) -> Dict[str, Any]:
-        """Ответ модели словарём; сеть, срок и ответ не по схеме - отказ с причиной, а не «надписей нет»."""
+    def _ask(self, frames: Sequence[bytes], what: str) -> Dict[str, Any]:
+        """Прочесть кадры разом и свести чтения; не вышло ни одно - отказ с причиной, а не «надписей нет»."""
         started = self._clock()
+        with ThreadPoolExecutor(max_workers=len(frames)) as pool:
+            answers = list(pool.map(lambda jpeg: self._read(jpeg, what), frames))
+        readings = [texts for texts, _reason in answers if texts is not None]
+        if not readings:
+            return {"ok": False, "reason": answers[0][1]}
+        checked = len(readings) == READINGS
+        texts = agreed(*readings) if checked else readings[0]
+        note = f"сошлось {len(texts)}" if checked else "сверить не с чем"
+        self._log(f"чтение: надписей {[len(one) for one in readings]}, {note}, {self._clock() - started:.0f} с")
+        return {"ok": True, "reason": "", "texts": texts}
+
+    def _read(self, jpeg: bytes, what: str) -> Tuple[Optional[List[Dict[str, Any]]], str]:
+        """Одно чтение: надписи - или ``None`` и причина: сеть, срок, ответ не по схеме."""
         try:
             answer = self._describe(jpeg, prompt(what), SCHEMA)
         except Exception as error:  # noqa: BLE001 - сеть или модель упали: причина в журнал, человеку - отказ
             self._log(f"чтение: модель не ответила: {type(error).__name__}: {str(error)[:200]}")
-            return {"ok": False, "reason": REASON_MODEL_FAILED}
+            return None, REASON_MODEL_FAILED
         texts = parse_texts(answer)
         if texts is None:
             self._log("чтение: ответ модели не по схеме")
-            return {"ok": False, "reason": REASON_BAD_ANSWER}
-        self._log(f"чтение: надписей {len(texts)}, модель думала {self._clock() - started:.0f} с")
-        return {"ok": True, "reason": "", "texts": texts}
+            return None, REASON_BAD_ANSWER
+        return texts, ""
 
     @staticmethod
     def _keep(result: Dict[str, Any], archive: Optional[Archive], jpeg: bytes) -> None:

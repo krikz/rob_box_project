@@ -1,7 +1,8 @@
-"""«Что тут написано?»: разбор ответа модели, самый резкий кадр, отказы (#7302)."""
+"""«Что тут написано?»: резкие кадры, два чтения, разбор ответа модели, отказы (#7302)."""
 
 import json
 import math
+import threading
 
 import pytest
 
@@ -28,7 +29,7 @@ class _Clock:
 
 
 class _Budget:
-    def __init__(self, calls=1):
+    def __init__(self, calls=read_text.READINGS):
         self.calls = calls
 
     def try_acquire(self, now):
@@ -44,8 +45,12 @@ def _picture(blur=0):
 
 
 def _reader(answer, pictures, budget=None, model=True):
-    """Чтение на заготовленных кадрах: каждый опрос камеры - следующий кадр, последний повторяется."""
+    """Чтение на заготовленных кадрах: каждый опрос камеры - следующий кадр, последний повторяется.
+
+    ``answer`` - ответ модели на любой кадр; список - по ответу на вызов.
+    """
     clock, asked, feed = _Clock(), [], list(pictures)
+    replies, turn = answer if isinstance(answer, list) else [answer] * read_text.READINGS, threading.Lock()
 
     def view():
         if not feed:
@@ -54,10 +59,12 @@ def _reader(answer, pictures, budget=None, model=True):
         return read_text.View(feed[index], float(index))
 
     def describe(jpeg, prompt, schema):
-        asked.append((jpeg, prompt, schema))
-        if isinstance(answer, Exception):
-            raise answer
-        return answer if isinstance(answer, str) else json.dumps(answer, ensure_ascii=False)
+        with turn:
+            reply = replies[len(asked)]
+            asked.append((jpeg, prompt, schema))
+        if isinstance(reply, Exception):
+            raise reply
+        return reply if isinstance(reply, str) else json.dumps(reply, ensure_ascii=False)
 
     reader = read_text.TextReader(
         view=view,
@@ -93,19 +100,44 @@ def test_signs_come_with_their_place_and_box(tmp_path):
 
 
 @pytest.mark.unit
-def test_the_whole_frame_goes_to_the_model():
+def test_the_whole_frame_goes_to_the_model_enlarged():
     reader, asked = _reader({"texts": []}, [_picture()])
     reader.run({}, None)
-    sent = cv2.imdecode(np.frombuffer(asked[0][0], np.uint8), cv2.IMREAD_COLOR)
-    assert sent.shape[:2] == (720, 1280), "уменьшенный кадр теряет мелкие буквы"
+    for jpeg, _prompt, _schema in asked:
+        sent = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+        assert sent.shape[:2] == (1440, 2560), "мелкую надпись модель читает на увеличенном кадре"
 
 
 @pytest.mark.unit
-def test_the_sharpest_frame_is_read():
-    blurred, sharp = _picture(blur=25), _picture()
-    reader, _asked = _reader({"texts": []}, [blurred, blurred, sharp, blurred])
+def test_the_two_sharpest_frames_are_read():
+    blurred, softer, sharp = _picture(blur=25), _picture(blur=3), _picture()
+    reader, asked = _reader({"texts": []}, [blurred, softer, sharp, blurred])
     result = reader.run({}, None)
-    assert result["stamp"] == 2.0 and result["frames"] == 4
+    assert result["stamp"] == 2.0 and result["frames"] == 4, "место надписи - по самому резкому"
+    assert {jpeg for jpeg, _prompt, _schema in asked} == {read_text.enlarged(softer), read_text.enlarged(sharp)}
+
+
+@pytest.mark.unit
+def test_only_what_both_readings_saw_is_told():
+    poster = {"text": "ЭКОЛОГИЯ ТЕПЛОГО ТАЗА", "place": "плакат", "box": [800, 0, 860, 20]}
+    other = {**poster, "text": "Семинар по А?"}
+    reader, asked = _reader([{"texts": [SIGN, poster]}, {"texts": [SIGN, other]}], [_picture()])
+    result = reader.run({}, None)
+    assert [row["text"] for row in result["texts"]] == ["Осторожно, ступенька"] and len(asked) == 2
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("failure", [TimeoutError("20 s"), "Надписей не вижу"])
+def test_one_reading_is_better_than_none(failure):
+    reader, _asked = _reader([failure, {"texts": [SIGN]}], [_picture()])
+    result = reader.run({}, None)
+    assert result["ok"] is True and [row["text"] for row in result["texts"]] == ["Осторожно, ступенька"]
+
+
+@pytest.mark.unit
+def test_the_last_paid_call_of_the_hour_still_reads():
+    reader, asked = _reader({"texts": [SIGN]}, [_picture()], budget=_Budget(calls=1))
+    assert reader.run({}, None)["ok"] is True and len(asked) == 1
 
 
 @pytest.mark.unit

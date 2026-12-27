@@ -71,6 +71,12 @@ def test_what_is_written_and_on_what(read_text):
 
 
 @pytest.mark.unit
+def test_letters_not_made_out_are_named(read_text):
+    result, _asked = _read(read_text, {"ok": True, "texts": [{"text": "К?ФЕ", "place": "вывеска"}, SIGN]})
+    assert result.message.startswith("Написано: «К?ФЕ» (вывеска); «Осторожно, ступенька» (табличка на стене). «?»")
+
+
+@pytest.mark.unit
 def test_nothing_written_is_a_true_answer(read_text):
     result, _asked = _read(read_text, {"ok": True, "texts": []})
     assert result.success is True and result.data["texts"] == []

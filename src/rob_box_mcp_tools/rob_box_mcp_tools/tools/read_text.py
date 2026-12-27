@@ -32,6 +32,9 @@ REFUSALS = {
 }
 REFUSAL_OTHER = "Не получилось прочитать"
 NOTHING_WRITTEN = "Надписей перед роботом не видно"
+#: Знак узла вместо буквы, которую он не разобрал.
+UNREAD = "?"
+PARTLY_READ = f"«{UNREAD}» — неразобранные буквы: скажи, что прочёл не всё"
 
 
 class ReadTextTool(MCPTool):
@@ -121,8 +124,9 @@ class ReadTextTool(MCPTool):
         ]
         self.log_info(f"👁 прочитано надписей: {len(texts)}")
         read = "; ".join(f"«{row['text']}»" + (f" ({row['place']})" if row["place"] else "") for row in texts)
+        note = f". {PARTLY_READ}" if any(UNREAD in row["text"] for row in texts) else ""
         return MCPToolResult(
             success=True,
-            message=f"Написано: {read}" if read else NOTHING_WRITTEN,
+            message=f"Написано: {read}{note}" if read else NOTHING_WRITTEN,
             data={"what": wanted, "texts": texts, "id": payload.get("id")},
         )

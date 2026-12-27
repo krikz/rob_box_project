@@ -8,7 +8,7 @@
 Типов сообщений между Pi не добавляет (как ``/mcp/execute``).
 
 Модель - та же облачная vision-LLM, что у кличек лиц (``vision_llm``, ключи ``FACE_PERSONA_VLM_*``), свой потолок
-вызовов в час - ``OBSERVE_VLM_MAX_PER_HOUR`` (по умолчанию 60: наблюдение - до 4 вызовов). Режим приватности
+вызовов в час - ``OBSERVE_VLM_MAX_PER_HOUR`` (60: наблюдение - до 4 вызовов, чтение - 2). Режим приватности
 ``exhibition`` - наблюдение не идёт (кадры с лицами не уходят в облако и не пишутся в архив).
 
 Чтение надписей («что тут написано?», :mod:`read_text`) - тем же порядком: запрос ``/perception/read/request``
@@ -94,6 +94,7 @@ class ObserveNode(Node):
         super().__init__("observe_node")
         env = dict(os.environ)
         self._describe, why = vision_llm.describer_from_env(env, on_usage=self.get_logger().info)
+        self._read_frame, reader = vision_llm.describer_from_env(env, reading=True, on_usage=self.get_logger().info)
         self._budget = vision_llm.budget_from_env(env, ENV_MAX_PER_HOUR, DEFAULT_MAX_PER_HOUR)
         self._privacy = (env.get("FACE_PRIVACY_MODE") or "").strip().lower()
         self._root = orun.observations_root(env)
@@ -105,8 +106,8 @@ class ObserveNode(Node):
         self.create_subscription(String, REQUEST_TOPIC, self._on_request, 10)
         self.create_subscription(String, read_text.REQUEST_TOPIC, self._on_read_request, 10)
         self.get_logger().info(
-            f"#6158 наблюдение: {REQUEST_TOPIC} → {RESULT_TOPIC}; {why}; потолок {self._budget.per_window}/ч; "
-            f"архив {self._root} (неделя, ≤500 МБ)"
+            f"#6158 наблюдение: {REQUEST_TOPIC} → {RESULT_TOPIC}; {why}; чтение: {reader}; "
+            f"потолок {self._budget.per_window}/ч; архив {self._root} (неделя, ≤500 МБ)"
         )
 
     def _mosaic_publisher(self) -> Any:
@@ -231,7 +232,7 @@ class ObserveNode(Node):
             self._wait_first_frame(camera)
             reader = read_text.TextReader(
                 view=lambda: self._view(camera),
-                describe=self._describe,
+                describe=self._read_frame,
                 budget=self._budget,
                 camera=lambda frame_id: self._camera_on_robot(frames, frame_id),
                 log=self.get_logger().info,
