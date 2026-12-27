@@ -6,7 +6,6 @@ set -e
 
 VISION_HOST="${1:-VISION.local}"
 VISION_USER="ros2"
-VISION_PASS="open"
 
 echo "🔧 Настройка сети Vision Pi на $VISION_HOST"
 
@@ -67,16 +66,16 @@ EOF
 echo "📤 Копирование конфига на Vision Pi..."
 scp -o BatchMode=yes -o StrictHostKeyChecking=no /tmp/netplan-vision.yaml $VISION_USER@$VISION_HOST:/tmp/
 
-# Применение конфига
+# Применение конфига. `-t`: на новой плате sudo спросит пароль, его введёт человек (#5400).
 echo "⚙️  Применение netplan конфига..."
-ssh -n -o BatchMode=yes -o StrictHostKeyChecking=no $VISION_USER@$VISION_HOST \
-    "echo '$VISION_PASS' | sudo -S install -m 600 /tmp/netplan-vision.yaml /etc/netplan/50-cloud-init.yaml && rm -f /tmp/netplan-vision.yaml && \
-     echo '$VISION_PASS' | sudo -S netplan apply"
+ssh -t -o BatchMode=yes -o StrictHostKeyChecking=no $VISION_USER@$VISION_HOST \
+    "sudo install -m 600 /tmp/netplan-vision.yaml /etc/netplan/50-cloud-init.yaml && rm -f /tmp/netplan-vision.yaml && \
+     sudo netplan apply"
 
 # Добавление USB power и SPI
 echo "🔌 Настройка USB power и SPI..."
-ssh -n -o BatchMode=yes -o StrictHostKeyChecking=no $VISION_USER@$VISION_HOST \
-    "echo '$VISION_PASS' | sudo -S bash -c \"grep -q 'usb_max_current_enable=1' /boot/firmware/config.txt || echo -e '\\nusb_max_current_enable=1\\ndtparam=spi=on' >> /boot/firmware/config.txt\""
+ssh -t -o BatchMode=yes -o StrictHostKeyChecking=no $VISION_USER@$VISION_HOST \
+    "sudo bash -c \"grep -q 'usb_max_current_enable=1' /boot/firmware/config.txt || echo -e '\\nusb_max_current_enable=1\\ndtparam=spi=on' >> /boot/firmware/config.txt\""
 
 # Проверка результата
 echo ""

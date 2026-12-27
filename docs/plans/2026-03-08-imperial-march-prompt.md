@@ -66,7 +66,7 @@ git push
 **Step 3: Deploy to robot**
 
 ```bash
-sshpass -p 'open' ssh ros2@10.1.1.21 'cd ~/rob_box_project && git pull && docker restart voice-assistant'
+sshpass -p '<пароль>' ssh ros2@10.1.1.21 'cd ~/rob_box_project && git pull && docker restart voice-assistant'
 ```
 
 **Step 4: Smoke-check logs**

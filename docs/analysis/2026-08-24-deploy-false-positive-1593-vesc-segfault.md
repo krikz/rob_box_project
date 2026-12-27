@@ -74,7 +74,7 @@ Segmentation fault (Address not mapped to object [(nil)])
 
 ## Live-проверка (через 4 минуты после deploy)
 
-Через `sshpass -p open ssh ros2@10.1.1.10`:
+Через `sshpass -p <пароль> ssh ros2@10.1.1.10`:
 
 | Что | Статус |
 |---|---|
