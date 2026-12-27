@@ -122,6 +122,11 @@ def _send_chat_text(node, chat_id: int, text: str, role: str = "", kind: str = "
         node.get_logger().error(f"Не удалось отправить квитанцию (loop закрыт?): {exc!r}")
 
 
+def _tell_owner(node, msg) -> None:
+    """``/battery/notice``: робот сам пишет хозяину - в тот же чат, что и сторож здоровья (``health-alert``)."""
+    _send_chat_text(node, int(os.environ.get("HEALTH_ALERT_CHAT_ID") or 0), msg.data)
+
+
 def _begin_chat_turn(node, chat_id: int, text: str, ref: str) -> None:
     """Реплика чата ушла диалогу: «печатает» сразу (``chat_sender``). «Клод …» - координатору: диалог на такое не
     отвечает, и индикатор висел бы до потолка хода, поэтому на него он не включается."""
@@ -322,6 +327,9 @@ class TelegramNode(Node):
         )
         # Issue #1195 / PR-12a (#3706) — ответ телеграм-агента идёт в чат очередью (``_chat_echo_worker``).
         self._output_sub = _subscribe_replies(self, g)
+        self.create_subscription(
+            String, "/battery/notice", functools.partial(_tell_owner, self), _RE, callback_group=g
+        )
         # Кнопки движения: в лестнице twist_mux это 50 (ADR-0081). Кто рулит выше, говорит self.wheel.
         self.cmd_vel_pub = self.create_publisher(Twist, "/cmd_vel_web", _RE)
         self.wheel = WheelLocks(self, Bool, _RE, callback_group=g)

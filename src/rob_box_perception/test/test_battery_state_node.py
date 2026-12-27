@@ -91,6 +91,9 @@ _module('rclpy.executors', ExternalShutdownException=type('ExternalShutdownExcep
 _module('sensor_msgs')
 _module('sensor_msgs.msg', BatteryState=_BatteryState)
 
+_module('std_msgs')
+_module('std_msgs.msg', String=lambda data='': SimpleNamespace(data=data))
+
 from rob_box_perception import battery_state_node as bsn  # noqa: E402
 
 
@@ -106,9 +109,12 @@ def _battery(volts, present=True):
 @pytest.fixture
 def node(monkeypatch):
     clock = {'t': 1000.0}
+    spoken = []
     monkeypatch.setattr(bsn.time, 'monotonic', lambda: clock['t'])
+    monkeypatch.setattr(bsn.speech_client, 'prepare', lambda *args: None)
+    monkeypatch.setattr(bsn.speech_client, 'say', lambda node, reply, agent: spoken.append((agent, reply.text)))
     n = bsn.BatteryStateNode()
-    n.clock = clock
+    n.clock, n.spoken = clock, spoken
     return n
 
 
@@ -177,7 +183,7 @@ def test_publishes_voltage_and_fraction_when_fresh(node):
     msg = _last(node)
     assert msg.present is True
     assert msg.voltage == 41.0
-    assert msg.percentage == pytest.approx(0.90)  # кривая Li-ion 10S
+    assert msg.percentage == 1.0
     assert msg.power_supply_status == _BatteryState.POWER_SUPPLY_STATUS_UNKNOWN
     assert msg.power_supply_technology == _BatteryState.POWER_SUPPLY_TECHNOLOGY_LION
     assert msg.header.stamp == 'stamp'
@@ -216,7 +222,7 @@ def test_recovers_after_fresh_sample(node):
     node.on_battery_state(_battery(36.0))
     node.publish_state()
     assert _last(node).present is True
-    assert _last(node).percentage == pytest.approx(0.15)  # 36 В = 3.6 В/банку
+    assert _last(node).percentage == 0.0  # при 36.5 В платы гаснут
 
 
 def test_zero_voltage_sample_does_not_refresh(node):
@@ -233,31 +239,28 @@ def test_sag_under_load_is_smoothed_but_raw_voltage_published(node):
     node.publish_state()
     msg = _last(node)
     assert msg.voltage == 37.0
-    assert msg.percentage > 0.80  # сырой 37 В дал бы 0.35
+    assert msg.percentage > 0.95  # сырой 37 В дал бы 0.03
 
 
 def test_first_sample_is_not_delayed_and_stale_resets_smoother(node):
     node.on_battery_state(_battery(41.0))
     node.publish_state()
-    assert _last(node).percentage == pytest.approx(0.90)
+    assert _last(node).percentage == 1.0
     node.clock['t'] += 60.0  # данные устарели -> история забыта
     node.publish_state()
     assert _last(node).present is False
     node.on_battery_state(_battery(36.0))
     node.publish_state()
-    assert _last(node).percentage == pytest.approx(0.15)  # без остатка от 41 В
+    assert _last(node).percentage == 0.0  # без остатка от 41 В
 
 
-def test_smoothing_tau_zero_disables_smoothing(monkeypatch):
-    clock = {'t': 0.0}
-    monkeypatch.setattr(bsn.time, 'monotonic', lambda: clock['t'])
-    n = bsn.BatteryStateNode()
-    n._smoother.tau_s = 0.0
-    n.on_battery_state(_battery(41.0))
-    clock['t'] += 2.0
-    n.on_battery_state(_battery(37.0))
-    n.publish_state()
-    assert n.publishers['/battery_state'].published[-1].percentage == pytest.approx(0.35)
+def test_smoothing_tau_zero_disables_smoothing(node):
+    node._smoother.tau_s = 0.0
+    node.on_battery_state(_battery(41.0))
+    node.clock['t'] += 2.0
+    node.on_battery_state(_battery(38.0))
+    node.publish_state()
+    assert _last(node).percentage == pytest.approx(16.5 / 34.0)
 
 
 def test_voltage_goes_to_the_log_once_a_minute(node):
@@ -274,3 +277,22 @@ def test_voltage_goes_to_the_log_once_a_minute(node):
     assert len(lines) == 1
     assert lines[0].startswith('батарея 37.00 В (сглаженное ')
     assert 'за 60 с мин 37.00, макс 38.20 В, замеров 121' in lines[0]
+
+
+def test_a_warning_goes_to_the_speakers_and_to_the_owner_once(node):
+    """#5396: 27.12.2026 робот погас молча. Теперь фраза уходит владельцу речи и боту - одна на порог."""
+    for _ in range(3):
+        node.on_battery_state(_battery(37.8))
+        node.publish_state()
+        node.clock['t'] += 0.5
+    words = 'Батарея садится: минут через десять я выключусь. Поставьте меня на зарядку.'
+    assert node.spoken == [('system', words)]
+    assert [msg.data for msg in node.publishers['/battery/notice'].published] == [f'🔋 {words} Сейчас 37,8 В.']
+
+
+def test_a_charged_or_silent_battery_says_nothing(node):
+    node.on_battery_state(_battery(41.0))
+    node.publish_state()
+    node.clock['t'] += 60.0  # VESC замолчал
+    node.publish_state()
+    assert node.spoken == [] and node.publishers['/battery/notice'].published == []
