@@ -321,14 +321,17 @@ class LogRelay:
 
 def role_busy(stand: DryStand) -> Any:
     """Каталог голосов ролей стенда, как ``plan_host.perform_busy`` у робота: русские голоса провайдера стенда без
-    голоса робота (рассказчика), с полом; выступлений-хостов у стенда нет - ``cast`` и активного сегмента нет."""
+    голоса робота (рассказчика), с полом; выступлений-хостов у стенда нет - ``cast`` и активного сегмента нет.
+    ``driving`` - как ``plan_host.on_the_way``: в пути и на остановке маршрута «еду в столовую» - правда."""
     from rob_box_dialog.command import Busy  # noqa: PLC0415
+    from rob_box_dialog.turn import route_waits  # noqa: PLC0415
     from rob_box_dialog_host.tts_voice_registry import default_voice_for, gender_of, role_voices_for  # noqa: PLC0415
 
     provider = stand.voice_provider
     robot = stand.session.snapshot.voice.applied or default_voice_for(provider)
     voices = tuple(role_voices_for(provider, robot))
-    return Busy(voices=voices, voice_genders=tuple((voice, gender_of(provider, voice)) for voice in voices))
+    return Busy(voices=voices, voice_genders=tuple((voice, gender_of(provider, voice)) for voice in voices),
+                driving=bool(stand.ports.trips_in_flight()) or route_waits(stand.engine))
 
 
 def build_real_stand(providers: Sequence[str], workdir: Path, deadline_s: Optional[float], *,
