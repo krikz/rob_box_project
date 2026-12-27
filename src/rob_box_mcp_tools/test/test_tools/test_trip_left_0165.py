@@ -61,6 +61,7 @@ class _Drive:
 
     def __init__(self, nav, monkeypatch, left, arrives, status=ao.GOAL_STATUS_SUCCEEDED):
         self.now, self.left, self.arrives, self.told, self.nodes = 0.0, left, arrives, [], []
+        self.started = []  # когда сказали «поехал»
         self.goal = types.SimpleNamespace(
             accepted=True, goal_id=types.SimpleNamespace(uuid=[7] * 16), cancel_goal_async=lambda: None,
             get_result_async=lambda: _Future(types.SimpleNamespace(status=status), done=False),
@@ -88,7 +89,15 @@ class _Drive:
 
     def teller(self, node):
         self.nodes.append(node)
-        return lambda left_m: self.told.append((self.now, left_m))
+
+        def tell(left_m, started=False):
+            if started:
+                assert left_m is None, "путь в этот миг может быть ещё от прежней цели"
+                self.started.append(self.now)
+            else:
+                self.told.append((self.now, left_m))
+
+        return tell
 
     def wait_for_server(self, timeout_sec=0.0):
         return True
@@ -132,6 +141,24 @@ def test_end_is_told_however_the_trip_ended(nav, monkeypatch, status, arrives):
     assert drive.told[-1][1] is None and len(drive.nodes) == 1
 
 
+@pytest.mark.unit
+def test_start_is_told_once_as_soon_as_there_is_a_way(nav, monkeypatch):
+    """Робот 27.12.2026: цель принята через 0,1 с, а «Еду к точке холл.» звучало через 3 с. Пока путь не посчитан, Nav2
+    шлёт ноль - это ещё не «поехал»."""
+    drive = _Drive(nav, monkeypatch, lambda at: 0.0 if at <= 1.0 else 12.4 - 0.2 * at, arrives=60.0)
+    assert _go(nav, drive, ceiling=900.0).success
+    assert drive.started == [2.0]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("left, kwargs", [(0.4, {"ceiling": 900.0}), (0.9, {})], ids=["у цели", "шаг на метр"])
+def test_start_is_not_told_when_there_is_no_road(nav, monkeypatch, left, kwargs):
+    """«Я уже на точке холл.» и «Проехал метр.» звучат без «Еду» перед ними."""
+    drive = _Drive(nav, monkeypatch, lambda at: left, arrives=2.0)
+    assert _go(nav, drive, **kwargs).success
+    assert drive.started == []
+
+
 # ---------------------------------------------------------------- издатель темы
 
 
@@ -149,11 +176,13 @@ def string_msg(monkeypatch):
 def test_message_is_the_one_the_core_reads(mock_node, string_msg):
     assert trip_left_topic.TOPIC == trip_left.TOPIC
     tell = trip_left_topic.teller(mock_node)
+    tell(None, started=True)
     tell(12.345)
     tell(None)
     publisher = mock_node.get_publisher(trip_left.TOPIC)
     assert publisher.msg_type is string_msg
-    assert [trip_left.parse(message.data) for message in publisher.published_messages] == [12.35, None]
+    assert [trip_left.parse(message.data) for message in publisher.published_messages] == [None, 12.35, None]
+    assert [trip_left.begins(message.data) for message in publisher.published_messages] == [True, False, False]
 
 
 @pytest.mark.unit
