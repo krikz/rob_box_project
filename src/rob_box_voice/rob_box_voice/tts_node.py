@@ -111,7 +111,7 @@ from .core.provider_recovery import attach_recovery_watch
 # ADR-0150 PR-3 (#3688) — tts_node владелец речи: SpeechRequest/Cancel/Event,
 # огибающая. Старых JSON-входов речи нет (PR-15 часть 15-core, #3711).
 from .core import headset_audio, phrase_store, play_order, tts_cut, tts_pieces, tts_stream
-from .core.minimax_warmup import start_minimax_warmup
+from .core.minimax_warmup import start_minimax_warmup, stop_minimax_pulse
 from .core.speech_owner import SpeechOwner, owner_of
 from .core.speech_timing import PREFETCH_PROVIDER
 from rob_box_dialog_host.tts_voice_registry import (
@@ -5243,6 +5243,7 @@ class TTSNode(Node):
 
     def close_minimax_provider(self):
         """Close the lazy MiniMax HTTP client before ROS node shutdown."""
+        stop_minimax_pulse(self)
         lock = getattr(self, "_minimax_provider_lock", None)
         if lock is None:
             lock = threading.Lock()
