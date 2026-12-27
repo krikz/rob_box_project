@@ -3,7 +3,8 @@
 На роботе первым ``FULL_DATA`` (замер 24.12.2026: ошибок столько же, ответ за 0,45 с вместо 2,25), при пустом ответе —
 ``REAL_TIME`` (+ ``speech_analysis``). Запасной порядок узла без параметра — прежний, до #6702. Проверяем: порядок в
 конфиге робота, разбор параметра (опечатка не оставляет робота без распознавания), остановку на первом тексте,
-``speaker_tag`` только от ``REAL_TIME``, настоящий ``_recognize_yandex`` узла с подменённым проходом.
+``speaker_tag`` только от ``REAL_TIME``, настоящий ``_recognize_yandex`` узла с подменённым проходом; второй проход
+фразы с микрофона — только в разговоре (726 лишних вызовов за 3,2 суток, журнал 24–27.12.2026).
 
 Без ROS: rclpy/std_msgs/vosk/grpc — заглушки, как в ``test_issue_4175_yandex_deadline_keeps_final.py``.
 """
@@ -21,8 +22,8 @@ import pytest
 import yaml
 
 from rob_box_core.msg_stub import install_dialog_msgs_stub
-from rob_box_voice.core import yandex_phases
-from rob_box_voice.core.yandex_phases import DEFAULT_ORDER, FULL_DATA, REAL_TIME, first_text, parse_order
+from rob_box_voice.core import echo_window, yandex_phases
+from rob_box_voice.core.yandex_phases import DEFAULT_ORDER, FULL_DATA, REAL_TIME, TALK_S, first_text, parse_order
 
 install_dialog_msgs_stub()
 
@@ -181,3 +182,53 @@ def test_node_nothing_heard_resets_the_tag(stt_node_module):
     node = _node(stt_node_module, {}, order=yandex_phases.DEFAULT_ORDER)
     assert node._recognize_yandex(AUDIO) is None
     assert node._last_speaker_tag is None
+
+
+# ── второй проход фразы с микрофона — только в разговоре ──────────────────────────────────────────────────────────
+
+ROBOT_ORDER = (FULL_DATA, REAL_TIME)
+
+
+def _heard(module, monkeypatch, *, source=None, order=ROBOT_ORDER, quiet_s=TALK_S + 1, reply_open=False):
+    """Пустая фраза через ``_recognize_for_source``: какие проходы получил Yandex; порядок узла после неё — прежний."""
+    node = _node(module, {}, order=order)
+    node._echo = SimpleNamespace(quiet_s=lambda: quiet_s, reply_open=lambda: reply_open)
+    node._recognize_with_fallback = lambda audio: (node._recognize_yandex(audio), [])
+    monkeypatch.setattr(module.password_stt, "recognize", lambda node, audio: node._recognize_with_fallback(audio))
+    module._recognize_for_source(node, AUDIO, source or module._SRC_RESPEAKER)
+    assert node.yandex_phase_order == order
+    return [phase for phase, _speaker in node.phase_calls]
+
+
+def test_noise_in_silence_costs_one_pass(stt_node_module, monkeypatch):
+    assert _heard(stt_node_module, monkeypatch) == [FULL_DATA]
+    assert _heard(stt_node_module, monkeypatch, quiet_s=float("inf")) == [FULL_DATA]  # робот ещё не говорил
+
+
+def test_short_reply_in_a_talk_keeps_both_passes(stt_node_module, monkeypatch):
+    assert _heard(stt_node_module, monkeypatch, quiet_s=TALK_S - 1) == [FULL_DATA, REAL_TIME]
+    assert _heard(stt_node_module, monkeypatch, reply_open=True) == [FULL_DATA, REAL_TIME]
+
+
+def test_operator_phrase_keeps_both_passes(stt_node_module, monkeypatch):
+    assert _heard(stt_node_module, monkeypatch, source=stt_node_module._SRC_PTT) == [FULL_DATA, REAL_TIME]
+
+
+def test_real_time_first_keeps_both_passes(stt_node_module, monkeypatch):
+    assert _heard(stt_node_module, monkeypatch, order=DEFAULT_ORDER) == [REAL_TIME, FULL_DATA]
+
+
+def test_echo_window_counts_the_quiet_since_robot_words_or_a_call():
+    now = [100.0]
+    window = echo_window.EchoWindow(1.0, clock=lambda: now[0])
+    assert window.quiet_s() == float("inf")
+    window.on_speech(True)
+    assert window.quiet_s() == 0.0
+    window.on_speech(False)
+    now[0] += 42.0
+    assert window.quiet_s() == 42.0
+    window.on_heard("сейчас уже собираемся", ["робот"])
+    assert window.quiet_s() == 42.0
+    window.on_heard("робот, выключи музыку", ["робот"])
+    now[0] += 5.0
+    assert window.quiet_s() == 5.0

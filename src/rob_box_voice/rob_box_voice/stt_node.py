@@ -337,7 +337,8 @@ def _recognize_for_source(node, audio_bytes: bytes, source: str):
     if source == _SRC_PTT and grip is not None:
         return grip.recognize(audio_bytes, source)
     if source == _SRC_RESPEAKER:
-        return password_stt.recognize(node, audio_bytes)
+        with yandex_phases.second_pass_only_in_talk(node):
+            return password_stt.recognize(node, audio_bytes)
     return node._recognize_with_fallback(audio_bytes)
 
 
@@ -1057,6 +1058,7 @@ class STTNode(Node):
             self.get_logger().info(f"📊 [telemetry] phrase_to_accept_ms={_accept_ms} " f"(text={text!r})")
             self.get_logger().info(f"✅ ПРИНЯТО ({source}): {text}")
             if source == _SRC_RESPEAKER:
+                self._echo.on_heard(text, self.wake_words)
                 # Issue #2829 (ADR-0131) — utterance_id фразы: speaker_id_node
                 # считает его тем же способом от тех же PCM-байт
                 # /audio/speech_audio — id совпадёт без координации нод.
@@ -1563,7 +1565,8 @@ class STTNode(Node):
     def _recognize_yandex(self, audio_bytes: bytes) -> Optional[str]:
         """
         Распознавание через Yandex Cloud STT gRPC v3 (Streaming API).
-        До двух проходов по ``yandex_phase_order`` (#6702), второй — только если первый дал empty (#1477):
+        До двух проходов по ``yandex_phase_order`` (#6702), второй — только если первый дал empty (#1477), а фразе с
+        микрофона — ещё и только в разговоре (``yandex_phases.second_pass_only_in_talk``):
           - FULL_DATA разбирает всю запись сразу: на роботе идёт первым, ответ за 0,4–0,8 с;
           - REAL_TIME + speech_analysis (speaker_tag, #1077) разбирает её как живой поток.
         Возвращает распознанный текст или None.

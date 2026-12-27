@@ -647,6 +647,7 @@ class EchoWindow:
         self._began: Optional[float] = None
         self._last: Tuple[float, FrozenSet[str], Optional[float]] = (float("-inf"), frozenset(), None)
         self._reply_until = float("-inf")
+        self._called_at = float("-inf")
         self._voices: Dict[str, bool] = {}
 
     def on_reply_window(self, seconds: float) -> None:
@@ -656,6 +657,15 @@ class EchoWindow:
     def reply_open(self) -> bool:
         """Открыто ли окно ответа (#4509): фраза из эхо-окна тогда сверяется словами, а не молчит."""
         return self._clock() < self._reply_until
+
+    def on_heard(self, text: str, wake_words: Sequence[str]) -> None:
+        """Фраза с микрофона принята: позвали по имени — разговор идёт, хотя сам робот ещё молчит."""
+        if has_wake_word(text, wake_words):
+            self._called_at = self._clock()
+
+    def quiet_s(self) -> float:
+        """Сколько секунд назад кончился разговор — слова робота или зов: ``0`` — робот говорит сейчас."""
+        return 0.0 if self.speaking else self._clock() - max(self.ended_at, self._called_at)
 
     def on_speaker(self, msg: Any) -> None:
         """``SpeakerResult`` биометрии (:data:`SPEAKER_RESULT_TOPIC`): фраза, чей голос узнан по имени, — голос человека
