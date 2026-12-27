@@ -721,9 +721,12 @@ services:
     environment:
       - HEALTH_AGENT_HOST=sound
       - HEALTH_AGENT_PROJECT=sound  # имя compose-проекта этой Pi: чужие контейнеры в снимок не попадают
+      # Чистое выключение робота (board_power.py): файл-просьба погасить плату, её исполняет хост.
+      - HEALTH_AGENT_POWER_FILE=/run/robbox/power-off
     volumes:
       - ../common/scripts:/ros_scripts:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /run/robbox:/run/robbox  # здесь файл-просьба, на хосте его ждёт robbox-power-off.path
     entrypoint: ["python3", "/ros_scripts/health/container_agent.py"]
     restart: unless-stopped
     healthcheck:

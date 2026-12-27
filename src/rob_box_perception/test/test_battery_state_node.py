@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import io
+import json
 import math
 import sys
 import types as _types
@@ -94,6 +96,7 @@ _module('sensor_msgs.msg', BatteryState=_BatteryState)
 _module('std_msgs')
 _module('std_msgs.msg', String=lambda data='': SimpleNamespace(data=data))
 
+from rob_box_perception import battery_state as bsn_state  # noqa: E402
 from rob_box_perception import battery_state_node as bsn  # noqa: E402
 
 
@@ -296,3 +299,45 @@ def test_a_charged_or_silent_battery_says_nothing(node):
     node.clock['t'] += 60.0  # VESC замолчал
     node.publish_state()
     assert node.spoken == [] and node.publishers['/battery/notice'].published == []
+
+
+def _empty_battery(node, seconds):
+    """Батарея пуста ``seconds`` секунд: замер и публикация раз в полсекунды."""
+    for _ in range(int(seconds * 2)):
+        node.on_battery_state(_battery(37.0))
+        node.publish_state()
+        node.clock['t'] += 0.5
+
+
+def test_an_empty_battery_switches_the_boards_off_once(node, monkeypatch):
+    """Слова, полминуты - и одна просьба агенту здоровья своей платы: он гасит все три."""
+    asked = []
+
+    class _Reply(io.BytesIO):
+        pass
+
+    def urlopen(url, data, timeout):
+        asked.append((url, json.loads(data)))
+        return _Reply(b'{"off": ["main", "sound", "vision"], "silent": []}')
+
+    monkeypatch.setattr(bsn.urllib.request, 'urlopen', urlopen)
+    _empty_battery(node, 44)
+    assert [words for _, words in node.spoken] == [bsn_state.EMPTY_WORDS] and asked == []
+    _empty_battery(node, 60)
+    assert asked == [('http://127.0.0.1:9108/power_off', {'reason': 'батарея кончилась, 37.0 В', 'after_s': 1.0})]
+    assert len(node.spoken) == 1
+
+
+def test_boards_that_do_not_go_off_are_named_in_the_log(node, monkeypatch):
+    """Агента нет или он отказал (идёт стенд): узел живёт дальше, причина - в журнале."""
+    logger = MagicMock()
+    node.get_logger = lambda: logger
+
+    def urlopen(url, data, timeout):
+        raise OSError('Connection refused')
+
+    monkeypatch.setattr(bsn.urllib.request, 'urlopen', urlopen)
+    _empty_battery(node, 60)
+    logger.error.assert_called_once()
+    assert 'чисто не погаснут: Connection refused' in logger.error.call_args.args[0]
+    assert _last(node).present is True

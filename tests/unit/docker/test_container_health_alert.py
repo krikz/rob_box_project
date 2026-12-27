@@ -1512,6 +1512,8 @@ def test_health_scripts_use_only_the_standard_library():
     allowed = {
         "__future__",
         "alert_rules",
+        "board_power",
+        "concurrent",
         "http",
         "json",
         "os",
@@ -1523,7 +1525,7 @@ def test_health_scripts_use_only_the_standard_library():
         "typing",
         "urllib",
     }
-    for name in ("alert_rules.py", "container_agent.py", "container_alert.py"):
+    for name in ("alert_rules.py", "board_power.py", "container_agent.py", "container_alert.py"):
         for line in (HEALTH_DIR / name).read_text(encoding="utf-8").splitlines():
             if line.startswith(("import ", "from ")):
                 module = line.split()[1].split(".")[0]
