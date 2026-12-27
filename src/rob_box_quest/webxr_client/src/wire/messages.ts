@@ -220,11 +220,8 @@ export type JsonEvent =
       request_id: string;
       ts_ms: number;
     }
-  // issue #2184 — TARS 2 metrics panel: РЯДЫ ТОЧЕК из Prometheus (series)
-  // или строки из Loki (lines). Именно это клиент рисует на экране TARS 2;
-  // tars_panel_url выше остался ссылкой «доглядеть с десктопа».
-  // status="empty" — запрос корректен, но данных нет: панель обязана
-  // сказать это словами, а не показать пустой график.
+  // Графики ТАРС 2 (ADR-0085): ряды точек Prometheus (series) или строки журнала Loki (lines); url — тот же запрос в
+  // Grafana, открыть на компьютере. status="empty" — данных нет: панель говорит это словами.
   | {
       type: "tars_panel_data";
       request_id: string;

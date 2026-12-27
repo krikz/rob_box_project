@@ -12,7 +12,7 @@ import {
 import type { NavActivity } from "../state/nav_activity";
 import { TaskDraftState, type TaskDraft } from "../state/task_draft";
 import { taskDraftView } from "../scene/task_draft_panel";
-import type { Tars2PanelData, Tars2PanelState } from "../scene/tars2_metrics_panel";
+import type { Tars2PanelData } from "../scene/tars2_metrics_panel";
 import type { ConsoleLineKind } from "../state/tars_console_lines";
 import { buildInfoRows, type Tars1Info } from "../state/tars1_layout";
 import { tarsActivityView, type TarsActivity } from "../state/tars_activity";
@@ -190,8 +190,6 @@ function createMetrics() {
   clear();
   return {
     clear,
-    setPanelUrl(url: string) { root.replaceChildren(line("Панель ТАРС", url)); },
-    setState(state: Tars2PanelState) { if (state === "error") root.replaceChildren(line("Ошибка", "Нет данных для графика")); },
     setPanelData(data: Tars2PanelData) {
       root.replaceChildren(line(data.title || data.datasource || "ТАРС", data.summary || data.error || data.note || data.status));
       if (data.query) root.append(line("Запрос", data.query));

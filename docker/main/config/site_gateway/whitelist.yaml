@@ -56,7 +56,6 @@ from_robot:
   - /avatar/preview_voice/audio
   - /avatar/preview_voice/error
   - /avatar/tars/stage
-  - /avatar/tars/panel_url
   - /avatar/tars/panel_data
   - /tars1/text
   - /voice/speech/request

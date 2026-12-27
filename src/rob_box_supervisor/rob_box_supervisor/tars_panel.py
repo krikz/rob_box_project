@@ -8,7 +8,6 @@
   "note", "summary", "series": [{"name", "labels", "points": [[ts, val], …]}], "lines": [{"ts", "line", "labels"}],
   "available", "range_minutes", "url", "error"}``. Шлем рисует ряды сам (``tars2_metrics_panel.ts``), тул отдаёт модели
   последние значения.
-* ``/avatar/tars/panel_url`` - только ссылка на тот же запрос в Grafana, для старых сборок шлема.
 
 Что спрашивать, решает :mod:`rob_box_supervisor.metrics_source`; здесь - топики, поток и ответ при любом исходе.
 """
@@ -47,7 +46,6 @@ class TarsPanelDispatcher:
         prometheus_url: str = DEFAULT_PROMETHEUS_URL,
         loki_url: str = DEFAULT_LOKI_URL,
         panel_request_topic: str = "/avatar/tars/panel_request",
-        panel_url_topic: str = "/avatar/tars/panel_url",
         panel_data_topic: str = "/avatar/tars/panel_data",
         metrics: MetricsSource | None = None,
         spawn: Callable[[Callable[[], None]], None] | None = None,
@@ -55,8 +53,6 @@ class TarsPanelDispatcher:
     ) -> None:
         self._node = node
         self._base_url = base_url.rstrip("/")
-        self._request_topic = panel_request_topic
-        self._url_topic = panel_url_topic
         self._data_topic = panel_data_topic
         self._log = logger or node.get_logger() if hasattr(node, "get_logger") else logging.getLogger(__name__)
         self._metrics = metrics or MetricsSource(
@@ -70,7 +66,6 @@ class TarsPanelDispatcher:
         # Pi их немного). Поэтому работа уезжает в отдельный поток; тесты
         # подменяют spawn на синхронный вызов.
         self._spawn = spawn or _spawn_thread
-        self._panel_url_pub = node.create_publisher(String, panel_url_topic, 10)
         self._panel_data_pub = node.create_publisher(String, panel_data_topic, 10)
         # Своя ReentrantCallbackGroup, НЕ дефолтная группа ноды. LLM-ход
         # оператора идёт внутри callback'а дефолтной MutuallyExclusive-группы
@@ -184,9 +179,8 @@ class TarsPanelDispatcher:
         result: Mapping[str, Any],
         url: str,
     ) -> None:
-        """Опубликовать ``panel_data`` (+ legacy ``panel_url``)."""
+        """Опубликовать ответ; ``url`` - тот же запрос в Grafana, при ошибке пуст: открывать там нечего."""
         status = str(result.get("status") or "error")
-        summary = summarize_for_speech(result)
         data = {
             "request_id": request_id,
             "status": status,
@@ -194,12 +188,12 @@ class TarsPanelDispatcher:
             "query": result.get("query", ""),
             "title": result.get("title", ""),
             "note": result.get("note", ""),
-            "summary": summary,
+            "summary": summarize_for_speech(result),
             "series": result.get("series", []),
             "lines": result.get("lines", []),
             "available": result.get("available", []),
             "range_minutes": result.get("range_minutes", 0),
-            "url": url,
+            "url": url if status != "error" else "",
             "error": str(result.get("error") or ""),
         }
         series_count = len(data["series"]) + len(data["lines"])
@@ -207,32 +201,12 @@ class TarsPanelDispatcher:
             f"[tars_panel] panel_data published: request_id={request_id[:8]}, "
             f"datasource={datasource}, status={status}, series={series_count}"
         )
-        # ПОРЯДОК ВАЖЕН: сначала legacy-URL, потом данные. Клиент обрабатывает
-        # события в порядке прихода, а `setPanelUrl` сбрасывает нарисованный
-        # график (ссылка сама по себе данных не несёт). Опубликуй мы URL
-        # вторым — он затёр бы только что показанные метрики.
-        self._publish(
-            self._panel_url_pub,
-            self._url_topic,
-            {
-                "request_id": request_id,
-                # На error URL пуст — клиент показывает честную ошибку, а не
-                # ссылку, за которой ничего нет.
-                "url": url if status != "error" else "",
-                "status": "ok" if status == "ok" else "error",
-                "error": data["error"] or ("" if status == "ok" else summary),
-            },
-        )
-        self._publish(self._panel_data_pub, self._data_topic, data)
-
-    def _publish(self, publisher: Any, topic: str, payload: Mapping[str, Any]) -> None:
-        """Публикация String JSON. Не падает на ROS-ошибках."""
         try:
             msg = String()
-            msg.data = json.dumps(payload, ensure_ascii=False)
-            publisher.publish(msg)
-        except Exception as exc:  # noqa: BLE001
-            self._log.warning(f"[tars_panel] {topic} publish failed: {exc}")
+            msg.data = json.dumps(data, ensure_ascii=False)
+            self._panel_data_pub.publish(msg)
+        except Exception as exc:  # noqa: BLE001 — рабочий поток, падать нельзя
+            self._log.warning(f"[tars_panel] {self._data_topic} publish failed: {exc}")
 
 
 def _spawn_thread(fn: Callable[[], None]) -> None:

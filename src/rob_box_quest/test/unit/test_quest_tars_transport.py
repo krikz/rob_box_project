@@ -1,20 +1,10 @@
 """Unit-тесты relay-шва TARS1/TARS2 (issue #2113, quest #2112).
 
-PR #2114 построил обе половины фичи изолированно:
-
-* backend публикует `/tars1/text` (tts_node) и `/avatar/tars/panel_url`
-  (avatar_supervisor/tars_panel.py) — покрыто своими unit-тестами;
-* клиент умеет `tars1Panel.append()` / `tars2Panel.setPanelUrl()` —
-  тоже покрыто своими unit-тестами (vitest).
-
-Транспорта между ними не было: `git grep 'tars1/text\\|tars/panel_url'
--- src/` не находил ни одного подписчика в `quest_node.py`. Этот файл
-тестирует ровно шов — ``QuestNode._on_tars1_text`` /
-``QuestNode._on_tars_panel_url``, добавленные в рамках доделки #2114:
-ROS String JSON → ``ws_server.broadcast_json_event`` (тот же
-relay-паттерн, что у ``_on_avatar_command_result``, см.
-``test_quest_avatar_command_result.py`` — этот файл написан по его
-образцу «unbound-метод на лёгком стабе»).
+``/tars1/text`` (tts_node) и ``/avatar/tars/panel_data`` (avatar_supervisor)
+узел пересылает шлему: ROS String JSON → ``ws_server.broadcast_json_event``
+(тот же relay-паттерн, что у ``_on_avatar_command_result``, см.
+``test_quest_avatar_command_result.py`` — «unbound-метод на лёгком стабе»).
+Состав события графиков проверяет ``core/test_tars_panel.py`` - без ROS.
 
 QuestNode импортирует ROS-msg-пакеты (audio_common_msgs и др.), которых
 нет на dev-env — паттерн как в test_quest_avatar_command_result.py: в
@@ -114,77 +104,6 @@ class TestOnTars1Text(unittest.TestCase):
             host, _msg({"request_id": "r", "text": "x", "streaming": False, "done": True})
         )
         # Не упало — relay best-effort (зеркало avatar_command_result).
-
-
-@_skip
-class TestOnTarsPanelUrl(unittest.TestCase):
-    """Шов: ROS /avatar/tars/panel_url → JSON_EVENT(type=tars_panel_url).
-
-    Контракт входа зафиксирован в tars_panel.py._publish_url (PR #2114,
-    src/rob_box_supervisor/rob_box_supervisor/tars_panel.py):
-    {request_id, url, status, error}.
-    """
-
-    def test_broadcasts_ok_status_with_url(self) -> None:
-        host = _stub_host()
-        msg = _msg(
-            {
-                "request_id": "req1",
-                "url": "http://prometheus.lan/grafana/d/prometheus-overview?query=cpu",
-                "status": "ok",
-                "error": "",
-            }
-        )
-        QuestNode._on_tars_panel_url(host, msg)
-
-        host.ws_server.broadcast_json_event.assert_called_once()
-        event = host.ws_server.broadcast_json_event.call_args.args[0]
-        self.assertEqual(event["type"], "tars_panel_url")
-        self.assertEqual(event["request_id"], "req1")
-        self.assertEqual(
-            event["url"], "http://prometheus.lan/grafana/d/prometheus-overview?query=cpu"
-        )
-        self.assertEqual(event["status"], "ok")
-        self.assertEqual(event["error"], "")
-        self.assertIn("ts_ms", event)
-
-    def test_broadcasts_error_status_with_empty_url(self) -> None:
-        """dispatcher's error path (empty query / unknown datasource):
-        url пуст — relay всё равно шлёт событие, клиент решает honest-state
-        сам (см. main.ts: status!=="ok" → tars2Panel.setState("error"))."""
-        host = _stub_host()
-        msg = _msg(
-            {
-                "request_id": "req2",
-                "url": "",
-                "status": "error",
-                "error": "empty query",
-            }
-        )
-        QuestNode._on_tars_panel_url(host, msg)
-
-        event = host.ws_server.broadcast_json_event.call_args.args[0]
-        self.assertEqual(event["status"], "error")
-        self.assertEqual(event["url"], "")
-        self.assertEqual(event["error"], "empty query")
-
-    def test_bad_json_is_ignored(self) -> None:
-        host = _stub_host()
-        QuestNode._on_tars_panel_url(host, _msg("not-json"))
-        host.ws_server.broadcast_json_event.assert_not_called()
-
-    def test_non_dict_payload_is_ignored(self) -> None:
-        host = _stub_host()
-        QuestNode._on_tars_panel_url(host, _msg([1, 2, 3]))
-        host.ws_server.broadcast_json_event.assert_not_called()
-
-    def test_broadcast_failure_does_not_raise(self) -> None:
-        host = _stub_host()
-        host.ws_server.broadcast_json_event.side_effect = RuntimeError("ws closed")
-        QuestNode._on_tars_panel_url(
-            host, _msg({"request_id": "r", "url": "http://x", "status": "ok", "error": ""})
-        )
-        # Не упало — relay best-effort.
 
 
 @_skip

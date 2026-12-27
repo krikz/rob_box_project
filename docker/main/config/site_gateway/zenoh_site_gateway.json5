@@ -161,7 +161,6 @@
           "robots/*/0/avatar/preview_voice/audio/*/*",
           "robots/*/0/avatar/preview_voice/error/*/*",
           "robots/*/0/avatar/tars/stage/*/*",
-          "robots/*/0/avatar/tars/panel_url/*/*",
           "robots/*/0/avatar/tars/panel_data/*/*",
           "robots/*/0/tars1/text/*/*",
           "robots/*/0/voice/speech/request/*/*",

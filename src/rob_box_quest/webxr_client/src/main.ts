@@ -2610,29 +2610,8 @@ export function bootstrap(opts: BootstrapOptions): {
             syncTarsActivity();
             return;
           }
-          // issue #2113 — TARS 2 panel URL от avatar_supervisor
-          // (tars_panel.py, show_metrics tool). Формат:
-          // {type:"tars_panel_url", request_id, url, status, error, ts_ms}.
-          // status="error" → url пуст: показываем честное состояние
-          // (setState("error")), а не пытаемся грузить пустой URL.
-          if ((event as { type?: string }).type === "tars_panel_url") {
-            const p = event as { url?: string; status?: string };
-            if (p.status === "ok" && typeof p.url === "string" && p.url) {
-              bridge.tars2Panel.setPanelUrl(p.url);
-            } else {
-              bridge.tars2Panel.setState("error");
-            }
-            // #5895: «ГОЛОВА» — основной вид ТАРС 2; ТАРС показал графики — экран уступает крыло на время.
-            bridge.wing.open("metrics");
-            bridge.mind.yieldFor(MIND_YIELD_TO_METRICS_MS);
-            return;
-          }
-          // issue #2184 — TARS 2 panel DATA: ряды точек из Prometheus или
-          // строки Loki. Приходит следом за tars_panel_url на тот же
-          // tool call и перекрывает его: setPanelData рисует настоящий
-          // график, а не host/path ссылки. Формат — messages.ts,
-          // {type:"tars_panel_data", status, query, title, note, summary,
-          //  series, lines, available, url, error, ts_ms}.
+          // Графики ТАРС 2 (ADR-0085): ряды точек Prometheus или строки журнала Loki; формат — messages.ts.
+          // #5895: «ГОЛОВА» — основной вид ТАРС 2; ТАРС показал графики — экран уступает крыло на время.
           if ((event as { type?: string }).type === "tars_panel_data") {
             bridge.tars2Panel.setPanelData(
               event as unknown as Parameters<

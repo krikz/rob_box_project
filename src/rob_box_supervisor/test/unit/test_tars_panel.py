@@ -2,7 +2,7 @@
 
 Цель — pure-логика и wire-контракт:
 
-* ``_on_panel_request`` парсит вход, публикует ``/avatar/tars/panel_data`` и ссылку ``/avatar/tars/panel_url``;
+* ``_on_panel_request`` парсит вход, публикует ответ в ``/avatar/tars/panel_data``;
 * невалидный JSON / пустой query / неизвестный datasource → ``status="error"``
   с понятной причиной.
 
@@ -219,29 +219,6 @@ def test_on_panel_request_publishes_series_to_panel_data() -> None:
     assert "0.04" in out["summary"]
 
 
-def test_on_panel_request_publishes_url_before_data() -> None:
-    """Legacy panel_url публикуется ПЕРВЫМ, иначе он затирает график.
-
-    Клиент обрабатывает события в порядке прихода, а ``setPanelUrl``
-    сбрасывает нарисованные данные (ссылка их не несёт).
-    """
-    node = _FakeNode()
-    order: list[str] = []
-    _dispatcher(node, result=_SERIES_OK)
-    for topic in ("/avatar/tars/panel_url", "/avatar/tars/panel_data"):
-        pub = node._publishers[topic]
-        original = pub.publish
-
-        def _track(msg: Any, _t: str = topic, _o: Any = original) -> None:
-            order.append(_t)
-            _o(msg)
-
-        pub.publish = _track  # type: ignore[method-assign]
-    sub = _subscription(node, "/avatar/tars/panel_request")
-    sub.callback(_make_msg({"request_id": "r", "query": "up"}))
-    assert order == ["/avatar/tars/panel_url", "/avatar/tars/panel_data"]
-
-
 def test_on_panel_request_empty_result_is_not_an_error() -> None:
     """Пустой результат → ``status=empty`` + список доступных метрик.
 
@@ -283,17 +260,16 @@ def test_on_panel_request_prometheus_down_reports_honestly() -> None:
     out = _last_published(node, "/avatar/tars/panel_data")
     assert out["status"] == "error"
     assert "timed out" in out["error"]
-    url_out = _last_published(node, "/avatar/tars/panel_url")
-    assert url_out["url"] == ""  # ссылки, за которой ничего нет, не даём
+    assert out["url"] == ""  # ссылки, за которой ничего нет, не даём
 
 
 def test_on_panel_request_empty_query_publishes_error() -> None:
     """Пустой query → status=error без URL."""
     node = _FakeNode()
-    d = TarsPanelDispatcher(node)
+    TarsPanelDispatcher(node)
     sub = _subscription(node, "/avatar/tars/panel_request")
     sub.callback(_make_msg({"request_id": "req-2", "query": "", "datasource": "prometheus"}))
-    out = _last_published(node, "/avatar/tars/panel_url")
+    out = _last_published(node, "/avatar/tars/panel_data")
     assert out["status"] == "error"
     assert out["url"] == ""
     assert "empty" in out["error"]
@@ -302,18 +278,10 @@ def test_on_panel_request_empty_query_publishes_error() -> None:
 def test_on_panel_request_unknown_datasource_publishes_error() -> None:
     """Неизвестный datasource → status=error без URL."""
     node = _FakeNode()
-    d = TarsPanelDispatcher(node)
+    TarsPanelDispatcher(node)
     sub = _subscription(node, "/avatar/tars/panel_request")
-    sub.callback(
-        _make_msg(
-            {
-                "request_id": "req-3",
-                "query": "up",
-                "datasource": "victoria",  # не в _DATASOURCE_PATH
-            }
-        )
-    )
-    out = _last_published(node, "/avatar/tars/panel_url")
+    sub.callback(_make_msg({"request_id": "req-3", "query": "up", "datasource": "victoria"}))
+    out = _last_published(node, "/avatar/tars/panel_data")
     assert out["status"] == "error"
     assert "victoria" in out["error"]
 
@@ -321,31 +289,28 @@ def test_on_panel_request_unknown_datasource_publishes_error() -> None:
 def test_on_panel_request_bad_json_silently_drops() -> None:
     """Битый JSON — WARN, ничего не публикуем (graceful no-op)."""
     node = _FakeNode()
-    d = TarsPanelDispatcher(node)
+    TarsPanelDispatcher(node)
     sub = _subscription(node, "/avatar/tars/panel_request")
     sub.callback(_make_msg("{not valid json"))
-    assert "/avatar/tars/panel_url" not in node._publishers or not node._publishers[
-        "/avatar/tars/panel_url"
-    ].published
+    assert not node._publishers["/avatar/tars/panel_data"].published
 
 
 def test_on_panel_request_non_object_silently_drops() -> None:
     """Не-dict payload — WARN, ничего не публикуем."""
     node = _FakeNode()
-    d = TarsPanelDispatcher(node)
+    TarsPanelDispatcher(node)
     sub = _subscription(node, "/avatar/tars/panel_request")
     sub.callback(_make_msg([1, 2, 3]))
-    pub = node._publishers.get("/avatar/tars/panel_url")
-    assert pub is None or not pub.published
+    assert not node._publishers["/avatar/tars/panel_data"].published
 
 
-def test_panel_url_topic_default() -> None:
+def test_panel_topics_default() -> None:
     """topic'и создаются с дефолтами из сигнатуры."""
     node = _FakeNode()
     _dispatcher(node)
     assert "/avatar/tars/panel_request" in [s.topic for s in node._subscriptions]
     # Запросы пишет только тул: свой издатель у супервизора был лишним писателем той же темы.
-    assert set(node._publishers) == {"/avatar/tars/panel_url", "/avatar/tars/panel_data"}
+    assert set(node._publishers) == {"/avatar/tars/panel_data"}
 
 
 def test_panel_topics_override() -> None:
@@ -354,11 +319,9 @@ def test_panel_topics_override() -> None:
     _dispatcher(
         node,
         panel_request_topic="/test/req",
-        panel_url_topic="/test/url",
         panel_data_topic="/test/data",
     )
     assert "/test/req" in [s.topic for s in node._subscriptions]
-    assert "/test/url" in node._publishers
     assert "/test/data" in node._publishers
 
 
