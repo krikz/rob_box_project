@@ -20,7 +20,7 @@ from telegram.error import TimedOut, NetworkError
 from telegram.ext import ContextTypes
 
 from ..auth import authorized, is_authorized
-from ..inbox import SAVE_ATTACHMENTS_FOR, log_incoming, quote_of, save_attachment, stash_attachment
+from ..inbox import SAVE_ATTACHMENTS_FOR, log_incoming, quote_of, save_attachment, stash_attachment, stash_secret
 from ..radio import get_radio_mode
 from ..voice_processor import transcribe_voice
 
@@ -91,7 +91,8 @@ async def edited_message_handler(update: Update, context: ContextTypes.DEFAULT_T
     body = (getattr(message, "text", None) or getattr(message, "caption", None) or "").strip()
     if not body:
         return
-    log_incoming(_node(context), chat.id, body, reply_to=quote_of(message), edited=True)
+    file = stash_secret(body, message.message_id, chat.id)
+    log_incoming(_node(context), chat.id, body, reply_to=quote_of(message), file=file, edited=True)
 
 
 # ─── Photos / documents → строка [tg-in] с файлом для координатора ─────────────
@@ -135,7 +136,8 @@ async def text_message_handler(update: Update, context: ContextTypes.DEFAULT_TYP
         return
 
     # PR-12a (#3706): каждое сообщение — строкой [tg-in] в лог (канал координатора «Клод …»).
-    log_incoming(_node(context), chat_id, user_text, reply_to=quote_of(update.message))
+    file = stash_secret(user_text, update.message.message_id, chat_id)
+    log_incoming(_node(context), chat_id, user_text, reply_to=quote_of(update.message), file=file)
 
     # React with 👀 to indicate we received the message
     await _react_eyes(update)
@@ -226,7 +228,8 @@ async def unknown_command_handler(update: Update, context: ContextTypes.DEFAULT_
     владельца не видно нигде.
     """
     message = update.message
-    log_incoming(_node(context), update.effective_chat.id, message.text, reply_to=quote_of(message))
+    file = stash_secret(message.text, message.message_id, update.effective_chat.id)
+    log_incoming(_node(context), update.effective_chat.id, message.text, reply_to=quote_of(message), file=file)
     name = message.text[: message.entities[0].length]
     await message.reply_text(f"Команды {name} нет. Список — /help")
 

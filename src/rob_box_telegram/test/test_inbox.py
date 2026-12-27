@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import logging
 import os
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock
 
-from rob_box_telegram.inbox import (KEEP_FILES, TG_IN_MARK, log_incoming, quote_of, save_attachment, stash_attachment,
-                                    tg_in_line)
+from rob_box_telegram.inbox import (KEEP_FILES, TG_IN_MARK, hide_secrets, log_incoming, quote_of, save_attachment,
+                                    stash_attachment, stash_secret, tg_in_line)
 
 
 class TestTgInLine(unittest.TestCase):
@@ -74,6 +76,64 @@ class TestTgInLine(unittest.TestCase):
         self.assertEqual(quote_of(msg), "подпись")
         msg.reply_to_message = None
         self.assertEqual(quote_of(msg), "")
+
+
+#: Ключи на вид; собраны из частей, чтобы в репозитории не лежало ничего похожего на настоящие.
+_BODY = "x7Q2" * 9
+KEYS = {
+    "tskey-auth-***": "tskey-" + "auth-" + _BODY,
+    "github_pat_***": "github" + "_pat_" + _BODY,
+    "ghp_***": "gh" + "p_" + _BODY,
+    "xoxb-***": "xo" + "xb-" + _BODY,
+    "AQVN***": "AQ" + "VN" + _BODY,
+    "AIza***": "AI" + "za" + _BODY,
+    "sk-***": "s" + "k-" + _BODY,
+    "***": "123456789" + ":" + _BODY,
+}
+
+
+class TestSecrets(unittest.TestCase):
+    """27.12.2026: ключ Tailscale из чата лёг открытым текстом в журналы трёх контейнеров."""
+
+    def test_key_leaves_only_its_beginning(self):
+        for shown, key in KEYS.items():
+            self.assertEqual(hide_secrets(f"поставь --auth-key={key} и проверь"), f"поставь --auth-key={shown} и проверь")
+        jwt = ".".join(["eyJ" + _BODY] * 3)
+        self.assertEqual(hide_secrets(f"токен {jwt}"), "токен ***")
+
+    def test_ordinary_words_and_links_stay(self):
+        for text in ("Клод, напомни в 18:30 про лампу 12345678", "https://example.com/news/sk-hynix-chips",
+                     "chat_id=495039871 coordinator=true", "ssh -p 2222 root@100.85.211.116", ""):
+            self.assertEqual(hide_secrets(text), text)
+
+    def test_tg_in_line_hides_the_key_in_text_and_in_quote(self):
+        key = KEYS["tskey-auth-***"]
+        line = tg_in_line(495039871, f"Клод Вектор tailscale up --auth-key={key}", reply_to=f"вот {key}")
+        self.assertNotIn(_BODY, line)
+        self.assertTrue(line.endswith("reply_to=вот tskey-auth-*** text=Клод Вектор tailscale up --auth-key=tskey-auth-***"))
+
+    def test_owner_message_with_a_key_is_kept_whole_in_a_file(self):
+        text = f"Клод, ключ {KEYS['ghp_***']}"
+        with tempfile.TemporaryDirectory() as root:
+            path = stash_secret(text, 9, 495039871, root)
+            self.assertTrue(path.endswith("_9.txt"))
+            self.assertEqual(Path(path).read_text(encoding="utf-8"), text)
+
+    def test_no_file_without_a_key_or_from_another_chat(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assertEqual(stash_secret("который час", 9, 495039871, root), "")
+            self.assertEqual(stash_secret(KEYS["ghp_***"], 9, 123, root), "")
+            self.assertEqual(os.listdir(root), [])
+
+    def test_log_reader_of_the_supervisor_hides_the_same_keys(self):
+        """``read_logs`` отдаёт журнал модели и в чат: ключ, осевший там раньше, прячет ``redact_log_text``."""
+        source = Path(__file__).resolve().parents[2] / "rob_box_voice" / "rob_box_voice" / "utils" / "redact.py"
+        spec = importlib.util.spec_from_file_location("redact_of_voice", source)
+        redact = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(redact)
+        for key in KEYS.values():
+            self.assertNotIn(_BODY, redact.redact_log_text(f"text=вот {key} поставь"))
+            self.assertNotIn(_BODY, redact.redact_log_text(f"up --auth-key={key}"))
 
 
 class TestAttachments(unittest.TestCase):
