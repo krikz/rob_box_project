@@ -92,9 +92,12 @@ docker-compose.override.yml
 /clog
 /coverage.json
 
-# Огрызки Windows в корне рабочей копии (ADR-0166 §8)
+# Огрызки Windows в корне рабочей копии (ADR-0166 §8). `C/` и `%SystemDrive%/` рождают тесты, которые зовут
+# bash и PowerShell с урезанным окружением; `git add -A` уносил их в коммит.
 /.tmp_*/
 /*;C
+/C/
+/%SystemDrive%/
 
 # Local Debian packages and ROS .deb drops (test-bench env setup)
 /*.deb
