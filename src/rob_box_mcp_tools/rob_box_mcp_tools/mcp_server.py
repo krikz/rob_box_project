@@ -128,9 +128,7 @@ from .tools import (
     AddMusicMaterialTool,
     FaqSearchTool,
     SearchWebTool,
-    # Issue #2113 — TARS 2 metrics panel (operator.admin). Публикует
-    # запрос в /avatar/tars/panel_request; URL собирает TarsPanelDispatcher
-    # в rob_box_supervisor и публикует в /avatar/tars/panel_url.
+    # панель метрик TARS 2 (operator.admin, ADR-0085): данные достаёт супервизор
     ShowMetricsTool,
     # PR-13b #3708 (решение Шифу 23.10 «регаем, чтобы из ТАРС было доступно»): диагностика operator.admin.
     ContainerStatusTool,
@@ -950,13 +948,7 @@ class MCPServer(Node):
         self.registry.register(RegisterSpeakerTool(self))
         self._search_web_tool = SearchWebTool(self)
         self.registry.register(self._search_web_tool)
-        # Issue #2113 — TARS 2 metrics panel. ``show_metrics`` публикует
-        # запрос в /avatar/tars/panel_request; TarsPanelDispatcher
-        # (rob_box_supervisor.tars_panel) подписан на этот топик, парсит
-        # запрос и публикует собранный URL Grafana-панели в
-        # /avatar/tars/panel_url (на этот топик уже подписан Quest-клиент).
-        # Без этой регистрации mcp_server отвечал бы «unknown tool» на
-        # show_metrics — даже если срез-гард пропускал avatar_supervisor.
+        # Панель метрик TARS 2 (ADR-0085): запрос - супервизору, он же достаёт данные и отдаёт их шлему.
         self.registry.register(ShowMetricsTool(self))
         # PR-13b #3708 — диагностика ТАРС (срез operator.admin): статус нод по rclpy, логи контейнеров из Loki,
         # метрики контейнеров из Prometheus. Без регистрации тулы были в политике, но вызов давал «unknown tool».

@@ -1,4 +1,4 @@
-"""person_photo.py - снимок лица в чат (issue #4469).
+"""person_photo.py - вопросы бота владельцу лиц и снимок лица в чат (issue #4469).
 
 Снимок бот берёт у владельца лиц (``vision_face_node`` на Vision Pi) сервисом ``/perception/people`` (``OP_PHOTO``):
 сервис отдаёт JPEG байтами, а id приходит в ``DialogOutput(kind=photo)`` (байты по zenoh через диалог не гоняем).
@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import re
 import threading
-from typing import Any, Callable, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 PEOPLE_SERVICE = "/perception/people"
 OP_PHOTO = 1
@@ -83,64 +83,48 @@ def failed_phrase() -> str:
     return _photo_text(kn.PHOTO_SEND_FAIL_PHRASE)
 
 
+def ask_people(node: Any, op: int, *, person_id: str = "", filter: str = "") -> Tuple[bool, str, Dict[str, Any], bytes]:
+    """Один вопрос владельцу лиц: ``(ok, причина, данные, jpeg)``; блокирует поток до :data:`CALL_TIMEOUT_S`.
+
+    Клиент один на ноду. Нет сервиса, срок вышел или ответ битый - ``owner_unavailable`` и пусто: выдуманного снимка
+    или списка не бывает."""
+    from rob_box_perception_msgs.srv import People  # noqa: PLC0415 - ROS-типы только в рантайме ноды
+
+    silent = (False, "owner_unavailable", {}, b"")
+    clients = node.__dict__.setdefault("_people_photo_clients", {})
+    if "client" not in clients:
+        clients["client"] = node.create_client(People, PEOPLE_SERVICE)
+    client = clients["client"]
+    if not client.service_is_ready():
+        return silent
+    request = People.Request()
+    request.op, request.person_id, request.filter = op, person_id, filter
+    future, done = client.call_async(request), threading.Event()
+    future.add_done_callback(lambda _f: done.set())
+    if not done.wait(CALL_TIMEOUT_S):
+        return silent
+    try:
+        response = future.result()
+        data = json.loads(response.data_json or "{}")
+        return bool(response.ok), str(response.reason), data if isinstance(data, dict) else {}, bytes(response.jpeg)
+    except Exception:  # noqa: BLE001 - битый ответ = нет ответа
+        return silent
+
+
 def ros_fetch(node: Any) -> Fetch:
-    """Запрос снимка у владельца по ROS: клиент один на ноду; нет сервиса или ответа - ``owner_unavailable``."""
+    """Снимок лица или коллаж у владельца: ``(ok, причина, jpeg)``."""
 
     def fetch(person_id: str, op: int = OP_PHOTO) -> Tuple[bool, str, bytes]:
-        from rob_box_perception_msgs.srv import People  # noqa: PLC0415 - ROS-типы только в рантайме ноды
-
-        clients = node.__dict__.setdefault("_people_photo_clients", {})
-        if "client" not in clients:
-            clients["client"] = node.create_client(People, PEOPLE_SERVICE)
-        client = clients["client"]
-        if not client.service_is_ready():
-            return False, "owner_unavailable", b""
-        request = People.Request()
-        request.op, request.person_id = op, person_id
-        future, done = client.call_async(request), threading.Event()
-        future.add_done_callback(lambda _f: done.set())
-        if not done.wait(CALL_TIMEOUT_S):
-            return False, "owner_unavailable", b""
-        try:
-            response = future.result()
-            return bool(response.ok), str(response.reason), bytes(response.jpeg)
-        except Exception:  # noqa: BLE001 - битый ответ = нет ответа, а не снимок
-            return False, "owner_unavailable", b""
+        ok, reason, _data, jpeg = ask_people(node, op, person_id=person_id)
+        return ok, reason, jpeg
 
     return fetch
 
 
 def ros_card_fetch(node: Any):
-    """Карточка лица (``OP_CARD``) у того же сервиса: ``(ok, reason, data, jpeg)``.
-
-    Снимок (``ros_fetch``) по-прежнему тройка. Здесь четвёртым идёт словарь владельца: подпись бот строит из него.
-    Нет сервиса, таймаут, битый ответ — ``owner_unavailable`` и пустые байты, не выдуманный коллаж.
-    """
+    """Карточка лица (``OP_CARD``): ``(ok, причина, данные, jpeg)`` - подпись бот строит из данных владельца."""
 
     def fetch(query: str, op: int = OP_CARD):
-        import json
-
-        from rob_box_perception_msgs.srv import People  # noqa: PLC0415 - ROS-типы только в рантайме ноды
-
-        clients = node.__dict__.setdefault("_people_photo_clients", {})
-        if "client" not in clients:
-            clients["client"] = node.create_client(People, PEOPLE_SERVICE)
-        client = clients["client"]
-        if not client.service_is_ready():
-            return False, "owner_unavailable", {}, b""
-        request = People.Request()
-        request.op, request.person_id = op, query
-        future, done = client.call_async(request), threading.Event()
-        future.add_done_callback(lambda _f: done.set())
-        if not done.wait(CALL_TIMEOUT_S):
-            return False, "owner_unavailable", {}, b""
-        try:
-            response = future.result()
-            data = json.loads(response.data_json or "{}")
-            if not isinstance(data, dict):
-                data = {}
-            return bool(response.ok), str(response.reason), data, bytes(response.jpeg)
-        except Exception:  # noqa: BLE001 - битый ответ = нет ответа, а не карточка
-            return False, "owner_unavailable", {}, b""
+        return ask_people(node, op, person_id=query)
 
     return fetch

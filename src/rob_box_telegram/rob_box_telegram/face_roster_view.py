@@ -1,53 +1,73 @@
-"""Текст ``/faces`` для оператора — из ответа владельца галереи (issue #3655).
+"""``/faces``: список лиц у владельца галереи → текст в чат (issue #3655).
 
-Список лиц бот берёт тем же путём, что тул ТАРС ``list_faces``
-(:mod:`rob_box_supervisor.face_roster_tool`): сервис ``/perception/people``
-``OP_LIST`` на Vision Pi. Диск ``/data/faces`` на Sound Pi — копия-снимок,
-её бот больше не читает (ADR-0159 В8, один владелец галереи).
-
-Решения здесь нет: ``ok`` / ``unavailable`` / «база пуста» уже решил владелец
-и :func:`listing_from_owner`. Этот модуль только складывает готовый словарь
-в текст сообщения (ADR-0148: код решает, текст говорит).
+Список отдаёт ``/perception/people`` (``OP_LIST``) на Vision Pi; копию галереи на Sound Pi бот не читает (ADR-0159 В8).
+Владелец не ответил - так и говорим, а не «лиц нет» (ADR-0148).
 """
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+import re
+import time
+from typing import Any, Callable, Mapping, Optional, Tuple
 
-from rob_box_supervisor.face_roster_tool import listing_from_owner, unavailable_listing
+from .person_photo import ask_people
 
+OP_LIST = 0
+#: Сколько лиц в одном сообщении; свежие встречи владелец отдаёт первыми.
+SHOWN_MAX = 10
 UNAVAILABLE_TEXT = (
-    "⚠️ Владелец лиц (Vision Pi) не ответил — список лиц получить не удалось. " "Галерея на этом узле не читается."
+    "⚠️ Владелец лиц (Vision Pi) не ответил — список лиц получить не удалось. Галерея на этом узле не читается."
 )
+EMPTY_TEXT = "Лицевая база пуста."
+
+#: ``list()`` -> ``(ok, причина, данные владельца)``; блокирует поток. В тестах подменяется.
+PeopleList = Callable[[], Tuple[bool, str, Mapping[str, Any]]]
 
 
-def format_owner_listing(listing: Mapping[str, Any]) -> str:
-    """Текст ``/faces`` из словаря тула: честный отказ, пустая база или таблица."""
-    if listing.get("status") != "ok":
+def ros_people_list(node: Any) -> PeopleList:
+    """Список всех лиц у владельца по ROS; нет сервиса или ответа - ``owner_unavailable``."""
+
+    def call() -> Tuple[bool, str, Mapping[str, Any]]:
+        ok, reason, data, _jpeg = ask_people(node, OP_LIST, filter="all")
+        return ok, reason, data
+
+    return call
+
+
+def ago(ts: Any, now: float) -> str:
+    """Когда была встреча, словами: «2 мин назад»; времени нет - «время неизвестно»."""
+    if not isinstance(ts, (int, float)) or ts <= 0:
+        return "время неизвестно"
+    passed = max(0, int(now - ts))
+    if passed < 90:
+        return "только что"
+    if passed < 3600:
+        return f"{passed // 60} мин назад"
+    if passed < 86400:
+        return f"{passed // 3600} ч назад"
+    return f"{passed // 86400} дн назад"
+
+
+def _line(person: Mapping[str, Any], now: float) -> str:
+    # имя вводят люди: «_» или «*» в нём Telegram принял бы за разметку и отказал бы всему сообщению
+    name = re.sub(r"([_*`\[])", r"\\\1", str(person.get("name") or "«незнакомец»"))
+    count = person.get("encounters")
+    return (f"• {name} `{str(person.get('id') or '?')[:8]}` — встреч {count if isinstance(count, int) else 0}, "
+            f"последняя {ago(person.get('last_encounter_ts'), now)}")
+
+
+def faces_text(ok: bool, data: Mapping[str, Any], now: Optional[float] = None) -> str:
+    """Ответ владельца → сообщение: честный отказ, пустая база или первые :data:`SHOWN_MAX` лиц."""
+    if not ok:
         return UNAVAILABLE_TEXT
-    faces = listing.get("faces")
-    rows = faces if isinstance(faces, list) else []
-    if not rows:
-        return "Лицевая база пуста."
-    total = listing.get("total_in_base")
-    head = f"*Лица* ({total if isinstance(total, int) else len(rows)}):"
-    lines = [head, ""]
-    for row in rows:
-        if not isinstance(row, Mapping):
-            continue
-        name = str(row.get("name") or "незнакомец")
-        shown = "«незнакомец»" if name == "незнакомец" else name
-        person_id = str(row.get("id") or "?")
-        encounters = row.get("encounters")
-        ago = row.get("last_seen_ago") or "—"
-        count = encounters if isinstance(encounters, int) else 0
-        lines.append(f"• {shown} `{person_id}` — встреч {count}, последняя {ago}")
-    return "\n".join(lines)
+    listed = data.get("people")
+    people = [person for person in listed if isinstance(person, Mapping)] if isinstance(listed, list) else []
+    if not people:
+        return EMPTY_TEXT
+    total = data.get("total")
+    moment = time.time() if now is None else now
+    head = f"*Лица* ({total if isinstance(total, int) else len(people)}):"
+    return "\n".join([head, "", *(_line(person, moment) for person in people[:SHOWN_MAX])])
 
 
-__all__ = [
-    "UNAVAILABLE_TEXT",
-    "format_owner_listing",
-    "listing_from_owner",
-    "unavailable_listing",
-]
+__all__ = ["EMPTY_TEXT", "OP_LIST", "SHOWN_MAX", "UNAVAILABLE_TEXT", "ago", "faces_text", "ros_people_list"]

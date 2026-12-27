@@ -191,6 +191,19 @@ describe("tars2_metrics_panel · setPanelData", () => {
     expect(stats.pointCount).toBe(2);
   });
 
+  it("что на графике, сказано словами; PromQL — только когда слов нет", () => {
+    const ctx = document.createElement("canvas").getContext("2d")!;
+    const fillText = vi.spyOn(ctx, "fillText");
+    const written = () => fillText.mock.calls.map(([text]) => text);
+    panel.setPanelData({ ...seriesPayload, title: "загрузка процессоров плат, проценты", note: "" });
+    expect(written()).toContain("загрузка процессоров плат, проценты");
+    expect(written().join(" ")).not.toContain("rate(");
+    fillText.mockClear();
+    panel.setPanelData({ ...seriesPayload, title: "", note: "" });
+    expect(written()).toContain("rate(process_cpu_seconds_total[5m])");
+    fillText.mockRestore();
+  });
+
   it("плоский ряд (все значения равны) не делит на ноль", () => {
     expect(() =>
       panel.setPanelData({

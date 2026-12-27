@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created": "2026-12-27",
-  "base_sha": "18ce27b4ad4239f0648310f915dbc76f56093ffc",
+  "base_sha": "4f464848c04c6be84daf2af23d788a0bbaac2f13",
   "limits": {
     "wmc": 80,
     "methods": 40
@@ -16,7 +16,7 @@
       "methods": 59
     },
     "src/rob_box_quest/rob_box_quest/quest_node.py:QuestNode": {
-      "wmc": 157,
+      "wmc": 144,
       "methods": 33
     },
     "src/rob_box_quest/rob_box_quest/server/ws_server.py:WSSServer": {
@@ -28,7 +28,7 @@
       "methods": 30
     },
     "src/rob_box_supervisor/rob_box_supervisor/supervisor_node.py:AvatarSupervisor": {
-      "wmc": 264,
+      "wmc": 262,
       "methods": 54
     },
     "src/rob_box_telegram/rob_box_telegram/supervisor_client.py:SupervisorClient": {

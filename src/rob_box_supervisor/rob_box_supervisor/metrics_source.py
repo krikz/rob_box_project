@@ -1,33 +1,10 @@
-"""metrics_source.py — реальные данные для TARS 2 (issue #2184, PR #2185).
+"""Данные для панели метрик TARS 2: Prometheus и Loki → ряды точек и строки журнала (ADR-0085).
 
-До этого модуля тракт ``show_metrics`` заканчивался URL'ом: dispatcher
-собирал строку вида ``http://prometheus.lan/grafana/d/prometheus-overview?query=…``
-и публиковал её в ``/avatar/tars/panel_url``, а Quest-клиент рисовал host и
-path текстом («preview only · рендер Grafana не подключён»). Метрик оператор
-не видел никогда — ни одной цифры.
+Слово оператора («загрузка», «память», «контейнеры») код сам превращает в запрос (:data:`METRIC_DICTIONARY`), спрашивает
+Prometheus или Loki по HTTP (без авторизации и плагинов) и отдаёт ряды; рисует их шлем на своём холсте. Grafana -
+только ссылка «открыть на компьютере»: страницу внутрь шлема не встроить (шапка ``tars2_metrics_panel.ts``).
 
-Причины, по которым URL-путь не мог заработать (проверено на стенде
-08.09.2026, katana + Vision Pi):
-
-* ``prometheus.lan`` не резолвится (``getent hosts`` пусто), reverse-proxy
-  ``docker/vision/Caddyfile`` из docstring'а не существует. Grafana живёт на
-  ``http://10.1.1.249:3000`` напрямую.
-* дашбордов ``d/prometheus-overview`` / ``d/loki-logs`` в Grafana нет
-  (реальные UID — ``rob_box_demo_1`` и т.п.), а ``?query=`` дашборд всё равно
-  игнорирует: этот параметр понимает только Explore.
-* анонимный доступ в Grafana выключен (``/api/search`` → 401), image-renderer
-  не установлен — значит ни iframe, ни PNG-тракт из коробки не отдадут
-  картинку.
-* настоящий ``<iframe>`` в immersive-WebXR не рендерится в принципе
-  (см. шапку ``tars2_metrics_panel.ts``).
-
-Поэтому данные берём там, где они лежат без авторизации и без плагинов — в
-HTTP API самих Prometheus и Loki, — и отдаём клиенту рядами точек, которые он
-рисует на своём canvas. Grafana остаётся только источником ссылки «открыть на
-десктопе» (Explore-URL, а не выдуманный дашборд).
-
-Модуль намеренно без ROS-зависимостей: чистые функции + HTTP, тестируется
-без rclpy. ROS-часть (топики, publisher'ы) — в :mod:`tars_panel`.
+Без ROS: чистые функции и HTTP, тесты идут без rclpy. Топики - в :mod:`tars_panel`.
 """
 
 from __future__ import annotations
@@ -41,18 +18,14 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 _LOG = logging.getLogger(__name__)
 
 # ─────────────────────────── адреса стенда ───────────────────────────
 #
-# Мониторинг (Prometheus/Loki/Grafana, docker/monitoring/docker-compose.yaml)
-# крутится на build-машине katana = 192.168.2.122 (сеть площадки; до 10.12.2026 —
-# 10.1.1.249 в сети робота), все три сервиса в host-сети.
-# Проверено из контейнера avatar-supervisor на Vision Pi: /-/healthy → 200,
-# /api/health → 200. Переопределяется env'ом (docker-compose vision) или
-# ROS-параметром ноды.
+# Мониторинг (Prometheus/Loki/Grafana, docker/monitoring/docker-compose.yaml) крутится на машине площадки katana,
+# 192.168.2.122, все три сервиса в host-сети. Другой адрес - переменными PROMETHEUS_URL, LOKI_URL, GRAFANA_URL.
 
 DEFAULT_PROMETHEUS_URL = os.getenv("PROMETHEUS_URL", "http://192.168.2.122:9090")
 DEFAULT_LOKI_URL = os.getenv("LOKI_URL", "http://192.168.2.122:3100")
@@ -74,17 +47,14 @@ _HTTP_TIMEOUT_S = 5.0
 
 # ───────────────────────── каталог запросов ──────────────────────────
 #
-# LLM генерирует PromQL по памяти и промахивается: в логах avatar-supervisor
-# (08.09.2026) на «покажи дрейф CPU» приехало ``rate(network_latency_ms[5m])``
-# — метрики с таким именем в нашем Prometheus нет и не было. Раньше это
-# кончалось пустой панелью без объяснений; теперь неизвестное имя резолвится
-# по каталогу, а если резолв не удался — оператор видит честное «нет такой
-# метрики» и список того, что есть (ADR-0018).
+# Модель пишет PromQL по памяти и промахивается: на «покажи дрейф CPU» приехало ``rate(network_latency_ms[5m])`` -
+# такой метрики в Prometheus нет и не было. Поэтому оператору и модели хватает слова из словаря, а чужое имя код ведёт
+# на словарь или на похожее имя живого каталога; не вышло - честное «данных нет» и список того, что есть (ADR-0018).
 #
-# Ключ — то, что LLM (или оператор) реально произносит; значение — рабочий
-# PromQL. Выражения cpu/memory/llm_latency/tts_latency/stt_latency/uptime
-# проверялись на стенде 08.09.2026; barge_in/voice_confidence и ×100 у cpu
-# добавлены в #3298 и на живом Prometheus НЕ прогонялись.
+# Нагрузку плат и контейнеров отдаёт cAdvisor каждой платы: ярлык ``host`` - плата (main-pi, vision-pi, sound-pi),
+# ряд ``id="/"`` - вся плата, ``name`` - контейнер. ``process_*`` - это только сами узлы на питоне: по ним «загрузка
+# процессора» выходила долями процента, пока плата стояла на 40 % (#7297). Запросы сверены с живым Prometheus
+# 27.12.2026.
 
 
 def _mean_rate(family: str) -> str:
@@ -92,25 +62,39 @@ def _mean_rate(family: str) -> str:
     return f"rate({family}_sum[5m]) / rate({family}_count[5m])"
 
 
-_CPU_PERCENT = "100 * rate(process_cpu_seconds_total[5m])"
-_MEMORY_BYTES = "process_resident_memory_bytes"
+def _board_share(used: str, whole: str, by: str) -> str:
+    """Доля платы в процентах: ``used`` по ярлыкам ``by`` к ``whole`` той же платы."""
+    return f"100 * sum by ({by}) ({used}) / on (host) group_left sum by (host) ({whole})"
+
+
+_BOARD_CPU = _board_share('rate(container_cpu_usage_seconds_total{id="/"}[5m])', "machine_cpu_cores", "host")
+_BOARD_MEMORY = _board_share('container_memory_working_set_bytes{id="/"}', "machine_memory_bytes", "host")
+_CONTAINER_CPU = _board_share(
+    'rate(container_cpu_usage_seconds_total{name!=""}[5m])', "machine_cpu_cores", "host, name")
+_CONTAINER_MEMORY = _board_share(
+    'container_memory_working_set_bytes{name!=""}', "machine_memory_bytes", "host, name")
 _LLM_LATENCY = _mean_rate("voice_llm_request_duration_seconds")
 _STT_LATENCY = _mean_rate("voice_stt_recognize_duration_seconds")
 _TTS_LATENCY = _mean_rate("voice_tts_synthesize_duration_seconds")
 _BARGE_IN = "rate(voice_barge_in_total[5m])"
 _VOICE_CONFIDENCE = _mean_rate("voice_speaker_recognize_confidence")
-_SERVICES_UP = "up"
+#: Одна строка на цель: у голосового стека пять узлов, хватает худшего. Самого Prometheus и сборщика трасс нет - они на
+#: машине мониторинга, а не на роботе, и место на панели занимали вместо голоса и Telegram.
+_SERVICES_UP = 'min by (job) (up{job!~"prometheus|otel-collector"})'
 
-#: Словарь человеческих имён для ``show_metrics``: (имя для LLM, что это,
-#: единица, PromQL, русские синонимы оператора). Имя из этой таблицы LLM
-#: передаёт в ``query`` как есть — писать PromQL самой ей не нужно (#3298).
-#: Описание инструмента строится из неё же (:func:`metric_dictionary_text`),
-#: поэтому словарь и подсказка модели расходиться не могут.
+#: Словарь человеческих имён для ``show_metrics``: (имя для модели, что это, единица, PromQL, синонимы). Имя из этой
+#: таблицы модель передаёт в ``query`` как есть - писать PromQL самой ей не нужно (#3298). Подсказка ТАРС строится из
+#: неё же (:func:`metric_dictionary_text`), название и единица - заголовок панели (:func:`metric_title`).
 METRIC_DICTIONARY: tuple[tuple[str, str, str, str, tuple[str, ...]], ...] = (
-    ("cpu", "загрузка процессора", "проценты", _CPU_PERCENT,
-     ("цпу", "процессор", "загрузка", "cpu_usage", "cpu_percent")),
-    ("memory", "память", "байты", _MEMORY_BYTES,
-     ("mem", "ram", "память", "озу")),
+    ("cpu", "загрузка процессоров плат", "проценты", _BOARD_CPU,
+     ("цпу", "процессор", "процессоры", "загрузка", "загрузка процессора", "нагрузка", "cpu_usage", "cpu_percent",
+      "node_cpu_seconds_total")),
+    ("memory", "занятая память плат", "проценты", _BOARD_MEMORY,
+     ("mem", "ram", "память", "озу", "node_memory_memavailable_bytes")),
+    ("container_cpu", "какие контейнеры грузят процессор", "проценты платы", _CONTAINER_CPU,
+     ("контейнеры", "загрузка контейнеров", "кто грузит процессор", "container_cpu_usage_seconds_total")),
+    ("container_memory", "какие контейнеры занимают память", "проценты платы", _CONTAINER_MEMORY,
+     ("память контейнеров", "кто ест память", "container_memory_usage_bytes", "container_memory_working_set_bytes")),
     ("llm_latency", "задержка LLM", "секунды", _LLM_LATENCY,
      ("latency", "задержка", "задержка llm", "network_latency_ms")),
     ("stt_latency", "задержка распознавания речи", "секунды", _STT_LATENCY,
@@ -121,29 +105,23 @@ METRIC_DICTIONARY: tuple[tuple[str, str, str, str, tuple[str, ...]], ...] = (
      ("перебивания", "barge-in", "barge_in_rate")),
     ("voice_confidence", "уверенность распознавания голоса", "от 0 до 1",
      _VOICE_CONFIDENCE, ("уверенность", "уверенность голоса", "speaker_confidence")),
-    ("services_up", "ответ цели метрик (1 — Prometheus достучался, 0 — цель не ответила)", "0 или 1",
-     _SERVICES_UP, ("up", "uptime", "health", "живость", "сервисы",
-                    "статус сервисов")),
+    ("services_up", "отвечают ли цели метрик (1 — да, 0 — Prometheus не достучался)", "0 или 1", _SERVICES_UP,
+     ("up", "uptime", "health", "живость", "сервисы", "статус сервисов")),
 )
 
+#: Имя или синоним (строчными) → PromQL словаря.
+QUERY_ALIASES: Mapping[str, str] = {
+    name.lower(): expr
+    for key, _title, _unit, expr, synonyms in METRIC_DICTIONARY
+    for name in (key, *synonyms)
+}
 
-def _build_query_aliases() -> dict[str, str]:
-    aliases: dict[str, str] = {}
-    for key, _title, _unit, expr, synonyms in METRIC_DICTIONARY:
-        for name in (key, *synonyms):
-            aliases[name.lower()] = expr
-    # Имена метрик, которые LLM по памяти выдумывает или берёт из чужих
-    # стеков (node_exporter/cAdvisor, которых у нас нет): тоже ведём на CPU/RAM.
-    aliases["node_cpu_seconds_total"] = _CPU_PERCENT
-    aliases["container_cpu_usage_seconds_total"] = _CPU_PERCENT
-    aliases["container_memory_usage_bytes"] = _MEMORY_BYTES
-    aliases["node_memory_MemAvailable_bytes".lower()] = _MEMORY_BYTES
-    aliases["errors"] = "rate(voice_llm_request_total[5m])"
-    aliases["ошибки"] = aliases["errors"]
-    return aliases
+_TITLES: Mapping[str, str] = {expr: f"{title}, {unit}" for _key, title, unit, expr, _syn in METRIC_DICTIONARY}
 
 
-QUERY_ALIASES: Mapping[str, str] = _build_query_aliases()
+def metric_title(expr: str) -> str:
+    """Что показывает запрос словаря, человеческими словами; для своего PromQL - пусто."""
+    return _TITLES.get(expr, "")
 
 
 def metric_dictionary_text() -> str:
@@ -180,9 +158,11 @@ _PROMQL_KEYWORDS: frozenset[str] = frozenset(
 # по следующей за именем '(' — их резолвить не надо.
 _METRIC_TOKEN_RE = re.compile(r"[a-zA-Z_:][a-zA-Z0-9_:]*")
 
-#: Алиас — «просто имя метрики» (можно подставить внутрь выражения) или
-#: целое выражение (тогда заменяем весь запрос, см. resolve_query).
-_IS_METRIC_NAME_RE = re.compile(r"[a-zA-Z_:][a-zA-Z0-9_:]*")
+#: Где в PromQL имён метрик нет: ярлыки ``{...}``, списки ярлыков после by/on/…, окна ``[5m]`` (иначе «m» - метрика)
+#: и строки в кавычках.
+_NOT_METRICS_RE = re.compile(
+    r"""\{[^}]*\}|\b(?:by|without|on|ignoring|group_left|group_right)\s*\([^)]*\)|\[[^\]]*\]|"[^"]*"|'[^']*'""")
+_RUSSIAN_RE = re.compile(r"[а-яё]", re.IGNORECASE)
 
 
 class MetricsUnavailable(RuntimeError):
@@ -284,48 +264,24 @@ class MetricsSource:
         self._catalog_at = now
         return self._catalog
 
-    def suggest_metrics(self, limit: int = 8) -> tuple[str, ...]:
-        """Что показать оператору, когда его запрос не нашёлся.
-
-        Служебные ряды экспортеров (``go_*``, ``promhttp_*``, ``scrape_*``)
-        оператору не интересны — он спрашивает про робота, а не про
-        внутренности Prometheus.
-        """
-        boring = ("go_", "promhttp_", "prometheus_", "scrape_", "net_conntrack_")
-        picked = [n for n in self.metric_names() if not n.startswith(boring)]
-        return tuple(picked[:limit])
-
     # ─── резолв запроса ─────────────────────────────────────────────
 
     def resolve_query(self, query: str) -> tuple[str, str]:
-        """``(resolved_query, note)`` — заменить несуществующие имена метрик.
+        """``(запрос, заметка)``: слово словаря → его PromQL, чужое имя метрики → словарь или похожее имя каталога
+        (difflib, 0.75), остальное - как есть.
 
-        Порядок: точное совпадение с каталогом → :data:`QUERY_ALIASES` →
-        похожее имя из каталога (difflib, cutoff 0.75) → оставить как есть.
-        ``note`` непустой только если что-то реально заменили — оператору
-        честно проговаривается, что он смотрит не на то, что просил.
+        Заметка непуста, только когда показано не то, что просили: в запросе было имя, которого в Prometheus нет. Слово
+        словаря заметки не даёт - что на панели, говорит заголовок (:func:`metric_title`).
         """
         query = (query or "").strip()
         if not query:
             return "", ""
 
-        # Голое имя метрики без выражения — самый частый случай («cpu»).
-        # Если bare уже ключ QUERY_ALIASES — резолвим СРАЗУ, без похода в
-        # каталог (issue #2272): and-цепочка ``in QUERY_ALIASES and not in
-        # metric_names()`` платит HTTP-запрос на /api/v1/label/__name__/values
-        # за каждый «холодный» (>60s) tool call, и поверх него ещё идёт
-        # query_range — клиент ждёт два круга, а закладывался на один.
-        # Смысл каталога здесь — защититься от теоретической коллизии
-        # «алиас имеет то же имя, что и реальная метрика». QUERY_ALIASES
-        # хранит именно ОВЕРРАЙДЫ (см. docstring модуля, ADR-0018), а не
-        # «предложения»: оператор произносит «cpu» — ТАРС показывает CPU
-        # процессов ТАРСа, а не упавший cAdvisor. Дополнительная семантика
-        # «не применять алиас, если имя реально существует в Prometheus»
-        # при текущем составе QUERY_ALIASES не нужна и стоит дорого.
-        bare = query.strip()
-        if bare.lower() in QUERY_ALIASES:
-            resolved = QUERY_ALIASES[bare.lower()]
-            return resolved, f"«{bare}» → {resolved}"
+        # Голое слово - самый частый случай («cpu»): за каталогом не ходим, иначе вызов платит два круга HTTP вместо
+        # одного (#2272). Имя настоящего счётчика без выражения («container_cpu_usage_seconds_total») тоже ведём на
+        # словарь: сам по себе растущий счётчик на графике ничего не говорит.
+        if query.lower() in QUERY_ALIASES:
+            return QUERY_ALIASES[query.lower()], ""
 
         known = set(self.metric_names())
         if not known:
@@ -337,23 +293,18 @@ class MetricsSource:
         for token in self._metric_tokens(query):
             if token in known or token in _PROMQL_KEYWORDS:
                 continue
-            candidate = QUERY_ALIASES.get(token.lower())
-            if candidate is None:
-                close = difflib.get_close_matches(token, known, n=1, cutoff=0.75)
-                candidate = close[0] if close else None
-            if candidate is None:
+            expr = QUERY_ALIASES.get(token.lower())
+            if expr is not None:
+                # В словаре целое ВЫРАЖЕНИЕ, а не имя: внутрь чужого запроса его не вставить -
+                # «rate(rate(a[5m]) / rate(b[5m])[5m])» Prometheus отвергает с 400. Меняем запрос целиком и говорим
+                # об этом.
+                return expr, f"«{token}» в Prometheus нет, вместо него — {metric_title(expr)}"
+            close = difflib.get_close_matches(token, known, n=1, cutoff=0.75)
+            if not close:
                 continue
-            if not _IS_METRIC_NAME_RE.fullmatch(candidate):
-                # Алиас — целое ВЫРАЖЕНИЕ, а не имя метрики. Подставить его
-                # в позицию имени нельзя: «rate(network_latency_ms[5m])»
-                # превратилось бы в «rate(rate(a[5m]) / rate(b[5m])[5m])» —
-                # Prometheus такое отвергает с 400 (поймано на живом стенде
-                # 08.09.2026). Меняем запрос целиком и честно говорим об этом.
-                return candidate, f"«{query}» → {candidate}"
             # Целое слово: без границ «cpu» съел бы «cpu_total».
-            result = re.sub(rf"(?<![a-zA-Z0-9_:]){re.escape(token)}(?![a-zA-Z0-9_:])",
-                            candidate, result)
-            replacements.append((token, candidate))
+            result = re.sub(rf"(?<![a-zA-Z0-9_:]){re.escape(token)}(?![a-zA-Z0-9_:])", close[0], result)
+            replacements.append((token, close[0]))
 
         if not replacements:
             return query, ""
@@ -362,13 +313,8 @@ class MetricsSource:
 
     @staticmethod
     def _metric_tokens(query: str) -> list[str]:
-        """Имена метрик из PromQL: без функций, лейблов, строк и длительностей."""
-        # Выкидываем содержимое {...} (селекторы лейблов), [...] (диапазоны:
-        # иначе «[5m]» дал бы «m» как имя метрики) и "..."/'...' (значения) —
-        # там имён метрик нет, а мусора много.
-        stripped = re.sub(r"\{[^}]*\}", " ", query)
-        stripped = re.sub(r"\[[^\]]*\]", " ", stripped)
-        stripped = re.sub(r"""(['"]).*?\1""", " ", stripped)
+        """Имена метрик из PromQL: без функций, ярлыков, строк и окон."""
+        stripped = _NOT_METRICS_RE.sub(" ", query)
         tokens: list[str] = []
         for match in _METRIC_TOKEN_RE.finditer(stripped):
             token = match.group(0)
@@ -402,6 +348,9 @@ class MetricsSource:
         resolved, note = self.resolve_query(query)
         if not resolved:
             return {"status": "error", "error": "empty query", "series": []}
+        if _RUSSIAN_RE.search(_NOT_METRICS_RE.sub(" ", resolved)):
+            # Русское слово вне словаря («температура») - не PromQL: отвечаем словарём, а не ошибкой разбора.
+            return _nothing_found(resolved, note, minutes)
 
         params = urllib.parse.urlencode(
             {
@@ -424,27 +373,21 @@ class MetricsSource:
                 "series": [],
             }
 
-        raw_series = (payload.get("data") or {}).get("result") or []
-        series = [
+        found = [
             self._series_from_matrix(item)
-            for item in raw_series[:MAX_SERIES]
+            for item in (payload.get("data") or {}).get("result") or []
             if isinstance(item, dict)
         ]
-        series = [s for s in series if s["points"]]
+        series = _most_telling([s for s in found if s["points"]], resolved)
         if not series:
-            return {
-                "status": "empty",
-                "query": resolved,
-                "note": note,
-                "series": [],
-                "available": list(self.suggest_metrics()),
-            }
+            return _nothing_found(resolved, note, minutes)
         return {
             "status": "ok",
             "query": resolved,
+            "title": metric_title(resolved),
             "note": note,
             "series": series,
-            "truncated": len(raw_series) > MAX_SERIES,
+            "truncated": len(found) > MAX_SERIES,
             "range_minutes": minutes,
         }
 
@@ -503,21 +446,7 @@ class MetricsSource:
                 "query": query,
                 "lines": [],
             }
-        lines: list[dict[str, Any]] = []
-        for stream in (payload.get("data") or {}).get("result") or []:
-            labels = {str(k): str(v) for k, v in (stream.get("stream") or {}).items()}
-            for entry in stream.get("values") or []:
-                try:
-                    ts_ns, text = entry[0], str(entry[1])
-                except (TypeError, IndexError):
-                    continue
-                try:
-                    ts = int(ts_ns) / 1e9
-                except (TypeError, ValueError):
-                    continue
-                lines.append({"ts": ts, "line": text, "labels": labels})
-        lines.sort(key=lambda item: item["ts"], reverse=True)
-        lines = lines[:limit]
+        lines = sorted(_log_lines(payload), key=lambda item: item["ts"], reverse=True)[:limit]
         if not lines:
             return {"status": "empty", "query": query, "lines": []}
         return {"status": "ok", "query": query, "lines": lines}
@@ -551,16 +480,53 @@ class MetricsSource:
         return f"{self._grafana}/explore?orgId=1&left={urllib.parse.quote(left, safe='')}"
 
 
-def _series_name(metric: Mapping[str, Any]) -> str:
-    """Короткая подпись ряда для легенды на панели.
+def _log_lines(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Строки всех потоков ответа Loki: ``{ts, line, labels}``; битую запись пропускаем."""
+    lines: list[dict[str, Any]] = []
+    for stream in (payload.get("data") or {}).get("result") or []:
+        labels = {str(k): str(v) for k, v in (stream.get("stream") or {}).items()}
+        for entry in stream.get("values") or []:
+            try:
+                lines.append({"ts": int(entry[0]) / 1e9, "line": str(entry[1]), "labels": labels})
+            except (TypeError, ValueError, IndexError):
+                continue
+    return lines
 
-    Ряды одного запроса отличаются не метрикой (она общая), а инстансом.
-    ``job``/``service`` в нашем Prometheus общий для пяти voice-нод
-    (dialogue/tts/stt/speaker_id/audio — см. prometheus.yml), поэтому одного
-    ``service`` мало: на живом стенде легенда получалась
-    «voice-assistant, voice-assistant, voice-assistant». Добавляем порт
-    инстанса — он и различает ноды.
+
+def _nothing_found(query: str, note: str, minutes: int) -> dict[str, Any]:
+    """Данных нет. У слова словаря это бывает само собой: робот 15 минут молчал - задержек речи нет. На чужой запрос
+    ответом идёт и сам словарь."""
+    title = metric_title(query)
+    return {
+        "status": "empty",
+        "query": query,
+        "title": title,
+        "note": note,
+        "series": [],
+        "available": [] if title else [f"{key} — {name}" for key, name, *_rest in METRIC_DICTIONARY],
+        "range_minutes": minutes,
+    }
+
+
+def _most_telling(series: list[dict[str, Any]], query: str) -> list[dict[str, Any]]:
+    """Больше :data:`MAX_SERIES` линий на панели - каша: остаются самые большие сейчас, а у живости целей - самые
+    маленькие (не ответившая цель важнее шести ответивших). Влезли все - порядок Prometheus."""
+    if len(series) <= MAX_SERIES:
+        return series
+    return sorted(series, key=lambda s: _last_value(s) or 0.0, reverse=query != _SERVICES_UP)[:MAX_SERIES]
+
+
+def _series_name(metric: Mapping[str, Any]) -> str:
+    """Короткая подпись ряда для легенды: контейнер, провайдер речи или модели, плата, иначе - цель метрик.
+
+    У пяти голосовых узлов ``job`` общий, поэтому к цели добавляется порт: без него легенда читалась
+    «voice-assistant, voice-assistant, voice-assistant».
     """
+    own = metric.get("name") or metric.get("provider")
+    if own:
+        return str(own)
+    if set(metric) == {"host"}:
+        return str(metric["host"]).replace("-", " ").title()
     label = ""
     for key in ("service", "job", "__name__"):
         value = metric.get(key)
@@ -574,32 +540,56 @@ def _series_name(metric: Mapping[str, Any]) -> str:
     return label or instance or "series"
 
 
+def _values_phrase(series: Sequence[Mapping[str, Any]]) -> str:
+    """Первые три ряда с последними значениями: «Main Pi: 39.45, …»."""
+    return ", ".join(f"{s.get('name')}: {_fmt(_last_value(s))}" for s in series[:3])
+
+
+def _targets_phrase(series: Sequence[Mapping[str, Any]]) -> str:
+    """Живость целей: сколько отвечает и кто нет.
+
+    ADR-0148/#4285: фразу про «не отвечает» строит код. ``up == 0`` - это «Prometheus не достучался», а не «контейнер
+    упал»: цель могла уехать на другую плату (ADR-0159)."""
+    silent = [str(s.get("name")) for s in series if _last_value(s) == 0]
+    if not silent:
+        return f"отвечают все цели метрик, их {len(series)}."
+    return (f"не ответили Prometheus: {', '.join(silent)}. Что контейнер упал, это не доказывает — сверь "
+            "container_status или docker ps.")
+
+
+def _logs_phrase(lines: Sequence[Mapping[str, Any]]) -> str:
+    """Журнал на панели: сколько строк и какая свежая."""
+    if not lines:
+        return "Вывел на TARS 2."
+    return f"Вывел на TARS 2: строк журнала — {len(lines)}, свежая: {str(lines[0].get('line') or '').strip()[:200]}"
+
+
+def _window_phrase(result: Mapping[str, Any]) -> str:
+    """« за последние 15 минут» - если окно запроса известно."""
+    minutes = result.get("range_minutes")
+    return f" за последние {minutes} минут" if minutes else ""
+
+
 def summarize_for_speech(result: Mapping[str, Any]) -> str:
     """Одна строка для ТАРСа: что он должен сказать оператору вслух.
 
-    LLM получает её как результат tool call'а и повторяет. Без этого он
-    придумывает «панель открыта» даже когда данных нет — а оператор потом
-    смотрит на пустой экран (ADR-0018).
+    Модель получает её итогом тула и повторяет. Без неё она говорила «панель открыта» и тогда, когда данных нет, - а
+    оператор смотрел на пустой экран (ADR-0018).
     """
     status = result.get("status")
     if status == "ok":
         series: Sequence[Mapping[str, Any]] = result.get("series") or ()
-        head = ", ".join(
-            f"{s.get('name')}: {_fmt(_last_value(s))}" for s in series[:3]
-        )
-        note = result.get("note")
-        prefix = f"({note}) " if note else ""
-        text = f"{prefix}Вывел на TARS 2 — {head}" if head else "Вывел на TARS 2."
-        # ADR-0148/#4285: фразу про «не отвечает» строит код. ``up == 0`` — это «скрейп не
-        # удался», а не «контейнер упал»: цель могла уехать на другой хост (ADR-0159).
-        if result.get("query") == _SERVICES_UP and any(_last_value(s) == 0 for s in series):
-            text += (" Нулевой up значит только «цель метрик не ответила Prometheus»;"
-                     " что контейнер упал, он не доказывает — сверь container_status или docker ps.")
-        return text
+        note = f"({result['note']}) " if result.get("note") else ""
+        if not series:
+            return _logs_phrase(result.get("lines") or ())
+        if result.get("query") == _SERVICES_UP:
+            return f"{note}Вывел на TARS 2: {_targets_phrase(series)}"
+        title = f"{result['title']} — " if result.get("title") else ""
+        return f"{note}Вывел на TARS 2: {title}{_values_phrase(series)}"
     if status == "empty":
-        available = ", ".join((result.get("available") or [])[:5])
+        available = ", ".join(result.get("available") or [])
         tail = f" Есть: {available}." if available else ""
-        return f"По запросу «{result.get('query')}» данных нет.{tail}"
+        return f"По запросу «{result.get('title') or result.get('query')}» данных нет{_window_phrase(result)}.{tail}"
     return f"Метрики не пришли: {result.get('error') or 'unknown error'}"
 
 
@@ -633,5 +623,6 @@ __all__ = [
     "METRIC_DICTIONARY",
     "QUERY_ALIASES",
     "metric_dictionary_text",
+    "metric_title",
     "summarize_for_speech",
 ]

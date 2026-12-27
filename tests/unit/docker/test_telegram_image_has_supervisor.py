@@ -1,8 +1,8 @@
 """Регресс #5053: образ telegram-bot обязан нести rob_box_supervisor.
 
-``face_roster_view.py`` импортирует ``rob_box_supervisor.face_roster_tool``
-на старте ноды (цепочка ``telegram_node`` → ``handlers.commands``). База
-``ros2-zenoh`` этого пакета не содержит. Пропавший COPY или пропавший
+``telegram_node.py`` импортирует ``rob_box_supervisor.ros_exit`` на старте,
+``supervisor_client.py`` - кодек ``core.state``. База ``ros2-zenoh`` этого
+пакета не содержит. Пропавший COPY или пропавший
 ``--packages-select`` снова дают ``ModuleNotFoundError`` и рестарт-петлю.
 
 Сети нет: читается только Dockerfile. Сборка образа этим тестом не

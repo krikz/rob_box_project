@@ -80,7 +80,7 @@ from .core.music_code_feed import MusicCodeRelay  # noqa: E402
 from .core.hil_state import HilStateRelay  # noqa: E402
 from .core.nav_activity import NavActivityRelay, subscribe_nav_activity  # noqa: E402
 from .server.stream_sources import ROS_STREAMS_ALWAYS, StreamSources  # noqa: E402
-from .core import tars_console  # noqa: E402
+from .core import tars_console, tars_panel  # noqa: E402
 from .core.teleop import TeleopController
 from .server.client_silence import console_was_driving
 from .server.session import WATCHDOG_TIMEOUT_S as SESSION_WATCHDOG_TIMEOUT_S
@@ -3161,44 +3161,10 @@ class QuestNode(Node):
             self.get_logger().debug(f"tars_panel_url broadcast failed: {e}")
 
     def _on_tars_panel_data(self, msg: String) -> None:
-        """ROS /avatar/tars/panel_data → JSON_EVENT (type=tars_panel_data).
-
-        issue #2184: ``tars_panel.py`` публикует сюда результат запроса в
-        Prometheus/Loki — ряды точек, которые клиент рисует сам. Контракт
-        входа — String JSON ``{request_id, status, datasource, query, note,
-        summary, series, lines, available, url, error}``.
-
-        Полезная нагрузка режется по размеру перед broadcast'ом: PromQL с
-        широким селектором способен вернуть десятки рядов, а WebSocket-канал
-        Quest'а общий с телеметрией (ADR-0060). Супервизор уже ограничивает
-        ряды (MAX_SERIES=6), здесь — страховка от «чужого» publisher'а.
-        """
-        try:
-            payload = json.loads(msg.data or "")
-        except (json.JSONDecodeError, TypeError):
-            return
-        if not isinstance(payload, dict):
-            return
-        series = payload.get("series")
-        lines = payload.get("lines")
-        event = {
-            "type": "tars_panel_data",
-            "request_id": str(payload.get("request_id", "") or ""),
-            "status": str(payload.get("status", "") or ""),
-            "datasource": str(payload.get("datasource", "") or ""),
-            "query": str(payload.get("query", "") or ""),
-            "note": str(payload.get("note", "") or ""),
-            "summary": str(payload.get("summary", "") or ""),
-            "series": series[:8] if isinstance(series, list) else [],
-            "lines": lines[:40] if isinstance(lines, list) else [],
-            "url": str(payload.get("url", "") or ""),
-            "error": str(payload.get("error", "") or ""),
-            "ts_ms": int(time.time() * 1000),
-        }
-        try:
-            self.ws_server.broadcast_json_event(event)
-        except Exception as e:  # noqa: BLE001
-            self.get_logger().debug(f"tars_panel_data broadcast failed: {e}")
+        """ROS /avatar/tars/panel_data → JSON_EVENT tars_panel_data: ряды точек, которые шлем рисует сам (ADR-0085)."""
+        event = tars_panel.panel_event(msg.data)
+        if event is not None:
+            tars_console.relay_events([event], self.ws_server.broadcast_json_event, self.get_logger().debug)
 
     def _send_alert_event(self, alert: Alert, *, active: bool) -> None:
         """Сформировать JSON_EVENT для robot_alert и разослать всем сессиям."""

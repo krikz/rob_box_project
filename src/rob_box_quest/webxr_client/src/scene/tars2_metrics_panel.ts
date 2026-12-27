@@ -59,7 +59,9 @@ export interface Tars2PanelData {
   status: "ok" | "empty" | "error" | string;
   datasource?: string;
   query?: string;
-  /** Заметка о подмене запроса («cpu» → `rate(...)`) — показываем честно. */
+  /** Что на графике, словами: «загрузка процессоров плат, проценты». Пусто, если модель прислала свой PromQL. */
+  title?: string;
+  /** Показано не то, что просили: метрики с таким именем нет — говорим честно. */
   note?: string;
   /** Одна строка, которую ТАРС произносит вслух; дублируем на экране. */
   summary?: string;
@@ -200,17 +202,15 @@ export function createTars2MetricsPanel(
     ctx!.fillText(state.toUpperCase(), labelX, 18);
   }
 
-  /** Строка запроса под заголовком; возвращает Y, с которого свободно. */
+  /** Что на графике (словами, иначе сам запрос) и заметка; возвращает Y, с которого свободно. */
   function drawQueryLine(data: Tars2PanelData): number {
     const line = fontSize * 1.25;
     let y = 16 + line;
     ctx!.fillStyle = "#e6edf3";
     ctx!.font = `${Math.round(fontSize * 0.8)}px monospace`;
-    ctx!.fillText(truncate(data.query ?? "", 78), 12, y);
+    ctx!.fillText(truncate(data.title || data.query || "", 78), 12, y);
     y += line * 0.85;
     if (data.note) {
-      // Оператор просил «cpu», а ушло `rate(process_cpu_seconds_total[5m])` —
-      // об этом надо сказать, иначе он решит, что смотрит на своё выражение.
       ctx!.fillStyle = "#f6c177";
       ctx!.font = `${Math.round(fontSize * 0.65)}px monospace`;
       ctx!.fillText(truncate(data.note, 92), 12, y);
@@ -448,7 +448,7 @@ export function createTars2MetricsPanel(
 
     drawMessage(
       "Жду запроса.",
-      ['Скажи: "ТАРС, покажи дрейф CPU".'],
+      ['Скажи: "ТАРС, покажи загрузку плат".'],
       "#8b98a5",
       top
     );

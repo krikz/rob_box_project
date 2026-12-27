@@ -26,7 +26,7 @@ _load_commands_module = _helpers._load_commands_module
 _install_fake_dependencies()  # до импорта пакета: telegram в тестовом интерпретаторе нет
 
 import rob_box_telegram.auth as auth_module  # noqa: E402  isort: skip
-from rob_box_telegram.face_roster_view import UNAVAILABLE_TEXT, format_owner_listing  # noqa: E402  isort: skip
+from rob_box_telegram.face_roster_view import EMPTY_TEXT, SHOWN_MAX, UNAVAILABLE_TEXT, faces_text  # noqa: E402  isort: skip
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -128,19 +128,62 @@ class TestFacesDiskPathCannotReturn(unittest.TestCase):
         return _REPO_ROOT / "src/rob_box_telegram/rob_box_telegram/handlers/commands.py"
 
 
-class TestOwnerListingText(unittest.TestCase):
-    def test_unavailable_listing_is_not_empty_base(self):
-        from rob_box_supervisor.face_roster_tool import unavailable_listing
+NOW = 1_800_000_000.0
 
-        text = format_owner_listing(unavailable_listing())
+
+def _person(pid="aaaaaaaa11", name="Деньчик", encounters=27, last=NOW - 120):
+    return {
+        "id": pid,
+        "name": name,
+        "epithet": "не должен утечь",
+        "encounters": encounters,
+        "last_encounter_ts": last,
+        "voice_linked": True,
+        "has_snapshot": True,
+    }
+
+
+class TestOwnerListingText(unittest.TestCase):
+    def test_no_answer_is_not_empty_base(self):
+        text = faces_text(False, {})
         self.assertEqual(text, UNAVAILABLE_TEXT)
         self.assertNotIn("пуста", text)
 
     def test_empty_owner_list_says_empty(self):
-        from rob_box_supervisor.face_roster_tool import listing_from_owner
+        self.assertEqual(faces_text(True, {"people": [], "total": 0}), EMPTY_TEXT)
+        self.assertEqual(faces_text(True, {}), EMPTY_TEXT)
 
-        text = format_owner_listing(listing_from_owner({"people": [], "total": 0}))
-        self.assertEqual(text, "Лицевая база пуста.")
+    def test_rows_keep_the_owner_order_and_say_when(self):
+        people = [
+            _person(),
+            _person("dddddddd44", None, 1, NOW - 60),
+            _person("bbbbbbbb22", "Борис", 3, NOW - 7200),
+            _person("cccccccc33", "Аня", 5, NOW - 3 * 86400),
+            _person("eeeeeeee55", "Лев", 2, None),
+        ]
+        rows = faces_text(True, {"people": people, "total": 107}, now=NOW).splitlines()
+        self.assertEqual(rows[0], "*Лица* (107):")
+        self.assertEqual(
+            rows[2:],
+            [
+                "• Деньчик `aaaaaaaa` — встреч 27, последняя 2 мин назад",
+                "• «незнакомец» `dddddddd` — встреч 1, последняя только что",
+                "• Борис `bbbbbbbb` — встреч 3, последняя 2 ч назад",
+                "• Аня `cccccccc` — встреч 5, последняя 3 дн назад",
+                "• Лев `eeeeeeee` — встреч 2, последняя время неизвестно",
+            ],
+        )
+
+    def test_only_the_first_page_is_shown(self):
+        people = [_person(f"{number:08x}") for number in range(SHOWN_MAX + 5)]
+        rows = faces_text(True, {"people": people, "total": len(people)}, now=NOW).splitlines()
+        self.assertEqual(len(rows) - 2, SHOWN_MAX)
+        self.assertEqual(rows[0], f"*Лица* ({SHOWN_MAX + 5}):")
+
+    def test_markup_in_a_name_is_escaped(self):
+        """«_» в имени Telegram принял бы за курсив без конца и отказал бы всему сообщению."""
+        text = faces_text(True, {"people": [_person(name="p_0003 *гость*")]}, now=NOW)
+        self.assertIn(r"p\_0003 \*гость\*", text)
 
 
 if __name__ == "__main__":
