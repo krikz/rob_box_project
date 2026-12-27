@@ -17,6 +17,7 @@
   отказ ДО первого звука (тогда исключение - цепочка уходит на Yandex/Silero, как у HTTP). Отказ, о котором
   сказал сам провайдер, поднимается его же исключением: по типу узел решает, сколько провайдеру отдыхать и что
   сказать человеку (#5800). Первый звук ждёт свой короткий срок, а не весь облачный (:func:`first_audio_wait`, #5749).
+* :func:`_first_to_speak` - запрос молчит :data:`SECOND_ASK_S`: спросить ещё раз, звучит тот, кто ответил раньше.
 * :func:`play_local` - воспроизведение из ``TTSNode._sap_local_playback``: ``started`` перед первым
   кадром, огибающая рта по каждому куску, длительность реплики - когда поток кончился.
 
@@ -36,7 +37,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-from typing import Any, Callable, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -60,6 +61,12 @@ BROKEN = "minimax_stream_broken"
 #: за весь облачный срок (8,4-10 с). Медленные идут полосами: после такой реплики следующая в пределах двух минут
 #: медленная в половине случаев. Ждать весь срок незачем: остаток достаётся запасному облачному провайдеру.
 FIRST_AUDIO_WAIT_S = 4.0
+#: Запрос молчит столько - спрашиваем MiniMax ещё раз, другим соединением (#5749). Робот, 18-27.12.2026: 45 реплик
+#: из 1038 не дали звука за :data:`FIRST_AUDIO_WAIT_S`, и ещё 85 за ними прозвучали голосом запасного, пока
+#: провайдер отдыхал, - каждая девятая. Молчит отдельное соединение, а не сервис: в 16 парах одновременных запросов
+#: с робота 27.12 дважды один тянул 2,6-3,7 с, а второй отвечал за 1,2-1,7 с. Дольше двух секунд ждёт первый звук
+#: каждая пятая реплика - столько запросов и добавится. Ноль и меньше - не переспрашивать.
+SECOND_ASK_S = 2.0
 #: Сколько динамик ждёт следующий кусок потока посреди реплики, когда буфер уже пуст (#6747). Робот, 21.12.2026
 #: 14:49Z: поток MiniMax «капал» через прокси роутера с паузами короче срока чтения httpx - не рвался, и реплика
 #: молчала 78 с, а очередь речи стояла за ней. Нормальный поток идёт в 3-6 раз быстрее речи (спайк 23.10), так что
@@ -294,13 +301,71 @@ def _start(node: Any, text: str, settings: Any, deadline: Optional[float],
     raise NoFirstAudio(f"MiniMax stream: нет звука (не уложился в {timeout_s:.1f} с)", provider="minimax")
 
 
+async def _until_sound(chunks: Any) -> Optional[Any]:
+    """Дочитать поток до куска со звуком или с отказом; кончился молча - ``None``."""
+    async for chunk in chunks:
+        if chunk.samples or chunk.finish_reason == "error":
+            return chunk
+    return None
+
+
+async def _first_to_speak(node: Any, ask: Callable[[], Any]) -> Tuple[Any, Optional[Any]]:
+    """Поток, который заговорил раньше, и его первый кусок со звуком (#5749).
+
+    Первый запрос молчит :data:`SECOND_ASK_S` (свой срок узла - ``minimax_second_ask_s``) - спрашиваем ещё раз: занятое
+    соединение остаётся первому, второй идёт по новому. Отказ одного из двух второго не отменяет; отказали оба -
+    исключение того, кто отказал раньше. Проигравший закрывается: в динамик и в топик его куски не попадают."""
+    wait_s = float(getattr(node, "minimax_second_ask_s", SECOND_ASK_S))
+    began = time.monotonic()
+    asked: Dict[asyncio.Task, Any] = {}
+
+    def launch() -> asyncio.Task:
+        chunks = ask()
+        task = asyncio.ensure_future(_until_sound(chunks))
+        asked[task] = chunks
+        return task
+
+    first, second = launch(), None
+    try:
+        done, _ = await asyncio.wait({first}, timeout=wait_s if wait_s > 0 else None)
+        if not done:
+            second = launch()
+        refusals: List[BaseException] = []
+        mute: Tuple[Any, Optional[Any]] = (None, None)
+        waiting = set(asked)
+        while waiting:
+            done, waiting = await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                if task.exception() is not None:
+                    refusals.append(task.exception())
+                    continue
+                chunks, chunk = asked.pop(task), task.result()
+                if chunk is not None and chunk.samples:
+                    if second is not None:
+                        node.get_logger().info(f"🔁 [#5749] MiniMax молчал {wait_s:.1f} с, спросил ещё раз: ответил "
+                                               f"{'первый' if task is first else 'второй'} запрос на "
+                                               f"{time.monotonic() - began:.1f} с")
+                    return chunks, chunk
+                mute = (chunks, chunk)
+        if refusals:
+            raise refusals[0]
+        return mute
+    finally:
+        for task in asked:
+            task.cancel()
+        await asyncio.gather(*asked, return_exceptions=True)
+        for chunks in asked.values():
+            await chunks.aclose()
+
+
 async def _produce(node: Any, provider: Any, text: str, settings: Any, stream: PcmStream,
                    publish: Optional[Callable[[np.ndarray], None]], failure: List[BaseException]) -> None:
     """Куски провайдера -> буфер реплики и, для динамика, топик ``/voice/audio/speech`` (``publish``).
     Исключение провайдера кладётся в ``failure`` как есть: до первого звука его поднимает :func:`_start`."""
-    chunks = provider.stream(text, settings=settings)
+    chunks = None
     try:
-        async for chunk in chunks:
+        chunks, chunk = await _first_to_speak(node, lambda: provider.stream(text, settings=settings))
+        while chunk is not None:
             if chunk.finish_reason == "error":
                 stream.finish(BROKEN)
                 return
@@ -311,12 +376,14 @@ async def _produce(node: Any, provider: Any, text: str, settings: Any, stream: P
                     publish(audio)
                 if not stream.put(audio):
                     return
+            chunk = await anext(chunks, None)
         stream.finish()
     except Exception as exc:  # noqa: BLE001 - до первого кадра это отказ провайдера, после - обрыв
         failure.append(exc)
         stream.finish(f"{type(exc).__name__}: {exc}")
     finally:
-        await chunks.aclose()
+        if chunks is not None:
+            await chunks.aclose()
 
 
 def play_local(node: Any, stream: PcmStream, speech_id: Optional[str], gain: float,
