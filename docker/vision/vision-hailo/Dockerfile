@@ -1,4 +1,4 @@
-# ADR-0089 Phase 1: AI HAT+ 26 TOPS inference service (Vision Pi).
+# Узлы зрения на ускорителе Hailo-8 (Vision Pi): vision-hailo и vision-face — один образ (ADR-0089).
 #
 # Base: ros2-zenoh (та же база, что oak-d / led-matrix).
 # Workspace: rob_box_perception_msgs + rob_box_perception собираются
@@ -7,21 +7,8 @@
 #   ./scripts/vision-hailo:/scripts:ro   (start_vision_hailo.sh)
 #   ./scripts:/ros_scripts:ro            (ros_with_namespace.sh)
 #
-# Phase 1 (default): HAILO_ENABLED=false → stub-режим, железо/HailoRT
-# не нужны. Реальный inference (hailo_enabled=true) — Phase 1.5,
-# отдельной задачей после установки HEF на Vision Pi.
-#
-# Phase 1 acceptance (см. ADR-0089 §9):
-#   hailortcli scan на Vision Pi возвращает `hailo8` device.
-#
-# Phase 1 binding strategy — см. ADR-0099:
-#   - hailo_platform (Python binding) **опциональный** на Phase 1 —
-#     capability-honest (ADR-0018) stub-режим. Real install — Phase 1.5
-#     (отдельная карточка, .deb/.whl от Hailo Developer Zone).
-#   - HAILO_INSTALL_C_DEV=true (default) — ставит libhailort-dev через apt
-#     как C-заголовки для Phase 1.5/2 build-wheel. На CI без Hailo apt-repo
-#     ставится best-effort || true.
-#   - HAILO_INSTALL_C_DEV=false — пропускаем apt-шаг полностью (для offline build).
+# Библиотеку Hailo кладёт сборка (HAILO_INSTALL_BINDING=whl, docker/build-manifest.yaml); без неё узел
+# молчит, а не падает (ADR-0099).
 #
 # ============================================================
 # Сборочный шов (docs/plans/2026-09-15-builder-runtime-seam.md, этап 4)
@@ -40,8 +27,7 @@
 #                               не попадает вообще (ADR-0089 §4, /dev/hailo0
 #                               пробрасывается как device). Вне зоны шва.
 # Из рантайма шов убирает: rosidl-default-generators, ament-cmake,
-# ament-cmake-python, libhailort-dev (C-заголовки), /ws/src, /ws/build, /ws/log
-# и промежуточные артефакты pip.
+# ament-cmake-python, /ws/src, /ws/build, /ws/log и промежуточные артефакты pip.
 #
 # ЧЕСТНАЯ ОГОВОРКА (план §2.1): BASE_IMAGE наследует build-essential/cmake/
 # colcon/rosdep/git от ros:humble-ros-base (апстрим OSRF), и обе стадии стоят
@@ -121,22 +107,6 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && 
         ros-${ROS_DISTRO}-nav-msgs \
         ros-${ROS_DISTRO}-control-msgs \
     && rm -rf /var/lib/apt/lists/*
-
-# HailoRT C-binding (libhailort-dev) — C-ЗАГОЛОВКИ для сборки Python wheel из
-# исходников (ADR-0099 §2.1 п.2). Это build-time артефакт, поэтому после
-# введения шва он живёт в builder-стадии и в рантайм не переезжает.
-# Optional на CI без Hailo apt-repo (best-effort, capability-honest stub).
-# Реальная рантайм-библиотека — libhailort.so.4.24.0 из вендорского пака,
-# она ставится в рантайм-стадии ниже, и её отсутствие здесь ничего не ломает.
-ARG HAILO_INSTALL_C_DEV=true
-RUN if [ "${HAILO_INSTALL_C_DEV}" = "true" ]; then \
-        apt-get update && \
-        apt-get install -y --no-install-recommends libhailort-dev || \
-            echo "WARN: libhailort-dev install skipped (Hailo apt-repo недоступен на CI — capability-honest, Phase 1 stub OK)"; \
-        rm -rf /var/lib/apt/lists/*; \
-    else \
-        echo "HAILO_INSTALL_C_DEV=false — пропускаем apt-шаг (offline build)"; \
-    fi
 
 # Smoke-test устройства — в scripts/vision-hailo/hailo_device_smoke.sh (зовётся
 # из start_vision_hailo.sh только при HAILO_ENABLED=true). hailortcli в этот
@@ -258,8 +228,7 @@ RUN pip3 install --break-system-packages --no-cache-dir --upgrade pip && \
         "import rob_box_core, rob_box_core.persona, rob_box_core.object_classes, rob_box_core.battery, rob_box_core.message_gate, rob_box_core.tf_lookup; assert rob_box_core.__file__.startswith('/pyinstall/'), rob_box_core.__file__"
 
 # ============================================================
-# Stage 2: runtime — та же база, БЕЗ rosidl-генераторов, ament-cmake
-#                    и libhailort-dev
+# Stage 2: runtime — та же база, БЕЗ rosidl-генераторов и ament-cmake
 # ============================================================
 FROM ${BASE_IMAGE}
 
@@ -327,14 +296,13 @@ COPY --from=builder /pyinstall /usr/local
 # rosidl не ставит её в системные пути.
 COPY --from=builder /ws/install /ws/install
 
-# HailoRT Python binding (hailo_platform) — Phase 1.5 real inference (ADR-0099 §2.2).
+# HailoRT Python binding (hailo_platform) — ADR-0099 §2.2.
 # Wheel + libhailort.so.4.24.0 — артефакты Hailo Developer Zone (аккаунт), НЕ в git.
 # Wheel бандлит python-обвязку, но НЕ libhailort.so — её извлекаем из
 # hailort_4.24.0_arm64.deb. Workflow кладёт ОБА файла в build-context из
 # /opt/rob_box/vendor/ на build-машине (см. L-Build Pi Services.yml)
 # и жёстко падает, если пака нет — сознательно, см. коммит 23dd5b5fb.
-# Без wheel'а (HAILO_INSTALL_BINDING != whl) нода capability-honest деградирует
-# в stub — HAILO_ENABLED=true без биндинга НЕ даёт real inference.
+# Без wheel'а (HAILO_INSTALL_BINDING != whl) узел пишет причину и пропускает кадры: событий не будет.
 #
 # Колесо под Python образа: на Lyrical — cp314. Hailo его не выпускает, оно собрано кросс-компиляцией из
 # исходников hailo-ai/hailort v4.24.0 (scripts/build/hailort_wheel_cross.sh, docs/deployment/hailo-vendor-artifacts.md
@@ -360,7 +328,7 @@ RUN if [ "${HAILO_INSTALL_BINDING}" = "whl" ]; then \
         ldconfig && \
         python3 -c "import hailo_platform; print('hailo_platform', hailo_platform.__version__)"; \
     else \
-        echo "HAILO_INSTALL_BINDING=${HAILO_INSTALL_BINDING}: hailo_platform НЕ установлен (capability-honest stub, ADR-0099 §2.2)"; \
+        echo "HAILO_INSTALL_BINDING=${HAILO_INSTALL_BINDING}: hailo_platform НЕ установлен, событий зрения не будет (ADR-0099 §2.1)"; \
     fi && \
     rm -rf /wheels
 

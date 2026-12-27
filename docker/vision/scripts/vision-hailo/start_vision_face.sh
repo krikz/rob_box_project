@@ -156,7 +156,7 @@ if [ "${HAILO_ENABLED}" = "true" ]; then
     fi
     if [ -n "${DEGRADE_REASON}" ]; then
         echo "[start_vision_face] WARN: HAILO_ENABLED=true, но degraded mode: ${DEGRADE_REASON}" >&2
-        echo "[start_vision_face] WARN: нода продолжит работу в stub-режиме (ADR-0018 capability-honest)" >&2
+        echo "[start_vision_face] WARN: настоящих событий зрения не будет (ADR-0099 §2.1)" >&2
     fi
 fi
 

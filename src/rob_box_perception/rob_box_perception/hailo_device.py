@@ -32,20 +32,23 @@
   ``VDevice()``, активация вручную.
 
 Touchpoints:
-- ADR-0089 §2.1 (Phase 2; открытый вопрос «процесс или вторая модель»).
+- ADR-0112 — решение про этот шов, ADR-0089 §2.1 — что считает ускоритель.
 - Issue #2599 (лицевой канал), #2398 (real inference, activate()).
 - rob_box_perception.vision_hailo_loader / vision_face_loader.
 """
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from typing import Any, Optional
 
+_LOG = logging.getLogger(__name__)
+
 #: UNIX-сокет ``hailort_service`` на хосте. Контейнер обязан его монтировать
 #: (docker/vision/docker-compose.yaml), иначе сервис недостижим и режим
-#: молча схлопнется в ``exclusive`` — с гонкой за устройство.
+#: схлопнется в ``exclusive`` — с гонкой за устройство.
 DEFAULT_SERVICE_SOCKET = '/tmp/hailort_uds.sock'
 
 #: Общая группа планировщика. Одинаковая у всех продюсеров — иначе сервис
@@ -123,6 +126,11 @@ def open_device(device_id: int = 0) -> HailoDevice:
             return HailoDevice(
                 vdevice=VDevice(params=params), mode=MODE_SERVICE
             )
+        _LOG.warning(
+            'Служба HailoRT не видна (нет %s): беру ускоритель один. '
+            'Второму узлу зрения он не достанется (ADR-0112).',
+            service_socket_path(),
+        )
         params.device_id = str(device_id)
         return HailoDevice(
             vdevice=VDevice(params=params), mode=MODE_EXCLUSIVE

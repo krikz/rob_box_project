@@ -1,31 +1,15 @@
-# ADR-0089 Phase 1: SSoT для активных HEF моделей AI HAT+.
+# Модели зрения на ускорителе Hailo и их пороги (ADR-0089 §3 п. 11).
 #
-# Этот файл монтируется в vision-hailo контейнер по /config/hailo_models.yaml
-# и парсится start_vision_hailo.sh (через python3 -c с yaml.safe_load).
-# Любые изменения должны проходить через PR — НЕ править на проде руками.
+# Контейнеры vision-hailo и vision-face видят файл как /config/hailo_models.yaml, читают его стартовые скрипты
+# docker/vision/scripts/vision-hailo/start_vision_{hailo,face}.sh. Правится только через PR, не на плате.
 #
-# Структура:
-#   vision_hailo_node.<param>: параметры для ros2 Node.
-#   models.<model_name>: список активных HEF с метаданными (для Phase 2/3).
-#
-# Phase 1 PoC использует только vision_hailo_node.hailo_enabled = false
-# (stub-режим), чтобы протестировать downstream-pipeline до установки
-# реального HEF на Vision Pi. Реальные HEF подключаются в Phase 1.5
-# переключением hailo_enabled=true + hef_path=...
-#
-# Соответствие: docker/vision/scripts/vision-hailo/start_vision_hailo.sh
-#               docker/vision/vision-hailo/Dockerfile
-#               src/rob_box_perception/rob_box_perception/vision_hailo_node.py
-#               docs/adr/0089-ai-hat-plus-deployment.md §3 touchpoint #11
+#   vision_hailo_node, vision_face_node — параметры узлов;
+#   models — какие модели есть и их свойства.
 
 vision_hailo_node:
-  # Real inference: true только когда HEF загружен на /opt/rob_box/models/.
-  # Phase 1.5 acceptance: hailo_enabled=true + yolov8n.hef → ≥30 FPS.
-  # Default остаётся false, чтобы smoke-test pipeline оставался воспроизводимым.
+  # На роботе модель включает docker/vision/.env (HAILO_ENABLED, HEF_PATH): значения отсюда compose не ждёт
+  # (ADR-0120 §8). false и пусто — для стенда без железа: узел работает заглушкой.
   hailo_enabled: false
-
-  # Путь к HEF файлу. Игнорируется если hailo_enabled=false.
-  # Phase 1.5: /opt/rob_box/models/yolov8n.hef (Hailo-8L/8, HailoRT 4.18+).
   hef_path: ""
 
   # Период stub-событий (секунды). В real-режиме не используется.
@@ -94,11 +78,9 @@ vision_face_node:
   # логирует причину и остаётся в degraded (ADR-0018), stub-событий в
   # real-режиме она не выдумывает.
   #
-  # ВНИМАНИЕ: фактический режим решает ENV, а не этот файл — compose всегда
-  # передаёт HAILO_ENABLED=${FACE_HAILO_ENABLED:-false}, а
-  # start_vision_face.sh отдаёт ENV приоритет ("ENV override wins").
-  # Значение здесь держим согласованным с docker/vision/.env, чтобы SSoT
-  # не врал; выключать лицевую детекцию нужно ИМЕННО в .env.
+  # ВНИМАНИЕ: переменная из docker/vision/.env (FACE_HAILO_ENABLED) сильнее
+  # этого файла («ENV override wins»), и на роботе она задана: выключать
+  # лица нужно там. Пустая переменная — решает файл (ADR-0120 §8).
   hailo_enabled: true
 
   # Путь к retinaface_mobilenet_v1.hef. Игнорируется если hailo_enabled=false.
@@ -242,7 +224,6 @@ vision_face_node:
   keep_encounters: 10
   max_strangers: 500
 
-# Модели (Phase 1.5+). Phase 1 PoC оставляет список пустым.
 models:
   # YOLOv8n — person detection. 3.5 TOPS, 100+ FPS.
   # Источник: https://github.com/hailo-ai/hailo_model_zoo (yolov8n)
@@ -264,9 +245,7 @@ models:
   arcface:
     enabled: true
     hef: /opt/rob_box/models/arcface_mobilefacenet.hef
-    # ВНИМАНИЕ: 512, не 128: 128 — со страницы model zoo, не глядя на
-    # устройство (ADR-0089 §6). ЗАМЕРЕНО на
-    # реальном Vision Pi 22.09.2026: вход (112,112,3) UINT8, выход fc1
-    # (512,) UINT8. Если правишь это число — сверяйся с устройством
-    # (hailortcli parse-hef), а не с документацией model zoo.
+    # ВНИМАНИЕ: 512, не 128: 128 — со страницы model zoo, не глядя на устройство (ADR-0089 §6). ЗАМЕРЕНО на
+    # реальном Vision Pi 22.09.2026: вход (112,112,3) UINT8, выход fc1 (512,) UINT8. Если правишь это число —
+    # сверяйся с устройством (hailortcli parse-hef), а не с документацией model zoo.
     embedding_dim: 512
