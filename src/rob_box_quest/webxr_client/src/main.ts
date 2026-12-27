@@ -2631,7 +2631,7 @@ export function bootstrap(opts: BootstrapOptions): {
           // строки Loki. Приходит следом за tars_panel_url на тот же
           // tool call и перекрывает его: setPanelData рисует настоящий
           // график, а не host/path ссылки. Формат — messages.ts,
-          // {type:"tars_panel_data", status, query, note, summary,
+          // {type:"tars_panel_data", status, query, title, note, summary,
           //  series, lines, available, url, error, ts_ms}.
           if ((event as { type?: string }).type === "tars_panel_data") {
             bridge.tars2Panel.setPanelData(

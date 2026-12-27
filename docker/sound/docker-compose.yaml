@@ -440,8 +440,6 @@ services:
       # Журнал ТАРС (operator_journal.jsonl, #1988) и ключ к тулам mcp_server (.mcp_token).
       # Тот же host-path, что у voice-assistant (./data/voice → /data), и тот же УЗЕЛ.
       - ./data/voice:/data
-      # issue #3655 — ``list_faces`` зовёт ``/perception/people`` (владелец на
-      # Vision Pi). Каталог ``/data/faces`` в supervisor не монтируем.
     command: ["/ros_scripts/ros_with_namespace.sh", "/bin/bash", "/scripts/start_supervisor.sh"]
     depends_on:
       zenoh-router:

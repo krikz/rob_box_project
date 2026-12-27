@@ -144,9 +144,9 @@ WORKDIR /ws/src
 COPY src/rob_box_telegram /ws/src/rob_box_telegram
 
 # rob_box_supervisor (ament_python, #5053). Пакет уже exec_depend у
-# rob_box_telegram (package.xml, AV-14): face_roster_view.py:17 жёстко
-# импортирует rob_box_supervisor.face_roster_tool на старте ноды, а
-# handlers/commands.py лениво берёт оттуда ros_people_list для /faces.
+# rob_box_telegram (package.xml, AV-14): telegram_node.py жёстко импортирует
+# rob_box_supervisor.ros_exit на старте ноды, supervisor_client.py берёт оттуда
+# кодек /avatar/state.
 # База ros2-zenoh этого пакета не содержит (в отличие от voice-assistant,
 # от которого собирается образ supervisor). Паттерн COPY — как в
 # docker/sound/supervisor/Dockerfile (package.xml/setup.py/setup.cfg/resource,

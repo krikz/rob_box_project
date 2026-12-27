@@ -202,7 +202,8 @@ class TestOnTarsPanelData(unittest.TestCase):
             "status": "ok",
             "datasource": "prometheus",
             "query": "rate(process_cpu_seconds_total[5m])",
-            "note": "«cpu» → rate(process_cpu_seconds_total[5m])",
+            "title": "загрузка процессоров плат, проценты",
+            "note": "",
             "summary": "Вывел на TARS 2 — voice-assistant: 0.04",
             "series": [
                 {
@@ -231,6 +232,7 @@ class TestOnTarsPanelData(unittest.TestCase):
         self.assertEqual(
             event["series"][0]["points"], [[1788893900.0, 0.03], [1788893960.0, 0.04]]
         )
+        self.assertEqual(event["title"], "загрузка процессоров плат, проценты")
         self.assertIn("0.04", event["summary"])
         self.assertIn("ts_ms", event)
 
@@ -249,11 +251,12 @@ class TestOnTarsPanelData(unittest.TestCase):
         """status=empty — тоже событие: клиент обязан сказать «данных нет»."""
         host = _stub_host()
         QuestNode._on_tars_panel_data(
-            host, _msg(self._payload(status="empty", series=[]))
+            host, _msg(self._payload(status="empty", series=[], available=["cpu — загрузка процессоров плат"]))
         )
         event = host.ws_server.broadcast_json_event.call_args.args[0]
         self.assertEqual(event["status"], "empty")
         self.assertEqual(event["series"], [])
+        self.assertEqual(event["available"], ["cpu — загрузка процессоров плат"])
 
     def test_non_list_series_becomes_empty_list(self) -> None:
         host = _stub_host()

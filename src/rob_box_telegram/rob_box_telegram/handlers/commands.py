@@ -28,7 +28,7 @@ from telegram.ext import ContextTypes
 
 from ..auth import authorized
 from ..chat_refs import NEW_SESSION_WORDS, STOP_ALL_WORDS, STOP_MUSIC_WORDS
-from ..face_roster_view import format_owner_listing, listing_from_owner, unavailable_listing
+from ..face_roster_view import faces_text, ros_people_list
 from ..keyboard_layouts import MAIN_MENU_KEYBOARD, MOVEMENT_KEYBOARD
 from ..radio import get_radio_mode, set_radio_mode
 
@@ -796,21 +796,17 @@ async def operator_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 async def faces_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle ``/faces`` — список лиц у владельца галереи (issue #3655).
 
-    Тот же путь, что у тула ТАРС ``list_faces``: сервис ``/perception/people``
-    ``OP_LIST`` на Vision Pi (:func:`ros_people_list`). Диск ``/data/faces``
-    на Sound Pi не читается — это копия-снимок, не источник (ADR-0159 В8).
-    Владелец не ответил — честный отказ, не «лиц нет» (ADR-0148).
+    Спрашивает владельца (``/perception/people``) на Vision Pi; копия ``/data/faces`` на Sound Pi не источник
+    (ADR-0159 В8). Владелец не ответил — честный отказ, не «лиц нет» (ADR-0148).
     """
     node = _node(context)
     people_call = getattr(node, "people_list", None)
     if people_call is None:
-        from rob_box_supervisor.face_roster_tool import ros_people_list
-
         people_call = ros_people_list(node)
         node.people_list = people_call
-    ok, reason, data = people_call()
-    listing = listing_from_owner(data) if ok else unavailable_listing(reason)
-    await update.message.reply_text(format_owner_listing(listing), parse_mode="Markdown")
+    # ответ ждём в потоке: Vision молчит до 8 с, а цикл бота один на всех, кто пишет
+    ok, _reason, data = await asyncio.to_thread(people_call)
+    await update.message.reply_text(faces_text(ok, data), parse_mode="Markdown")
 
 
 @authorized
@@ -843,17 +839,9 @@ async def face_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     from .. import face_card_view
     from ..person_photo import OP_CARD
 
-    ok, reason, data, jpeg = await _await_card(fetch, raw, OP_CARD)
+    ok, reason, data, jpeg = await asyncio.to_thread(fetch, raw, OP_CARD)
     if not ok:
         await update.message.reply_text(face_card_view.refusal_text(reason, data))
         return
     caption = face_card_view.caption_from_owner(data)
     await update.message.reply_photo(photo=io.BytesIO(jpeg), caption=caption, parse_mode="Markdown")
-
-
-async def _await_card(fetch, query: str, op: int):
-    """``fetch`` блокирует (ROS). Из корутины — в потоке; подставной fetch теста зовётся как есть."""
-    result = fetch(query, op)
-    if asyncio.isfuture(result) or asyncio.iscoroutine(result):
-        result = await result
-    return result

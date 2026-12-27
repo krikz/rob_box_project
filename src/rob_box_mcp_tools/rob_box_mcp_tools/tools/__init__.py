@@ -125,9 +125,7 @@ __all__ = [
     "Ros2NodeStatusTool",
     "ReadLogsTool",
     "ContainerStatusTool",
-    # Issue #2113 — TARS 2 metrics panel (operator.admin). Публикует
-    # запрос в /avatar/tars/panel_request; URL собирает TarsPanelDispatcher
-    # в rob_box_supervisor и публикует в /avatar/tars/panel_url.
+    # панель метрик TARS 2 (operator.admin, ADR-0085): данные достаёт супервизор
     "ShowMetricsTool",
     # #4516: чтение ROS-графа (ros_list, topic_echo, topic_stats) и VESC из ROS
     "RosListTool",

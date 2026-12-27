@@ -78,10 +78,10 @@ def test_empty_rules_give_no_prompt() -> None:
 @pytest.mark.parametrize(
     ("alias", "needle"),
     [
-        ("cpu", "process_cpu_seconds_total"),
-        ("процессор", "process_cpu_seconds_total"),
-        ("memory", "process_resident_memory_bytes"),
-        ("память", "process_resident_memory_bytes"),
+        ("cpu", "container_cpu_usage_seconds_total"),
+        ("процессор", "container_cpu_usage_seconds_total"),
+        ("memory", "container_memory_working_set_bytes"),
+        ("память", "container_memory_working_set_bytes"),
         ("llm_latency", "voice_llm_request_duration_seconds"),
         ("stt_latency", "voice_stt_recognize_duration_seconds"),
         ("tts_latency", "voice_tts_synthesize_duration_seconds"),
@@ -99,7 +99,7 @@ def test_show_metrics_aliases_resolve(alias: str, needle: str) -> None:
 
 def test_cpu_alias_is_percent_of_a_rate_not_cumulative_seconds() -> None:
     expr = QUERY_ALIASES["cpu"]
-    assert expr.startswith("100 * rate(") and "[5m]" in expr
+    assert expr.startswith("100 * ") and "rate(" in expr and "[5m]" in expr
 
 
 @pytest.mark.parametrize(

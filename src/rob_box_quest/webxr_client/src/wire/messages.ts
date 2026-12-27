@@ -231,10 +231,12 @@ export type JsonEvent =
       status: "ok" | "empty" | "error" | string;
       datasource: string;
       query: string;
+      title: string;
       note: string;
       summary: string;
       series: TarsPanelSeries[];
       lines: TarsPanelLogLine[];
+      available: string[];
       url: string;
       error: string;
       ts_ms: number;
