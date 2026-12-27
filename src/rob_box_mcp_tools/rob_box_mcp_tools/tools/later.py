@@ -6,10 +6,12 @@
 защёлкнутой темой :data:`PLAN_TOPIC` при каждом изменении: без него на «хватит, больше не объезжай» робот не знал, что отменять.
 
 Откуда просили - из хода диалога, а не от модели (``llm_adapter.TURN_CONTEXT_ARGS``): дело из чата вернётся в тот же чат.
+
+На проводе зарядки (``charging``) отложенную поездку робот не начинает, а говорит, что пора. Дела проверок - e2e и стенда HIL - в бой
+не переходят (:meth:`LaterTool.trial`).
 """
 
-import os
-from typing import Any, List, Optional
+from typing import Any, Callable, List
 
 from rob_box_dialog.later import Later
 from rob_box_dialog_host.later_registry import TOPIC as PLAN_TOPIC
@@ -28,9 +30,9 @@ class LaterTool(MCPTool):
     event_source = "inproc:later"
     tick_s = TICK_S
 
-    def __init__(self, node: Any = None, path: str = "", book: Optional[Later] = None) -> None:
+    def __init__(self, node: Any = None, path: str = "", charging: Callable[[], bool] = lambda: False) -> None:
         super().__init__(node)
-        self.book = book if book is not None else Later(path, zone=robot_zone(), log=self.log_info, tell=self._tell)
+        self.book = Later(path, zone=robot_zone(), log=self.log_info, tell=self._tell, charging=charging)
 
     @property
     def name(self) -> str:
@@ -117,6 +119,10 @@ class LaterTool(MCPTool):
                                known_speaker_name or "", heard_text or "")
         return MCPToolResult(success=reply.done, data=reply.data(), message=reply.said,
                              error=None if reply.done else reply.reason)
+
+    def trial(self, on: bool) -> None:
+        """Режим e2e владельца включили или выключили (``mcp_server._apply_e2e_mode``)."""
+        self.book.trial(on)
 
     def tick(self) -> None:
         """Чей срок подошёл - диалогу. Слушать ещё некому (диалог перезапускается) - дело ждёт."""

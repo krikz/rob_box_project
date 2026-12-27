@@ -32,6 +32,7 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy, DurabilityPolicy
 from std_msgs.msg import String
 from rob_box_dialog import knowledge as _dialog_kn
+from rob_box_core.battery import on_charger
 from rob_box_core.e2e_mode import E2EModeFollower
 from rob_box_core.tools_db import TOOLS_E2E_DB_DEFAULT, tools_db_path, waypoint_db_path
 import json
@@ -400,8 +401,9 @@ def _stage_backing(request: RequestMusicTool, mood: str) -> Dict[str, Any]:
 
 def _attach_later(node: Any) -> Any:
     """ADR-0182 - ``later``: таймер, напоминание, «через пять минут поезжай в столовую». Раз в секунду тул смотрит, чей
-    срок подошёл, и отдаёт дело диалогу."""
-    later = LaterTool(node, str(node.get_parameter("later_file").value or ""))
+    срок подошёл, и отдаёт дело диалогу. На проводе ли робот - по напряжению тула батареи."""
+    later = LaterTool(node, str(node.get_parameter("later_file").value or ""),
+                      charging=lambda: on_charger(node.battery_tool.volts))
     node.registry.register(later)
     node.create_timer(later.tick_s, later.tick)
     return later
@@ -1251,6 +1253,7 @@ class MCPServer(Node):
             )
             return False
 
+        self._later.trial(enabled)  # «каждые десять минут объезжай этаж» из проверок в бою не поедет (ADR-0182)
         # WARNING, не info: смена активной БД памяти обязана быть видна в
         # `docker logs voice-assistant` без фильтров (issue #2750 — то же
         # решение у speaker_id_node._apply_e2e_mode).

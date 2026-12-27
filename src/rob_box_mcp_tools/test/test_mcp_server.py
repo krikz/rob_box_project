@@ -276,8 +276,9 @@ def test_deeds_for_later_live_in_a_file_and_the_clock_of_the_node_checks_them(mo
     class _Later:
         name, tick_s = "later", 1.0
 
-        def __init__(self, _node, path):
+        def __init__(self, _node, path, charging):
             paths.append(path)
+            self.charging = charging
 
         def tick(self):
             """Чей срок подошёл."""
@@ -287,9 +288,14 @@ def test_deeds_for_later_live_in_a_file_and_the_clock_of_the_node_checks_them(mo
         registry=_FakeRegistry(),
         get_parameter=lambda name: _FakeParameter({"later_file": "/data/later.json"}[name]),
         create_timer=lambda period, tick: timers.append((period, tick)),
+        battery_tool=types.SimpleNamespace(volts=None),
     )
     later = module._attach_later(node)
     assert (node.registry.tools, paths, timers) == (["later"], ["/data/later.json"], [(1.0, later.tick)])
+    told = []
+    for node.battery_tool.volts in (None, 38.4, 41.1):
+        told.append(later.charging())
+    assert told == [False, False, True], "на проводе робот сам не едет, а напряжения ещё нет - не повод стоять"
 
 
 @pytest.mark.unit
