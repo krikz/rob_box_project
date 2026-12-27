@@ -1355,12 +1355,13 @@ check "off: voice-assistant остался с WAYPOINT_DB_PATH — отказ (r
 
 # rob_box_core.tools_db - ядро диалога, пакет пина (#4932): копии src/rob_box_core в монорепо нет. Файл - из
 # поставленного пакета, а без него (задание shellcheck без python-ядра) - тот же файл тега пина с GitHub, как
-# speech_segmentation.yaml в G-Bridge-Protocol-Drift. Не скачался - пустой файл, проверки ниже краснеют.
+# speech_segmentation.yaml в G-Bridge-Protocol-Drift. Не скачался - пустой файл, проверки ниже краснеют; GitHub
+# отвечает 503 минутами (27.12.2026, #7353), поэтому повторы - с паузами до минуты.
 TOOLS_DB_PY=$(python3 -c 'import importlib.util as u, os; s = u.find_spec("rob_box_core"); print(os.path.join(list(s.submodule_search_locations)[0], "tools_db.py") if s else "")' 2>/dev/null || true)
 if [ -z "$TOOLS_DB_PY" ] || [ ! -f "$TOOLS_DB_PY" ]; then
     CORE_PIN=$(grep -oE 'rob_box_dialog_core@v[0-9.]+' "$REPO_ROOT/docker/sound/voice_assistant/Dockerfile" | head -1 | cut -d@ -f2)
     TOOLS_DB_PY="$WORK/tools_db.py"
-    curl -fsSL --retry 3 "https://raw.githubusercontent.com/krikz/rob_box_dialog_core/${CORE_PIN}/src/rob_box_core/rob_box_core/tools_db.py" \
+    curl -fsSL --retry 6 --retry-all-errors "https://raw.githubusercontent.com/krikz/rob_box_dialog_core/${CORE_PIN}/src/rob_box_core/rob_box_core/tools_db.py" \
         -o "$TOOLS_DB_PY" || : > "$TOOLS_DB_PY"
 fi
 TOOLS_DEFAULT=$(sed -n 's/^TOOLS_DB_DEFAULT = "\(.*\)"$/\1/p' "$TOOLS_DB_PY" | tr -d '\r')

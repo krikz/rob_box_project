@@ -12,8 +12,6 @@
 
 Usage:
   python3 e2e_audio_metrics.py /path/to/recording.wav > audio_metrics.json
-  # путь опционально: если не задан — ищет последний /tmp/e2e_v2_*/recording.wav
-  # или /tmp/dialog_e2e_*.wav
 
 Output: JSON {"rms_dbfs":..., "peak_dbfs":..., "silence_ratio":...,
              "duration_s":..., "mic_working":..., "samples_analyzed":N,
@@ -24,7 +22,6 @@ Stdlib-only: PEP 668 не нарушается.
 from __future__ import annotations
 
 import json
-import os
 import re
 import struct
 import subprocess
@@ -32,24 +29,10 @@ import sys
 import wave
 from pathlib import Path
 
-# Константы калибровки (документированы в ADR-0015 / VOICE_COMMANDS_RESEARCH.md):
+# Константы калибровки (откуда взялись — .github/e2e/VOICE_COMMANDS_RESEARCH.md):
 MIC_WORKING_THRESHOLD_DB = -50.0   # RMS > -50dB FS → микрофон работал
 SILENCE_THRESHOLD_DB = -40.0       # RMS < -40dB FS в этом окне → тишина
 WINDOW_MS = 100                     # анализ по 100ms окнам (10 окон/сек)
-
-
-def _latest_wav() -> Path | None:
-    """Best-effort: найти последний recording.wav."""
-    candidates: list[Path] = []
-    for pattern in ("/tmp/e2e_v2_*/recording.wav", "/tmp/dialog_e2e_*.wav",
-                    "/tmp/recording.wav", "/tmp/voice_e2e_*.wav"):
-        for p in Path("/tmp").glob(pattern):
-            candidates.append(p)
-    # Также ищем под симлинками (часто dialog_e2e_X.wav → e2e_v2_X/recording.wav)
-    if not candidates:
-        return None
-    candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-    return candidates[0]
 
 
 def _rms_dbfs(samples: list[int]) -> float:
@@ -185,17 +168,12 @@ def ffmpeg_ebur128(wav_path: Path) -> dict | None:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) > 1 and not argv[1].startswith("-"):
-        path = Path(argv[1])
-    else:
-        path = _latest_wav()
-        if path is None:
-            print(json.dumps({"error": "no recording.wav found in /tmp/e2e_v2_* or /tmp/dialog_e2e_*"}),
-                  file=sys.stdout)
-            return 0  # НЕ падаем — это просто диагностика, без wav метрик нет
-
+    if len(argv) != 2:
+        print("нужен путь к записи: e2e_audio_metrics.py recording.wav", file=sys.stderr)
+        return 2
+    path = Path(argv[1])
     metrics = compute_metrics(path)
-    if "error" not in metrics and path is not None:
+    if "error" not in metrics:
         ebur = ffmpeg_ebur128(path)
         if ebur is not None:
             metrics["ffmpeg_ebur128"] = ebur

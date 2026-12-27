@@ -113,7 +113,7 @@ def test_workflow_has_no_numeric_robot_network_address():
 
 def test_every_ssh_to_sound_pi_names_the_port():
     commands = [line for line in WORKFLOW.splitlines() if "ros2@${E2E_ROBOT_HOST}" in line]
-    assert len(commands) == 5, "изменилось число обращений workflow к Sound Pi — проверь порт в каждом"
+    assert len(commands) == 4, "изменилось число обращений workflow к Sound Pi — проверь порт в каждом"
     for line in commands:
         assert '-p "${E2E_ROBOT_SSH_PORT}"' in line, f"обращение к Sound Pi без порта проброса: {line.strip()}"
 

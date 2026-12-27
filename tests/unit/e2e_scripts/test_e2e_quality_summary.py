@@ -201,7 +201,7 @@ class TestStepTally:
         assert rec["detail"] == "no_accept"
 
     def test_stdout_marker_contract_preserved(self):
-        """ADR-0015: пост-валидатор читает stdout-маркер, его ломать нельзя."""
+        """Строку E2E_STEP в выводе читает марафон (scripts/e2e/marathon_markers.sh), её ломать нельзя."""
         rc, out, err = run_bash(
             "\n".join([STUBS, extract_function("emit_step"), 'emit_step "s1 OK"', ""])
         )
