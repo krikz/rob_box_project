@@ -497,6 +497,22 @@ class TestTelegramBridge(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(published.source, Utterance.SOURCE_TELEGRAM)
         self.assertEqual(published.chat_id, -5269346516)
 
+    def test_a_key_from_the_chat_reaches_neither_the_dialog_nor_the_operator_agent(self) -> None:
+        """27.12.2026: ключ Tailscale из чата прошёл в реплику и лёг в журналы голоса и восприятия."""
+        body = "x7Q2" * 9
+        text = "Клод, поставь: tailscale up --auth-key=" + "tskey-" + "auth-" + body
+
+        self.node.forward_to_stt(text, chat_id=42)
+        self.node.publish_avatar_command(text, chat_id=42)
+
+        said = self._publisher_for("/voice/stt/utterance").publish.call_args.args[0].text
+        self.assertEqual(said, "Клод, поставь: tailscale up --auth-key=tskey-auth-***")
+        command = self._publisher_for("/avatar/command").publish.call_args.args[0].data
+        self.assertIn("tskey-auth-***", command)
+        self.assertNotIn(body, command)
+        logged = " ".join(str(call) for call in self.node.get_logger.return_value.mock_calls)
+        self.assertNotIn(body, logged)
+
     def test_publish_tts_goes_through_speech_client_as_telegram(self) -> None:
         """ADR-0150 PR-3: реплика из Telegram - один SpeechRequest (агент telegram),
         а не JSON в старые голосовые топики (``/voice/tts/*``, ``/voice/dialogue/*``)."""

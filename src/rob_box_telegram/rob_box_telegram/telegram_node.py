@@ -40,6 +40,7 @@ from . import bot_errors, polling_guard
 from .camera_cache import CameraCache
 from .camera_on_demand import OnDemandCameraSubscriptions
 from .command_menu import publish_menu
+from .inbox import hide_secrets
 from .handlers import commands as _cmds
 from .handlers.callbacks import callback_handler
 from .handlers.messages import (
@@ -406,6 +407,7 @@ class TelegramNode(Node):
     def forward_to_stt(self, text: str, chat_id: int, message_id: Optional[int] = None) -> None:
         if not text:
             return
+        text = hide_secrets(text)  # дальше — журналы трёх контейнеров, модель и память
         # Issue #1195 — источник реплики: source=telegram + chat_id. По ним dialog_node (PR-12a #3706) отдаёт её
         # телеграм-агенту этого чата, и ответ приходит в чат. chat_id обязателен: реплику без чата диалог считает
         # сказанной роботу вслух, и ответ звучит в комнате (так отвечали кнопки меню).
@@ -432,6 +434,7 @@ class TelegramNode(Node):
         """
         if not text or not text.strip():
             return None
+        text = hide_secrets(text)
         try:
             payload = build_command(
                 source="telegram",

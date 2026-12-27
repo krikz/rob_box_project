@@ -10,12 +10,17 @@
 ``reply_to`` - текст сообщения, на которое человек ответил реплаем (до 200 знаков). ``file`` - вложение (фото, документ,
 голосовое) владельца, сохранённое в контейнере: координатор забирает его ``docker cp telegram-bot:<путь> .`` (токена
 бота в пути и в логе нет).
+
+Ключи доступа прячет :func:`hide_secrets`: в логе и в диалоге от ключа остаётся начало и ``***``, а сообщение
+владельца целиком лежит файлом (``file=``). 27.12.2026 ключ Tailscale из чата лёг открытым текстом в журналы трёх
+контейнеров.
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 from typing import Any, Optional
 
@@ -36,6 +41,21 @@ MAX_FILE_BYTES = 20 * 1024 * 1024
 #: Длина цитаты реплая в строке.
 QUOTE_MAX = 200
 
+#: Ключи, которые видно по началу: Tailscale, GitHub, Slack, Yandex Cloud, Google, OpenAI и похожие; токен бота
+#: Telegram и JWT. Пароль без такого начала код не узнает — его присылают файлом. Те же ключи в журнале, который
+#: читает ТАРС, прячет ``rob_box_voice/utils/redact.py`` (в этом контейнере его нет); общий набор сверяет тест.
+_SECRET_RE = re.compile(
+    r"\b(?P<kind>tskey-(?:[a-z]+-)?|github_pat_|gh[opsur]_|xox[abprs]-|AQVN|AIza)[A-Za-z0-9_-]{12,}"
+    r"|\b(?P<sk>sk-)(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{20,}"
+    r"|\b\d{8,10}:[A-Za-z0-9_-]{30,}"
+    r"|\beyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}"
+)
+
+
+def hide_secrets(text: str) -> str:
+    """Текст, где от каждого ключа осталось начало и ``***``: видно, что за ключ, а сам он не утёк."""
+    return _SECRET_RE.sub(lambda found: f"{found['kind'] or found['sk'] or ''}***", text or "")
+
 
 def _one_line(text: str) -> str:
     return " ⏎ ".join(part.strip() for part in (text or "").strip().splitlines())
@@ -53,14 +73,15 @@ def quote_of(message: Any) -> str:
 def tg_in_line(chat_id: int, text: str, reply_to: str = "", file: str = "", edited: bool = False) -> str:
     """``📨 [tg-in] chat_id=<id> coordinator=<true|false> [edited=true] [file=<путь>] [reply_to=<цитата>] text=<текст>``;
     переводы строк - `` ⏎ `` (одна строка). Флаг ``coordinator`` смотрит только на текст самого сообщения."""
-    body = _one_line(text)
+    body = _one_line(hide_secrets(text))
     flag = "true" if is_coordinator_call(body) else "false"
     fields = f"chat_id={int(chat_id)} coordinator={flag}"
     if edited:
         fields += " edited=true"
     if file:
         fields += f" file={file}"
-    quote = _one_line(reply_to)[:QUOTE_MAX].replace("text=", "text:")  # `text=` внутри цитаты сломал бы разбор строки
+    # `text=` внутри цитаты сломал бы разбор строки
+    quote = _one_line(hide_secrets(reply_to))[:QUOTE_MAX].replace("text=", "text:")
     if quote:
         fields += f" reply_to={quote}"
     return f"{TG_IN_MARK} {fields} text={body}"
@@ -105,6 +126,14 @@ def save_attachment(data: bytes, message_id: int, ext: str, root: str = INBOX_DI
         return None
     _prune(root, KEEP_FILES)
     return path
+
+
+def stash_secret(text: str, message_id: int, chat_id: int, root: str = INBOX_DIR) -> str:
+    """Сообщение владельца с ключом — целиком в файл контейнера: ключ координатору нужен, а журналу нет.
+    Путь или ``""`` (ключа нет, чат не владельца, диск не пишется)."""
+    if int(chat_id) not in SAVE_ATTACHMENTS_FOR or hide_secrets(text) == text:
+        return ""
+    return save_attachment(text.encode("utf-8"), int(message_id), "txt", root) or ""
 
 
 def attachment_of(message: Any) -> Optional[tuple]:

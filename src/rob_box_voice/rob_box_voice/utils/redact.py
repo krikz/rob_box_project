@@ -207,7 +207,7 @@ _ENV_SECRET_COLON_RE = re.compile(
 _CLI_FLAG_RE = re.compile(
     r"""
     (?P<flag>
-        --(?:api[_-]?key|token|secret|password|access[_-]?token|sig|signature)
+        --(?:api[_-]?key|auth[_-]?key|token|secret|password|access[_-]?token|sig|signature)
     )
     \s*=\s*
     (?P<value>[^\s'"\]\)]+)
@@ -223,7 +223,9 @@ _BARE_JWT_RE = re.compile(
     r"\beyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b"
 )
 
-# ``sk-…`` style OpenAI-compatible API keys; ``xoxb-…`` Slack; ``ghp_…`` GitHub.
+# ``sk-…`` style OpenAI-compatible API keys; ``xoxb-…`` Slack; ``ghp_…`` GitHub;
+# ``tskey-…`` Tailscale, ``AQVN…`` Yandex Cloud, ``AIza…`` Google, токен бота Telegram.
+# Те же ключи на входе из чата прячет ``rob_box_telegram/inbox.py``; общий набор сверяет её тест.
 # These vendors publish the prefix as part of the secret, so it is safe to
 # match on the prefix and the fact that the rest is alphanumeric/dash.
 #
@@ -237,7 +239,8 @@ _BARE_JWT_RE = re.compile(
 # a vendor prefix.
 _VENDOR_PREFIX_RE = re.compile(
     r"(?:sk-[A-Za-z0-9*_-]{8,}|sk_live_[A-Za-z0-9_-]{12,}|sk_test_[A-Za-z0-9_-]{12,}"
-    r"|xox[baprs]-[A-Za-z0-9*_-]{8,}|ghp_[A-Za-z0-9_-]{12,}|gho_[A-Za-z0-9_-]{12,})"
+    r"|xox[baprs]-[A-Za-z0-9*_-]{8,}|gh[opsur]_[A-Za-z0-9_-]{12,}|github_pat_[A-Za-z0-9_-]{12,}"
+    r"|tskey-[A-Za-z0-9_-]{12,}|AQVN[A-Za-z0-9_-]{12,}|AIza[A-Za-z0-9_-]{12,}|\b\d{8,10}:[A-Za-z0-9_-]{30,})"
 )
 
 
