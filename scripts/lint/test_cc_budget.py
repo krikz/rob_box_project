@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Self-tests for scripts/lint/cc_budget.py (ADR-0021 R1, ADR-0021-r1).
+"""Self-tests for scripts/lint/cc_budget.py (ADR-0145 §3.1).
 
 Same convention as ``test_cc_budget_refs.py``: the guard's own correctness is
 protected by tests, so a future refactor cannot silently re-open a hole.

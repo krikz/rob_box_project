@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Class-size budget guard (ADR-0145; complements ADR-0021 R1 per-method CC budget).
+"""Class-size budget guard (ADR-0145 §3.2; complements the per-method CC budget, §3.1).
 
-Why: ADR-0021 bounds only the cyclomatic complexity of a *single method*.
+Why: ``cc_budget.py`` bounds only the cyclomatic complexity of a *single method*.
 Authors "extracted" code into more private methods of the SAME class, every
 method stayed under CC 15 and the class kept growing: ``DialogueNode`` went
 from 4062 LOC / 74 methods (18.08) to 9872 LOC / 218 methods, WMC 1184.
@@ -21,9 +21,9 @@ grandfathered in ``class_budget_baseline.json`` and ratcheted:
   * WMC or methods grew                 -> FAIL (extract into a separate module/class;
                                            same-class private helpers do not reduce it);
   * WMC/methods shrank                  -> FAIL (refresh with ``--update-baseline``
-                                           in the same PR, ratchet as ADR-0021-r1 R-1b);
+                                           in the same PR, ratchet as ADR-0145 R-1b);
   * in baseline but no longer big       -> FAIL (remove it from the baseline);
-  * in baseline but class not found     -> FAIL (phantom, ADR-0021-r1 R-1c).
+  * in baseline but class not found     -> FAIL (phantom, ADR-0145 R-1c).
 
 Scope: the same packages as ``cc_budget.py`` (``_PACKAGE_ROOTS``).  With explicit
 paths only the scanned files are considered (no false phantoms).

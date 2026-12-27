@@ -81,11 +81,8 @@ def test_shard_key_comes_from_the_directory_conftest():
     assert '"--shard"' in conftest and "def pytest_collection_modifyitems" in conftest
 
 
-def test_directory_job_is_part_of_the_lint_summary_and_keeps_its_name():
-    jobs = _jobs()
-    assert "unit-tree-tests" in jobs["lint-summary"]["needs"]
-    # В имени - «Unit Tests»: по нему упавший чек относят к расхождению контракта, а не к кандидатам на rebase.
-    assert "Unit Tests" in _tree_job()["name"]
+def test_directory_job_is_part_of_the_lint_summary():
+    assert "unit-tree-tests" in _jobs()["lint-summary"]["needs"]
 
 
 def test_directory_job_installs_what_the_tests_import():

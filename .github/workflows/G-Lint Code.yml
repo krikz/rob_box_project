@@ -41,10 +41,6 @@ jobs:
   # (python-lint / unit-offline-tests / repo-guards), каждая со своим setup.
   # Здесь: linters + лёгкие guard-скрипты (не pytest/unittest, <= 3 с).
   # Шаги перенесены дословно; порядок внутри job'ы тот же, что был в одной цепочке.
-  #
-  # Display name job'ов содержит слова из DRIFT-regex merge-gate и
-  # pr_contract_drift_bot.sh (unit|lint|code quality): упавший чек классифицируется
-  # как contract_drift, а не как rebase_candidate. Менять имена - с оглядкой на них.
   # ============================================================================
   python-lint:
     name: Python Code Quality
@@ -572,7 +568,6 @@ jobs:
   # #4932 шаг 1: ядро диалога (rob_box_core, _llm, _harness, _dialog, _dialog_host, _music) - пакет по пину
   # Dockerfile голоса, а не копия src/: копию из чекаута доли убирают до прогона, иначе вставки src/<пакет> в
   # sys.path в тестах молча брали бы её.
-  # В имени задания есть «Unit Tests» - см. замечание про DRIFT-regex в начале файла.
   # ============================================================================
   unit-tree-tests:
     name: Offline Unit Tests — tests/unit ${{ matrix.shard }}/2
@@ -660,30 +655,28 @@ jobs:
           # пина Dockerfile голоса.
           bash scripts/testing/install_dialog_core.sh
 
-      # ADR-0021 R1 / issue #1984, #2077, #2186: CC-budget guard across the six
+      # ADR-0145 §3.1 / issue #1984, #2077, #2186: CC-budget guard across the six
       # active packages (rob_box_voice, rob_box_supervisor, rob_box_mcp_tools, rob_box_quest,
       # rob_box_perception, rob_box_telegram; see _PACKAGE_ROOTS in cc_budget.py;
       # ядро диалога - в своём репозитории, #4932). Hard gate (no continue-on-error) —
       # new code with CC>15 (CC>20 for __init__) must fail the lint. Existing
       # over-limit methods are grandfathered in scripts/lint/cc_budget_baseline.json
       # (refactor cards track their removal).
-      - name: CC-budget guard (ADR-0021)
+      - name: CC-budget guard (ADR-0145)
         run: |
           python scripts/lint/cc_budget.py
 
-      # ADR-0021 R1 / issue #2186: каждый новый exemption в
+      # ADR-0145 §3.1 / issue #2186: каждый новый exemption в
       # cc_budget_baseline.json обязан иметь запись в _refactor_cards с
       # ссылкой на type:tech-debt issue, иначе refactor-карточка не
       # заведена — а значит гард не сработает и сложность будет расти
       # молча (issue #2186, WSSServer._on_json_cmd дожил до CC=107).
       # Hard gate (no continue-on-error): без ref-card PR падает.
-      # Полная сетевая проверка (--verify-remote) делается отдельным
-      # шагом ниже; локальная — дешёвая структурная валидация.
-      - name: CC-budget ref-card guard (ADR-0021 R1)
+      - name: CC-budget ref-card guard (ADR-0145)
         run: |
           python scripts/lint/cc_budget_refs.py
 
-      # ADR-0145: class-size budget. ADR-0021 bounds only per-method CC, so code
+      # ADR-0145 §3.2: class-size budget. The guard above bounds only per-method CC, so code
       # was "extracted" into more private methods of the SAME class (DialogueNode:
       # 4062 LOC/74 methods on 18.08 -> 9872 LOC/218 methods, WMC 1184). A class is
       # big if WMC>80 or methods>40; existing big classes are grandfathered in
