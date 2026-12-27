@@ -6,12 +6,14 @@
 попытка повторяется.
 
 Вместо ``python3`` скрипту подставлен шим: ``-m pip install`` ведёт себя по плану (ok / fail / hang) и пишет номер попытки,
-``python3 -`` (проверка, что ядро из пакета пина) читает stdin и выходит с 0.
+``python3 -`` (проверка, что ядро из пакета пина) читает stdin и выходит с 0, ``python3 -c`` (какое ядро стоит) отвечает
+версией из ``FAKE_CORE``.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -19,7 +21,9 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "testing" / "install_dialog_core.sh"
+REPO = Path(__file__).resolve().parents[3]
+SCRIPT = REPO / "scripts" / "testing" / "install_dialog_core.sh"
+DOCKERFILE = REPO / "docker" / "sound" / "voice_assistant" / "Dockerfile"
 BASH = shutil.which("bash")
 
 pytestmark = pytest.mark.skipif(
@@ -44,12 +48,18 @@ if [ "$1" = "-" ]; then
   cat > /dev/null
   exit 0
 fi
+if [ "$1" = "-c" ]; then
+  [ -n "$FAKE_CORE" ] && echo "$FAKE_CORE" && exit 0
+  exit 1
+fi
 echo "unexpected python3 call: $*" >&2
 exit 2
 """
 
 
-def _run(tmp_path: Path, plan: str, attempts: int = 3) -> tuple[subprocess.CompletedProcess, int, str]:
+def _run(
+    tmp_path: Path, plan: str, attempts: int = 3, core: str = ""
+) -> tuple[subprocess.CompletedProcess, int, str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     shim = bin_dir / "python3"
@@ -61,6 +71,7 @@ def _run(tmp_path: Path, plan: str, attempts: int = 3) -> tuple[subprocess.Compl
         **os.environ,
         "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
         "FAKE_PIP_PLAN": plan,
+        "FAKE_CORE": core,
         "FAKE_PIP_COUNTER": str(counter),
         "FAKE_PIP_ENV": str(env_dump),
         "DIALOG_CORE_PIP_ATTEMPTS": str(attempts),
@@ -95,6 +106,20 @@ def test_all_attempts_failed_exits_with_the_last_code(tmp_path):
     assert result.returncode == 1
     assert made == 3
     assert "не встало за 3 попыток (код 1" in result.stderr
+
+
+def test_the_core_of_the_pin_is_not_installed_twice(tmp_path):
+    """Окружение живёт между прогонами (смотритель логов, раннер e2e): клон нужен, только когда сменился пин."""
+    pin = re.search(r"rob_box_dialog_core@v([\w.-]+)", DOCKERFILE.read_text(encoding="utf-8"))[1]
+    result, made, _ = _run(tmp_path, "fail", core=pin)
+    assert result.returncode == 0, result.stderr
+    assert made == 0
+
+
+def test_an_older_core_is_replaced(tmp_path):
+    result, made, _ = _run(tmp_path, "ok", core="0.0.1")
+    assert result.returncode == 0, result.stderr
+    assert made == 1
 
 
 def test_attempts_are_configurable(tmp_path):

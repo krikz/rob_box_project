@@ -3724,8 +3724,6 @@ PY
 #                                     сравнение идёт подстрокой по каждому
 #                                     варианту, знаки ? . ( ) значат себя.
 #   voice_changed:        bool       — set_voice сменил голос с дефолта
-#   response_max_ms:      int        — T_total не должен превышать (если
-#                                     найден e2e_timing.json)
 #   discovery_tools:      list[str]  — issue #2406: каждый tool должен быть
 #                                     вызван ДО первого голосового ответа
 #                                     (verbal-only LLM answer regression guard)
@@ -3799,8 +3797,7 @@ from e2e_tool_match import step_verdict
 acc = json.loads(os.environ["ACC_JSON"])
 with open(os.environ["LOGS_FILE"], encoding="utf-8", errors="replace") as _f:
     logs = _f.read()
-result = step_verdict(acc, logs, label=os.environ.get("STEP_LABEL", ""),
-                      timing_path=os.environ.get("OUT_DIR", "") + "/timing.json")
+result = step_verdict(acc, logs, label=os.environ.get("STEP_LABEL", ""))
 print(json.dumps(result, ensure_ascii=False, indent=2))
 PY
     # Итоговый rc — из acceptance.json (pass → 0)
@@ -3942,8 +3939,7 @@ elif [ -n "$SCENARIO_FILE" ]; then
     #                         "must_not_call":["request_music"],
     #                         "expected_keywords":["песня"],
     #                         # issue #2406: тул ДО голосового ответа
-    #                         "discovery_tools":["register_speaker"],
-    #                         "response_max_ms":60000},
+    #                         "discovery_tools":["register_speaker"]},
     #           # issue #2809 — условный ответ на переспрос личности:
     #           "when_robot_asked":"Саш.*это ты|это ты.*Саш",
     #           "required_question":true,

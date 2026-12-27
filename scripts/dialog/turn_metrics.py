@@ -4,8 +4,8 @@
     python scripts/dialog/turn_metrics.py <log> [--per-turn]
     python scripts/dialog/turn_metrics.py --db <e2e.db>      # диалог v2: таблица dialog_events (PR-8 #3702)
 
-Считает на каждый ход (``🚀 [turn]`` у v1, ``📊 [turn]`` у v2): вызовы LLM, STT -> первая реплика TTS (мс), число
-схем тулов в вызове (``tools(N)``), токены на вызов LLM (``🧮 [prompt] tokens=N``, #3696), вопросы о личности в речи,
+Считает на каждый ход (``🚀 [turn]`` у v1, ``📊 [turn]`` у v2): вызовы LLM, STT -> первая реплика ушла в синтез и
+STT -> первый звук (мс, ``SpeechEvent started``), число схем тулов в вызове (``tools(N)``), токены на вызов LLM (``🧮 [prompt] tokens=N``, #3696), вопросы о личности в речи,
 записи бэклога, отданные LLM (``[backlog] flushed`` / ``recent_unaddressed`` у v1, ``[backlog] pickup`` у v2).
 Печатает p50/p95/max и markdown-таблицу A1/A2/A5. Рантайм робота скрипт не трогает и не импортирует.
 
@@ -61,6 +61,7 @@ def _stat_row(label: str, values: Sequence[float], digits: int = 0) -> str:
 def render(turns: Sequence[logparse.Turn], lines: Sequence[logparse.LogLine]) -> str:
     llm = [float(t.llm_calls) for t in turns]
     lat = [t.stt_to_first_tts_ms for t in turns if t.stt_to_first_tts_ms is not None]
+    sound = [t.stt_to_first_sound_ms for t in turns if t.stt_to_first_sound_ms is not None]
     vis = [float(t.tools_visible) for t in turns if t.tools_visible is not None]
     tokens = [float(n) for t in turns for n in t.prompt_tokens]
     over = [b for t in turns for b in t.prompt_over]
@@ -74,7 +75,8 @@ def render(turns: Sequence[logparse.Turn], lines: Sequence[logparse.LogLine]) ->
         "| Метрика | ходов | p50 | p95 | max |",
         "|---|---|---|---|---|",
         _stat_row("A1 `llm_calls` на ход (вызовов LLM)", llm),
-        _stat_row("A2 `stt_to_first_tts_ms` (мс, ходы с озвучкой)", lat),
+        _stat_row("A2 `stt_to_first_tts_ms` (мс, реплика ушла в синтез)", lat),
+        _stat_row("A2 `stt_to_first_sound_ms` (мс, первый звук; порог p50 ≤ 4000, p95 ≤ 8000)", sound),
         _stat_row("A5 `prompt_tokens` на вызов LLM (порог p50 ≤ 12000, max ≤ 20000)", tokens),
         _stat_row("A5 `tools_visible` (схем тулов в вызове, ≤ 12)", vis),
         "",
@@ -91,15 +93,15 @@ def render(turns: Sequence[logparse.Turn], lines: Sequence[logparse.LogLine]) ->
 
 def render_per_turn(turns: Sequence[logparse.Turn]) -> str:
     out = [
-        "| # | STT-строка | 🚀-строка | вход | llm_calls | stt→TTS мс | tools_visible | токены вызовов | тулы хода "
+        "| # | STT-строка | 🚀-строка | вход | llm_calls | stt→TTS мс | stt→звук мс | tools_visible | токены вызовов | тулы хода "
         "| вопр. личности | бэклог |",
-        "|---|---|---|---|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for t in turns:
         text = ("(ретрай) " if t.retry else "") + (t.stt_text or "-").replace("|", "/")[:40]
         out.append(
             f"| {t.index} | {t.anchor_line} | {t.start_line} | {text} | {t.llm_calls} | "
-            f"{_fmt(t.stt_to_first_tts_ms)} | {t.tools_visible if t.tools_visible is not None else 'n/a'} | "
+            f"{_fmt(t.stt_to_first_tts_ms)} | {_fmt(t.stt_to_first_sound_ms)} | {t.tools_visible if t.tools_visible is not None else 'n/a'} | "
             f"{','.join(map(str, t.prompt_tokens)) or '-'} | {', '.join(t.tools_requested) or '-'} | {len(identity_questions(t))} | {t.backlog_entries} |"
         )
     return "\n".join(out)

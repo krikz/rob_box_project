@@ -377,7 +377,7 @@ class TestWorkflowSurfacesNumbers:
 
     @pytest.mark.parametrize(
         "name",
-        ["E2E timing metrics (response speed)", "Summary"],
+        ["Turn metrics (response speed)", "Turn-failure verdicts (offline, no texts)", "Summary"],
     )
     def test_reporting_steps_are_not_skipped_on_fail(self, name):
         """Скип-каскад: у шага без `if:` действует неявное `if: success()`."""

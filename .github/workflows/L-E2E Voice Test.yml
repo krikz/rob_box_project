@@ -128,6 +128,9 @@ jobs:
     # непонятно даже, докуда дошли. Лучше дать запас, чем гадать по
     # обрезанному логу.
     timeout-minutes: 60
+    env:
+      # Всё, что прогон кладёт в артефакты.
+      ART_DIR: /tmp/e2e_artifacts_${{ github.run_id }}
 
     steps:
       - name: Trigger source (issue #1527)
@@ -147,6 +150,17 @@ jobs:
           TBC_CLEAN=$(printf '%s' "$TRIGGERED_BY_CARD" | tr -d '\r\n')
           TBR_CLEAN=$(printf '%s' "$TRIGGERED_BY_REASON" | tr -d '\r\n')
           echo "🔧 Triggered by: ${TBS_CLEAN} / agent=${TBA_CLEAN} / card=${TBC_CLEAN} / reason=${TBR_CLEAN}"
+
+      # /tmp раннера — это /tmp katana, он живёт между прогонами. Поэтому у прогона свой каталог: из общих имён в
+      # артефакт с 22.12 попадал отчёт прошлого прогона. Чужое старше двух недель стирается: за два месяца набралось
+      # 1600 штук, 16 ГБ, а артефакты GitHub хранит 14 дней.
+      - name: Results directory of this run, old ones off the disk
+        run: |
+          rm -rf "$ART_DIR"
+          mkdir -p "$ART_DIR"
+          find /tmp -mindepth 1 -maxdepth 1 \( -name 'e2e_*' -o -name 'dialog_e2e_*' -o -name 'voice_e2e_*' \) \
+            -mtime +14 -exec rm -rf {} + || true
+
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
@@ -429,7 +443,7 @@ jobs:
             "IFS= read -r YANDEX_API_KEY; IFS= read -r MINIMAX_API_KEY; export YANDEX_API_KEY MINIMAX_API_KEY; \
              eval \"\$(ssh-agent -s)\" > /dev/null; trap 'ssh-agent -k > /dev/null' EXIT; ssh-add -q - || exit 1; \
              export ROBOT_HOST='${E2E_ROBOT_HOST}'; export ROBOT_SSH_PORT='${E2E_ROBOT_SSH_PORT}'; export GITHUB_RUN_ID='${RID}'; export E2E_SERIES_ID='${SERIES_CLEAN}'; \
-             ${CMD} 2>&1 | tee /tmp/e2e_atomic_out.log"
+             ${CMD} 2>&1 | tee /tmp/e2e_atomic_out_${RID}.log"
 
       # Вердикт считает харнесс, один раз (ADR-0015): verdict.txt — PASS или FAIL, summary.json — причина. Здесь его читают
       # и переводят на слова; журнал робота второй раз не судят. Каталог назван номером прогона, чужой вердикт сюда не
@@ -472,41 +486,35 @@ jobs:
             echo "Failed" > "$LOG"
           echo "Log lines: $(wc -l < "$LOG")"
 
-      - name: E2E timing metrics (response speed)
+      # Тот же разбор журнала, что у приёмки диалога (ADR-0150 §14): вызовы модели на ход, реплика → первый звук,
+      # токены. Текстов реплик в таблице нет.
+      - name: Turn metrics (response speed)
         if: ${{ always() }}
-        env:
-          # Ретро t_4cf2811e: voice_text может нести trailing \r. Sanitize.
-          VOICE_TEXT: ${{ inputs.voice_text }}
         run: |
-          RID="${{ github.run_id }}"
-          VTXT_RAW="$VOICE_TEXT"
-          # voice_text — multi-line, режем ТОЛЬКО \r (LF — легитимный контент).
-          VTXT=$(printf '%s' "$VTXT_RAW" | tr -d '\r')
-          # Текст — для step summary, JSON — в артефакт (issue #1396)
-          python3 scripts/ci/e2e/e2e_timing.py "/tmp/voice_e2e_${RID}.log" "${VTXT}" \
-            | tee /tmp/e2e_timing.txt
-          python3 scripts/ci/e2e/e2e_timing.py "/tmp/voice_e2e_${RID}.log" "${VTXT}" --json \
-            > /tmp/e2e_timing.json 2>/dev/null || echo '{"error":"timing json failed","partial_data":true}' > /tmp/e2e_timing.json
-          # В каталог артефактов его кладёт шаг «Collect e2e artifacts»: он этот каталог сначала стирает.
           {
-            echo "### ⏱ Response timing (команда → ответ)"
-            cat /tmp/e2e_timing.txt
-          } >> "$GITHUB_STEP_SUMMARY"
+            echo "### Ходы прогона"
+            echo ""
+            python3 scripts/dialog/turn_metrics.py "/tmp/voice_e2e_${{ github.run_id }}.log"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # #4512 (шаг 1 PR #4603): офлайн-вердикты детекторов сбоя хода («робот глух», «ход без речи») по логу акта.
-      # Репо публичное: в артефакт и сводку идут только счётчики и коды причин, без текстов реплик.
-      # Отчёт не красит акт (continue-on-error, rc всегда 0).
+      # #4512: «робот глух» и «ход без речи» по журналу акта. Репо публичное: в артефакт и сводку идут только счётчики
+      # и коды причин. Прогон этот шаг не красит.
       - name: Turn-failure verdicts (offline, no texts)
         if: ${{ always() }}
         continue-on-error: true
+        timeout-minutes: 5
         run: |
-          RID="${{ github.run_id }}"
-          python3 scripts/ci/e2e/turn_failures_summary.py "/tmp/voice_e2e_${RID}.log" /tmp/e2e_turn_failures.json \
-            | tee /tmp/e2e_turn_failures.txt || echo '{"error":"turn_failures_summary failed"}' > /tmp/e2e_turn_failures.json
+          # Детекторам нужны таблицы ядра диалога, а копии ядра в репозитории с 22.12 нет (#6858). Окружение с ним
+          # живёт на раннере и обновляется, когда сменился пин.
+          python3 -m venv /tmp/e2e_core_venv
+          export PATH="/tmp/e2e_core_venv/bin:$PATH"
+          bash scripts/testing/install_dialog_core.sh
           {
-            echo "### Сбои хода (детекторы #4512)"
-            cat /tmp/e2e_turn_failures.txt
-          } >> "$GITHUB_STEP_SUMMARY"
+            echo ""
+            echo "### Сбои хода"
+            python3 scripts/ci/e2e/turn_failures_summary.py "/tmp/voice_e2e_${{ github.run_id }}.log" \
+              "$ART_DIR/turn_failures.json"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
       # Issue #1381: артефакты прикладываются и при FAIL. Каталог прогона с katana копируется на раннер, его читают шаги ниже.
       - name: Collect e2e artifacts from build machine
@@ -514,9 +522,6 @@ jobs:
         run: |
           RID="${{ github.run_id }}"
           RUN_DIR="/tmp/e2e_v2_${RID}"
-          ART_DIR="/tmp/e2e_artifacts_${RID}"
-          rm -rf "$ART_DIR"
-          mkdir -p "$ART_DIR/e2e_v2_${RID}"
 
           # Только каталог этого прогона: из соседних в артефакт попадали чужие записи (#1506). Имена файлов в нём
           # латинские (safe_label), другие upload-artifact не примет. rsync, а не scp: новый OpenSSH отвергает путь
@@ -527,19 +532,8 @@ jobs:
           else
             echo "WARN: $RUN_DIR на katana нет — харнесс упал раньше, чем его создал"
           fi
-          scp $E2E_SSH "ros2@${E2E_HOST}:/tmp/e2e_atomic_out.log" "$ART_DIR/e2e_atomic_out.log" \
+          scp $E2E_SSH "ros2@${E2E_HOST}:/tmp/e2e_atomic_out_${RID}.log" "$ART_DIR/e2e_atomic_out.log" \
             || echo "WARN: вывода харнесса на katana нет"
-
-          # Посчитанное на раннере шагами выше.
-          if [ -f /tmp/e2e_timing.json ]; then
-            cp -f /tmp/e2e_timing.json "$ART_DIR/timing.json"
-          fi
-          # turn_failures.json (#4512): счётчики вердиктов детекторов хода, без текстов.
-          if [ -f /tmp/e2e_turn_failures.json ]; then
-            cp -f /tmp/e2e_turn_failures.json "$ART_DIR/turn_failures.json"
-          fi
-
-          find "$ART_DIR" -type f -printf "%s\t%p\n" | sort -k2
 
       # Артефактов три, файлы в них не повторяются: запись, журнал робота, всё остальное от прогона. Сбой загрузки
       # прошедший акт не красит (#4136): судит шаг «Verdict», а не доставка.
@@ -560,9 +554,7 @@ jobs:
         continue-on-error: true
         with:
           name: e2e-voice-logs-${{ github.run_id }}
-          path: |
-            /tmp/voice_e2e_${{ github.run_id }}.log
-            /tmp/e2e_timing.txt
+          path: /tmp/voice_e2e_${{ github.run_id }}.log
           retention-days: 7
           if-no-files-found: warn
 
@@ -586,19 +578,19 @@ jobs:
       - name: E2E quality summary (Step Summary)
         # Цифры, которые до этого существовали только внутри скачиваемых
         # zip-артефактов: сколько шагов прошло, что сказал GATE-1, какой RMS у
-        # записи, сошлась ли она с golden, сколько миллисекунд занял цикл.
+        # записи, сошлась ли она с golden.
         # `if: always()` обязателен: на FAIL это единственный способ увидеть,
         # ЧТО именно не прошло, не скачивая архив.
         if: ${{ always() }}
         run: |
           RID="${{ github.run_id }}"
-          SUMMARY_JSON="/tmp/e2e_artifacts_${RID}/e2e_v2_${RID}/summary.json"
+          SUMMARY_JSON="$ART_DIR/e2e_v2_${RID}/summary.json"
           if [ ! -f "$SUMMARY_JSON" ]; then
             echo "## E2E: сводка недоступна" >> "$GITHUB_STEP_SUMMARY"
             echo "Харнесс не оставил \`summary.json\` (упал до конца прогона или на 249 старая версия)." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          python3 - "$SUMMARY_JSON" /tmp/e2e_timing.json >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          python3 - "$SUMMARY_JSON" >> "$GITHUB_STEP_SUMMARY" <<'PY'
           import json, sys
 
 
@@ -611,7 +603,6 @@ jobs:
 
 
           summary = load(sys.argv[1])
-          timing = load(sys.argv[2]).get("metrics_ms") or {}
           steps = summary.get("steps") or {}
           gate1 = summary.get("gate1") or {}
           audio = summary.get("audio") or {}
@@ -652,11 +643,6 @@ jobs:
                   "OK" if baseline.get("pass") else "расхождение",
                   baseline.get("keyword_match_pct"),
               ))
-          if timing:
-              print("| Задержка ответа | %s ms (STT→LLM %s, LLM→TTS %s) |" % (
-                  timing.get("total_latency_ms"), timing.get("stt_to_llm_ms"),
-                  timing.get("llm_to_tts_start_ms"),
-              ))
 
           failed = steps.get("failed_labels") or []
           if failed:
@@ -696,13 +682,6 @@ jobs:
           echo "- Scenario: \`$SCENARIO_FILE_CLEAN\`" >> $GITHUB_STEP_SUMMARY
           echo "- Acceptance (ADR-0022 GATE-1): \`$ACCEPTANCE_FILE_CLEAN\`" >> $GITHUB_STEP_SUMMARY
           echo "- Patterns: \`$PATTERNS_CLEAN\`" >> $GITHUB_STEP_SUMMARY
-
-      # /tmp у раннера общая с katana, и каждый прогон оставлял там запись, журналы и два каталога: за два месяца
-      # набралось 1600 штук, 16 ГБ. Сами артефакты GitHub хранит 14 дней, дольше незачем и здесь.
-      - name: Old results — off the disk
-        if: ${{ always() }}
-        continue-on-error: true
-        run: find /tmp -mindepth 1 -maxdepth 1 \( -name 'e2e_*' -o -name 'dialog_e2e_*' \) -mtime +14 -exec rm -rf {} +
 
       # Ключи не остаются на сборочной машине между прогонами (#5400). Шаг последний: ssh идёт до конца работы.
       - name: Remove the keys (#5400)
