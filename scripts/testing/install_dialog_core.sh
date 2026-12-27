@@ -7,7 +7,8 @@
 # В CI задания G-Run Tests зовут скрипт в контейнере rob-box-ci:humble (root, системный pip - как в образе).
 # Локально - в своём venv: `python3 -m venv .venv && . .venv/bin/activate && scripts/testing/install_dialog_core.sh`.
 #
-# Проверка в конце: ядро импортируется не из src/ этого чекаута - иначе тесты молча шли бы на копии.
+# Версия пина уже стоит (venv смотрителя логов, раннер e2e) - ставить нечего, остаётся проверка в конце: ядро
+# импортируется не из src/ этого чекаута - иначе тесты молча шли бы на копии.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -30,8 +31,9 @@ PIP_BACKOFF="${DIALOG_CORE_PIP_BACKOFF:-10}"
 export GIT_HTTP_LOW_SPEED_LIMIT="${GIT_HTTP_LOW_SPEED_LIMIT:-1000}"
 export GIT_HTTP_LOW_SPEED_TIME="${GIT_HTTP_LOW_SPEED_TIME:-30}"
 
+HAVE="$(python3 -c 'from importlib import metadata; print(metadata.version("rob-box-dialog-core"))' 2>/dev/null || true)"
 attempt=1
-while true; do
+while [ "v$HAVE" != "$PIN" ]; do
   rc=0
   timeout --kill-after=10 "$PIP_TIMEOUT" \
     python3 -m pip install --no-cache-dir --retries 3 --timeout 30 \

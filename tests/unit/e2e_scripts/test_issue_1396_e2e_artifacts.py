@@ -6,12 +6,10 @@
 Скрипты:
   - scripts/ci/e2e/e2e_audio_metrics.py
   - scripts/ci/e2e/e2e_baseline_diff.py
-  - scripts/ci/e2e/e2e_timing.py
 """
 from __future__ import annotations
 
 import json
-import re
 import struct
 import subprocess
 import sys
@@ -181,63 +179,3 @@ class TestBaselineDiff:
             pytest.skip(".github/e2e/golden отсутствует (пока пустой)")
         # Иначе — мы не можем протестировать без заранее созданного golden.
         pytest.skip("нужен golden/<slug>.wav для проверки авто-поиска")
-
-
-# ─────────────────────────── e2e_timing.py ───────────────────────────
-SAMPLE_DOCKER_LOG = """\
-[1000.0] 🎤 Получена фраза: 2.00с (32000 bytes)
-[1000.8] ✅ ПРИНЯТО: Робот, привет как дела
-[1000.85] 📥 LLM INPUT: ...
-[1002.5] 🔊 Синтез через tts_node
-[1003.5] [INFO] TTS finished success=True duration=1.20s
-[1004.7] ✅ Воспроизведение завершено
-"""
-
-
-class TestTiming:
-    def test_text_mode_human_readable(self, tmp_path: Path):
-        log = tmp_path / "voice.log"
-        log.write_text(SAMPLE_DOCKER_LOG, encoding="utf-8")
-        result = _run(["e2e_timing.py", str(log), "Робот, привет как дела"])
-        assert result.returncode == 0
-        assert "T_total" in result.stdout
-        assert "COMMAND:" in result.stdout
-        assert "Робот, привет как дела" in result.stdout
-
-    def test_json_mode_machine_readable(self, tmp_path: Path):
-        log = tmp_path / "voice.log"
-        log.write_text(SAMPLE_DOCKER_LOG, encoding="utf-8")
-        result = _run(["e2e_timing.py", str(log), "Робот, привет как дела", "--json"])
-        assert result.returncode == 0
-        d = json.loads(result.stdout)
-        assert d["voice_text"] == "Робот, привет как дела"
-        assert d["recognized"] == "Робот, привет как дела"
-        # Проверяем, что ключи из issue #1396 есть в JSON
-        m = d["metrics_ms"]
-        for key in ("wake_to_stt_end_ms", "stt_to_llm_ms", "llm_to_tts_start_ms",
-                    "tts_to_playback_end_ms", "total_latency_ms"):
-            assert key in m, f"missing metric: {key}"
-
-        # Конкретные значения по синтетическому логу
-        # wake (1000.0) → accept (1000.8) = 800ms
-        assert m["wake_to_stt_end_ms"] == 800.0
-        # accept (1000.8) → llm_in (1000.85) = 50ms
-        assert m["stt_to_llm_ms"] == 50.0
-        # wake (1000.0) → tts_ok (1003.5) = 3500ms
-        assert m["total_latency_ms"] == 3500.0
-
-    def test_partial_log_marks_partial(self, tmp_path: Path):
-        log = tmp_path / "empty.log"
-        log.write_text("", encoding="utf-8")
-        result = _run(["e2e_timing.py", str(log), "x", "--json"])
-        d = json.loads(result.stdout)
-        assert d.get("partial_data") is True
-
-    def test_text_mode_compatible_signature(self, tmp_path: Path):
-        """Старый вызов (без --json) из L-E2E Voice Test.yml всё ещё работает."""
-        log = tmp_path / "v.log"
-        log.write_text(SAMPLE_DOCKER_LOG, encoding="utf-8")
-        # Прямой вызов — тот, что в старом workflow
-        result = _run(["e2e_timing.py", str(log), "voice"])
-        assert result.returncode == 0
-        assert "SUMMARY_MARKER T_total_ms" in result.stdout

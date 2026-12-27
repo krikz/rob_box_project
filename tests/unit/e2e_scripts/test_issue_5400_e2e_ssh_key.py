@@ -48,7 +48,7 @@ def _step(name: str) -> str:
 def _launch() -> str:
     """Команда, которой раннер запускает харнесс на katana."""
     step = _step("E2E voice test (atomic harness)")
-    end = '| tee /tmp/e2e_atomic_out.log"'
+    end = '| tee /tmp/e2e_atomic_out_${RID}.log"'
     return step[step.index("{ printf"): step.index(end) + len(end)]
 
 
@@ -148,7 +148,7 @@ def test_the_harness_gets_the_keys_by_stdin(tmp_path, agent_home, key_is_good, y
         "E2E_ROBOT_SSH_PORT": "2222", "RID": "77", "YKEY": yandex, "MMKEY": minimax, "SERIES_CLEAN": "",
         "CMD": f"{harness} --text 'Робот, привет'",
     }
-    launch = _launch().replace("/tmp/e2e_atomic_out.log", str(tmp_path / "out.log"))
+    launch = _launch().replace("/tmp/e2e_atomic_out_${RID}.log", str(tmp_path / "out.log"))
 
     result = subprocess.run(["bash", "-e", "-c", launch], env=environment, capture_output=True, text=True, timeout=60)
 

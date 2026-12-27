@@ -5,7 +5,7 @@
 # stt_node.py:923 печатает маркер приёма фразы так:
 #     self.get_logger().info(f"✅ ПРИНЯТО ({source}): {text}")
 # то есть в логе робота стоит `✅ ПРИНЯТО (respeaker): Робот, ...`.
-# Тег источника добавлен в 6e016325f (wake-роутер, #2011). Четыре места в
+# Тег источника добавлен в 6e016325f (wake-роутер, #2011). Несколько мест в
 # e2e-харнессе искали строку БЕЗ тега и не находили ничего:
 #
 #   1. e2e_voice_test.sh:parse_transcript — grep '✅ ПРИНЯТО:' →
@@ -20,9 +20,8 @@
 #      симптом не всплывал только потому, что сам preflight был мёртвым
 #      кодом. После его починки это дало бы вечный SKIP всех шагов
 #      expect="wake-gated" — тихо «зелёный» прогон, не проверяющий ничего.
-#   4. e2e_timing.py — recognized в timing.json и step summary пуст.
 #
-# Ни один из четырёх случаев не ронял прогон. Именно поэтому дрейф жил
+# Ни один из этих случаев не ронял прогон. Именно поэтому дрейф жил
 # месяцами: сломанный grep выглядит как «события не было».
 #
 # КАК ПРОВЕРЯЕМ. Строка-образец рендерится из f-string, взятого ИЗ САМОГО
@@ -42,9 +41,8 @@ HARNESS="$REPO_ROOT/scripts/ci/e2e/e2e_voice_test.sh"
 # Вердикт acceptance (#3906) живёт в e2e_tool_match.step_verdict: heredoc харнесса его только зовёт.
 VERDICT="$REPO_ROOT/scripts/ci/e2e/e2e_tool_match.py"
 WAKE="$REPO_ROOT/scripts/ci/e2e/e2e_voice_wake_gate.sh"
-TIMING="$REPO_ROOT/scripts/ci/e2e/e2e_timing.py"
 
-for f in "$NODE" "$HARNESS" "$VERDICT" "$WAKE" "$TIMING"; do
+for f in "$NODE" "$HARNESS" "$VERDICT" "$WAKE"; do
     [ -f "$f" ] || { printf '❌ отсутствует: %s\n' "$f"; exit 1; }
 done
 
@@ -60,7 +58,7 @@ SAMPLE_TEXT="Робот, как меня зовут?"
 printf 'CHECK 1: формат маркера ПРИНЯТО читается из stt_node.py\n'
 FMT="$(grep -oE 'f"✅ ПРИНЯТО[^"]*"' "$NODE" | head -1 | sed -E 's/^f"//; s/"$//')"
 if [ -z "$FMT" ]; then
-    bad "stt_node.py: не нашёл f-string с «✅ ПРИНЯТО». Маркер переименовали? Тогда правь и паттерны в e2e_voice_test.sh / e2e_voice_wake_gate.sh / e2e_timing.py — иначе e2e перестанет видеть приём фразы и НЕ упадёт."
+    bad "stt_node.py: не нашёл f-string с «✅ ПРИНЯТО». Маркер переименовали? Тогда правь и паттерны в e2e_voice_test.sh / e2e_voice_wake_gate.sh / e2e_tool_match.py — иначе e2e перестанет видеть приём фразы и НЕ упадёт."
     FMT='✅ ПРИНЯТО ({source}): {text}'
 else
     ok "stt_node.py печатает: $FMT"
@@ -121,10 +119,10 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# CHECK 4. Питоновские паттерны (acceptance-чекер в харнессе + e2e_timing.py).
+# CHECK 4. Питоновский паттерн acceptance-чекера.
 # ---------------------------------------------------------------------------
-printf 'CHECK 4: питоновские паттерны извлекают фразу\n'
-python3 - "$VERDICT" "$TIMING" "$LINE" "$LEGACY" "$SAMPLE_TEXT" <<'PY' || fails=$((fails + 1))
+printf 'CHECK 4: питоновский паттерн извлекает фразу\n'
+python3 - "$VERDICT" "$LINE" "$LEGACY" "$SAMPLE_TEXT" <<'PY' || fails=$((fails + 1))
 import pathlib, re, sys
 
 for stream in (sys.stdout, sys.stderr):
@@ -133,34 +131,22 @@ for stream in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-harness, timing, line, legacy, sample = sys.argv[1:6]
+checker, line, legacy, sample = sys.argv[1:5]
 bad = 0
-for label, path in (("e2e_tool_match.step_verdict (acceptance)", harness), ("e2e_timing.py", timing)):
-    src = pathlib.Path(path).read_text(encoding="utf-8")
-    m = re.search(r're\.search\(r"(✅ ПРИНЯТО[^"]*)"', src)
-    if not m:
-        print(f"  ❌ {label}: не нашёл re.search с «✅ ПРИНЯТО»")
-        bad += 1
+source = pathlib.Path(checker).read_text(encoding="utf-8")
+found = re.search(r're\.search\(r"(✅ ПРИНЯТО[^"]*)"', source)
+if not found:
+    print("  ❌ e2e_tool_match.step_verdict: не нашёл re.search с «✅ ПРИНЯТО»")
+    sys.exit(1)
+pattern = found.group(1)
+for vname, vline in (("живой формат с тегом", line), ("старый формат без тега", legacy)):
+    hit = re.search(pattern, vline)
+    got = (hit.group(1) or "").strip() if hit and hit.groups() else ""
+    if got == sample:
+        print(f"  ✅ e2e_tool_match.step_verdict / {vname} — извлёк «{got}»")
         continue
-    pattern = m.group(1)
-    try:
-        rx = re.compile(pattern)
-    except re.error as exc:
-        print(f"  ❌ {label}: паттерн не компилируется ({exc}): {pattern}")
-        bad += 1
-        continue
-    for vname, vline in (("живой формат с тегом", line), ("старый формат без тега", legacy)):
-        hit = rx.search(vline)
-        if not hit or not hit.groups():
-            print(f"  ❌ {label} / {vname}: не извлёк фразу (паттерн: {pattern})")
-            bad += 1
-            continue
-        got = (hit.group(1) or "").strip()
-        if got != sample:
-            print(f"  ❌ {label} / {vname}: извлёк «{got}», ожидалось «{sample}»")
-            bad += 1
-            continue
-        print(f"  ✅ {label} / {vname} — извлёк «{got}»")
+    print(f"  ❌ e2e_tool_match.step_verdict / {vname}: извлёк «{got}», ожидалось «{sample}» (паттерн: {pattern})")
+    bad += 1
 sys.exit(1 if bad else 0)
 PY
 

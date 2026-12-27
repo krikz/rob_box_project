@@ -4,8 +4,8 @@
 #
 # Ставится на машину, которая всегда включена и видит Loki katana: хост студии (таймер docker/studio/log-watch.timer).
 # Детекторы берут таблицы ядра диалога (rob_box_dialog.knowledge), а копии ядра в монорепо с 22.12 нет (#4932, #6858):
-# ядро ставится пакетом пина в свой venv, тем же скриптом, что в CI (scripts/testing/install_dialog_core.sh), и
-# переставляется, когда пин в Dockerfile голоса сменился.
+# ядро ставится пакетом пина в свой venv, тем же скриптом, что в CI (scripts/testing/install_dialog_core.sh). Он же
+# переставляет его, когда пин в Dockerfile голоса сменился.
 #
 #   LOG_WATCH_DIR   каталог итогов вне репо (по умолчанию ~/log-watcher): json/<дата>.json, journal/, daily.log
 #   LOG_WATCH_VENV  venv с ядром (по умолчанию $LOG_WATCH_DIR/venv)
@@ -30,15 +30,9 @@ fi
 # shellcheck disable=SC1091
 . "$VENV/bin/activate"
 
-PIN="$(grep -oE "rob_box_dialog_core@[A-Za-z0-9._-]+" "$ROOT/docker/sound/voice_assistant/Dockerfile" | head -1 | cut -d@ -f2)"
-HAVE="$(python3 -c 'from importlib import metadata; print(metadata.version("rob-box-dialog-core"))' 2>/dev/null || true)"
-if [ -z "$PIN" ]; then
-    log "пин ядра не найден в Dockerfile голоса — сводки не будет"
+if ! bash "$ROOT/scripts/testing/install_dialog_core.sh" >>"$OUT/daily.log" 2>&1; then
+    log "ядро диалога не встало — сводки не будет, причина строками выше"
     exit 1
-fi
-if [ "v${HAVE}" != "$PIN" ] && [ "${HAVE}" != "$PIN" ]; then
-    log "ядро диалога: ${HAVE:-нет} → $PIN"
-    bash "$ROOT/scripts/testing/install_dialog_core.sh" >>"$OUT/daily.log" 2>&1
 fi
 
 cd "$ROOT"
