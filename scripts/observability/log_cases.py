@@ -36,6 +36,9 @@ import log_requests as lr  # noqa: E402
 import turn_failures as tf  # noqa: E402
 
 from rob_box_dialog import knowledge as kn  # noqa: E402
+from rob_box_dialog.grammar import match  # noqa: E402
+from rob_box_dialog.heard import repair  # noqa: E402
+from rob_box_dialog.session import SessionSnapshot  # noqa: E402
 from rob_box_dialog.words import name_tokens  # noqa: E402
 
 SCHEMA = 2
@@ -67,6 +70,8 @@ _FILLER: Set[str] = {
     w.lower().replace("ё", "е") for w in (*kn.GRAMMAR_FILLER, *kn.STOP_LEAD_WORDS, *kn.ADDRESS_FILLER_WORDS)
 }
 _WAKE: Set[str] = {w.lower().replace("ё", "е") for w in (*kn.WAKE_SLIP_TARGETS, *kn.MUSIC_ADDRESS_WORDS)}
+#: Разговор, в котором ничего не происходит: музыки нет, вопросов нет - команда понятна сама по себе.
+_QUIET = SessionSnapshot(agent="personality", session_id="log-watch", epoch=0, started_at=0.0)
 
 
 def _iso(ts: float) -> str:
@@ -183,6 +188,17 @@ def _odd_code(tokens: Sequence[str]) -> Optional[str]:
     missing = tuple(sorted({key for _, key in near}))
     extra_n = len(extra) - len(near)
     return f"missing={','.join(missing) or '-'};extra={extra_n};heard={','.join(heard) or '-'}"
+
+
+def _misheard(text: str) -> Optional[str]:
+    """Код странного распознавания принятой фразы - такой, какой она дошла до робота: без обращения и с починкой ядра
+    (``heard.repair``: «говорю нормально» - это «говори нормально»). Команду, которую ядро поняло само, без модели,
+    робот расслышал: в карточку #7152 такие шли и после починки."""
+    words = text.split()
+    while words and set(name_tokens(words[0])) <= _WAKE:
+        words = words[1:]
+    heard = repair(" ".join(words)).text
+    return None if match(heard, _QUIET) is not None else _odd_code(name_tokens(heard))
 
 
 def _widened_tools(line: str) -> Tuple[str, ...]:
@@ -309,7 +325,7 @@ def _coded(line: str, ts: float) -> List[Found]:
     if attempt and tf.stt_cloud_failed(attempt.group(1)):
         out.append(Found(CASE_STT_CLOUD, "no_answer", ts))
     text = _accepted_text(line)
-    code = _odd_code(name_tokens(text)) if text else None
+    code = _misheard(text) if text else None
     if code is not None:
         out.append(Found(CASE_ODD, code, ts, sample=text))
     return out

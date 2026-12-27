@@ -212,6 +212,25 @@ def test_perform_speaks_through_its_owner():
     assert tf.detect(turn(0.0, extra=[E(0.5, tf.PERFORM, "t1")])) == []
 
 
+def test_an_animal_cry_instead_of_words_from_the_robot_log_is_the_answer():
+    """«Отвечай звуками» (#5542, 27.12.2026 05:14Z): слов у хода нет, ответ — крик. Крика не нашлось — ход молчал."""
+    head = "[dialog_node-3] [INFO] [%s] [dialog_node]: "
+    lines = [
+        head % "1798348441.219204439" + "🧭 [turn-v2] форма команды: закрыты=['passed'] тулы=- turn=8248ebaaf171",
+        head % "1798348442.556118218" + "🔇 [sound-answer] клип 'alligator'",
+        head % "1798348442.558819360" + "📊 [turn] turn_id=8248ebaaf171 epoch=0 agent=personality stage=done "
+        "status=finished latency_ms=1348 llm_calls=1 llm_provider=deepseek tokens=13448 reason=-",
+    ]
+    assert tf.detect(tf.events_from_log(lines)) == []
+    without = [line.replace("клип 'alligator'", "клипа нет (каталог пуст)") for line in lines]
+    assert kinds(tf.detect(tf.events_from_log(without))) == [(tf.NO_SPEECH, "empty")]
+
+
+def test_a_cry_long_after_the_turn_is_not_its_answer():
+    events = [*turn(0.0), E(1.0 + tf.SPEECH_GRACE_S + 1.0, tf.SOUND_ANSWER)]
+    assert kinds(tf.detect(events)) == [(tf.NO_SPEECH, "empty")]
+
+
 def test_sound_or_face_on_request_is_an_answer():
     events = turn(0.0, extra=[E(0.5, tf.EXECUTED, "t1", "play_animation", "done")])
     assert tf.detect(events) == []
