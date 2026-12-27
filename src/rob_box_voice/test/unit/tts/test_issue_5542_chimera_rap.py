@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
@@ -18,7 +19,7 @@ import pytest
 from rob_box_dialog.knowledge import SPEECH_RELEASE_TAIL_S
 from rob_box_music.render.chimera import VOICE_LEAD_S
 from rob_box_voice.tts_providers import ChimeraTTSProvider
-from rob_box_voice.tts_providers.chimera import SAMPLE_RATE
+from rob_box_voice.tts_providers.chimera import SAMPLE_RATE, SPEECH_RATE
 from rob_box_voice.tts_providers.chimera_verse import verse_lines, verse_seed
 
 BAR_S = 240 / 90  # такт петли битбокса
@@ -41,6 +42,20 @@ def _syllables(line):
     return items
 
 
+class _Speaking(io.BytesIO):
+    """Движок, читающий обычной речью: полсекунды звука в stdout."""
+
+    def __init__(self):
+        super().__init__(np.full(SAMPLE_RATE // 2, 0.3 * 32767).astype("<i2").tobytes())
+        self.stdout, self.stderr = self, io.BytesIO()
+
+    def wait(self):
+        return 0
+
+    def kill(self):
+        pass
+
+
 class _Engine:
     """Подмена CLI: слоги, речь (тон) и ноты (щелчок на первой доле, потом тихий тон на длину строки)."""
 
@@ -51,15 +66,17 @@ class _Engine:
         self.calls.append(command[1:])
         if command[1] == "syllables":
             return subprocess.CompletedProcess(command, 0, json.dumps(_syllables(command[2])).encode(), b"")
-        if command[2] == "notes":
-            if self.broken:
-                return subprocess.CompletedProcess(command, 1, b"", b"3 syllables for 4 notes")
-            with open(command[3], encoding="utf-8") as spec:
-                self.specs.append(json.load(spec))
-            self._write(command[4], self._line(self.specs[-1]))
-        else:
-            self._write(command[3], np.full(SAMPLE_RATE // 2, 0.3))
+        assert command[2] == "notes"
+        if self.broken:
+            return subprocess.CompletedProcess(command, 1, b"", b"3 syllables for 4 notes")
+        with open(command[3], encoding="utf-8") as spec:
+            self.specs.append(json.load(spec))
+        self._write(command[4], self._line(self.specs[-1]))
         return subprocess.CompletedProcess(command, 0, b"ok", b"")
+
+    def popen(self, command, stdout, stderr):
+        self.calls.append(command[1:])
+        return _Speaking()
 
     @staticmethod
     def _line(spec):
@@ -86,13 +103,13 @@ def _provider(engine):
     log = SimpleNamespace(lines=[])
     log.info = log.warning = log.error = log.lines.append
     host = SimpleNamespace(refusal=lambda: "", binary_path=lambda: "chimera")
-    return ChimeraTTSProvider(logger=log, host=host, run=engine, warm=False), log
+    return ChimeraTTSProvider(logger=log, host=host, run=engine, popen=engine.popen, warm=False), log
 
 
 def _clicks(sound):
     """Секунды, на которых стоят щелчки."""
     loud = np.flatnonzero(np.abs(sound) > 0.5)
-    return [float(at) / SAMPLE_RATE for at in loud[np.diff(loud, prepend=-SAMPLE_RATE) > SAMPLE_RATE // 10]]
+    return [float(at) / SPEECH_RATE for at in loud[np.diff(loud, prepend=-SPEECH_RATE) > SPEECH_RATE // 10]]
 
 
 def test_every_line_enters_on_a_sixteenth_of_the_backing():
@@ -114,7 +131,7 @@ def test_the_verse_leaves_the_speech_owner_time_before_the_next_bar():
     """Владелец речи отпускает реплику через ``SPEECH_RELEASE_TAIL_S``: длиннее запись — следующий куплет встал бы
     тактом позже, и в рэпе была бы дыра."""
     sound = _provider(_Engine())[0].verse_np(VERSE, BAR_S)
-    assert len(sound) / SAMPLE_RATE + SPEECH_RELEASE_TAIL_S < 4 * BAR_S
+    assert len(sound) / SPEECH_RATE + SPEECH_RELEASE_TAIL_S < 4 * BAR_S
     assert sound.dtype == np.float32 and abs(float(sound[-1])) < 1e-3  # край без щелчка
 
 
@@ -127,7 +144,7 @@ def test_what_is_not_a_verse_or_was_not_sung_is_read_as_speech(text, engine):
     не спел, не оставляет робота молчать."""
     provider, log = _provider(engine)
     sound = provider.verse_np(text, BAR_S)
-    assert len(sound) == SAMPLE_RATE // 2 and engine.verbs()[-1] == "render speech"
+    assert len(sound) == pytest.approx(SPEECH_RATE // 2, abs=160) and engine.verbs()[-1] == "render speech"
     assert any("без флоу" in line and "читаю речью" in line for line in log.lines)
 
 

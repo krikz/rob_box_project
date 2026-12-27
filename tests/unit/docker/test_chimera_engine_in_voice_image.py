@@ -57,6 +57,16 @@ def test_the_engine_is_built_with_the_named_patch_of_the_station() -> None:
     assert -1 not in places and places == sorted(places), dict(zip(steps, places))
 
 
+def test_the_engine_speaks_while_it_counts_and_the_image_proves_it() -> None:
+    """``render speech -`` — наша заплата (#5492). Без неё движок написал бы файл «-.wav», а в динамик адаптер отдал бы
+    строку отчёта вместо отсчётов."""
+    patch = (REPO / "docker" / "sound" / "voice_assistant" / "chimera_speech_stream.patch").read_text(encoding="utf-8")
+    assert "fn to_stdout(v: &mut HumanVoice, total: usize)" in patch
+    assert "COPY docker/sound/voice_assistant/chimera_speech_stream.patch /tmp/speech_stream.patch" in _stage()
+    assert "git apply /tmp/engine.patch /tmp/creature_score.patch /tmp/speech_stream.patch" in _stage()
+    assert 'test "$(/opt/chimera/chimera render speech - "a" male --fast | wc -c)" -gt 48000' in DOCKERFILE
+
+
 def test_the_stage_cross_compiles_on_the_build_machine_not_under_qemu() -> None:
     """Сборка Rust под qemu — десятки минут; стадия идёт на платформе сборочной машины и линкуется статически."""
     assert re.search(r"^FROM --platform=\$BUILDPLATFORM rust:[\d.]+ AS chimera$", DOCKERFILE, re.MULTILINE)

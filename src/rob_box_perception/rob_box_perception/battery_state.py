@@ -22,6 +22,9 @@
 
 «Нет данных» - не «полная батарея»: нет напряжения (нет joint, ``<= 0``, NaN,
 устарело) -> ``present=False`` и ``NaN`` в числовых полях.
+
+Предупреждения (``DrainWatch``). 27.12.2026 робот простоял без провода 34 минуты и погас
+молча: пороги ждали 20 %, а платы гасли при 31 %. Теперь он говорит заранее, вслух и в чат.
 """
 
 from __future__ import annotations
@@ -29,7 +32,7 @@ from __future__ import annotations
 import math
 from typing import NamedTuple, Optional
 
-from rob_box_core.battery import valid_voltage, voltage_to_fraction
+from rob_box_core.battery import minutes_left, on_charger, valid_voltage, voltage_to_fraction
 
 #: Через сколько секунд без свежего напряжения считаем данные устаревшими.
 DEFAULT_STALE_S = 5.0
@@ -164,3 +167,33 @@ class VoltageLog:
                 f'замеров {self._count}')
         self._clear()
         return line
+
+
+#: Предупреждения: (за сколько минут до отключения плат, какими словами). Минуты - по замеру стоящего робота
+#: (``rob_box_core.battery``), в езде выйдет раньше. За двенадцать успеть дойти с проводом, за пять - добежать.
+WARNINGS = (
+    (12.0, 'Батарея садится: минут через десять я выключусь. Поставьте меня на зарядку.'),
+    (5.0, 'Батарея почти пустая, через пять минут выключусь. Вставьте провод зарядки.'),
+)
+#: Провод вставили после предупреждения: слышно, что контакт есть.
+CHARGING_AGAIN = 'Спасибо, заряжаюсь.'
+
+
+class DrainWatch:
+    """Когда сказать о батарее: каждое предупреждение - один раз, пока робот не вернётся на зарядку."""
+
+    def __init__(self):
+        """Начать со знания «ничего ещё не сказано»."""
+        self._said = math.inf  # минуты последнего сказанного предупреждения
+
+    def step(self, volts, smoothed) -> Optional[str]:
+        """Что сказать сейчас (``None`` - ничего): остаток - по сглаженным вольтам, провод виден сразу по сырым."""
+        if on_charger(volts):
+            warned, self._said = self._said < math.inf, math.inf
+            return CHARGING_AGAIN if warned else None
+        left = minutes_left(smoothed)
+        due = [warning for warning in WARNINGS if left is not None and left <= warning[0] < self._said]
+        if not due:
+            return None
+        self._said, words = min(due)  # включили уже севшим - сразу последнее, а не оба подряд
+        return words

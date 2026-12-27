@@ -224,12 +224,11 @@ def test_engine_refusal_asks_only_adapters_that_can_refuse():
 
 class _Chimera:
     sample_rate = 48000
-    sentence_pause_s = 0.35
     piece_timeout_s = 3.0
 
     def __init__(self, error=None, sentences=(0.3, 0.15)):
         self.error = error
-        self.sentences = sentences  # длительности фраз (с), которые отдаёт синтез по предложениям
+        self.sentences = sentences  # длительности кусков (с), которые отдаёт синтез по мере счёта
         self.asked = []
         self.streamed = []
         self.verses = []
@@ -295,7 +294,7 @@ def _speaker_ctx():
 def _wait_done(stream, timeout_s=3.0):
     deadline = time.monotonic() + timeout_s
     while not stream.done:
-        assert time.monotonic() < deadline, "синтез по предложениям не закончился"
+        assert time.monotonic() < deadline, "синтез кусками не закончился"
         time.sleep(0.005)
 
 
@@ -310,8 +309,8 @@ def test_chain_with_chimera_in_front_synthesizes_by_chimera_and_does_not_call_th
     node._mark_provider_dead.assert_not_called()
 
 
-def test_to_the_speaker_chimera_sounds_sentence_by_sentence_and_the_topic_gets_each_once():
-    """12.12.2026: реплика целиком начинала звучать через 2-8 с. В динамик она идёт потоком по предложениям."""
+def test_to_the_speaker_chimera_sounds_piece_by_piece_and_the_topic_gets_each_once():
+    """12.12.2026: реплика целиком начинала звучать через 2-8 с. В динамик она идёт кусками, по мере счёта."""
     chimera = _Chimera()
     node = _synth_node(WITH_CHIMERA, chimera)
     ctx = _speaker_ctx()
@@ -325,8 +324,8 @@ def test_to_the_speaker_chimera_sounds_sentence_by_sentence_and_the_topic_gets_e
     node._mark_provider_dead.assert_not_called()
 
     _wait_done(stream)
-    first, pause, second = int(0.3 * 16000), int(0.35 * 16000), int(0.15 * 16000)
-    assert stream.error is None and len(stream) == first + pause + second
+    first, second = int(0.3 * 16000), int(0.15 * 16000)
+    assert stream.error is None and len(stream) == first + second
     assert node.published == [first, second]
     node._sap_publish_for_sink(stream, 16000, "speaker", "chimera", ctx["result"], None, "chimera_male")
     assert node.published == [first, second]  # целый буфер вторым разом в топик не идёт
@@ -343,7 +342,7 @@ def test_what_is_played_whole_is_still_one_render():
 
 
 @pytest.mark.parametrize("reason, dead", [("engine_failed", True), ("nothing_to_say", False)])
-def test_refusal_before_the_first_sentence_of_a_stream_goes_down_the_chain_as_before(reason, dead):
+def test_refusal_before_the_first_piece_of_a_stream_goes_down_the_chain_as_before(reason, dead):
     node = _synth_node(WITH_CHIMERA, _Chimera(ChimeraError(reason)))
     ctx = _speaker_ctx()
     node._sap_run_provider_chain(None, None, "Привет, я робот.", "speaker", ctx)

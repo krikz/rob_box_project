@@ -10,6 +10,8 @@ perception.py - Инструменты для запроса данных вос
 from typing import Callable, List, Optional
 import time
 
+from rob_box_core.battery import minutes_left, on_charger, voltage_to_percent
+
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
 from .face_notes import with_face_notes
 
@@ -30,6 +32,20 @@ def view_phrase(context: dict) -> str:
     if not view:
         return NO_VIEW_PHRASE
     return f"{view[0].upper()}{view[1:]}."
+
+
+#: Ниже этого остатка робот сам советует зарядку, %.
+BATTERY_LOW_PCT = 20.0
+
+
+def battery_phrase(volts: float) -> str:
+    """Фраза тула о заряде. На проводе остатка в ней нет: вольты там говорят о зарядном устройстве, а не о батарее
+    (27.12.2026 после полного разряда шина сразу показала 40,7 В)."""
+    percent = voltage_to_percent(volts)
+    if on_charger(volts):
+        return "Стою на зарядке, батарея заряжена." if percent >= 100.0 else "Стою на зарядке, ещё заряжаюсь."
+    advice = ", пора на зарядку" if percent < BATTERY_LOW_PCT else ""
+    return f"Заряд {percent:.0f} %: стоя хватит минут на {minutes_left(volts):.0f}{advice}."
 
 
 class GetPerceptionContextTool(MCPTool):
@@ -108,7 +124,7 @@ class GetBatteryLevelTool(MCPTool):
 
     def __init__(self, node):
         super().__init__(node)
-        self.battery_level: Optional[float] = None
+        self.volts: Optional[float] = None
 
     @property
     def name(self) -> str:
@@ -128,24 +144,18 @@ class GetBatteryLevelTool(MCPTool):
         return ToolExecutionType.FAST
 
     def execute(self) -> MCPToolResult:
-        """Получить уровень батареи."""
+        """Сколько заряда осталось и на сколько минут его хватит; на проводе - что робот заряжается."""
         self.log_info("Запрос уровня батареи")
 
-        if self.battery_level is None:
+        percent = voltage_to_percent(self.volts)
+        if percent is None:
             return MCPToolResult(success=False, error="Данные о батарее недоступны")
+        # Ключи с «battery»: по ним ядро сверяет слова робота о заряде (knowledge.STATE_CLAIMS).
+        data = {"battery_charging": on_charger(self.volts), "warning": percent < BATTERY_LOW_PCT}
+        if not data["battery_charging"]:
+            data.update(battery_level=round(percent), minutes_left_standing=round(minutes_left(self.volts)))
+        return MCPToolResult(success=True, data=data, message=battery_phrase(self.volts))
 
-        # Проверка уровня для предупреждения
-        if self.battery_level < 20.0:
-            message = f"⚠️ Низкий заряд батареи: {self.battery_level:.1f}%"
-        elif self.battery_level < 50.0:
-            message = f"Заряд батареи: {self.battery_level:.1f}%"
-        else:
-            message = f"Заряд батареи нормальный: {self.battery_level:.1f}%"
-
-        return MCPToolResult(
-            success=True, data={"battery_level": self.battery_level, "warning": self.battery_level < 20.0}, message=message
-        )
-
-    def update_battery(self, level: float):
-        """Обновить уровень батареи (вызывается из MCP сервера)."""
-        self.battery_level = level
+    def update_battery(self, volts: float):
+        """Свежее напряжение шины (вызывается из MCP сервера); ноль - данных нет."""
+        self.volts = volts

@@ -68,26 +68,25 @@ def test_curve_is_imported_from_core_not_duplicated():
     core = importlib.import_module('rob_box_core.battery')
     assert bs.voltage_to_fraction is core.voltage_to_fraction
     assert bs.valid_voltage is core.valid_voltage
-    for dup in ('BATTERY_VOLTAGE_FULL', 'BATTERY_VOLTAGE_EMPTY', 'OCV_TABLE'):
-        assert not hasattr(bs, dup), dup
+    assert not hasattr(bs, 'DISCHARGE')
 
 
 def test_fields_fresh_voltage_card_example_41v():
     f = bs.battery_fields(41.0, age_s=0.5)
     assert f.present is True
     assert f.voltage == 41.0
-    assert f.percentage == pytest.approx(0.90)  # кривая Li-ion 10S: 4.10 В/банку = 90 %
+    assert f.percentage == 1.0  # на проводе
 
 
 def test_fields_percentage_from_smoothed_voltage_voltage_stays_raw():
     f = bs.battery_fields(38.0, 0.1, smoothed=41.0)
     assert f.voltage == 38.0
-    assert f.percentage == pytest.approx(0.90)
+    assert f.percentage == 1.0
 
 
 def test_fields_invalid_smoothed_falls_back_to_raw():
-    assert bs.battery_fields(41.0, 0.1, smoothed=float('nan')).percentage == pytest.approx(0.90)
-    assert bs.battery_fields(41.0, 0.1, smoothed=None).percentage == pytest.approx(0.90)
+    assert bs.battery_fields(41.0, 0.1, smoothed=float('nan')).percentage == 1.0
+    assert bs.battery_fields(41.0, 0.1, smoothed=None).percentage == 1.0
 
 
 @pytest.mark.parametrize('volts, age', [
@@ -155,10 +154,10 @@ def test_smoother_first_sample_immediate_then_smooths_sag():
     # просадка под нагрузкой на 3 В на 2 секунды: сглаженное почти не двигается
     sagged = sm.update(38.0, 102.0)
     assert 40.8 < sagged < 41.0
-    # и процент почти не прыгает (сырой 38 В дал бы ~ 52 %, сглаженный ~ 90 %)
+    # и процент почти не прыгает (сырой 38 В дал бы половину)
     raw_pct = bs.voltage_to_fraction(38.0)
     smooth_pct = bs.voltage_to_fraction(sagged)
-    assert raw_pct < 0.60 < 0.88 < smooth_pct
+    assert raw_pct < 0.50 < 0.98 < smooth_pct
 
 
 def test_smoother_follows_a_lasting_change():
@@ -215,3 +214,63 @@ def test_voltage_log_marks_unknown_percent():
     log = bs.VoltageLog(period_s=1.0)
     log.add(41.0, 0.0)
     assert '(сглаженное 41.00 В, ?)' in log.take(1.0, smoothed=41.0, fraction=float('nan'))
+
+
+# ---------------------------------------------------------------------------
+# Предупреждения о разряде (#5396): по настоящему ряду 27.12.2026
+# ---------------------------------------------------------------------------
+
+#: Журнал узла 27.12.2026, строка в минуту: (секунд от снятия провода, сырые вольты, сглаженные). Платы погасли через
+#: 34 минуты, 08:34:40Z.
+DISCHARGE_LOG = (
+    (0, 41.0, 41.09), (60, 38.9, 40.65), (120, 38.8, 39.32), (180, 38.7, 38.86), (240, 38.5, 38.66), (300, 38.5, 38.55),
+    (420, 38.3, 38.41), (540, 38.3, 38.30), (660, 38.2, 38.23), (780, 38.1, 38.17), (900, 38.1, 38.10),
+    (1020, 38.0, 38.04), (1140, 38.0, 37.97), (1200, 37.9, 37.92), (1260, 37.9, 37.90), (1320, 37.9, 37.87),
+    (1380, 37.8, 37.83), (1440, 37.8, 37.79), (1500, 37.7, 37.75), (1560, 37.7, 37.71), (1620, 37.6, 37.66),
+    (1680, 37.6, 37.60), (1740, 37.4, 37.52), (1800, 37.3, 37.42), (1860, 37.3, 37.32), (1920, 37.1, 37.20),
+    (1980, 36.8, 37.03), (2040, 36.5, 36.76),
+)
+WENT_DOWN_S = 2051
+
+
+def _replay(watch, log=DISCHARGE_LOG):
+    """Что и на какой минуте до отключения сказал бы робот."""
+    said = []
+    for at, volts, smoothed in log:
+        words = watch.step(volts, smoothed)
+        if words is not None:
+            said.append((round((WENT_DOWN_S - at) / 60), words))
+    return said
+
+
+def test_the_real_discharge_gives_two_warnings_in_time():
+    said = _replay(bs.DrainWatch())
+    assert [words for _, words in said] == [words for _, words in bs.WARNINGS]
+    first, last = (minutes for minutes, _ in said)
+    assert 10 <= first <= 13 and 4 <= last <= 6
+
+
+def test_the_charger_ends_the_story_and_the_next_discharge_starts_a_new_one():
+    watch = bs.DrainWatch()
+    _replay(watch)
+    # Провод виден по сырым вольтам сразу: сглаженные доползли бы до сорока за минуту.
+    assert watch.step(40.7, 36.8) == bs.CHARGING_AGAIN
+    assert watch.step(40.8, 37.2) is None
+    assert len(_replay(watch)) == 2
+
+
+def test_nothing_is_said_on_the_wire_or_without_data():
+    watch = bs.DrainWatch()
+    assert [watch.step(volts, volts) for volts in (41.1, 40.6, None, float('nan'), 0.0)] == [None] * 5
+
+
+def test_a_robot_switched_on_almost_empty_says_only_the_last_warning():
+    watch = bs.DrainWatch()
+    assert watch.step(37.2, 37.2) == bs.WARNINGS[-1][1]
+    assert watch.step(37.1, 37.1) is None
+
+
+def test_a_wobble_around_the_mark_is_said_once():
+    watch = bs.DrainWatch()
+    assert watch.step(37.8, 37.84) == bs.WARNINGS[0][1]
+    assert [watch.step(volts, volts) for volts in (37.95, 37.84, 38.1, 37.8)] == [None] * 4

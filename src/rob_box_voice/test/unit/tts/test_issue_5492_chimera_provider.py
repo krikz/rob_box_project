@@ -1,14 +1,16 @@
 """Адаптер Химеры на ``BaseTTSProvider`` (#5492): текст → фразы IPA → закреплённый CLI → звук.
 
-Движка в тестах нет: запуск CLI подменён функцией, которая отвечает слогами фронт-энда и пишет WAV туда, куда
-просил адаптер. Слоги в подмене — настоящий вывод ``chimera syllables`` закреплённого SHA (снят 11.12.2026).
+Движка в тестах нет: запуск CLI подменён - слоги фронт-энда ответом, речь отсчётами в stdout. Слоги в подмене -
+настоящий вывод ``chimera syllables`` закреплённого SHA (снят 11.12.2026).
 """
 
 from __future__ import annotations
 
+import io
 import json
 import subprocess
-import wave
+import sys
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -16,10 +18,11 @@ import pytest
 
 from rob_box_dialog_host import tts_voice_registry as registry
 from rob_box_mcp_tools.chimera_host.invoke import FAST, TIMBRES
+from rob_box_voice.core.tts_pieces import START_AFTER_S
 from rob_box_voice.tts_providers import ChimeraTTSProvider
-from rob_box_voice.tts_providers.chimera import (ACUTE, SAMPLE_RATE, SENTENCE_PAUSE_S, TARGET_PEAK, ChimeraError,
-                                                 body_of, ipa_of, own_stressed, sentences, stressed,
-                                                 without_edge_silence)
+from rob_box_voice.tts_providers.chimera import (ACUTE, SAMPLE_RATE, SPEECH_RATE, ChimeraError, body_of, ipa_of,
+                                                 own_stressed, sentences, stressed)
+from rob_box_voice.tts_providers.chimera_sound import GAIN, PIECES_S
 
 
 def _syllable(text, onset, nucleus, stress=0, coda=(), word_end=False, phrase_end=False):
@@ -142,36 +145,67 @@ def test_own_name_gets_its_stress_while_there_is_no_accent(text, expected):
 # ── запуск движка ──────────────────────────────────────────────────────────────────────────────────────────────────
 
 
-class _Engine:
-    """Подмена CLI: слоги по тексту предложения, на рендер — WAV с синусом заданного пика."""
+class _Running:
+    """Запущенный движок: stdout отдаёт по кускам, как труба, и помнит, остановили ли его."""
 
-    def __init__(self, syllables=None, peak=0.35, fail=None, lead_s=0.0, tail_s=0.0):
+    def __init__(self, sound: bytes, code: int, stderr: bytes):
+        self.stdout, self.stderr = io.BytesIO(sound), io.BytesIO(stderr)
+        self.code, self.killed, self.returncode = code, False, None
+
+    def wait(self, timeout=None):
+        self.returncode = self.code
+        return self.code
+
+    def kill(self):
+        self.killed = self.killed or self.returncode is None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.stdout.close()
+        self.stderr.close()
+        self.wait()
+
+
+class _Engine:
+    """Подмена CLI: слоги по тексту предложения; на речь — отсчёты в stdout, синус заданного пика."""
+
+    def __init__(self, syllables=None, peak=0.35, fail=None, lead_s=0.0, tail_s=0.0, sound_s=0.1, stderr=b""):
         self.syllables = syllables or {}
         self.peak = peak
         self.fail = fail  # (команда, код) или исключение
         self.lead_s, self.tail_s = lead_s, tail_s  # нули по краям рендера, как у настоящего движка
-        self.calls = []
+        self.sound_s, self.stderr = sound_s, stderr
+        self.calls, self.running = [], []
 
     def __call__(self, command, capture_output, timeout):
+        self._asked(command)
+        assert command[1] == "syllables", "речь адаптер слушает на ходу (popen)"
+        if self.fail and self.fail[0] == "syllables":
+            return SimpleNamespace(returncode=self.fail[1], stdout=b"", stderr=b"boom")
+        said = json.dumps(self.syllables.get(command[2], []), ensure_ascii=False).encode()
+        return SimpleNamespace(returncode=0, stderr=b"", stdout=said)
+
+    def popen(self, command, stdout, stderr):
+        self._asked(command)
+        assert command[1:4] == ["render", "speech", "-"] and stdout == stderr == subprocess.PIPE
+        if self.fail and self.fail[0] == "render":
+            self.running.append(_Running(b"", self.fail[1], b"boom"))
+        else:
+            self.running.append(_Running(self.sound().tobytes(), 0, self.stderr))
+        return self.running[-1]
+
+    def _asked(self, command):
         self.calls.append(list(command[1:]))
-        kind = command[1]
         if isinstance(self.fail, BaseException):
             raise self.fail
-        if self.fail and self.fail[0] == kind:
-            return SimpleNamespace(returncode=self.fail[1], stdout=b"", stderr=b"boom")
-        if kind == "syllables":
-            return SimpleNamespace(returncode=0, stderr=b"",
-                                   stdout=json.dumps(self.syllables.get(command[2], []), ensure_ascii=False).encode())
-        stem = command[3]
-        samples = (np.sin(np.linspace(0, 40 * np.pi, 4800)) * self.peak * 32767).astype("<i2")
-        samples = np.concatenate([np.zeros(int(self.lead_s * SAMPLE_RATE), dtype="<i2"), samples,
-                                  np.zeros(int(self.tail_s * SAMPLE_RATE), dtype="<i2")])
-        with wave.open(f"{stem}.wav", "wb") as handle:
-            handle.setnchannels(1)
-            handle.setsampwidth(2)
-            handle.setframerate(SAMPLE_RATE)
-            handle.writeframes(samples.tobytes())
-        return SimpleNamespace(returncode=0, stdout=b"wrote", stderr=b"")
+
+    def sound(self):
+        at = np.arange(int(self.sound_s * SAMPLE_RATE)) / SAMPLE_RATE
+        tone = np.sin(2 * np.pi * 200 * at) * self.peak * 32767
+        return np.concatenate([np.zeros(int(self.lead_s * SAMPLE_RATE)), tone,
+                               np.zeros(int(self.tail_s * SAMPLE_RATE))]).astype("<i2")
 
 
 class _Host:
@@ -196,7 +230,8 @@ class _Log:
 
 
 def _provider(engine, host=None, accent=None, **kw):
-    return ChimeraTTSProvider(logger=_Log(), host=host or _Host(), run=engine, accent=accent, **kw)
+    return ChimeraTTSProvider(logger=_Log(), host=host or _Host(), run=engine, popen=engine.popen, accent=accent,
+                              **kw)
 
 
 def test_synthesis_asks_syllables_per_sentence_and_renders_once_with_the_voice_body():
@@ -210,7 +245,7 @@ def test_synthesis_asks_syllables_per_sentence_and_renders_once_with_the_voice_b
     assert render[:2] == ["render", "speech"] and len(engine.calls) == 3
     assert render[3] == "prʲivʲˈet, jˈa rˈobot / batarʲˈeja vˈosʲemʲdʲesʲat sʲˈemʲ protsˈentof"
     assert render[4:] == ["child", FAST]
-    assert audio.dtype == np.float32 and audio.ndim == 1 and len(audio) == 4800
+    assert audio.dtype == np.float32 and audio.ndim == 1 and len(audio) == pytest.approx(0.1 * SPEECH_RATE, abs=160)
 
 
 def test_the_text_the_engine_got_is_in_the_log_with_its_stress_marks():
@@ -242,10 +277,15 @@ def test_a_text_the_engine_cannot_read_is_in_the_log_too():
     assert provider._logger.lines == ["🦁 Химера читает (знаков ударения 0): «?!»"]
 
 
-def test_audio_is_brought_to_the_common_level():
-    """Пик движка около 0,35: без выравнивания Химера заметно тише облачных голосов."""
-    audio = _provider(_Engine({"Привет, я робот": PRIVET}, peak=0.35)).synthesize_np("Привет, я робот")
-    assert float(np.max(np.abs(audio))) == pytest.approx(TARGET_PEAK, abs=1e-3)
+@pytest.mark.parametrize("voice, body", [("chimera_male", "male"), ("chimera_child", "child")])
+def test_the_voice_is_made_louder_by_its_own_steady_gain(voice, body):
+    """Движок заметно тише облачных голосов. Усиление постоянное: до 27.12.2026 каждая фраза доводилась до пика 0,9, и
+    один взрывной «п» делал всю фразу тише соседней."""
+    quiet, loud = (
+        _provider(_Engine({"Привет, я робот": PRIVET}, peak=peak)).synthesize_np("Привет, я робот", voice=voice)
+        for peak in (0.05, 0.2))
+    assert float(np.max(np.abs(quiet))) == pytest.approx(0.05 * GAIN[body], rel=0.02)
+    assert float(np.max(np.abs(loud))) == pytest.approx(0.2 * GAIN[body], rel=0.02)
 
 
 def test_default_voice_is_used_without_a_voice():
@@ -289,40 +329,60 @@ def test_engine_failure_and_timeout_are_reasons_not_silence():
     assert failure.value.reason == "launch_failed"
 
 
-# ── синтез по предложениям ─────────────────────────────────────────────────────────────────────────────────────────
+# ── звук по мере счёта ─────────────────────────────────────────────────────────────────────────────────────────────
 
 
 TWO = {"Привет, я робот": PRIVET, "Батарея восемьдесят семь процентов": BATTERY}
+LINE = "Привет, я робот. Батарея восемьдесят семь процентов!"
 
 
-def test_pieces_render_each_sentence_on_its_own_and_only_when_asked():
-    """Первая фраза готова после двух запусков CLI: вторую движок читает, когда первую уже забрали играть."""
-    engine = _Engine(TWO)
-    pieces = _provider(engine).pieces("Привет, я робот. Батарея восемьдесят семь процентов!", voice="chimera_child")
+def test_the_first_piece_is_given_while_the_engine_still_counts_the_rest():
+    """27.12.2026: первая фраза ждала полного счёта - 0,7 с в середине, 1,2 с у каждой десятой. Динамику есть что
+    играть, когда движок отдал меньше полусекунды из трёх."""
+    engine = _Engine(TWO, sound_s=3.0)
+    pieces = _provider(engine).pieces(LINE, voice="chimera_child")
     assert engine.calls == []  # генератор: до первого запроса движок не запущен
 
     first = next(pieces)
-    assert [call[0] for call in engine.calls] == ["syllables", "render"]
-    assert engine.calls[1][3:5] == ["prʲivʲˈet, jˈa rˈobot", "child"]
-    assert first.dtype == np.float32 and len(first) == 4800
+    assert [call[0] for call in engine.calls] == ["syllables", "syllables", "render"]  # один рендер на реплику
+    assert engine.calls[2][3:5] == ["prʲivʲˈet, jˈa rˈobot / batarʲˈeja vˈosʲemʲdʲesʲat sʲˈemʲ protsˈentof", "child"]
+    assert first.dtype == np.float32 and PIECES_S[0] <= len(first) / SPEECH_RATE < PIECES_S[0] + 0.06
+    heard = len(first) + sum(len(next(pieces)) for _ in range(2))
+    assert heard >= START_AFTER_S * SPEECH_RATE
+    assert engine.running[0].stdout.tell() < 0.5 * SAMPLE_RATE * 2, "первый звук ждал счёта всей реплики"
+    assert heard + sum(map(len, pieces)) == pytest.approx(3.0 * SPEECH_RATE, abs=2 * 160)
 
-    second = next(pieces)
-    assert engine.calls[2] == ["syllables", "Батарея восемьдесят семь процентов"]
-    assert engine.calls[3][3:5] == ["batarʲˈeja vˈosʲemʲdʲesʲat sʲˈemʲ protsˈentof", "child"]
-    assert len(second) == 4800 and next(pieces, None) is None and len(engine.calls) == 4
+
+def test_the_reply_in_pieces_is_the_same_sound_as_the_whole_one():
+    provider = _provider(_Engine(TWO, sound_s=2.3, lead_s=0.05, tail_s=0.45))
+    whole = provider.synthesize_np(LINE)
+    assert np.array_equal(np.concatenate(list(provider.pieces(LINE))), whole)
+    assert len(whole) == pytest.approx(2.3 * SPEECH_RATE, abs=2 * 160)  # нули движка по краям срезаны
 
 
-def test_pieces_bring_every_sentence_to_the_common_level_and_log_the_text_once():
-    provider = _provider(_Engine(TWO, peak=0.35))
-    text = "Привет, я робот. Батарея восемьдесят семь процентов"
-    for piece in provider.pieces(text):
-        assert float(np.max(np.abs(piece))) == pytest.approx(TARGET_PEAK, abs=1e-3)
-    assert provider._logger.lines == [f"🦁 Химера читает (знаков ударения 0): «{text}»"]
+def test_an_interrupted_reply_stops_the_engine():
+    """Барж-ин: генератор закрыли - процесс движка остановлен, а не досчитывает реплику."""
+    engine = _Engine(TWO, sound_s=3.0)
+    pieces = _provider(engine).pieces(LINE)
+    next(pieces)
+    assert not engine.running[0].killed
+    pieces.close()
+    assert engine.running[0].killed and engine.running[0].stdout.closed
+
+
+def test_a_finished_reply_is_not_killed_and_what_the_engine_did_not_say_is_in_the_log():
+    engine = _Engine(TWO, stderr="warning: not said: 🙂".encode())
+    provider = _provider(engine)
+    list(provider.pieces(LINE))
+    assert not engine.running[0].killed
+    assert provider._logger.lines == [f"🦁 Химера читает (знаков ударения 0): «{LINE}»",
+                                      "🦁 Химера: warning: not said: 🙂"]
 
 
 def test_pieces_skip_a_sentence_without_syllables_and_refuse_a_text_without_any():
     engine = _Engine({"Привет, я робот": PRIVET})
-    assert len(list(_provider(engine).pieces("Привет, я робот. 🙂. Привет, я робот."))) == 2
+    list(_provider(engine).pieces("Привет, я робот. 🙂. Привет, я робот."))
+    assert engine.calls[-1][3] == "prʲivʲˈet, jˈa rˈobot / prʲivʲˈet, jˈa rˈobot"
 
     with pytest.raises(ChimeraError) as failure:
         next(_provider(_Engine()).pieces("?!"))
@@ -332,35 +392,42 @@ def test_pieces_skip_a_sentence_without_syllables_and_refuse_a_text_without_any(
 def test_pieces_report_engine_failure_and_a_foreign_voice_as_reasons():
     with pytest.raises(ChimeraError) as failure:
         next(_provider(_Engine({"Привет, я робот": PRIVET}, fail=("render", 1))).pieces("Привет, я робот"))
-    assert failure.value.reason == "engine_failed"
+    assert failure.value.reason == "engine_failed" and "boom" in str(failure.value)
     with pytest.raises(ChimeraError) as failure:
         next(_provider(_Engine(TWO)).pieces("Привет, я робот", voice="Russian_ReliableMan"))
     assert failure.value.reason == "unsupported_voice"
 
 
-def test_pieces_come_without_the_silence_the_engine_puts_around_every_render():
-    """Рендер движка: 0,05 с нулей, звук, 0,45 с нулей (замер 12.12.2026). Между кусками одной реплики эти нули
-    сложились бы с паузой: её ставит тот, кто играет куски, а куски приходят без краёв."""
-    engine = _Engine(TWO, lead_s=0.05, tail_s=0.45)
-    whole = _provider(engine).synthesize_np("Привет, я робот")
-    assert len(whole) == 4800 + int(0.5 * SAMPLE_RATE)  # одним рендером - как отдал движок
-    for piece in _provider(engine).pieces("Привет, я робот. Батарея восемьдесят семь процентов"):
-        assert len(piece) == 4800 and abs(float(piece[10])) > 0.0
+HUNG = """
+import sys, time
+open(sys.argv[1], "w").close()
+sys.stdout.buffer.write(b"\\x10\\x20" * 14400)
+sys.stdout.flush()
+time.sleep(60)
+"""
 
 
-def test_edge_silence_is_only_what_the_engine_added_not_a_quiet_sound():
-    loud = np.full(4800, 0.5, dtype=np.float32)
-    faint = np.full(480, 0.01, dtype=np.float32)  # вдох перед звуком и затухание после - звук, а не край
-    padded = np.concatenate([np.zeros(2400, np.float32), faint, loud, faint, np.zeros(9600, np.float32)])
-    assert len(without_edge_silence(padded)) == 480 + 4800 + 480
-    silent = np.zeros(4800, dtype=np.float32)
-    assert without_edge_silence(silent) is silent and len(without_edge_silence(silent[:100])) == 100
+def test_an_engine_that_hangs_is_stopped_and_named(tmp_path):
+    """Настоящий процесс вместо движка: пишет треть секунды звука и замолкает навсегда."""
+    marker, started = tmp_path / "started", []
+
+    def popen(command, stdout, stderr):
+        started.append(subprocess.Popen([sys.executable, "-c", HUNG, str(marker)], stdout=stdout, stderr=stderr))
+        while not marker.exists():
+            time.sleep(0.01)
+        return started[-1]
+
+    provider = ChimeraTTSProvider(logger=_Log(), host=_Host(), run=_Engine(TWO), popen=popen, timeout_s=2.0)
+    pieces = provider.pieces(LINE)
+    assert len(next(pieces)) >= PIECES_S[0] * SPEECH_RATE
+    with pytest.raises(ChimeraError) as failure:
+        list(pieces)
+    assert failure.value.reason == "timeout" and started[0].poll() is not None
 
 
-def test_the_first_piece_is_awaited_for_two_engine_launches():
-    provider = _provider(_Engine(), timeout_s=7.0)
-    assert provider.piece_timeout_s == pytest.approx(19.0)
-    assert provider.sentence_pause_s == SENTENCE_PAUSE_S == 0.3
+def test_the_first_sound_is_not_awaited_for_minutes():
+    """Движок завис - реплику через десять секунд читает следующий голос, а не через две минуты."""
+    assert _provider(_Engine()).piece_timeout_s == 10.0
 
 
 # ── подготовка текста ──────────────────────────────────────────────────────────────────────────────────────────────

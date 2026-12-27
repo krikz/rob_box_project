@@ -11,7 +11,8 @@
 
 Процент у broadcaster-а линейный и в 0..100, поэтому ``/battery_state`` для потребителей
 (``GetRobotStatusTool``, ``face_node``, ``context_aggregator``) по-прежнему строит этот
-узел: кривая Li-ion 10S, сглаживание просадок под нагрузкой, «устарело» - ``present=False``.
+узел: доля времени до отключения плат (``rob_box_core.battery``), сглаживание просадок под
+нагрузкой, «устарело» - ``present=False``.
 
 Подписка стоит за воротами (``rob_box_core.message_gate``, #5301): исполнитель берёт из неё
 одно самое свежее сообщение на каждую публикацию.
@@ -24,6 +25,8 @@
 - /battery_state (sensor_msgs/BatteryState): voltage, percentage 0..1
   (от напряжения, сглаженного EMA), present. Нет свежего напряжения -
   present=False и NaN (не «полная»).
+- /battery/notice (std_msgs/String): «батарея садится» хозяину в чат, шлёт бот
+  (telegram_node). То же самое - вслух, просьбой владельцу речи (#5396).
 
 Раз в ``log_period`` секунд (60) пишет в журнал строку «батарея ... В»: последнее, сглаженное,
 процент, мин/макс за период - ряд разряда в Loki.
@@ -38,19 +41,23 @@ from rclpy.callback_groups import CallbackGroup
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 
+from rob_box_core import speech_client
 from rob_box_core.message_gate import gated_callback_group
+from rob_box_core.utterance import Utterance
 from rob_box_perception.ros_exit import shutdown_rclpy
 from rob_box_perception.battery_state import (
     battery_fields,
     DEFAULT_LOG_PERIOD_S,
     DEFAULT_SMOOTHING_TAU_S,
     DEFAULT_STALE_S,
+    DrainWatch,
     voltage_from_battery_state,
     VoltageLog,
     VoltageSmoother,
 )
 
 from sensor_msgs.msg import BatteryState
+from std_msgs.msg import String
 
 
 class BatteryStateNode(Node):
@@ -70,6 +77,7 @@ class BatteryStateNode(Node):
         self._stale_s = float(self.get_parameter('stale_timeout').value)
         self._smoother = VoltageSmoother(float(self.get_parameter('smoothing_tau').value))
         self._voltage_log = VoltageLog(float(self.get_parameter('log_period').value))
+        self._drain = DrainWatch()
         self._voltage = None
         self._voltage_at = None  # time.monotonic() последнего валидного замера
 
@@ -83,6 +91,8 @@ class BatteryStateNode(Node):
             BatteryState, '/battery_state_broadcaster/battery_state', self.on_battery_state, 1,
             callback_group=self._battery_gate)
         self._pub = self.create_publisher(BatteryState, '/battery_state', 10)
+        self._notice_pub = self.create_publisher(String, '/battery/notice', 10)
+        speech_client.prepare(self, 'request')
         rate = float(self.get_parameter('publish_rate').value)
         self.create_timer(1.0 / rate, self.publish_state)
 
@@ -105,7 +115,11 @@ class BatteryStateNode(Node):
         line = self._voltage_log.take(time.monotonic(), self._smoother.value, fields.percentage)
         if line is not None:
             self.get_logger().info(line)
-        if not fields.present:
+        if fields.present:
+            words = self._drain.step(self._voltage, self._smoother.value)
+            if words is not None:
+                self._tell(words)
+        else:
             self._smoother.reset()  # данные устарели: следующая выборка - без задержки
         msg = BatteryState()
         msg.header.stamp = self.get_clock().now().to_msg()
@@ -127,6 +141,13 @@ class BatteryStateNode(Node):
         # Следующий замер - к следующей публикации: stale_timeout (5 с) с запасом
         # покрывает его возраст (период публикации, 0.5 с).
         self._battery_gate.open()
+
+    def _tell(self, words: str):
+        """Сказать вслух и написать хозяину."""
+        volts = f'{self._voltage:.1f}'.replace('.', ',')
+        self.get_logger().info(f'о батарее вслух и в чат: {words} ({volts} В)')
+        self._notice_pub.publish(String(data=f'🔋 {words} Сейчас {volts} В.'))
+        speech_client.say(self, Utterance(text=words), agent=speech_client.SYSTEM_AGENT)
 
 
 def main(args=None):

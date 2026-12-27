@@ -45,8 +45,8 @@ from rob_box_dialog.about_only import about_only
 # ``PerceptionEvent.battery_voltage`` — напряжение бортовой шины в вольтах
 # (context_aggregator_node берёт его из /battery_state; туда его кладёт
 # battery_state_publisher из joint ``battery`` ros2_control, интерфейс ``voltage``).
-# Кривая «вольты -> проценты» и пороги (10S Li-ion,
-# 32..42 В) живут в одном месте — ``rob_box_core.battery``; здесь только импорт.
+# Кривая «вольты -> проценты» (доля времени до отключения плат, по замеру)
+# живёт в одном месте — ``rob_box_core.battery``; здесь только импорт.
 #
 # Важно: агрегатор пишет 0.0, когда данных о батарее ещё не было
 # (``current_sensors.get('battery', 0.0)``). Ноль вольт на 10S — не «разряжена»,
