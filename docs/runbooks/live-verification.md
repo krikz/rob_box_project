@@ -154,7 +154,7 @@ ssh ros2@10.1.1.11 "systemctl show robbox-vision.service -p ExecStart; docker ps
 5. Выполните preflight:
 
 ```bash
-REF=develop TTS_PROVIDER=minimax DRY_RUN=1 bash scripts/e2e/run_night_marathon.sh
+REF=develop DRY_RUN=1 bash scripts/e2e/run_night_marathon.sh
 ```
 
 `PASS` preflight: JSON актуальны, все реплики помещаются в окно VAD.
@@ -162,7 +162,7 @@ REF=develop TTS_PROVIDER=minimax DRY_RUN=1 bash scripts/e2e/run_night_marathon.s
 ### 8.2 Запуск
 
 ```bash
-REF=develop TTS_PROVIDER=minimax bash scripts/e2e/run_night_marathon.sh
+REF=develop bash scripts/e2e/run_night_marathon.sh
 ```
 
 Запускайте только один марафон на роботе.

@@ -51,8 +51,8 @@ GATE-1 зелёный, а проверено — ничего.
 - Реплики Гриши и Валеры от первого лица — в **женском роде** (`n210`: «Робот, я мимо шла…»), в третьем лице —
   «тётя Гриша», «курьерша». Голоса разведены (`speaker_id_node` на 28 фразах завёл ровно 4 профиля), поэтому шаги
   атрибуции (`n210`, `n304`–`n311`, `n306`) **не** помечаются «предел голосов»: их красный — находка по роботу.
-- Марафон гонять **только с `TTS_PROVIDER=minimax`** (раннер по умолчанию отдаёт `auto`, а Yandex-роли одного
-  регистра склеиваются, 0.84–0.92). В `*_acceptance_v1.json` это записано в `voice_provenance.tts = "minimax"`.
+- Марафон играет **только MiniMax**: раннер ставит `TTS_PROVIDER=minimax` сам (ADR-0134 §2.2). Yandex-роли одного
+  регистра склеиваются, 0.84–0.92. В `*_acceptance_v1.json` это записано в `voice_provenance.tts = "minimax"`.
 
 Голоса каста с #4086 есть и в **каталоге голосов робота** (`tts_voice_registry`): `Весельчак` (`English_Jovialman`),
 `Мудрый учёный` (`English_WiseScholar`), `Добрая бабушка` (`Chinese (Mandarin)_Gentle_Senior`), `Шёпот`
@@ -435,7 +435,7 @@ n711, n809).
 ```bash
 py -3 scripts/e2e/gen_night_marathon.py           # если правил сюжет
 py -3 scripts/e2e/gen_night_marathon.py --check   # JSON на диске == генератор и каждая реплика влезает в окно VAD (CI держит то же тестом)
-TTS_PROVIDER=minimax bash scripts/e2e/run_night_marathon.sh   # каст ролей — только MiniMax (§2)
+bash scripts/e2e/run_night_marathon.sh   # каст ролей — только MiniMax, раннер ставит его сам (§2)
 ```
 
 Раннер диспатчит акты **строго по порядку**, ждёт завершения каждого и
