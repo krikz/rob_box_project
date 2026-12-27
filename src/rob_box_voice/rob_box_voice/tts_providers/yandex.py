@@ -27,6 +27,7 @@ from typing import Any, AsyncIterator, Iterator, Optional
 import grpc
 import numpy as np
 
+from rob_box_llm.errors import TTSConnectionError, TTSTimeoutError
 from rob_box_llm.tts import TTSAudio, TTSChunk, TTSFormat, TTSSettings
 from rob_box_llm.tts_provider_base import BaseTTSProvider, TTSCapabilities, TTSVoice
 
@@ -54,6 +55,16 @@ PIECE_TIMEOUT_S: float = 15.0
 MIN_PIECE_CHARS: int = 25
 #: Конец предложения: «.», «!», «?» или «…» и пробел после.
 _SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
+#: Отказы gRPC, которые проходят сами: сети нет, срок вышел. Свой тип - чтобы узел не принял их за поломку и не
+#: объявлял вслух первый же (``core/provider_health.record_tts_death``, #5749).
+_BRIEF_FAILURES = {"UNAVAILABLE": TTSConnectionError, "DEADLINE_EXCEEDED": TTSTimeoutError}
+
+
+def rpc_failure(error: grpc.RpcError) -> Exception:
+    """Отказ gRPC: временный (:data:`_BRIEF_FAILURES`) - своим типом, прочие - обычным исключением с кодом в тексте."""
+    text = f"Yandex gRPC error: {error.code()} - {error.details()}"
+    brief = _BRIEF_FAILURES.get(getattr(error.code(), "name", ""))
+    return brief(text, provider="yandex") if brief else Exception(text)
 
 
 def opus_decodable() -> bool:
@@ -282,7 +293,7 @@ class YandexTTSProvider(BaseTTSProvider):
                 rate = YANDEX_SAMPLE_RATE
             return audio_np, rate
         except grpc.RpcError as e:
-            raise Exception(f"Yandex gRPC error: {e.code()} - {e.details()}")
+            raise rpc_failure(e) from e
         except Exception as e:
             raise Exception(f"Yandex synthesis error: {e}")
 

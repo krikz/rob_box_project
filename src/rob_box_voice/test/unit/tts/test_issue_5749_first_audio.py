@@ -41,7 +41,7 @@ from rob_box_voice import tts_node  # noqa: E402
 from rob_box_voice.core import tts_stream  # noqa: E402
 from rob_box_voice.core.provider_health import record_tts_death, tts_provider_states  # noqa: E402
 from rob_box_voice.tts_node import TTSNode  # noqa: E402
-from rob_box_voice.tts_providers import YandexTTSProvider  # noqa: E402
+from rob_box_voice.tts_providers import YandexTTSProvider, yandex  # noqa: E402
 
 from test.unit.tts.test_provider_chain import _bind_dead_cache, _playback_node  # noqa: E402
 
@@ -109,8 +109,8 @@ def _stream_node(provider, first_audio_s):
     return node
 
 
-def _health(node) -> str:
-    return {state.name: state.health for state in tts_provider_states(node)}["minimax"]
+def _health(node, name: str = "minimax") -> str:
+    return {state.name: state.health for state in tts_provider_states(node)}[name]
 
 
 # -- срок первого звука -------------------------------------------------------------------------------------------
@@ -223,6 +223,7 @@ def _health_node(streak: int):
     [
         (tts_stream.NoFirstAudio("MiniMax stream: нет звука (не уложился в 4.0 с)", provider="minimax"), "timeout"),
         (TTSTimeoutError("read timeout"), "timeout"),
+        (TimeoutError("первый кусок реплики не готов за 15.0 с"), "timeout"),
         (TTSConnectionError("dns"), "network"),
     ],
 )
@@ -354,3 +355,32 @@ def test_success_between_two_hangs_makes_the_second_one_first_again():
     node._ensure_minimax_provider = lambda: _Silent()
     TTSNode._synthesize_and_play(node, "Еду в холл.", None, None)
     assert _health(node) == "degraded"
+
+
+class _RpcError(yandex.grpc.RpcError):
+    """Отказ gRPC с кодом сервиса, как у настоящего клиента."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self._name = code
+
+    def code(self):
+        return SimpleNamespace(name=self._name)
+
+    def details(self) -> str:
+        return "failed to connect to all addresses; No route to host"
+
+
+@pytest.mark.parametrize("code, repeated", [("UNAVAILABLE", "network"), ("DEADLINE_EXCEEDED", "timeout")])
+def test_one_network_glitch_of_yandex_is_not_a_breakdown(monkeypatch, code, repeated):
+    """Робот, 27.12.2026 14:08Z: одна реплика попала на «No route to host», и он сказал вслух «У yandex (озвучка)
+    ошибка. Переключаюсь на silero.», а через полминуты Yandex снова отвечал."""
+    monkeypatch.setattr(yandex, "build_yandex_request", MagicMock())
+    monkeypatch.setattr(yandex, "yandex_collect_audio", MagicMock(side_effect=_RpcError(code)))
+    node = _chain_node(_Silent())
+    node._yandex_tts = YandexTTSProvider("fake-key", object(), logger=MagicMock())
+    for expected in ("degraded", repeated):
+        node._provider_dead_until.clear()
+        TTSNode._synthesize_and_play(node, "Еду в холл.", None, None)
+        assert _health(node, "yandex") == expected
+    assert node._silero_tts.synthesize_np.call_count == 2, "реплику договаривает Silero"
