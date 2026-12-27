@@ -49,11 +49,11 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from rob_box_music import knowledge as kn
 
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
-from ..confirm_question import DeleteConfirmation
 from ..engine.gen.last_generated import topic_stems
 from ..engine.gen.library import GeneratedMusicLibrary
 from ..engine.gen.library_play import play_library_track
 from ..engine.gen.song_post import FILE_LOST, NO_CHAT, NO_FILE, NO_TRACK, SongPost
+from .confirm_question import DeleteConfirmation
 
 #: Действия, которым нужен ``track_id`` (rate берёт играющий / последний, если id не назван).
 _NEEDS_TRACK = ("info", "play", "update", "delete")

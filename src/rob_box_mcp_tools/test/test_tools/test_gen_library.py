@@ -57,7 +57,7 @@ def _load_gen_library_module():
     """
     pkg_name = "_rob_box_mcp_tools_test_isolation"
     tools_pkg = ModuleType(pkg_name + ".tools")
-    tools_pkg.__path__ = []  # mark as package
+    tools_pkg.__path__ = [str(Path(__file__).resolve().parents[2] / "rob_box_mcp_tools" / "tools")]
     sys.modules[pkg_name + ".tools"] = tools_pkg
 
     # Stand-in for rob_box_mcp_tools (parent package)
@@ -80,12 +80,12 @@ def _load_gen_library_module():
 
 
 with _ros:
-    from rob_box_mcp_tools import confirm_question
     from rob_box_mcp_tools.engine.gen.library import GeneratedMusicLibrary
 
     _mm = _load_gen_library_module()
 _ros_stubs = _ros.fixture()
 MusicLibraryTool = _mm.MusicLibraryTool
+confirm_question = sys.modules[_mm.DeleteConfirmation.__module__]
 
 
 # ════════════════════════════════════════════════════════════════════════════

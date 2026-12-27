@@ -31,8 +31,8 @@ from rob_box_dialog import knowledge as kn
 from rob_box_dialog_host.fact_forget import count_facts, forget_facts
 
 from ..base import MCPTool, MCPToolParameter, MCPToolResult
-from ..confirm_question import DeleteConfirmation
 from . import face_notes
+from .confirm_question import DeleteConfirmation
 
 #: Отказ тула памяти без собеседника (#4023): в вызове нет ``speaker_id``. Раньше запись шла в общие факты, а поиск и
 #: контекст - по памяти ВСЕХ людей (#1770: Telegram и оператор получали чужие факты).
