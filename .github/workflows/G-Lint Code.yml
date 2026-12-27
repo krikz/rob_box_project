@@ -64,8 +64,7 @@ jobs:
       - name: Install linting tools
         run: |
           python -m pip install --upgrade pip
-          # numpy: tests/unit/docker/test_animation_assets.py рендерит сцены лица (PR-3a #3689)
-          pip install black==24.4.2 flake8==7.0.0 isort==5.13.2 pyyaml pytest numpy
+          pip install black==24.4.2 flake8==7.0.0 isort==5.13.2 pyyaml
 
       # ADR-0148 / ADR-0150 A8 (#3684): метка TEMP(ADR-0148 = заплатка по тексту ответа LLM. Число меток в src вне
       # тестов не растёт (scripts/lint/temp_adr0148_baseline.json), цель — 0. Hard gate.
@@ -146,9 +145,9 @@ jobs:
 
   # ============================================================================
   # Offline tests
-  # Всё, что запускает pytest/unittest/bash-тесты (в т.ч. self-tests гардов), кроме двух
-  # тяжёлых шагов, закреплённых за repo-guards (Docker/compose + resource-pack и
-  # self-tests ownership-гарда). Самая долгая job: tests/unit ~2 мин.
+  # Тесты вне tests/unit: self-tests гардов, scripts/**/tests, host/, ros2leds. Каталог tests/unit целиком идёт в
+  # unit-tree-tests (ниже): его файл, названный здесь отдельным шагом, шёл бы на каждом PR дважды
+  # (сторож - tests/unit/test_ci_covers_unit_dirs.py).
   # ============================================================================
   unit-offline-tests:
     name: Offline Unit Tests
@@ -168,9 +167,7 @@ jobs:
       - name: Install linting tools
         run: |
           python -m pip install --upgrade pip
-          # numpy: tests/unit/docker/test_animation_assets.py рендерит сцены лица (PR-3a #3689)
-          # pillow: tests/unit/sim/test_sim_coverage_anim.py (без неё модуль молча не собирался)
-          pip install black==24.4.2 flake8==7.0.0 isort==5.13.2 pyyaml pytest numpy pillow
+          pip install black==24.4.2 flake8==7.0.0 isort==5.13.2 pyyaml pytest pytest-xdist numpy pillow
 
       # Self-tests for cc_budget_refs (issue #2186): the guard's own
       # correctness must be protected the same way as seam_without_consumer
@@ -380,80 +377,17 @@ jobs:
             scripts/ci/tests/test_diagnose_runner_network.py \
             scripts/ci/tests/test_build_site_image.py \
             scripts/robot_dev/tests/test_deploy_gate.py \
+            -n 4 --dist loadfile \
             -v \
             -o addopts="" \
             -p no:cacheprovider
 
-      # issue #2280 acceptance / docs/plans/2026-09-15-service-manifest.md
-      # §1.7: этот regression-guard уже существовал (393 строки, 10
-      # тестов на build-job), но НИ РАЗУ не был подключён к CI — ровно
-      # тот класс дефекта, который описывает ADR-0057 ("скрипт написан,
-      # но не в CI"). До Phase 1 манифеста EXPECTED_VISION_JOBS в этом
-      # файле был жёстко вшитым множеством и не содержал
-      # build-vision-hailo — тест был бы красным. Теперь
-      # EXPECTED_{MAIN,VISION}_JOBS выводятся из docker/build-manifest.yaml,
-      # так что этот шаг заодно повторно проверяет манифест ⇔ workflow
-      # (план §6 п.1) без дублирования логики guard'а выше.
-      # #3937: run-блок с `${{` длиннее 21000 байт UTF-8 -> workflow не парсится
-      # (0 джоб, тесты на develop не идут). Гард: tests/unit/test_workflow_run_expression_limit.py.
-      - name: Workflow run-block size guard (#3937)
+      # Первый файл — перевод плавающих тегов базы на образ по хешу входов, когда сборка не нужна (реестр — фейк в
+      # памяти). Второй — строка об отставании базы от upstream в итоге job'а (Docker Hub подставной).
+      - name: L-Build Base Images guards
         run: |
-          python -m pytest tests/unit/test_workflow_run_expression_limit.py \
-            -v \
-            -o addopts="" \
-            -p no:cacheprovider
-
-      - name: Workflow refactor acceptance guard (issue #2280)
-        run: |
-          python -m pytest tests/unit/test_workflow_refactor_acceptance.py \
-            -v \
-            -o addopts="" \
-            -p no:cacheprovider
-
-      # Тот же класс дефекта, что у guard'а выше (ADR-0057 "скрипт написан,
-      # но не в CI"): tests/unit/test_l_build_service_composite.py лежал в
-      # репозитории с момента issue #2280 и не запускался ни одним workflow.
-      # Он парсит bash-шаг .github/actions/l-build-service/action.yml и
-      # прогоняет его с фейковым docker — то есть это единственная проверка,
-      # что composite собирает корректную командную строку buildx: --load +
-      # docker push ТОЛЬКО localhost:5000 (issue #1503) и registry-кеш
-      # (--cache-from/--cache-to type=registry,mode=max,ignore-error=true,
-      # docs/plans/2026-09-15-builder-runtime-seam.md §6, Этап 0).
-      # Нужен bash (ubuntu-latest его имеет) и НЕ нужен docker: docker в тесте
-      # подменяется shell-шимом.
-      - name: L-Build composite action guard (issue #2280, план §6)
-        run: |
-          python -m pytest tests/unit/test_l_build_service_composite.py \
-            -v \
-            -o addopts="" \
-            -p no:cacheprovider
-
-      # Хендофф 2026-09-21 §8 (Phase 4, docs/plans/2026-09-15-service-manifest.md):
-      # "L-Build Single Service.yml" не использовал composite ВООБЩЕ — свой
-      # `docker buildx build`, мимо registry-кеша/docker-container билдера/
-      # host-gateway. Guard паркует ровно этот факт: build-service job обязан
-      # звать ./.github/actions/l-build-service, иначе кто-то откатит одиночную
-      # сборку назад на inline buildx (тот же класс дрейфа, что уже случился с
-      # verify_in_registry — три копии разъехались на строку сообщения).
-      # run 36351952819: L-Build Base Images жил на своём inline buildx с
-      # host-gateway и упал на docker-container билдере, заведённом
-      # композитом. Guard: базы собираются только через композит (→
-      # scripts/build/buildx_build.sh), состав — из docker/build-manifest.yaml.
-      # Второй файл — локальный раннер workflow-шагов (scripts/ci/run_workflow_job.py). Третий — перевод
-      # плавающих тегов базы на образ по хешу входов, когда сборка не нужна (реестр — фейк в памяти).
-      # Четвёртый — строка об отставании базы от upstream в итоге job'а (Docker Hub подставной).
-      - name: L-Build Base Images + local-run guards (run 36351952819)
-        run: |
-          python -m pytest tests/unit/test_l_build_base_images.py tests/unit/test_run_workflow_job.py \
-            scripts/ci/tests/test_point_base_tags.py \
+          python -m pytest scripts/ci/tests/test_point_base_tags.py \
             scripts/ci/tests/test_base_upstream_report.py \
-            -v \
-            -o addopts="" \
-            -p no:cacheprovider
-
-      - name: L-Build Single Service composite guard (хендофф 2026-09-21 §8)
-        run: |
-          python -m pytest tests/unit/test_l_build_single_service_composite.py \
             -v \
             -o addopts="" \
             -p no:cacheprovider
@@ -507,66 +441,6 @@ jobs:
             -v \
             -o addopts="" \
             -p no:cacheprovider
-
-      # Issue #2846: вердикт шага E2E-харнесса по исходу register_speaker.
-      # Тот же класс дефекта (ADR-0057 "тест написан, но не в CI"): тогда
-      # tests/unit/e2e_scripts/ не гонял ни один workflow. Тест
-      # исполняет НАСТОЯЩИЕ check_acceptance и scenario-цикл из
-      # e2e_voice_test.sh на фикстурах лога робота (прогон 35875477264 —
-      # шаг OK при отклонённой регистрации). Нужны только bash + python3,
-      # ни ssh, ни робота. Каталог tests/unit/e2e_scripts целиком идёт в
-      # задании unit-tree-tests (на ubuntu-latest все его тесты зелёные);
-      # этот шаг запускает один файл каталога второй раз.
-      - name: E2E harness registration verdict (issue #2846)
-        run: |
-          python -m pytest tests/unit/e2e_scripts/test_issue_2846_registration_verdict.py \
-            -v \
-            -o addopts="" \
-            -p no:cacheprovider
-
-      # Issue #2902: речь робота = только озвученное (spoken= хода, заменённого
-      # переспросом #2828, не речь) и запрет ретрая шага, изменившего
-      # состояние робота. Фикстуры — лог акта 2c n722 (run 35912751803);
-      # исполняются НАСТОЯЩИЕ check_acceptance и scenario-цикл. bash + python3.
-      - name: E2E harness speech channel + state-changing retry (issue #2902)
-        run: |
-          python -m pytest tests/unit/e2e_scripts/test_issue_2902_speech_and_retry.py \
-            -v \
-            -o addopts="" \
-            -p no:cacheprovider
-
-      # Issue #2933 (run 35941885025, n704 ×3): check_cycle() не отличал
-      # «ПРИНЯТО есть, цикл ещё не закрылся в окне (ретрай гарда / SSH-сбой)»
-      # от «робот не услышал» — обе ветки отдавали rc=1, и run_step()
-      # переигрывал paplay вслепую, хотя робот уже отработал полный цикл
-      # (робот получал дубли команды). Тест исполняет НАСТОЯЩИЕ check_cycle
-      # и run_step из e2e_voice_test.sh на фикстурах лога робота этого run.
-      - name: E2E harness false no_accept on accepted-but-unconfirmed cycle (issue #2933)
-        run: |
-          python -m pytest tests/unit/e2e_scripts/test_issue_2933_false_no_accept.py \
-            -v \
-            -o addopts="" \
-            -p no:cacheprovider
-
-      # Issue #3090: тот же дефект ADR-0057 («тест написан, но не в CI»).
-      # test_robbox_vision_health_check.py не гонялся ни одним workflow, поэтому
-      # PR #3092 (проверка /dev/hailo0 в health-check) сделал 10 из 17 тестов
-      # красными на любой машине без Hailo — и никто не заметил. Теперь путь
-      # устройства подменяется через ROBBOX_VISION_HAILO_DEVICE, тесты
-      # герметичны. Второй файл — ensure_hailo_driver.sh (prevention #3090:
-      # linux-headers-raspi) на shell-фейках apt/dpkg. Нужен только bash.
-      - name: Vision health-check + Hailo driver preflight (issue #3090)
-        run: |
-          python -m pytest tests/unit/scripts/test_robbox_vision_health_check.py \
-            tests/unit/scripts/test_ensure_hailo_driver.py \
-            -v \
-            -o addopts="" \
-            -p no:cacheprovider
-
-      # Каталоги tests/unit/scripts и tests/unit/e2e_scripts идут целиком в задании unit-tree-tests
-      # (каталог tests/unit долями, ниже): новый test_*.py в них подключается сам, называть его в workflow не
-      # нужно. До 13.12.2026 здесь стоял шаг «G: Scripts Tests» со списком из 144 файлов этих каталогов
-      # (#5176, #5179): он запускал 2556 тестов второй раз, 203 с на каждый PR (#5628).
 
       # scripts/ci/tests подключается поштучно, и эти два файла не называл ни один workflow (класс ADR-0057):
       # деплой обновляет сабмодули после каждого reset --hard (#4579); сводка G: Run Tests не выдаёт skipped
@@ -669,6 +543,7 @@ jobs:
             scripts/music/live_dj/test_v2log.py \
             scripts/music/live_dj/test_diversity.py \
             src/rob_box_mcp_tools/test/test_issue_5542_choir_sound.py \
+            -n 4 --dist loadfile \
             -v \
             -rs \
             -o addopts="" \
@@ -679,19 +554,16 @@ jobs:
           python -m unittest scripts.lint.test_seam_without_consumer -v
 
   # ============================================================================
-  # Repo guards
-  # Тяжёлые гарды репозитория: CC-budget, class-size, seam-without-consumer,
-  # Docker/compose + resource-pack, Dialog topic ownership (+ self-tests), порядок в ADR.
-  # ============================================================================
-  # ============================================================================
-  # tests/unit целиком, четырьмя долями разом (ADR-0057: каталог, а не список файлов).
+  # tests/unit целиком, двумя долями разом, каждая в четыре потока (ADR-0057: каталог, а не список файлов).
   #
-  # До 13.12.2026 каталог проходил один процесс pytest в задании «Offline Unit Tests»: 712 с из 1126 с задания,
-  # каждый PR ждал 19 минут. Теперь каждая доля - своё задание. Делит ключ --shard K/N из tests/unit/conftest.py:
-  # pytest собирает весь каталог (новый test_*.py подключается сам, файл с ошибкой импорта - отказ каждой доли)
-  # и оставляет тесты файлов своей доли; доля файла считается от его пути. Тесты одного файла идут вместе.
-  # Число долей стоит в двух местах: в matrix.shard и в ключе --shard "${SHARD}/4"; их равенство сверяет
-  # tests/unit/test_ci_covers_unit_dirs.py - иначе часть файлов не запустила бы ни одна доля.
+  # Делит ключ --shard K/N из tests/unit/conftest.py: pytest собирает весь каталог (новый test_*.py подключается сам,
+  # файл с ошибкой импорта - отказ каждой доли) и оставляет тесты файлов своей доли; доля файла считается от его пути.
+  # Тесты одного файла идут в одном потоке по порядку (--dist loadfile). Число долей стоит в двух местах: в matrix.shard
+  # и в ключе --shard "${SHARD}/2"; их равенство сверяет tests/unit/test_ci_covers_unit_dirs.py - иначе часть файлов
+  # не запустила бы ни одна доля.
+  #
+  # Потоки - потому что у раннера четыре ядра, а половина времени тестов - ожидание. До 27.12.2026 шли четыре доли по
+  # одному потоку, 277-476 с каждая: заданий у GitHub на всех не больше двадцати разом, и PR стояли в очереди.
   #
   # Ключ -rs: причины пропусков названы в конце журнала доли (пропуск файла целиком виден в каждой доле).
   # Исключения - только явно, с причиной (--deselect=<nodeid>). Сейчас их нет: gate1-тесты харнесса
@@ -703,17 +575,15 @@ jobs:
   # В имени задания есть «Unit Tests» - см. замечание про DRIFT-regex в начале файла.
   # ============================================================================
   unit-tree-tests:
-    name: Offline Unit Tests — tests/unit ${{ matrix.shard }}/4
+    name: Offline Unit Tests — tests/unit ${{ matrix.shard }}/2
     runs-on: ubuntu-latest
-    # Задания долей идут 211, 223, 248 и 257 с (13.12.2026, PR #5655). До выравнивания долей по времени
-    # (SHARD_SALT в tests/unit/conftest.py) они шли 347, 254, 238 и 80 с. Срок - чтобы замедление каталога
-    # стало красным заданием, а не тихими минутами: с 12.12.2026 восемь тестов по 30 с добавляли прогону
-    # 4 минуты и оставались зелёными (#5624). Доли снова разошлись - scripts/ci/unit_shard_balance.py.
+    # Срок - чтобы замедление каталога стало красным заданием, а не тихими минутами: с 12.12.2026 восемь тестов по 30 с
+    # добавляли прогону 4 минуты и оставались зелёными (#5624). Доли разошлись - scripts/ci/unit_shard_balance.py.
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2]
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -737,7 +607,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install black==24.4.2 flake8==7.0.0 isort==5.13.2 pyyaml pytest numpy pillow
-          pip install httpx openai respx pytest-asyncio
+          pip install httpx openai respx pytest-asyncio pytest-xdist
           pip install cryptography
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends minisign \
             || echo "::warning::minisign не поставился"
@@ -747,17 +617,23 @@ jobs:
         run: |
           bash scripts/testing/install_dialog_core.sh
 
-      - name: tests/unit offline tests (ADR-0057 class), доля ${{ matrix.shard }} из 4
+      - name: tests/unit offline tests (ADR-0057 class), доля ${{ matrix.shard }} из 2
         env:
           SHARD: ${{ matrix.shard }}
         run: |
-          python -m pytest tests/unit --shard "${SHARD}/4" \
+          python -m pytest tests/unit --shard "${SHARD}/2" \
+            -n 4 --dist loadfile \
             -v \
             -rs \
             --durations=20 \
             -o addopts="" \
             -p no:cacheprovider
 
+  # ============================================================================
+  # Repo guards
+  # Гарды репозитория: CC-budget, class-size, seam-without-consumer, Dialog topic ownership (+ self-tests), свежая
+  # работа соседей, порядок в ADR.
+  # ============================================================================
   repo-guards:
     name: Repo Guards (lint)
     runs-on: ubuntu-latest
@@ -779,10 +655,9 @@ jobs:
       - name: Install linting tools
         run: |
           python -m pip install --upgrade pip
-          # numpy: tests/unit/docker/test_animation_assets.py рендерит сцены лица (PR-3a #3689)
-          pip install black==24.4.2 flake8==7.0.0 isort==5.13.2 pyyaml pytest numpy
-          # #4932: копии ядра диалога в src/ нет - seam, ownership (константы топиков ядра) и tests/unit/docker
-          # (знание диалога) читают ядро из пакета пина Dockerfile голоса.
+          pip install pyyaml
+          # #4932: копии ядра диалога в src/ нет - seam и ownership (константы топиков ядра) читают ядро из пакета
+          # пина Dockerfile голоса.
           bash scripts/testing/install_dialog_core.sh
 
       # ADR-0021 R1 / issue #1984, #2077, #2186: CC-budget guard across the six
@@ -830,21 +705,6 @@ jobs:
       - name: Seam-without-consumer guard (issue #2118)
         run: |
           python scripts/lint/seam_without_consumer.py
-
-      # Третий случай того же дефекта: каталог tests/unit/docker/ не гонялся
-      # НИ ОДНИМ workflow. Там живут проверки compose (mem_limit, issue #2621)
-      # и Ресурсного пака (docs/plans/2026-09-15-resource-pack.md) — последние
-      # прогоняют настоящий apply_resource_pack.sh на фикстуре через локальный
-      # HTTP-сервер на 127.0.0.1, боевые URL Hailo/Vosk/Silero не дёргаются.
-      # Нужны bash + curl + unzip (на ubuntu-latest всё есть), docker НЕ нужен.
-      # Отдельным шагом, а не через G-Run Tests: тот поднимает ROS-контейнер и
-      # coverage-гейт rob_box_harness, к этим тестам отношения не имеющий.
-      - name: Docker/compose + resource-pack guards
-        run: |
-          python -m pytest tests/unit/docker \
-            -v \
-            -o addopts="" \
-            -p no:cacheprovider
 
       # ADR-0150 §10.3 / PR-2 (#3687): владельцы топиков диалога. Каждый топик
       # /dialog/*, /voice/speech|expression|providers|stt|speaker|music/*,

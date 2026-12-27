@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """Выровнять доли каталога tests/unit по времени: подобрать добавку SHARD_SALT по журналам CI.
 
-    python scripts/ci/unit_shard_balance.py 150965841062 150965840903 150965840881 150965840887
-    python scripts/ci/unit_shard_balance.py --logs shard1.log shard2.log shard3.log shard4.log
+    python scripts/ci/unit_shard_balance.py 156144025911 156144026005
+    python scripts/ci/unit_shard_balance.py --logs shard1.log shard2.log
 
 Зачем. Доля файла считается от хеша его пути (tests/unit/conftest.py): файлы делятся поровну, секунды - нет.
-13.12.2026 четыре долгих файла харнесса e2e (58-95 с каждый) попали по два в одну долю: доли шли 279, 162, 210 и
-35 с. Добавка к пути перед хешем меняет раскладку целиком; скрипт перебирает добавки и называет те, с которыми
-самая долгая доля короче всего. Из 400 добавок у половины самая долгая доля дольше 261 с, у лучшей - 181 с.
+Добавка к пути перед хешем меняет раскладку целиком; скрипт перебирает добавки и называет те, с которыми самая
+долгая доля короче всего.
 
-Откуда время. Задание доли запускает pytest с ключом -v: каждая строка `tests/unit/...::тест PASSED` в журнале
-GitHub несёт метку времени конца теста. Время теста - разница меток соседних строк; первая строка считается от
-строки `collected N items`. Сумма по файлу не зависит от того, в какой доле файл шёл.
+Откуда время. Доля идёт в несколько потоков pytest-xdist с ключом -v: строка `[gw2] [ 40%] PASSED tests/unit/...::тест`
+в журнале GitHub несёт метку времени конца теста. Время теста - от конца прежнего теста того же потока; первый тест
+потока считается от строки `4 workers [N items]`. Сумма по файлу не зависит от того, в какой доле файл шёл; задание
+доли короче своей суммы во столько раз, сколько потоков.
 
 Аргументы - id заданий «Offline Unit Tests — tests/unit K/N» одного запуска, в любом порядке; журналы читает
 `gh api`. С ключом --logs журналы берутся из файлов.
@@ -35,8 +35,10 @@ ROOT = Path(__file__).resolve().parents[2]
 CONFTEST = ROOT / "tests" / "unit" / "conftest.py"
 REPO = "krikz/rob_box_project"
 STAMP = r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?)Z"
-TEST_LINE = re.compile(rf"^{STAMP} (tests/unit/\S+?)::\S.*? (?:PASSED|FAILED|SKIPPED|ERROR|XFAIL|XPASS)\b")
-COLLECTED = re.compile(rf"^{STAMP} .*collected \d+ items")
+TEST_LINE = re.compile(
+    rf"^{STAMP} \[(gw\d+)\] \[ *\d+%\] (?:PASSED|FAILED|SKIPPED|ERROR|XFAIL|XPASS) (tests/unit/\S+?)::"
+)
+WORKERS_READY = re.compile(rf"^{STAMP} \d+ workers \[\d+ items\]")
 
 
 def _moment(text: str) -> datetime:
@@ -45,20 +47,21 @@ def _moment(text: str) -> datetime:
 
 
 def file_seconds(log: str) -> dict[str, float]:
-    """Секунды по файлам из журнала одной доли. Строки до `collected N items` и чужие шаги не считаются."""
+    """Секунды по файлам из журнала одной доли. Строки до `N workers [M items]` и чужие шаги не считаются."""
     seconds: dict[str, float] = {}
-    previous: datetime | None = None
+    ready: datetime | None = None
+    ended: dict[str, datetime] = {}
     for line in log.splitlines():
-        collected = COLLECTED.match(line)
-        if collected:
-            previous = _moment(collected.group(1))
+        workers = WORKERS_READY.match(line)
+        if workers:
+            ready, ended = _moment(workers.group(1)), {}
             continue
         found = TEST_LINE.match(line)
-        if not found or previous is None:
+        if not found or ready is None:
             continue
-        now = _moment(found.group(1))
-        seconds[found.group(2)] = seconds.get(found.group(2), 0.0) + (now - previous).total_seconds()
-        previous = now
+        now, worker, path = _moment(found.group(1)), found.group(2), found.group(3)
+        seconds[path] = seconds.get(path, 0.0) + (now - ended.get(worker, ready)).total_seconds()
+        ended[worker] = now
     return seconds
 
 
@@ -113,7 +116,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("jobs", nargs="*", help="id заданий долей одного запуска")
     parser.add_argument("--logs", nargs="+", type=Path, help="журналы долей из файлов вместо gh api")
-    parser.add_argument("--total", type=int, default=4, help="число долей")
+    parser.add_argument("--total", type=int, default=2, help="число долей")
     parser.add_argument("--tries", type=int, default=400, help="сколько добавок перебрать")
     args = parser.parse_args(argv)
     if bool(args.jobs) == bool(args.logs):

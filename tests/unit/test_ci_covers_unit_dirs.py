@@ -3,9 +3,9 @@
 Если кто-то заменит каталожный прогон `tests/unit` на список файлов, новые каталоги (как tests/unit/sim) выпадут из
 CI молча. Гард ловит это, а также потерю Pillow в задании каталога (без неё test_sim_coverage_anim не идёт).
 
-С 13.12.2026 каталог идёт четырьмя долями разом (задание `unit-tree-tests`, ключ `--shard K/N` из
-tests/unit/conftest.py). Гард сверяет, что доли матрицы - ровно 1..N того же N, что стоит в ключе: иначе часть
-файлов не запустила бы ни одна доля.
+Каталог идёт долями разом (задание `unit-tree-tests`, ключ `--shard K/N` из tests/unit/conftest.py). Гард сверяет,
+что доли матрицы - ровно 1..N того же N, что стоит в ключе: иначе часть файлов не запустила бы ни одна доля. И что
+файл каталога не назван отдельным шагом: он шёл бы на каждом PR дважды.
 """
 
 import re
@@ -41,6 +41,18 @@ def test_whole_tests_unit_dir_is_collected():
     assert "--deselect" not in run and "--ignore" not in run and " -k " not in run
 
 
+def test_files_of_the_directory_run_only_there():
+    """До 27.12.2026 отдельными шагами шли ещё раз tests/unit/docker (338 с на PR) и десять файлов каталога."""
+    again = [
+        (name, step.get("name"))
+        for name, job in _jobs().items()
+        for step in job["steps"]
+        if name != "unit-tree-tests"
+        and re.search(r"(?m)^[^#\n]*(pytest tests/unit|tests/unit/\S+\.py)", step.get("run", ""))
+    ]
+    assert again == [], "tests/unit целиком идёт в unit-tree-tests: отдельный шаг запускает те же тесты второй раз"
+
+
 def test_every_shard_of_the_directory_runs():
     job = _tree_job()
     step = _shard_step()
@@ -51,7 +63,8 @@ def test_every_shard_of_the_directory_runs():
     assert job["strategy"]["fail-fast"] is False, "отказ одной доли не должен отменять остальные"
     assert "if" not in job and "if" not in step, "задание каталога идёт всегда"
     assert "continue-on-error" not in job and "continue-on-error" not in step
-    for option in ("-v \\", '-o addopts="" \\', "-p no:cacheprovider"):
+    # Тесты одного файла держатся вместе: порознь по потокам файл с общей фикстурой модуля шёл бы несколько раз.
+    for option in ("-n 4 --dist loadfile \\", "-v \\", '-o addopts="" \\', "-p no:cacheprovider"):
         assert option in step["run"]
 
 
@@ -73,8 +86,6 @@ def test_directory_job_is_part_of_the_lint_summary_and_keeps_its_name():
     assert "unit-tree-tests" in jobs["lint-summary"]["needs"]
     # В имени - «Unit Tests»: по нему упавший чек относят к расхождению контракта, а не к кандидатам на rebase.
     assert "Unit Tests" in _tree_job()["name"]
-    old = [run for run in _runs(jobs["unit-offline-tests"]) if re.search(r"pytest tests/unit(\s|\\|$)", run)]
-    assert old == [], "каталог tests/unit целиком идёт только долями: второй прогон в старом задании вернул бы 12 минут"
 
 
 def test_directory_job_installs_what_the_tests_import():
@@ -83,18 +94,13 @@ def test_directory_job_installs_what_the_tests_import():
     Без пакета тест с importorskip пропускается молча: без openai - девять файлов tests/unit/dialog.
     """
     install = "\n".join(run for run in _runs(_tree_job()) if "pip install" in run)
-    for package in ("pillow", "numpy", "pyyaml", "pytest-asyncio", "openai", "httpx", "respx", "cryptography"):
+    needed = "pillow numpy pyyaml pytest-asyncio pytest-xdist openai httpx respx cryptography".split()
+    for package in needed:
         assert re.search(rf"pip install [^\n]*\b{re.escape(package)}\b", install), f"в задании каталога нет {package}"
     assert re.search(r"apt-get install [^\n]*\bminisign\b", install), "в задании каталога нет minisign"
     assert "-rs \\" in _shard_step()["run"], "причины пропусков названы в журнале доли"
     checkout = next(step for step in _tree_job()["steps"] if str(step.get("uses", "")).startswith("actions/checkout@"))
     assert checkout["with"]["submodules"] == "recursive", "tests/unit/docker импортирует модули из сабмодуля ros2leds"
-
-
-def test_offline_job_installs_pillow_for_sim_anim():
-    """Прежнее задание по-прежнему ставит Pillow: его шаги со списками файлов тоже зовут тесты анимаций."""
-    install = "\n".join(run for run in _runs(_jobs()["unit-offline-tests"]) if "pip install" in run)
-    assert re.search(r"pip install [^\n]*\bpillow\b", install)
 
 
 #: Пакеты ядра диалога: с #4932 их нет в монорепо - только в krikz/rob_box_dialog_core (образы и CI - пакет пина).
