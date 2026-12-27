@@ -80,8 +80,15 @@ def test_lead_from_the_turn_text_first_then_from_the_tool_text():
     assert lead_for("сыграй баха", "баха") is None
 
 
-def test_request_music_plays_the_neighbour_when_there_is_no_pack():
-    """«Баха на балалайке»: синта балалайки нет → лид гитары (первый сосед семьи), в результате — оба ключа."""
+@pytest.mark.parametrize("heard,asked,played,synth", [
+    ("сыграй Баха на органе", "organ", "piano", "rhpiano"),  # синта органа нет → лид пианино, первого соседа семьи
+    # #7152: у народных инструментов свои синты, соседи их не подменяют
+    ("сыграй Баха на балалайке", "balalaika", "balalaika", "balalaika"),
+    ("сыграй Баха на гуслях", "gusli", "gusli", "gusli"),
+    ("сыграй Баха на баяне", "accordion", "accordion", "bayan"),
+])
+def test_request_music_plays_the_asked_instrument_or_its_neighbour(heard, asked, played, synth):
+    """В результате — оба ключа: что просили и что звучит."""
     rig = _rig()
     leads = []
     plain = _picker([])
@@ -91,10 +98,10 @@ def test_request_music_plays_the_neighbour_when_there_is_no_pack():
         return plain(query, seed=seed, deck=deck)
 
     _dj, req = _tools(rig, classic=picker)
-    result = req.execute(intent="melody", text="Баха", heard_text="сыграй Баха на балалайке")
+    result = req.execute(intent="melody", text="Баха", heard_text=heard)
     assert result.success, result.error
-    assert result.data["instrument"] == "balalaika" and result.data["instrument_played"] == "guitar"
-    assert leads[0].synth == "pluck"
+    assert result.data["instrument"] == asked and result.data["instrument_played"] == played
+    assert leads[0].synth == synth
 
 
 def test_request_music_without_instrument_is_unchanged():
