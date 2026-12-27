@@ -113,6 +113,15 @@ def test_trip_to_the_place_where_the_robot_stands_is_no_way_at_all(ride):
     assert play(ride, (0, "Робот, поезжай лучше на склад"), goes=dr.came("склад", "склад")) == []
 
 
+def test_scene_sees_the_question_before_the_trip(ride):
+    """«Всегда спрашивай» (ADR-0165 §9.3): вопрос прозвучал, и до «да» робот стоял."""
+    lines = ((0, "Робот, всегда спрашивай перед поездкой"), (0.2, "Робот, поезжай лучше на склад"), (0.8, "да"))
+    assert play(ride, *lines, goes=dr.asked("склад?", dr.came("склад"))) == []
+    assert not dr.asked("холл?", dr.came("склад"))(ride)
+    ride.lines = [line for line in ride.lines if "ЧЕЛОВЕК" not in line]
+    assert not dr.asked("склад?", dr.came("склад"))(ride)
+
+
 def test_own_scene_and_the_list_of_scenes(capsys):
     scene = dr.own_scene(["0 Робот, объедь столовую и холл", "talk Не надо туда", "talk+15 Ладно"])
     assert scene.lines == ((0.0, "Робот, объедь столовую и холл"), (dr.TALK, "Не надо туда"), ("talk+15", "Ладно"))

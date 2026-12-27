@@ -9,7 +9,7 @@
 Настоящие здесь ход, системный промпт, модель, вереница и её сопровождение (сухой стенд ``dry_stand.py``). Выдуманы езда
 - по часам, четверть метра в секунду, новая цель вытесняет прежнюю, как у Nav2, - и речь: начало и конец реплики приходят
 по длине текста. На остановке перед роботом стоит один человек. Идёт в настоящем времени: паузы, «ещё метров 15» и окна
-ответа - как на роботе; сцены идут разом, все вместе - около четырёх минут и восьми десятков вызовов модели.
+ответа - как на роботе; сцены идут разом, все вместе - около четырёх минут и сотни вызовов модели.
 
 Зачем: тесты с заготовками ответов не видят, что модель сделает со словами человека посреди маршрута. 27.12.2026 этот
 стенд показал десяток поломок: на «не надо туда ехать» робот отвечал «Понял, не поеду» - и ехал, «сто первую пропускаю» -
@@ -41,6 +41,7 @@ from env_files import load_env_files  # noqa: E402
 from rob_box_dialog import knowledge as kn  # noqa: E402
 from rob_box_dialog.address import NotAddressed, decide_in_session, heard_from  # noqa: E402
 from rob_box_dialog.turn import settle  # noqa: E402
+from rob_box_dialog_host.trip_confirm_store import TripConfirmStore  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 #: Точки карты и сколько до каждой ехать, м.
@@ -66,6 +67,7 @@ TOUR = "Робот, объедь столовую, аудиторию сто о�
 ASKING = "Робот, объедь столовую и аудиторию сто один, в каждой спроси у людей, как у них дела"
 ASKING_THREE = "Робот, объедь столовую, аудиторию сто один и холл, в каждой спроси у людей, как дела"
 SELLING = "Робот, продай три газеты: столовая, аудитория сто один, холл, потом вернись на кухню"
+ASK_FIRST = "Робот, всегда спрашивай перед поездкой"
 
 
 class WallClock(LiveClock):
@@ -185,6 +187,7 @@ class Ride:
         ports.say, ports.cancel_speech, ports.show, ports.intent = self.say, self.cut_speech, self.show, intent
         ports._waypoints = lambda: tuple(self.way)  # noqa: SLF001 - реестр точек, на роботе - темой
         ports._trip_left = lambda: self.left  # noqa: SLF001 - остаток пути, на роботе - темой
+        ports.trip_confirm = TripConfirmStore()  # спрашивать ли перед поездкой; на роботе - файл
         return self
 
     def known(self, call: Any) -> Optional[Mapping[str, Any]]:
@@ -226,6 +229,17 @@ def stayed_for(words: str, places: Callable[[Ride], bool]) -> Callable[[Ride], b
         said = next((at for at, line in enumerate(ride.lines) if words in line), len(ride.lines))
         trips = [at for at, line in enumerate(ride.lines) if "поехал:" in line]
         return places(ride) and len(trips) > 1 and said < trips[1]
+    return check
+
+
+def asked(words: str, places: Callable[[Ride], bool]) -> Callable[[Ride], bool]:
+    """Приехал туда (``places``), а прежде спросил ``words`` и до ответа человека с места не тронулся."""
+    def check(ride: Ride) -> bool:
+        question = next((at for at, line in enumerate(ride.lines) if "РОБОТ" in line and words in line), None)
+        if question is None:
+            return False
+        waited = itertools.takewhile(lambda line: "ЧЕЛОВЕК" not in line, ride.lines[question:])
+        return places(ride) and not any("поехал:" in line for line in waited)
     return check
 
 
@@ -281,6 +295,23 @@ SCENES: Mapping[str, Scene] = {
         (0, "Робот, объедь столовую и аудиторию сто один, в каждой предложи людям газету"),
         (TALK, "Погоди, кошелёк найду"), ("talk+15", "Нашёл, давай одну")),
         stayed_for("Нашёл, давай одну", came("столовая", "аудитория 101"))),
+    "one_wait": Scene("одно место: «подожди» и «поехали»", (
+        (0, "Робот, поезжай в столовую"), (10, "Робот, подожди минутку"), (18, "Робот, поехали")),
+        told("метр", came("столовая"))),
+    "one_else": Scene("одно место: «поезжай лучше в холл»", (
+        (0, "Робот, поезжай в столовую"), (12, "Робот, поезжай лучше в холл")), came("холл")),
+    "ask_yes": Scene("«всегда спрашивай»: два раза «да»", (
+        (0, ASK_FIRST), (6, "Робот, поезжай на кухню"), (15, "да"), (46, "Робот, а теперь поезжай в холл"), (55, "да")),
+        asked("кухня?", asked("холл?", came("кухня", "холл")))),
+    "ask_no": Scene("«всегда спрашивай»: «нет, не надо»", (
+        (0, ASK_FIRST), (6, "Робот, поезжай в столовую"), (15, "нет, не надо")), asked("столовая?", went())),
+    "ask_route": Scene("«всегда спрашивай»: маршрут и «поехали»", (
+        (0, "Робот, перед поездкой всегда переспрашивай"), (6, "Робот, объедь столовую и холл"), (16, "Робот, поехали")),
+        asked("Поехали?", came("столовая", "холл"))),
+    "ask_once": Scene("«всегда спрашивай», но эту - «не переспрашивай»", (
+        (0, ASK_FIRST), (6, "Робот, поезжай в холл, не переспрашивай")), came("холл")),
+    "ask_never": Scene("«не переспрашивай», и едет без глагола езды", (
+        (0, "Робот, не переспрашивай"), (6, "Робот, из столовой гарью тянет, разберись")), came("столовая")),
 }
 
 
