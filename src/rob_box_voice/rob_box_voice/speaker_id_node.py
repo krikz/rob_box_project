@@ -1590,7 +1590,7 @@ class SpeakerIdNode(Node):
         # already waited for the full /voice/speaker/result before the
         # LLM/tool call happened, so by the time this message arrives the
         # embedding is almost always already in _recent_embeddings -- see
-        # ADR-0131 §PR-2). Short BOUNDED retry, not an unbounded pend.
+        # ADR-0131 §3). Short BOUNDED retry, not an unbounded pend.
         self.get_logger().info(
             f"📝 [issue #2829] utterance {utterance_id} not in ring buffer "
             f"yet -- waiting up to {self._REGISTER_UTTERANCE_WAIT_SEC}s"
