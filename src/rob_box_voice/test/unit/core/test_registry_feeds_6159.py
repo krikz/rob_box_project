@@ -99,3 +99,10 @@ def test_chat_knows_the_same_nicknames():
     """«Покажи Барсика» в чате: без клички ядро не дало бы ходу тулы предметов - слова «диван» в просьбе нет."""
     ports = ports_of(ast.parse(NODE.read_text(encoding="utf-8")), "agent")
     assert (ports["agent"], ports["map_items"]) == ("kn.TEXT_CHANNEL_AGENT", "node._map_items.names")
+
+
+def test_voice_and_chat_ask_before_a_trip_by_one_mode():
+    """«Не переспрашивай», сказанное голосом, - и для чата (ADR-0165 §9.3): режим у портов один."""
+    tree = ast.parse(NODE.read_text(encoding="utf-8"))
+    assert ports_of(tree, "performer")["trip_confirm"] == "self._trip_confirm"
+    assert ports_of(tree, "agent")["trip_confirm"] == "node._trip_confirm"

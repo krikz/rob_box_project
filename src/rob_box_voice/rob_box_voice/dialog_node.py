@@ -104,6 +104,7 @@ from rob_box_dialog_host.music_player_state import MUSIC_EVENT_TOPIC, MUSIC_STAT
 from rob_box_dialog_host.speaker_memory import SpeakerMemory
 from rob_box_dialog_host.tts_voice_registry import robot_default_voice
 from rob_box_dialog_host.people_registry import PeopleRegistry
+from rob_box_dialog_host.trip_confirm_store import TripConfirmStore
 from rob_box_dialog_host.trip_left import TripLeft
 from rob_box_dialog_host.waypoint_registry import WaypointRegistry
 from rob_box_dialog_msgs.msg import DialogOutput
@@ -186,6 +187,9 @@ def declare_params(node: Any) -> None:
     node.declare_parameter("music_chooser", "")
     # Каталог файлов режима «отвечай звуками». Пустой — криков нет, робот отвечает словами.
     node.declare_parameter("sound_answer_clip_dir", "")
+    # Спрашивать ли перед поездкой («не переспрашивай», «всегда спрашивай», ADR-0165 §9.3): где режим переживает
+    # перезапуск. Пустой путь - помнит до него.
+    node.declare_parameter("trip_confirm_file", "")
 
 
 def wire_sound_answer(node: Any) -> SpeechAsClip:
@@ -506,6 +510,7 @@ def build_chats(
             epoch=lambda: session.snapshot.epoch,
             on_ask=llm_metrics(llm),
             map_items=node._map_items.names,  # «покажи Барсика» (#4369)
+            trip_confirm=node._trip_confirm,  # режим один у голоса и чатов (ADR-0165 §9.3)
         )
         ports = ChatPorts(base, chat_id, send, log, hold, robot, progress)
         chats.adopt(base.executor, chat_id)  # по чату - чьи озвучки снимает его стоп (#3868)
@@ -636,6 +641,9 @@ class DialogNode(Node):
         sing = build_sing(self, lambda: self._reporter.all_states())  # путь пения (#4079): один на Личность и чат
         chat_sing = sing.for_log(CHAT_LOG_MARK)  # тот же выбор, строка лога чата не похожа на голосовую (ревью #4153)
         self._chat_send = ChatOutput(self)
+        # «не переспрашивай» и «всегда спрашивай» перед поездкой (ADR-0165 §9.3): режим один у голоса и чатов
+        self._trip_confirm = TripConfirmStore(str(self.get_parameter("trip_confirm_file").value or ""),
+                                              self.get_logger().warning)
         self._chats = build_chats(
             self,
             self._tool_executor,
@@ -674,6 +682,7 @@ class DialogNode(Node):
             people=self._people.names,
             map_items=self._map_items.names,
             trip_left=self._trip_left.meters,
+            trip_confirm=self._trip_confirm,
         )
         self._sound_answer = wire_sound_answer(self)
         self._reporter = ProviderStateReporter(

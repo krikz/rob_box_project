@@ -94,12 +94,38 @@ def test_new_goal_preempts_the_old_one(ride):
 
 
 def test_scene_that_went_elsewhere_is_told(ride):
-    assert play(ride, (0, TWO_STOPS), goes=dr.went("холл")) == ["✗ поехал: столовая, холл"]
+    assert play(ride, (0, TWO_STOPS), goes=dr.went("холл")) == ["✗ поехал: столовая, холл; приехал: столовая, холл"]
+
+
+def test_scene_sees_where_the_robot_came_and_what_it_waited_for(ride):
+    """«Погоди» на остановке: робот дождался слов, сказанных позже, и только потом поехал."""
+    lines = ((0, TWO_STOPS), (dr.TALK, "Погоди, кошелёк найду"), ("talk+0.3", "Нашёл, давай одну"))
+    check = dr.stayed_for("Нашёл, давай одну", dr.came("столовая", "холл"))
+    assert play(ride, *lines, goes=check) == []
+    assert ride.came == ["столовая", "холл"] and ride.at == "холл"
+    assert dr.told("Рад слышать", dr.came("столовая", "холл"))(ride) and not dr.told("Продано", dr.came("холл"))(ride)
+
+
+def test_trip_to_the_place_where_the_robot_stands_is_no_way_at_all(ride):
+    ride.way["холл"], ride.at = 30.0, "холл"
+    assert play(ride, (0, "Робот, поезжай лучше на склад"), goes=dr.went("склад")) == []
+    ride.at = "склад"
+    assert play(ride, (0, "Робот, поезжай лучше на склад"), goes=dr.came("склад", "склад")) == []
+
+
+def test_scene_sees_the_question_before_the_trip(ride):
+    """«Всегда спрашивай» (ADR-0165 §9.3): вопрос прозвучал, и до «да» робот стоял."""
+    lines = ((0, "Робот, всегда спрашивай перед поездкой"), (0.2, "Робот, поезжай лучше на склад"), (0.8, "да"))
+    assert play(ride, *lines, goes=dr.asked("склад?", dr.came("склад"))) == []
+    assert not dr.asked("холл?", dr.came("склад"))(ride)
+    ride.lines = [line for line in ride.lines if "ЧЕЛОВЕК" not in line]
+    assert not dr.asked("склад?", dr.came("склад"))(ride)
 
 
 def test_own_scene_and_the_list_of_scenes(capsys):
-    scene = dr.own_scene(["0 Робот, объедь столовую и холл", "talk Не надо туда"])
-    assert scene.lines == ((0.0, "Робот, объедь столовую и холл"), (dr.TALK, "Не надо туда")) and scene.goes is None
+    scene = dr.own_scene(["0 Робот, объедь столовую и холл", "talk Не надо туда", "talk+15 Ладно"])
+    assert scene.lines == ((0.0, "Робот, объедь столовую и холл"), (dr.TALK, "Не надо туда"), ("talk+15", "Ладно"))
+    assert scene.goes is None
     assert dr.main(["--list"]) == 0
     shown = capsys.readouterr().out
     assert all(name in shown for name in dr.SCENES)
