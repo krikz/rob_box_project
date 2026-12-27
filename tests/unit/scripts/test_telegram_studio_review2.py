@@ -1,6 +1,6 @@
 """Регрессия по второму ревью: три критичных и остальные замечания.
 
-  A. Сессия анализа падала с NameError — модуль звал несуществующий load_state.
+  A. Сессия анализа падала с NameError на первом шаге.
   B. Черновик не доходил: запись поста создавалась без id, send_post выходил с
      «у поста нет id», а лог писал «пост готов».
   C. Агент-мост наследовал токен бота студии и мог опубликовать в канал сам.
@@ -18,12 +18,6 @@ import studio_reply as reply_mod  # noqa: E402
 import studio_state as st  # noqa: E402
 
 # --- A. Сессия анализа не должна падать на первом шаге ----------------------
-
-
-def test_facts_module_has_load_state():
-    """studio_facts звал load_state, которого в модуле не было: NameError, rc=1."""
-    assert hasattr(facts_mod, "load_state")
-    assert callable(facts_mod.load_state)
 
 
 def test_facts_module_runs_and_returns_facts(tmp_path, monkeypatch, capsys):
@@ -67,9 +61,7 @@ def test_facts_module_runs_and_returns_facts(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(facts_mod, "run_gh", refuse)
     monkeypatch.setattr(facts_mod.develop, "_git", refuse)
     since = "2026-11-06T00:00:00Z"
-    monkeypatch.setattr(
-        sys, "argv", ["studio_facts.py", "--no-save", "--state", str(tmp_path / "state.json"), "--since", since]
-    )
+    monkeypatch.setattr(sys, "argv", ["studio_facts.py", "--state", str(tmp_path / "state.json"), "--since", since])
 
     assert facts_mod.main() == 0
 
@@ -88,28 +80,17 @@ def test_facts_module_runs_and_returns_facts(tmp_path, monkeypatch, capsys):
         "robot_runs",
         "new_files_by_git",
     ]
-    assert not (tmp_path / "state.json").exists(), "--no-save: состояние сессии не пишется"
+    assert not (tmp_path / "state.json").exists(), "сборщик фактов состояние не пишет: метку двигает сессия"
 
 
 # --- B. Черновик должен доходить до Шифу --------------------------------------
 
 
-def test_post_record_has_id(tmp_path, monkeypatch):
+def test_post_record_has_id():
     """Без id в записи поста send_post выходил с ошибкой, а лог врал."""
-    monkeypatch.setenv("STUDIO_QUEUE_DIR", str(tmp_path / "queue"))
-    state = {"ideas": [], "posts": {}}
-    (
-        studio.apply_post_action(
-            state,
-            "001",
-            studio.ACTION_PUBLISH,
-        )
-        if False
-        else None
-    )
-    # Проверяем форму записи, которую собирает производство.
+    # Форма записи, которую собирает сессия.
     record = {
-        "id": "i1-post",
+        "id": "p1",
         "status": "proposed",
         "body_html": "текст #роббокс",
         "tags": ["#роббокс"],
@@ -151,9 +132,9 @@ def test_reply_bridge_has_no_agent_and_no_subprocess():
 
 def test_reply_uses_narrow_schema():
     """Ответ берётся только из поля answer; любой другой ответ модели — пустота, а не мусор в чат."""
-    assert reply_mod.ask_model("x", call=lambda p, timeout=0: {"answer": " Привет "}) == "Привет"
-    assert reply_mod.ask_model("x", call=lambda p, timeout=0: {"text": "мимо схемы"}) == ""
-    assert reply_mod.ask_model("x", call=lambda p, timeout=0: {"error": "HTTP 500"}) == ""
+    said = [{"answer": " Привет "}, {"text": "мимо схемы"}, {"error": "HTTP 500"}]
+    answers = [reply_mod.ask_model_full("x", call=lambda p, timeout=0, reply=reply: reply)[0] for reply in said]
+    assert answers == ["Привет", "", ""]
 
 
 def test_answer_is_stripped_of_html_and_noise():
@@ -185,10 +166,10 @@ def test_empty_answer_is_rejected():
 
 def test_callback_without_from_is_rejected():
     """Нажатие без отправителя — не от Шифу."""
-    state = {"ideas": [{"id": "i1", "status": "proposed"}], "posts": {}}
-    answer = studio.handle_callback(state, {"data": "studio:idea:i1:skip"})
+    state = {"posts": {"p1": {"id": "p1", "status": "proposed"}}}
+    answer = studio.handle_callback(state, {"data": "studio:post:p1:reject"})
     assert "не для тебя" in answer
-    assert state["ideas"][0]["status"] == "proposed"
+    assert state["posts"]["p1"]["status"] == "proposed"
 
 
 def test_publish_twice_creates_one_queue_file(tmp_path, monkeypatch):
@@ -234,8 +215,8 @@ def test_broken_state_file_restores_from_backup(tmp_path):
     """Битый state.json — не «offset: 0»: иначе студия повторила бы всю лену."""
     path = tmp_path / "state.json"
     # Две записи: вторая создаёт резервную копию первой.
-    st.save_state(path, {"offset": 1, "ideas": []})
-    st.save_state(path, {"offset": 4242, "ideas": []})
+    st.save_state(path, {"offset": 1, "posts": {}})
+    st.save_state(path, {"offset": 4242, "posts": {}})
     path.write_text("{это не json", encoding="utf-8")
     restored = st.load_state(path)
     assert restored["offset"] in (4242, 1)

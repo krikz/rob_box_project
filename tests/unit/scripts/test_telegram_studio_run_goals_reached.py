@@ -63,7 +63,6 @@ class Gate:
 
 def test_route_outcome_counts_only_succeeded_goals():
     assert facts_mod._route_outcome(ROUTE) == (6, 3)
-    assert facts_mod._route_goals(ROUTE) == 6, "поставленные цели — по-прежнему все GOAL_START"
     rejected = "\n".join(f"13:41:5{i}.0 GOAL_START M{i} x\n13:41:5{i}.5 GOAL_END M{i} result=REJECTED" for i in range(10))
     assert facts_mod._route_outcome(rejected) == (10, 0)
 

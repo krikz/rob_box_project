@@ -14,10 +14,10 @@ import pytest
 REPO = Path(__file__).resolve().parents[3]
 TELEGRAM = REPO / "scripts" / "telegram"
 ENGINE_SCRIPTS = ("studio_digest.sh", "studio_library.sh", "studio_reel.sh")
-# Остальные скрипты кронов Hermes: сессия анализа, публикатор, ручной опрос и сбор фактов. Под Python 3.14 Hermes
-# они шли, но без numpy (ролик прогона в черновике — без подложки карты) и не на том интерпретаторе, на котором
-# работают сервис кнопок studio-watch и тесты.
-CRON_SCRIPTS = ENGINE_SCRIPTS + ("studio_session.sh", "studio_publish.sh", "studio_poll.sh", "studio_facts.sh")
+# Остальные скрипты кронов Hermes: сессия анализа и публикатор. Под Python 3.14 Hermes они шли, но без numpy (ролик
+# прогона в черновике — без подложки карты) и не на том интерпретаторе, на котором работают сервис кнопок
+# studio-watch и тесты.
+CRON_SCRIPTS = ENGINE_SCRIPTS + ("studio_session.sh", "studio_publish.sh")
 
 
 @pytest.mark.parametrize("name", CRON_SCRIPTS)

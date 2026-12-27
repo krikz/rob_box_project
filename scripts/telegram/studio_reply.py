@@ -1,6 +1,6 @@
 """Ответ студии на вопрос Шифу в личке.
 
-Фаза обсуждения: Шифу нажал «Обсудить» или написал в личку. Отвечает МОДЕЛЬ БЕЗ ИНСТРУМЕНТОВ:
+Шифу написал в личку студии. Отвечает МОДЕЛЬ БЕЗ ИНСТРУМЕНТОВ (когда агент чата выключен, ADR-0177):
 прямой вызов MiniMax (studio_text.call_minimax) по узкой схеме {"answer": "..."}.
 
 Почему не агент hermes: `hermes -t ""` НЕ выключает инструменты. В hermes-agent
@@ -14,11 +14,11 @@ docker/studio/.env.secrets (токен бота, ключ MiniMax). Провер
   * ответ проверяется кодом: без html-разметки, без внутренних IP и ключей
     (channel_lib.FORBIDDEN, в том числе JWT-ключ MiniMax), ограниченной длины.
 
-Контекст берём из state.json: идея на обсуждении и её факты — чтобы агент отвечал
+Контекст берём из state.json: черновик на обсуждении и его факты — чтобы модель отвечала
 по тому же, о чём идёт речь, и не выдумывал.
 
 Запуск:
-  scripts/telegram/studio_reply.py --message "текст вопроса" [--idea-id i20261106-1]
+  scripts/telegram/studio_reply.py --message "текст вопроса" [--draft-id p20261127-107]
 """
 
 from __future__ import annotations
@@ -63,7 +63,7 @@ SYSTEM_PROMPT = (
     "как мастер в мастерской; без канцелярита и без рекламы; «мы» и «РОББОКС».\n"
     "Это переписка в Telegram: пиши как живой человек, а не как отчёт. "
     "Если вопрос длинный и по делу — ответь по сути и предложи один следующий шаг.\n"
-    "Опирайся только на факты идеи и на репозиторий. Если данных не хватает — скажи прямо, "
+    "Опирайся только на факты черновика и на то, что сказано ниже. Если данных не хватает — скажи прямо, "
     "чего не хватает. Не выдумывай цифры и имена.\n"
     "Ты только отвечаешь словами: ты НЕ ищешь, НЕ запускаешь, НЕ скачиваешь и НЕ обещаешь это сделать — "
     "таких возможностей у тебя нет. Нужны данные или файл — назови, какие именно; их кладёт координатор "
@@ -133,17 +133,17 @@ def _fact_line(fact: dict) -> str:
     return f"{line} ({numbers})" if numbers else line
 
 
-def _draft_fact_lines(idea: dict, session: list) -> list:
+def _draft_fact_lines(draft: dict, session: list) -> list:
     """Факты черновика с числами: из fact_dicts поста, а если их нет — из фактов сессии."""
     lines = []
     seen = set()
-    for fact in idea.get("fact_dicts") or []:
+    for fact in draft.get("fact_dicts") or []:
         key = fact.get("key")
         if key:
             seen.add(key)
         lines.append(f"— {_fact_line(fact)}")
     by_key = {fact.get("key"): fact for fact in session if fact.get("key")}
-    for key in idea.get("fact_keys") or []:
+    for key in draft.get("fact_keys") or []:
         if key in seen:
             continue
         fact = by_key.get(key)
@@ -162,9 +162,9 @@ def _run_lines(session: list) -> list:
     return lines
 
 
-def _delivered_lines(idea: dict) -> list:
+def _delivered_lines(draft: dict) -> list:
     """Что студия уже отправила Шифу по этому черновику: ролик, прогон, message_id."""
-    motion = idea.get("last_motion") or {}
+    motion = draft.get("last_motion") or {}
     if not motion:
         return []
     runs = ", ".join(motion.get("runs") or []) or "—"
@@ -208,11 +208,11 @@ def _when(stamp) -> str:
     return f"{match.group(2)}.{match.group(1)} {match.group(3)}:{match.group(4)} UTC" if match else str(stamp or "")
 
 
-def _media_line(idea: dict) -> str:
+def _media_line(draft: dict) -> str:
     """Что сейчас стоит медиа черновика — словами."""
-    choice = str(idea.get("media_choice") or "")
-    motion = idea.get("last_motion") or {}
-    path = str(idea.get("media_path") or "")
+    choice = str(draft.get("media_choice") or "")
+    motion = draft.get("last_motion") or {}
+    path = str(draft.get("media_path") or "")
     if choice.startswith("feed-studio:") or (motion.get("template") == "reel" and motion.get("path") == path):
         track = str(motion.get("track") or "")
         return "ролик движком feed-studio" + (f", трек {track}" if track else "")
@@ -229,13 +229,13 @@ def _media_line(idea: dict) -> str:
     return "картинка" if path else ""
 
 
-def _slot_words(idea: dict) -> str:
+def _slot_words(draft: dict) -> str:
     """Когда выйдет одобренный пост — срок из записи (его ставит очередь, ``channel_studio.free_slot``).
 
     Раньше здесь стояло «выйдет в ближайший слот»: у второго одобренного за день поста это неправда (20.12).
     """
     try:
-        moment = datetime.fromisoformat(str(idea.get("not_before") or "").replace("Z", "+00:00"))
+        moment = datetime.fromisoformat(str(draft.get("not_before") or "").replace("Z", "+00:00"))
     except ValueError:
         moment = None
     if moment is None or moment.tzinfo is None:
@@ -243,14 +243,14 @@ def _slot_words(idea: dict) -> str:
     return f"выйдет {lib.slot_text(moment)}"
 
 
-def _action_lines(idea: dict) -> list:
+def _action_lines(draft: dict) -> list:
     """Что студия сделала с черновиком последним и где сейчас результат.
 
     Разбор 20.12: Шифу нажал «Медиа», не увидел результата и спросил «и где?» — модель ответила про влитый PR:
     о нажатой кнопке и её итоге она ничего не знала.
     """
     lines = []
-    done, error = idea.get("last_done") or {}, idea.get("last_error") or {}
+    done, error = draft.get("last_done") or {}, draft.get("last_error") or {}
     if done:
         name = ACTION_NAMES.get(str(done.get("action")), str(done.get("action") or "действие"))
         lines.append(f"— последнее удачное действие ({_when(done.get('at'))}, {name}): {done.get('result') or 'готово'}")
@@ -260,19 +260,21 @@ def _action_lines(idea: dict) -> list:
             f"— последняя неудача ({_when(error.get('at'))}, {name}): на шаге «{error.get('step') or '?'}» — "
             f"{error.get('reason') or 'причина не записана'}"
         )
-    if idea.get("status") == "approved":
-        lines.append(f"— черновик ОДОБРЕН: пост стоит в очереди канала, {_slot_words(idea)}; кнопками его уже не правят")
-    elif idea.get("status") == "proposed" and idea.get("message_id"):
+    if draft.get("status") == "approved":
+        lines.append(
+            f"— черновик ОДОБРЕН: пост стоит в очереди канала, {_slot_words(draft)}; кнопками его уже не правят"
+        )
+    elif draft.get("status") == "proposed" and draft.get("message_id"):
         lines.append(
             f"— черновик с результатом — ПОСЛЕДНЕЕ сообщение студии с кнопками в этом чате "
-            f"(message_id={idea['message_id']}); прежние версии студия удаляет. Номера сообщений Шифу не называй — "
+            f"(message_id={draft['message_id']}); прежние версии студия удаляет. Номера сообщений Шифу не называй — "
             "скажи «последнее сообщение с кнопками»"
         )
-    media = _media_line(idea)
-    if media and idea.get("message_id"):
+    media = _media_line(draft)
+    if media and draft.get("message_id"):
         lines.append(f"— сейчас в черновике: {media}")
-    seen = idea.get("file_look") or {}
-    if str(idea.get("media_choice") or "").startswith("inbox:") and (seen.get("seen") or seen.get("speech")):
+    seen = draft.get("file_look") or {}
+    if str(draft.get("media_choice") or "").startswith("inbox:") and (seen.get("seen") or seen.get("speech")):
         # «Что там на видео?» — студия смотрела файл сама (studio_file_look); это описание модели, а не слова Шифу.
         people = {True: " В кадре, по её мнению, есть люди.", False: " Людей в кадре она не видит."}
         line = f"— что студия увидела в файле Шифу (описание модели): {seen.get('seen') or '—'}"
@@ -409,41 +411,23 @@ def _queue_lines() -> list:
     return lines
 
 
-def discussed_idea(state: dict, idea_id: str = "") -> dict:
-    """Идея или черновик, о которых идёт речь: указанный — или последняя идея на обсуждении.
-
-    Черновик лежит в ``state["posts"]``, а не в ``state["ideas"]``: по id надо искать
-    и там, иначе модель обсуждает не тот объект и отвечает «нигде нет записей
-    заездов», хотя ролик по этому черновику уже отправлен (issue #4713).
-    """
-    ideas = state.get("ideas") or []
-    if idea_id:
-        for idea in ideas:
-            if idea.get("id") == idea_id:
-                return idea
-        post = (state.get("posts") or {}).get(idea_id)
-        return post if isinstance(post, dict) else {}
-    for idea in reversed(ideas):
-        if idea.get("status") == "discuss":
-            return idea
-    return {}
+def draft_of(state: dict, draft_id: str) -> dict:
+    """Черновик, о котором идёт речь: какой именно, решил ``channel_studio`` (``studio_intent.target``)."""
+    post = (state.get("posts") or {}).get(draft_id)
+    return post if isinstance(post, dict) else {}
 
 
-def build_prompt(message: str, idea: dict, state: dict) -> str:
+def build_prompt(message: str, draft: dict, state: dict) -> str:
     lines = [SYSTEM_PROMPT, ""]
-    if idea:
-        lines.append(f"Идея на обсуждении ({idea.get('id')}): {idea.get('title', '')}")
-        facts = idea.get("facts") or []
-        if facts:
-            lines.append("Факты идеи (источники):")
-            lines.extend(f"— {f}" for f in facts)
-        body = (idea.get("body_html") or "").strip()
+    if draft:
+        lines.append(f"Черновик на обсуждении ({draft.get('id')}): {draft.get('title', '')}")
+        body = (draft.get("body_html") or "").strip()
         if body:
-            lines.append(f"Текущий черновик идеи: {body[:1200]}")
+            lines.append(f"Текст черновика: {body[:1200]}")
         # Факты студии с числами: без них агент отвечает «записей заездов нет»,
         # хотя прогон и ролик по черновику есть (issue #4713).
         session = session_facts()
-        draft_lines = _draft_fact_lines(idea, session)
+        draft_lines = _draft_fact_lines(draft, session)
         if draft_lines:
             lines.append("Факты черновика (с числами):")
             lines.extend(draft_lines)
@@ -451,16 +435,16 @@ def build_prompt(message: str, idea: dict, state: dict) -> str:
         if run_lines:
             lines.append("Прогоны в студии (по данным последней сессии):")
             lines.extend(run_lines)
-        delivered = _delivered_lines(idea)
+        delivered = _delivered_lines(draft)
         if delivered:
             lines.append("Что уже отправлено Шифу по этому черновику:")
             lines.extend(delivered)
-        actions = _action_lines(idea)
+        actions = _action_lines(draft)
         if actions:
             lines.append("Что студия сделала с этим черновиком и где результат:")
             lines.extend(actions)
     else:
-        lines.append("Идея на обсуждении не указана — ответь по общему состоянию студии.")
+        lines.append("Черновик не указан — ответь по общему состоянию студии.")
         if not any((post or {}).get("status") == "proposed" for post in ((state or {}).get("posts") or {}).values()):
             # 20.12 и 21.12: «Нажми post / animate», а черновика нет — кнопки тоже нет, Шифу искал её и злился.
             lines.append(
@@ -494,11 +478,6 @@ def build_prompt(message: str, idea: dict, state: dict) -> str:
 
 # Что модель может предложить кнопкой (узкая схема, ADR-0148): действие делает код, модель только предлагает.
 OFFERS = ("shorter", "simpler", "angle", "media", "animate", "video", "post")
-
-
-def ask_model(prompt: str, timeout: int = 120, call=None) -> str:
-    """Ответ модели без инструментов. Пустая строка — модель не ответила или схема не та."""
-    return ask_model_full(prompt, timeout, call)[0]
 
 
 def ask_model_full(prompt: str, timeout: int = 120, call=None) -> tuple:
@@ -561,19 +540,18 @@ def answer_problems(answer: str) -> list:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--message", required=True, help="вопрос Шифу")
-    ap.add_argument("--idea-id", default="", help="id идеи, если нужно обсудить конкретную")
+    ap.add_argument("--draft-id", default="", help="id черновика, о котором вопрос")
     ap.add_argument("--state", type=Path, default=DEFAULT_STATE)
     ap.add_argument("--timeout", type=int, default=120)
     ap.add_argument("--json", action="store_true", help='вывод {"answer", "offer"}: кнопку строит вызывающий')
     args = ap.parse_args()
 
     state = load_state(args.state)
-    idea = discussed_idea(state, args.idea_id)
-    prompt = build_prompt(args.message, idea, state)
+    prompt = build_prompt(args.message, draft_of(state, args.draft_id), state)
     raw, offer = ask_model_full(prompt, timeout=args.timeout)
     answer = clean_answer(raw)
     if not answer:
-        print("Модель не ответила. Попробуем позже — идея осталась на обсуждении.", file=sys.stderr)
+        print("Модель не ответила. Попробуем позже — черновик остался на обсуждении.", file=sys.stderr)
         return 1
     problems = answer_problems(answer)
     if problems:

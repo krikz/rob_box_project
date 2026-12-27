@@ -336,13 +336,13 @@ def test_make_transport_picks_implementation(monkeypatch):
 def test_state_roundtrip(tmp_path):
     path = tmp_path / "state.json"
     state = st.load_state(path)
-    assert state == {"offset": 0, "ideas": [], "posts": {}, "messages": []}
-    state["ideas"].append({"id": "i1", "title": "тест", "status": "proposed"})
+    assert state == {"offset": 0, "posts": {}, "messages": []}
+    state["posts"]["p1"] = {"id": "p1", "title": "тест", "status": "proposed"}
     state["offset"] = 42
     st.save_state(path, state)
     again = st.load_state(path)
     assert again["offset"] == 42
-    assert again["ideas"][0]["title"] == "тест"
+    assert again["posts"]["p1"]["title"] == "тест"
 
 
 def test_broken_state_file_does_not_crash(tmp_path):
@@ -352,17 +352,6 @@ def test_broken_state_file_does_not_crash(tmp_path):
 
 
 # --------------------------------------------------------------------------- кнопки
-
-
-def test_idea_keyboard_has_three_buttons():
-    kb = studio.idea_keyboard("i1")
-    row = kb["inline_keyboard"][0]
-    assert len(row) == 3
-    assert [b["callback_data"] for b in row] == [
-        "studio:idea:i1:take",
-        "studio:idea:i1:discuss",
-        "studio:idea:i1:skip",
-    ]
 
 
 def test_post_keyboard_has_publish_and_reject():
@@ -376,33 +365,16 @@ def test_post_keyboard_has_publish_and_reject():
 
 def test_callback_data_fits_telegram_limit():
     # Telegram ограничивает callback_data 64 байтами
-    for data in [b["callback_data"] for b in studio.idea_keyboard("x" * 32)["inline_keyboard"][0]]:
-        assert len(data.encode()) <= 64
+    for row in studio.post_keyboard("x" * 32)["inline_keyboard"]:
+        assert all(len(button["callback_data"].encode()) <= 64 for button in row)
 
 
-@pytest.mark.parametrize(
-    "action,expected",
-    [("take", "agreed"), ("discuss", "discuss"), ("skip", "rejected")],
-)
-def test_idea_actions_change_status(action, expected):
-    state = {"ideas": [{"id": "i1", "title": "идея", "status": "proposed"}]}
-    answer = studio.handle_callback(
-        state,
-        {"data": f"studio:idea:i1:{action}", "from": {"id": studio.SHIFU_CHAT_ID}},
-    )
-    assert state["ideas"][0]["status"] == expected
-    assert answer
-
-
-def test_unknown_idea_is_reported():
-    state = {"ideas": []}
-    answer = studio.handle_callback(
-        state,
-        {"data": "studio:idea:i9:take", "from": {"id": studio.SHIFU_CHAT_ID}},
-    )
-    # Ответ должен быть человеческим, а не служебным: в чате это видит Шифу.
-    assert "нет в списке" in answer
-    assert "Напиши" in answer
+def test_a_button_of_the_retired_idea_list_changes_nothing():
+    """«Берём» под списком идей (до 06.11) ещё висит в чате: ответ есть, состояние не тронуто."""
+    state = {"posts": {}}
+    press = {"data": "studio:idea:i1:take", "from": {"id": studio.SHIFU_CHAT_ID}}
+    assert studio.handle_callback(state, press) == "Непонятная кнопка."
+    assert state == {"posts": {}}
 
 
 def test_post_publish_marks_approved(tmp_path, monkeypatch):
@@ -456,7 +428,7 @@ def test_post_reject_marks_rejected():
 
 
 def test_garbage_callback_is_ignored():
-    state = {"ideas": [], "posts": {}}
+    state = {"posts": {}}
     assert (
         studio.handle_callback(
             state,
@@ -467,8 +439,7 @@ def test_garbage_callback_is_ignored():
 
 
 def test_callback_with_wrong_kind_is_rejected():
-    state = {"ideas": [], "posts": {}}
-    # take — это действие идеи, посту оно не полагается
+    state = {"posts": {}}
     answer = studio.handle_callback(
         state,
         {"data": "studio:post:001:take", "from": {"id": studio.SHIFU_CHAT_ID}},
@@ -501,14 +472,14 @@ class FakeBot:
 def test_poll_once_handles_callback_and_advances_offset(tmp_path):
     path = tmp_path / "state.json"
     state = st.load_state(path)
-    state["ideas"] = [{"id": "i1", "title": "идея", "status": "proposed"}]
+    state["posts"] = {"p1": {"id": "p1", "title": "черновик", "status": "proposed"}}
     bot = FakeBot(
         [
             {
                 "update_id": 100,
                 "callback_query": {
                     "id": "cb1",
-                    "data": "studio:idea:i1:take",
+                    "data": "studio:post:p1:reject",
                     "from": {"id": studio.SHIFU_CHAT_ID},
                     "message": {"chat": {"id": 495039871}},
                 },
@@ -518,7 +489,7 @@ def test_poll_once_handles_callback_and_advances_offset(tmp_path):
     handled = studio.poll_once(bot, path, timeout=0, state=state)
     assert handled == 1
     assert state["offset"] == 101
-    assert state["ideas"][0]["status"] == "agreed"
+    assert state["posts"]["p1"]["status"] == "rejected"
     assert bot.answered[0][0] == "cb1"
     assert bot.sent[0]["chat_id"] == 495039871
     # состояние сохранено на диск
@@ -533,7 +504,7 @@ def test_poll_once_ignores_non_callback_updates(tmp_path):
     assert state["offset"] == 6
 
 
-# --------------------------------------------------------------------------- отправка идей
+# --------------------------------------------------------------------------- отправка черновика
 
 
 class RecordingBot:
@@ -543,24 +514,6 @@ class RecordingBot:
     def send_message(self, chat_id, text, keyboard=None, parse_mode="HTML"):
         self.sent.append({"chat_id": chat_id, "text": text, "keyboard": keyboard})
         return {"ok": True}
-
-
-def test_send_ideas_gives_each_its_buttons():
-    bot = RecordingBot()
-    ideas = [{"id": "i1", "title": "про навигацию", "facts": ["PR #123"], "show": "гиф"}]
-    assert studio.send_ideas(bot, ideas, 495039871) == 1
-    message = bot.sent[0]
-    assert message["chat_id"] == 495039871
-    assert "про навигацию" in message["text"]
-    assert "PR #123" in message["text"]
-    assert "гиф" in message["text"]
-    assert message["keyboard"]["inline_keyboard"][0][0]["callback_data"] == "studio:idea:i1:take"
-
-
-def test_send_nothing_when_no_ideas():
-    bot = RecordingBot()
-    assert studio.send_ideas(bot, [], 495039871) == 0
-    assert bot.sent == []
 
 
 def test_send_post_with_publish_button():
@@ -594,11 +547,11 @@ def test_state_file_not_in_docs_channel():
 
 
 def test_callback_from_stranger_is_ignored():
-    """Нажатие не от Шифу не меняет статус идеи."""
-    state = {"ideas": [{"id": "i1", "status": "proposed"}], "posts": {}}
+    """Нажатие не от Шифу не меняет статус поста."""
+    state = {"posts": {"p1": {"id": "p1", "status": "proposed"}}}
     answer = studio.handle_callback(
         state,
-        {"data": "studio:idea:i1:skip", "from": {"id": 12345}},
+        {"data": "studio:post:p1:reject", "from": {"id": 12345}},
     )
     assert "не для тебя" in answer
-    assert state["ideas"][0]["status"] == "proposed"
+    assert state["posts"]["p1"]["status"] == "proposed"
