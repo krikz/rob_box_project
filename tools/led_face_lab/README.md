@@ -9,6 +9,7 @@ GIF для документации и интерактивную страниц
 | Файл | Что внутри |
 |------|-----------|
 | `render_gifs.py` | GIF-превью всех сцен в `docs/assets/animations/` и галерея `src/rob_box_animations/docs/ANIMATIONS.md` |
+| `readme_faces.py` | двенадцать лиц разом для главного README, `docs/assets/readme/faces.webp`; поменялось лицо — запустить |
 | `review.py` | листы кадров (`burst:<сцена>:<кадр>:<сколько>`, `theme:<тема фар>`) |
 | `bake_preview.py`, `preview_template.html` | страница превью с бюджетом яркости |
 

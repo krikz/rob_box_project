@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 672" width="1200" height="672" role="img" aria-labelledby="t d" font-family="Manrope, Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif">
+<title id="t">Как устроен РОББОКС</title>
+<desc id="d">Три Raspberry Pi 5 на борту: Vision Pi — зрение и лицо, Sound Pi — голос и разговор, Main Pi — движение. Снаружи: люди рядом, Telegram, облако моделей, шлем Quest через площадку, мониторинг.</desc>
+<defs>
+<linearGradient id="back" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#120f24"/><stop offset="1" stop-color="#221a49"/></linearGradient>
+<marker id="a34d399" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M1 1.2 8.6 5 1 8.8z" fill="#34d399"/></marker>
+<marker id="a38bdf8" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M1 1.2 8.6 5 1 8.8z" fill="#38bdf8"/></marker>
+<marker id="a8f86b8" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M1 1.2 8.6 5 1 8.8z" fill="#8f86b8"/></marker>
+<marker id="afbbf24" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M1 1.2 8.6 5 1 8.8z" fill="#fbbf24"/></marker>
+</defs>
+<rect width="1200" height="672" rx="28" fill="url(#back)"/>
+<!-- Робот: рамка и три платы -->
+<rect x="296" y="24" width="608" height="624" rx="26" fill="#0f0c20" fill-opacity="0.55" stroke="#6d5bd0" stroke-width="2"/>
+<text x="324" y="60" font-size="15" fill="#a78bfa" font-weight="700" text-anchor="start" letter-spacing="2">НА БОРТУ</text>
+<text x="876" y="60" font-size="15" fill="#c4bde3" font-weight="400" text-anchor="end">три Raspberry Pi 5 · ROS 2 Lyrical · Zenoh по проводу</text>
+<rect x="324" y="80" width="552" height="150" rx="18" fill="#1a1437" fill-opacity="1" stroke="#34d399" stroke-width="1.6"/>
+<rect x="342" y="100" width="6" height="26" rx="3" fill="#34d399"/>
+<text x="360" y="120" font-size="20" fill="#f5f3ff" font-weight="700" text-anchor="start">Vision Pi</text>
+<text x="451.6" y="120" font-size="16" fill="#34d399" font-weight="600" text-anchor="start">зрение и лицо</text>
+<rect x="342" y="142" width="201" height="30" rx="15" fill="#34d399" fill-opacity=".13" stroke="#34d399" stroke-opacity=".38"/>
+<text x="442.661" y="162.075" font-size="14.5" fill="#f5f3ff" font-weight="400" text-anchor="middle">OAK-D Lite: цвет и глубина</text>
+<rect x="551.321" y="142" width="143" height="30" rx="15" fill="#34d399" fill-opacity=".13" stroke="#34d399" stroke-opacity=".38"/>
+<text x="622.693" y="162.075" font-size="14.5" fill="#f5f3ff" font-weight="400" text-anchor="middle">камера в потолок</text>
+<rect x="702.065" y="142" width="103" height="30" rx="15" fill="#34d399" fill-opacity=".13" stroke="#34d399" stroke-opacity=".38"/>
+<text x="753.505" y="162.075" font-size="14.5" fill="#f5f3ff" font-weight="400" text-anchor="middle">узнаёт лица</text>
+<rect x="342" y="180" width="196" height="30" rx="15" fill="#34d399" fill-opacity=".13" stroke="#34d399" stroke-opacity=".38"/>
+<text x="440.201" y="200.075" font-size="14.5" fill="#f5f3ff" font-weight="400" text-anchor="middle">предметы и люди: Hailo-8</text>
+<rect x="546.403" y="180" width="133" height="30" rx="15" fill="#34d399" fill-opacity=".13" stroke="#34d399" stroke-opacity=".38"/>
+<text x="612.995" y="200.075" font-size="14.5" fill="#f5f3ff" font-weight="400" text-anchor="middle">читает таблички</text>
+<rect x="687.588" y="180" width="161" height="30" rx="15" fill="#34d399" fill-opacity=".13" stroke="#34d399" stroke-opacity=".38"/>
+<text x="768.168" y="200.075" font-size="14.5" fill="#f5f3ff" font-weight="400" text-anchor="middle">лицо: 381 светодиод</text>
+<rect x="324" y="280" width="552" height="150" rx="18" fill="#1a1437" fill-opacity="1" stroke="#fbbf24" stroke-width="1.6"/>
+<rect x="342" y="300" width="6" height="26" rx="3" fill="#fbbf24"/>
+<text x="360" y="320" font-size="20" fill="#f5f3ff" font-weight="700" text-anchor="start">Sound Pi</text>
+<text x="454.2" y="320" font-size="16" fill="#fbbf24" font-weight="600" text-anchor="start">голос и разговор</text>
+<rect x="342" y="342" width="175" height="30" rx="15" fill="#fbbf24" fill-opacity=".13" stroke="#fbbf24" stroke-opacity=".38"/>
+<text x="429.684" y="362.075" font-size="14.5" fill="#f5f3ff" font-weight="400" text-anchor="middle">микрофоны ReSpeaker</text>
+<rect x="525.369" y="342" width="103" height="30" rx="15" fill="#fbbf24" fill-opacity=".13" stroke="#fbbf24" stroke-opacity=".38"/>
+<text x="576.804" y="362.075" font-size="14.5" fill="#f5f3ff" font-weight="400" text-anchor="middle">кто говорит</text>
+<rect x="636.24" y="342" width="113" height="30" rx="15" fill="#fbbf24" fill-opacity=".13" stroke="#fbbf24" stroke-opacity=".38"/>
+<text x="692.824" y="362.075" font-size="14.5" fill="#f5f3ff" font-weight="400" text-anchor="middle">ядро диалога</text>
+<rect x="342" y="380" width="200" height="30" rx="15" fill="#fbbf24" fill-opacity=".13" stroke="#fbbf24" stroke-opacity=".38"/>
+<text x="442.015" y="400.075" font-size="14.5" fill="#f5f3ff" font-weight="400" text-anchor="middle">своя музыка: SuperCollider</text>
+<rect x="550.03" y="380" width="84" height="30" rx="15" fill="#fbbf24" fill-opacity=".13" stroke="#fbbf24" stroke-opacity=".38"/>
+<text x="591.816" y="400.075" font-size="14.5" fill="#f5f3ff" font-weight="400" text-anchor="middle">Telegram</text>
+<rect x="641.602" y="380" width="58" height="30" rx="15" fill="#fbbf24" fill-opacity=".13" stroke="#fbbf24" stroke-opacity=".38"/>
+<text x="670.631" y="400.075" font-size="14.5" fill="#f5f3ff" font-weight="400" text-anchor="middle">ТАРС</text>
+<rect x="707.659" y="380" width="142" height="30" rx="15" fill="#fbbf24" fill-opacity=".13" stroke="#fbbf24" stroke-opacity=".38"/>
+<text x="778.449" y="400.075" font-size="14.5" fill="#f5f3ff" font-weight="400" text-anchor="middle">кто рулит: арбитр</text>
+<rect x="324" y="480" width="552" height="150" rx="18" fill="#1a1437" fill-opacity="1" stroke="#38bdf8" stroke-width="1.6"/>
+<rect x="342" y="500" width="6" height="26" rx="3" fill="#38bdf8"/>
+<text x="360" y="520" font-size="20" fill="#f5f3ff" font-weight="700" text-anchor="start">Main Pi</text>
+<text x="441.8" y="520" font-size="16" fill="#38bdf8" font-weight="600" text-anchor="start">движение</text>
+<rect x="342" y="542" width="152" height="30" rx="15" fill="#38bdf8" fill-opacity=".13" stroke="#38bdf8" stroke-opacity=".38"/>
+<text x="417.943" y="562.075" font-size="14.5" fill="#f5f3ff" font-weight="400" text-anchor="middle">лидар LSLIDAR N10</text>
+<rect x="501.885" y="542" width="136" height="30" rx="15" fill="#38bdf8" fill-opacity=".13" stroke="#38bdf8" stroke-opacity=".38"/>
+<text x="570.058" y="562.075" font-size="14.5" fill="#f5f3ff" font-weight="400" text-anchor="middle">карта: RTAB-Map</text>
+<rect x="646.231" y="542" width="93" height="30" rx="15" fill="#38bdf8" fill-opacity=".13" stroke="#38bdf8" stroke-opacity=".38"/>
+<text x="692.598" y="562.075" font-size="14.5" fill="#f5f3ff" font-weight="400" text-anchor="middle">путь: Nav2</text>
+<rect x="746.966" y="542" width="60" height="30" rx="15" fill="#38bdf8" fill-opacity=".13" stroke="#38bdf8" stroke-opacity=".38"/>
+<text x="777.08" y="562.075" font-size="14.5" fill="#f5f3ff" font-weight="400" text-anchor="middle">пульт</text>
+<rect x="342" y="580" width="194" height="30" rx="15" fill="#38bdf8" fill-opacity=".13" stroke="#38bdf8" stroke-opacity=".38"/>
+<text x="438.965" y="600.075" font-size="14.5" fill="#f5f3ff" font-weight="400" text-anchor="middle">стоп перед препятствием</text>
+<rect x="543.931" y="580" width="157" height="30" rx="15" fill="#38bdf8" fill-opacity=".13" stroke="#38bdf8" stroke-opacity=".38"/>
+<text x="622.629" y="600.075" font-size="14.5" fill="#f5f3ff" font-weight="400" text-anchor="middle">4 колеса: VESC, CAN</text>
+<rect x="709.326" y="580" width="119" height="30" rx="15" fill="#38bdf8" fill-opacity=".13" stroke="#38bdf8" stroke-opacity=".38"/>
+<text x="768.959" y="600.075" font-size="14.5" fill="#f5f3ff" font-weight="400" text-anchor="middle">заряд батареи</text>
+<!-- Между платами -->
+<path d="M470 234 V276" fill="none" stroke="#34d399" stroke-width="2" stroke-linecap="round" marker-end="url(#a34d399)"/>
+<text x="482" y="260" font-size="14" fill="#c4bde3" font-weight="400" text-anchor="start">кто и что перед ним</text>
+<path d="M716 276 V234" fill="none" stroke="#fbbf24" stroke-width="2" stroke-linecap="round" marker-end="url(#afbbf24)"/>
+<text x="728" y="260" font-size="14" fill="#c4bde3" font-weight="400" text-anchor="start">лицо и губы</text>
+<path d="M470 434 V476" fill="none" stroke="#fbbf24" stroke-width="2" stroke-linecap="round" marker-end="url(#afbbf24)"/>
+<text x="482" y="460" font-size="14" fill="#c4bde3" font-weight="400" text-anchor="start">куда ехать</text>
+<path d="M716 476 V434" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" marker-end="url(#a38bdf8)"/>
+<text x="728" y="460" font-size="14" fill="#c4bde3" font-weight="400" text-anchor="start">доехал, путь, заряд</text>
+<!-- Снаружи слева -->
+<rect x="28" y="103" width="220" height="104" rx="16" fill="#171231" fill-opacity="0.9" stroke="#5b4fa0" stroke-width="1.5"/>
+<text x="46" y="137" font-size="18" fill="#f5f3ff" font-weight="700" text-anchor="start">Люди рядом</text>
+<text x="46" y="163" font-size="15" fill="#c4bde3" font-weight="400" text-anchor="start">говорят, показывают,</text>
+<text x="46" y="184" font-size="15" fill="#c4bde3" font-weight="400" text-anchor="start">идут следом</text>
+<rect x="28" y="303" width="220" height="104" rx="16" fill="#171231" fill-opacity="0.9" stroke="#5b4fa0" stroke-width="1.5"/>
+<text x="46" y="337" font-size="18" fill="#f5f3ff" font-weight="700" text-anchor="start">Хозяин в Telegram</text>
+<text x="46" y="363" font-size="15" fill="#c4bde3" font-weight="400" text-anchor="start">чат, фото, кнопки,</text>
+<text x="46" y="384" font-size="15" fill="#c4bde3" font-weight="400" text-anchor="start">рация</text>
+<rect x="28" y="503" width="220" height="104" rx="16" fill="#171231" fill-opacity="0.9" stroke="#5b4fa0" stroke-width="1.5"/>
+<text x="46" y="537" font-size="18" fill="#f5f3ff" font-weight="700" text-anchor="start">Облако</text>
+<text x="46" y="563" font-size="15" fill="#c4bde3" font-weight="400" text-anchor="start">языковая модель,</text>
+<text x="46" y="584" font-size="15" fill="#c4bde3" font-weight="400" text-anchor="start">речь и голоса</text>
+<path d="M252 145 H318" fill="none" stroke="#8f86b8" stroke-width="2" stroke-linecap="round" marker-end="url(#a8f86b8)" marker-start="url(#a8f86b8)"/>
+<path d="M252 180 C300 194 270 306 318 320" fill="none" stroke="#8f86b8" stroke-width="2" stroke-linecap="round" marker-end="url(#a8f86b8)" marker-start="url(#a8f86b8)"/>
+<path d="M252 355 H318" fill="none" stroke="#8f86b8" stroke-width="2" stroke-linecap="round" marker-end="url(#a8f86b8)" marker-start="url(#a8f86b8)"/>
+<path d="M252 540 C300 526 270 404 318 390" fill="none" stroke="#8f86b8" stroke-width="2" stroke-linecap="round" marker-end="url(#a8f86b8)" marker-start="url(#a8f86b8)"/>
+<!-- Снаружи справа -->
+<rect x="952" y="103" width="220" height="104" rx="16" fill="#171231" fill-opacity="0.9" stroke="#5b4fa0" stroke-width="1.5"/>
+<text x="970" y="137" font-size="18" fill="#f5f3ff" font-weight="700" text-anchor="start">Шлем Quest</text>
+<text x="970" y="163" font-size="15" fill="#c4bde3" font-weight="400" text-anchor="start">смотрит глазами робота,</text>
+<text x="970" y="184" font-size="15" fill="#c4bde3" font-weight="400" text-anchor="start">рулит и говорит</text>
+<rect x="952" y="303" width="220" height="104" rx="16" fill="#171231" fill-opacity="0.9" stroke="#5b4fa0" stroke-width="1.5"/>
+<text x="970" y="337" font-size="18" fill="#f5f3ff" font-weight="700" text-anchor="start">Площадка</text>
+<text x="970" y="363" font-size="15" fill="#c4bde3" font-weight="400" text-anchor="start">консоль шлема на сервере,</text>
+<text x="970" y="384" font-size="15" fill="#c4bde3" font-weight="400" text-anchor="start">ворота для робота</text>
+<rect x="952" y="503" width="220" height="104" rx="16" fill="#171231" fill-opacity="0.9" stroke="#5b4fa0" stroke-width="1.5"/>
+<text x="970" y="537" font-size="18" fill="#f5f3ff" font-weight="700" text-anchor="start">Мониторинг</text>
+<text x="970" y="563" font-size="15" fill="#c4bde3" font-weight="400" text-anchor="start">Grafana, Loki,</text>
+<text x="970" y="584" font-size="15" fill="#c4bde3" font-weight="400" text-anchor="start">Prometheus</text>
+<path d="M1062 211 V299" fill="none" stroke="#8f86b8" stroke-width="2" stroke-linecap="round" marker-end="url(#a8f86b8)" marker-start="url(#a8f86b8)"/>
+<text x="1074" y="260" font-size="14" fill="#c4bde3" font-weight="400" text-anchor="start">HTTPS</text>
+<path d="M948 362 C900 376 930 512 882 526" fill="none" stroke="#8f86b8" stroke-width="2" stroke-linecap="round" marker-end="url(#a8f86b8)" marker-start="url(#a8f86b8)"/>
+<path d="M882 575 H946" fill="none" stroke="#8f86b8" stroke-width="2" stroke-linecap="round" marker-end="url(#a8f86b8)"/>
+</svg>
