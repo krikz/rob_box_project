@@ -385,13 +385,10 @@ services:
     labels:
       logging: "promtail"
 
-# ============ AI HAT+ 26 TOPS inference (ADR-0089 Phase 1) ============
-  # Hailo-8 NPU через PCIe Gen 2 x1 на Vision Pi. VisionEvent.msg →
+# ============ Зрение на ускорителе Hailo-8 (ADR-0089) ============
+  # Люди и предметы. VisionEvent.msg →
   # /vision/hailo/events → context_aggregator → PerceptionEvent.vision_events_json.
-  #
-  # Phase 1 PoC: hailo_enabled=false (stub), чтобы smoke-test pipeline
-  # до установки реального HEF. Phase 1.5 — переключаем hailo_enabled=true,
-  # монтируем /opt/rob_box/models/*.hef.
+  # Модели — /opt/rob_box/models/*.hef, включает их .env: HAILO_ENABLED, HEF_PATH.
   #
   # Стартует по умолчанию (как остальные сервисы), без профиля: HAT установлен на Vision Pi
   # (/dev/hailo0 присутствует).
@@ -406,9 +403,7 @@ services:
     stop_signal: SIGKILL
     pull_policy: if_not_present
     network_mode: host
-    # devices для /dev/hailo0 обязателен для real inference (Phase 1.5).
-    # В Phase 1 stub-режим device не нужен, но не вредит — hailortcli scan
-    # будет просто падать с понятным exit code.
+    # Ускоритель: перед стартом его ищет hailo_device_smoke.sh, без него контейнер не стартует (ADR-0099).
     devices:
       - /dev/hailo0:/dev/hailo0  # Hailo-8 device file
     environment:
@@ -422,8 +417,7 @@ services:
       - ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5
       - *zenoh_listen_ip  # адрес локального роутера для session config
       - PYTHONUNBUFFERED=1
-      # ADR-0089 §9 Phase 1 acceptance: hailo_enabled=false → stub.
-      # Переключение на real inference — Phase 1.5 после установки HEF.
+      # false — узел работает заглушкой (ADR-0089 §2.2). На роботе в .env стоит true.
       - HAILO_ENABLED=${HAILO_ENABLED:-false}
       - HEF_PATH=${HEF_PATH:-}
       - HAILO_MODELS_YAML=/config/hailo_models.yaml
@@ -443,9 +437,7 @@ services:
       - ../common/scripts:/ros_scripts:ro
       - ../common/config:/common_config:ro
       - ./scripts/vision-hailo:/scripts:ro
-      # Phase 1.5: HEF models монтируются read-only из host. На CI/локально
-      # если /opt/rob_box/models отсутствует — compose упадёт; для dev-режима
-      # можно закомментировать строку ниже.
+      # Модели .hef кладёт на плату ресурсный пак (ADR-0125), контейнер их только читает.
       - /opt/rob_box/models:/opt/rob_box/models:ro
       # /dev/shm нужен для shared memory при большом inference.
       - /dev/shm:/dev/shm
