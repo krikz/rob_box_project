@@ -79,7 +79,6 @@
 |---|---|
 | `speaker_id_node` по `/voice/speaker/merge`, `scripts/maintenance/speaker_db_admin.py` | `merge` |
 | диалог, `rob_box_dialog_host/speaker_memory.py` в ядре | `note_seen` — на каждом ходу собеседника с подтверждённым именем |
-| `mcp_server` | `Acquaintance` для «Встречи» ([ADR-0105][0105]) |
 
 Голос узнаёт и заводит `speaker_id_node` прямо через `SpeakerDatabase`: `resolve` и `register` адаптера зовут только
 тесты. Id при этом один и тот же.
@@ -143,7 +142,6 @@
 Распознавание лиц, выбор адресата реплики и сроки хранения фактов сюда не входят. Метку незнакомца («Голос-1») обратно в
 id не превращали: незнакомому голосу заводят свой профиль с кличкой ([ADR-0164][0164]).
 
-[0105]: 0105-encounter-in-process-first.md
 [0123]: 0123-face-privacy-modes.md
 [0128]: 0128-voice-data-store-boundaries.md
 [0130]: 0130-entity-perception-model-v2.md

@@ -32,23 +32,15 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy, DurabilityPolicy
 from std_msgs.msg import String
 from rob_box_dialog import knowledge as _dialog_kn
-from rob_box_dialog_msgs.msg import SpeakerResult
 from rob_box_core.e2e_mode import E2EModeFollower
-from rob_box_core.speaker_wire import NAME_CONFIRMED, name_state, speaker_result_to_payload
 from rob_box_core.tools_db import TOOLS_E2E_DB_DEFAULT, tools_db_path, waypoint_db_path
-import asyncio
 import json
 import os
 import threading
 import time
 from functools import partial
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional
 
-# Issue #2442 — единый шов «Встреча» вместо самостоятельного
-# ``current_speaker_id``. См. ``_on_speaker_result`` ниже и ADR-0105 §3.
-from rob_box_harness.encounter import EncounterSeam, EncounterChannel
-from rob_box_harness.identity import Acquaintance, MemoryIdentitySeam
-from rob_box_harness.memory import InMemoryStore
 from rob_box_music import knowledge as music_kn
 from rob_box_music.diversity import MusicHistory
 
@@ -536,36 +528,6 @@ def _attach_speech_duck(node: Any, runtime: Any) -> Optional[SpeechDuck]:
     return duck
 
 
-def _speaker_signal(data: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
-    """``/voice/speaker/result`` → ``(меняет ли «кто сейчас», новый speaker_id)``.
-
-    Issue #2863 — «не знаю» ≠ «это другой человек». Отказ регистрации
-    (``event=register_error``, поля is_known в нём нет вовсе) и фраза,
-    которую биометрия не смогла оценить (``inconclusive``: нет эмбеддинга /
-    мало речи), раньше читались как is_known=false и сбрасывали узнанного
-    диктора в ∅. Теперь они ``(False, None)`` — не сигнал. Сбрасывает
-    только оценённая фраза (``{"is_known": false}`` без пометки, #2829).
-
-    Issue #4023 — «кто сейчас» становится профилем ТОЛЬКО при опубликованном
-    имени (``speaker_wire.name_state == confirmed``) или по ack регистрации.
-    Узнанный голос без подтверждённого имени (``contested``: похож на двоих с
-    разными именами; гипотеза ``tentative``; профиль без имени) сбрасывает
-    «кто сейчас» в ∅, как незнакомец: иначе memory-тулы без ``speaker_id``
-    читали и писали факты ЧУЖОГО профиля (марафон 23.10, 2b n709).
-    Модульная функция — чтобы держать CC ``_on_speaker_result`` в бюджете
-    ADR-0021 и чтобы её можно было звать со стаба ноды в тестах.
-    """
-    event = data.get("event")
-    if (event and event != "registered") or data.get("inconclusive"):
-        return False, None
-    raw_sid = data.get("speaker_id")
-    # ``registered`` событие несёт speaker_id даже без is_known; ``and``
-    # отфильтровывает пустые строки и None.
-    if raw_sid and (event == "registered" or name_state(data) == NAME_CONFIRMED):
-        return True, str(raw_sid)
-    return True, None
-
-
 def robot_voice_in(payload: Dict[str, Any]) -> Optional[str]:
     """Голос робота (личности) из ``/voice/tts/provider_state``: выбор владельца голоса - ``robot_voice`` (#5819).
 
@@ -784,38 +746,6 @@ class MCPServer(Node):
         except ImportError:
             self.get_logger().warning("⚠️ PerceptionEvent не найден, мониторинг контекста отключен")
 
-        # Issue #1770 — подписка на /voice/speaker/result, чтобы memory
-        # tools могли фильтровать facts/turns по speaker_id без явной передачи
-        # от LLM (fallback: см. ``tools/memory.py:_current_encounter_speaker_id``).
-        # speaker_id_node публикует ``{"is_known": true, "speaker_id": "...",
-        # "name": "...", "confidence": 0.93}`` после каждой распознанной
-        # реплики; нам нужен только ``speaker_id`` (UUID), всё остальное —
-        # для логов.
-        #
-        # Issue #2442 — раньше это был отдельный ``self.current_speaker_id:
-        # Optional[str]``, продублированный с ``dialogue_node._current_speaker``
-        # и тремя фоллбэками в ``tools/memory.py``. Теперь сигнал кормит
-        # ``EncounterSeam`` (``rob_box_harness.encounter``, тот же шов, что
-        # использует голосовой адаптер) — единственный источник «кто сейчас»
-        # для этого процесса. Идентичность здесь намеренно эфемерна
-        # (``InMemoryStore`` — ничего не пишет на диск): mcp_server и раньше
-        # не считал ``since_last_seen`` для локального кэша спикера, так что
-        # это не регрессия, а явное сохранение прежнего поведения при
-        # переходе на общий контракт шва (ADR-0105 §3.1, §2.4).
-        self._encounter_seam = EncounterSeam(MemoryIdentitySeam(InMemoryStore()))
-        try:
-            self._speaker_result_sub = self.create_subscription(
-                SpeakerResult,
-                "/voice/speaker/result",
-                self._on_speaker_result,
-                10,
-            )
-            self.get_logger().info("🎙️ Подписан на /voice/speaker/result (issue #1770)")
-        except Exception as exc:  # noqa: BLE001
-            self.get_logger().warning(
-                f"⚠️ Не удалось подписаться на /voice/speaker/result: {exc}"
-            )
-
         # Issue #1229 — фактический провайдер TTS (после фолбека) от tts_node.
         # tts_node публикует JSON {"provider": str, "voice": str, ...} после
         # старта/фолбека/синтеза. SpeakTextTool/SetVoiceTool валидируют голоса
@@ -863,75 +793,6 @@ class MCPServer(Node):
             f"🎙️ [issue 1229] actual TTS provider → '{self.actual_tts_provider}' "
             f"(reason: {payload.get('reason')})"
         )
-
-    def _on_speaker_result(self, msg: "SpeakerResult") -> None:
-        """Issue #1770 / #2442 — учесть сигнал голосовой биометрии в ``EncounterSeam``.
-
-        Формат: ``{"is_known": true, "speaker_id": "<uuid>",
-        "name": "Денчик", "confidence": 0.93}`` или
-        ``{"is_known": false}``. ``speaker_id`` есть только при
-        ``is_known=True``; в этом случае мы кормим сигнал в
-        ``EncounterSeam.observe()`` — тот же шов, что используют
-        ``tools/memory.py`` (fallback ``speaker_id``) через
-        ``_current_encounter_speaker_id``.
-
-        На событие ``{"event": "registered", "speaker_id": "..."}`` мы
-        тоже обновляем шов — это значит, что прямо сейчас
-        зарегистрировали нового юзера и следующая реплика отнесётся к
-        нему (issue #1770: «следующая реплика должна найти профиль
-        немедленно после регистрации»).
-
-        ``EncounterSeam.observe`` — асинхронный метод (может дойти до
-        ``IdentitySeam.since_last_seen``). Мостик sync ROS callback →
-        async вызов — ``asyncio.run`` за один вызов (частота — реплики
-        человека, не горячий цикл). Идентичность шва здесь —
-        ``InMemoryStore`` (без диска), поэтому вызов не блокируется на
-        реальном I/O и безопасен внутри ROS executor'а.
-        """
-        data = speaker_result_to_payload(msg)
-        # Issue #2863 — служебные ack и неоценённые фразы не сигнал.
-        relevant, new_speaker_id = _speaker_signal(data)
-        if not relevant:
-            return
-
-        old = self._current_encounter_speaker_id()
-        if new_speaker_id == old:
-            return  # без изменений — тихий return, не спамим лог
-
-        who = Acquaintance(id=new_speaker_id, name=data.get("name")) if new_speaker_id else None
-        try:
-            confidence = float(data.get("confidence") or 0.0)
-        except (TypeError, ValueError):
-            confidence = 0.0
-        asyncio.run(
-            self._encounter_seam.observe(EncounterChannel.VOICE, who, confidence)
-        )
-        if new_speaker_id:
-            self.get_logger().info(
-                f"👤 [issue 1770] current_speaker_id: {old or '∅'} → "
-                f"{new_speaker_id[:12]}… (name={data.get('name')!r})"
-            )
-        else:
-            # #4023: почему ∅ — голос не узнан (unknown) или узнан без подтверждённого имени (contested/…)
-            self.get_logger().info(
-                f"👤 [issue 1770] current_speaker_id: {old or '∅'} → ∅ "
-                f"(name_state={name_state(data)})"
-            )
-
-    def _current_encounter_speaker_id(self) -> Optional[str]:
-        """Issue #2442 — ``speaker_id`` текущей Встречи, или ``None``.
-
-        Единственная точка чтения ``EncounterSeam.current()`` внутри
-        mcp_server. ``tools/memory.py`` не импортирует этот метод напрямую
-        (``mcp_server`` зависит от ``tools`` — обратный импорт дал бы
-        цикл), поэтому там та же логика продублирована как модульная
-        функция ``_current_encounter_speaker_id(node)`` — оба места читают
-        ровно один и тот же атрибут узла, ``node._encounter_seam``.
-        """
-        current = self._encounter_seam.current()
-        if current is None or current.who is None:
-            return None
-        return current.who.id
 
     def _stop_deck(self, reason: str) -> None:
         """Жёсткий cleanup: закрыть сет и снять деку через их владельцев.
