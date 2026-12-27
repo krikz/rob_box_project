@@ -157,8 +157,9 @@ def _chat_utterance(text, chat_id=42):
 
 def test_telegram_utterance_is_a_chat_agent_turn_answered_as_dialog_output(node):
     """PR-12a (#3706): реплика чата — ход телеграм-агента своего чата (своя LLM), ответ — ``DialogOutput`` в
-    ``/dialog/output``; Личность её не слышит и в динамики ничего не идёт."""
-    node._on_utterance(_chat_utterance("который час"))
+    ``/dialog/output``; Личность её не слышит и в динамики ничего не идёт. О времени в Токио: на просто «который час»
+    отвечает код, модель не зовётся."""
+    node._on_utterance(_chat_utterance("который час в Токио"))
     node.last_chat_turn.result(timeout=10)
     out = _published(node, "/dialog/output")
     replies = [(o.agent, o.channel_ref, o.text) for o in out if not o.kind]

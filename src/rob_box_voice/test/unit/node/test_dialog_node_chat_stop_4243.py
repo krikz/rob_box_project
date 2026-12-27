@@ -193,7 +193,7 @@ def _turn_ends(made, count):
 def test_every_output_of_a_turn_carries_the_message_ref_and_the_turn_ends_with_a_marker(monkeypatch):
     made = _make(monkeypatch, _LLM([_reply(SAY)]), _Tools())
     try:
-        _say(made, "который час", REF).result(timeout=10)
+        _say(made, "который час в Токио", REF).result(timeout=10)
         outputs = _outputs(made)
         replies = [o for o in outputs if not o.kind]
         assert [(o.text, o.speech_id) for o in replies] == [("Сейчас 12:30.", REF)]
@@ -214,7 +214,7 @@ def test_turn_without_a_message_ref_keeps_plain_ids_and_still_ends_with_a_marker
     # Реплика от кнопки меню или старого бота: ссылки нет. Вывод идёт с прежним id, конец хода — с пустым.
     made = _make(monkeypatch, _LLM([_reply(SAY)]), _Tools())
     try:
-        _say(made, "который час").result(timeout=10)
+        _say(made, "который час в Токио").result(timeout=10)
         outputs = _outputs(made)
         reply = next(o for o in outputs if not o.kind)
         assert reply.speech_id and not chat_reply.is_ref(reply.speech_id)
@@ -262,7 +262,7 @@ def test_stop_after_an_action_was_handed_to_its_owner_says_so(monkeypatch):
     tools = _Tools(hang=True)
     made = _make(monkeypatch, _LLM([_reply(LOOK)]), tools)
     try:
-        turn = _say(made, "который час", REF)
+        turn = _say(made, "который час в Токио", REF)
         _wait(tools.started)
         _stop(made)
         with pytest.raises(concurrent.futures.CancelledError):
@@ -371,7 +371,7 @@ def test_turn_end_is_sent_once_by_the_body_or_by_the_future_callback():
 def test_stop_with_nothing_running_is_silent(monkeypatch):
     made = _make(monkeypatch, _LLM([_reply(SAY)]), _Tools())
     try:
-        _say(made, "который час", REF).result(timeout=10)
+        _say(made, "который час в Токио", REF).result(timeout=10)
         before = len(_outputs(made))
         _stop(made)
         _stop(made, chat_id=777)
@@ -424,7 +424,7 @@ def test_stop_words_halt_the_robot_while_an_action_is_still_running(monkeypatch)
     tools = _Tools(hang=True)
     made = _make(monkeypatch, _LLM([_reply(LOOK)]), tools)
     try:
-        turn = _say(made, "который час", REF)
+        turn = _say(made, "который час в Токио", REF)
         _wait(tools.started)
         _say(made, "стоп", "tg:42:701").result(timeout=10)
         assert turn.cancelled() and _halts(made) == 1
@@ -544,7 +544,7 @@ def test_the_button_under_a_thinking_turn_leaves_the_wheels_alone(monkeypatch):
     llm = _LLM([_reply(SAY)], hang=True)
     made = _make(monkeypatch, llm, _Tools())
     try:
-        _say(made, "который час", REF)
+        _say(made, "который час в Токио", REF)
         _wait(llm.started)
         _stop(made)
         _turn_ends(made, 1)
