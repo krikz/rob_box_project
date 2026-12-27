@@ -69,10 +69,11 @@ def test_overlay_is_not_picked_up_by_deploy_or_audit():
     assert not re.fullmatch(r"docker-compose.*\.ya?ml", "compose.hil.yaml")
 
 
-def test_vision_nodes_run_without_depth_on_the_stand():
-    """В симе глубины нет: с depth_enabled узлы ждали бы поток, которого не будет."""
+def test_vision_nodes_take_depth_only_when_the_sim_gives_it():
+    """Глубину сима включают флагом: без него узлы ждали бы поток, которого не будет."""
+    assert _conf("HIL_SIM_DEPTH") == "false"
     for name in NODES:
-        assert _env(OVERLAY[name])["DEPTH_ENABLED"] == "false", name
+        assert _env(OVERLAY[name])["DEPTH_ENABLED"] == "${HIL_SIM_DEPTH:-false}", name
         # Остальное окружение узла - боевое: пороги и модели на стенде те же, что на роботе.
         assert set(_env(OVERLAY[name])) <= {"DEPTH_ENABLED", "FACE_STORE_ROOT"}, name
 
@@ -136,7 +137,7 @@ def test_hil_sh_names_are_those_of_the_overlay_and_the_decoder():
     required = set(re.findall(r"\$\{(HIL_[A-Z_]+):\?", (VISION / "compose.hil.yaml").read_text(encoding="utf-8")))
     assert required == {"HIL_VISION_IMAGE", "HIL_FACE_STORE", "HIL_DECODER_SCRIPT"}
     compose_call = re.search(r"^vision_compose\(\) \{.*?^\}", script, re.S | re.M).group(0)
-    for name in required:
+    for name in required | {"HIL_SIM_DEPTH"}:
         assert f"{name}=$(q " in compose_call, name
 
 

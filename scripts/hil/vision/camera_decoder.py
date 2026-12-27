@@ -7,6 +7,9 @@
 по сети идёт JPEG (33 кБ на кадр 1280x720 при качестве 92), сырой кадр 2,8 МБ остаётся внутри платы - как у
 настоящей OAK-D. Время и frame_id кадра - из JPEG-сообщения (время сима).
 
+Глубину сима (HIL_SIM_DEPTH=true, #7302) раскрывает так же: PNG в миллиметрах -> сырой 16UC1 в теме глубины OAK-D. Она
+снята с той же точки и того же размера, что цветной кадр, - как глубина OAK-D, выровненная по нему.
+
 Запускается в образе узлов зрения (rclpy, numpy, cv2 там есть; пакета rob_box_sim нет - поэтому счёт периода
 здесь свой, тот же, что в rob_box_sim.camera_stream). Решения - чистые функции, тест
 tests/unit/scripts/test_hil_camera_decoder.py; узел - тонкая rclpy-обёртка :func:`main`.
@@ -28,6 +31,9 @@ from typing import Any, Optional
 IN_TOPIC = "/camera/camera/color/image_raw/compressed"
 OUT_TOPIC = "/camera/camera/color/image_raw"
 INFO_TOPIC = "/camera/camera/color/camera_info"
+#: Глубина: имя сырой темы - у ``gaze.OakDSource.depth_topic``. Без глубины сима тема PNG молчит.
+IN_DEPTH_TOPIC = "/camera/camera/depth/image_rect_raw/compressed"
+OUT_DEPTH_TOPIC = "/camera/camera/depth/image_rect_raw"
 #: Частота сырых кадров по умолчанию - как у цветного потока настоящей камеры (oak_d_config.yaml: i_fps 5).
 DEFAULT_HZ = 5.0
 #: Угол передней камеры сима по горизонтали, рад (rob_box.xacro, сенсор oak_rgb_sensor). Тест сверяет с xacro.
@@ -77,6 +83,17 @@ def decode_bgr(data: bytes) -> Any:
     return pixels
 
 
+def decode_depth(data: bytes) -> Any:
+    """PNG глубины -> массив ``высота x ширина``, мм, 16 бит; ``None`` - не глубина."""
+    import cv2
+    import numpy
+
+    if not data:
+        return None
+    depth = cv2.imdecode(numpy.frombuffer(data, dtype=numpy.uint8), cv2.IMREAD_UNCHANGED)
+    return depth if depth is not None and depth.ndim == 2 and depth.dtype == numpy.uint16 else None
+
+
 def image_payload(pixels: Any) -> array.array:
     """Байты кадра для поля ``data`` сообщения - ``array('B')``, а не ``bytes``.
 
@@ -90,14 +107,14 @@ def image_payload(pixels: Any) -> array.array:
 
 
 def fill_image(message: Any, header: Any, pixels: Any) -> Any:
-    """Заполнить ``sensor_msgs/Image`` кадром BGR; время и frame_id - из ``header`` JPEG-сообщения."""
+    """Заполнить ``sensor_msgs/Image`` кадром BGR или глубиной; время и frame_id - из ``header`` сжатого сообщения."""
     height, width = int(pixels.shape[0]), int(pixels.shape[1])
     message.header = header
     message.height = height
     message.width = width
-    message.encoding = "bgr8"
+    message.encoding = "bgr8" if pixels.ndim == 3 else "16UC1"
     message.is_bigendian = 0
-    message.step = width * 3
+    message.step = width * (3 if pixels.ndim == 3 else 2)
     message.data = image_payload(pixels)
     return message
 
@@ -141,7 +158,8 @@ def main(argv: Optional[list] = None) -> int:
     )
     image_publisher = node.create_publisher(Image, OUT_TOPIC, reliable)
     info_publisher = node.create_publisher(CameraInfo, INFO_TOPIC, reliable)
-    state = {"last": None, "in": 0, "out": 0, "bad": 0, "decode_s": 0.0, "frame": None}
+    depth_publisher = node.create_publisher(Image, OUT_DEPTH_TOPIC, reliable)
+    state = {"last": None, "in": 0, "out": 0, "bad": 0, "decode_s": 0.0, "frame": None, "depth": 0}
 
     def on_jpeg(message: CompressedImage) -> None:
         state["in"] += 1
@@ -165,21 +183,26 @@ def main(argv: Optional[list] = None) -> int:
             node.get_logger().info(f"{FIRST_FRAME_MARK}: {frame}, не чаще {arguments.hz:g} Гц")
         state["frame"] = frame
 
-    node.create_subscription(
-        CompressedImage,
-        IN_TOPIC,
-        on_jpeg,
-        QoSProfile(reliability=ReliabilityPolicy.RELIABLE, history=HistoryPolicy.KEEP_LAST, depth=1),
-    )
+    def on_depth(message: CompressedImage) -> None:
+        depth = decode_depth(bytes(message.data))
+        if depth is None:
+            state["bad"] += 1
+            return
+        depth_publisher.publish(fill_image(Image(), message.header, depth))
+        state["depth"] += 1
+
+    latest = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, history=HistoryPolicy.KEEP_LAST, depth=1)
+    node.create_subscription(CompressedImage, IN_TOPIC, on_jpeg, latest)
+    node.create_subscription(CompressedImage, IN_DEPTH_TOPIC, on_depth, latest)
 
     def report() -> None:
         mean_ms = 1000.0 * state["decode_s"] / state["out"] if state["out"] else 0.0
         node.get_logger().info(
             f"декодер камеры: JPEG {state['in']}, сырых кадров {state['out']}, брак {state['bad']} за 10 с; "
             f"декод {mean_ms:.1f} мс на кадр; кадр {state['frame']}; подписчиков сырого кадра "
-            f"{image_publisher.get_subscription_count()}; не чаще {arguments.hz:g} Гц"
+            f"{image_publisher.get_subscription_count()}; не чаще {arguments.hz:g} Гц; глубины {state['depth']}"
         )
-        state["in"] = state["out"] = state["bad"] = 0
+        state["in"] = state["out"] = state["bad"] = state["depth"] = 0
         state["decode_s"] = 0.0
 
     node.create_timer(10.0, report)

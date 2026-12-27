@@ -52,6 +52,7 @@
 #   SIM_CAMERA_YAW_ERROR  поворот оси камеры относительно URDF, рад (0) — гипотеза калибровки, #4346
 #   SIM_CAMERA_TILT_UP_DEG  добавочный наклон камеры OAK-D вверх к проставке 15°, градусы (0) — URDF сима, #5790
 #   SIM_CAMERA_HZ, SIM_CAMERA_WIDTH, SIM_CAMERA_HEIGHT  частота и размер кадра сенсора камеры (5, 640, 360)
+#   SIM_DEPTH          true — глубина к кадру камеры: ещё один сенсор (false); SIM_DEPTH_HZ — его частота (5), #7302
 #   SIM_CEILING_CAMERA true — потолочная камера в URDF и мост её кадра (#5877); SIM_CEILING_CAMERA_HZ — частота (5)
 #   SIM_TOF            2 | 4 | 8 — дальномеры у пола в URDF, в картах Nav2 и у сторожа корпуса (пусто — без них), #6972
 #   SIM_TOF_HEIGHT, SIM_TOF_PITCH_DEG, SIM_TOF_RANGE  высота, м, наклон вниз, град, и дальность, м (0.15, 8, 1.3)
@@ -93,6 +94,8 @@ x-sim-env: &sim_env
   SIM_CAMERA_HZ: ${SIM_CAMERA_HZ:-5}
   SIM_CAMERA_WIDTH: ${SIM_CAMERA_WIDTH:-640}
   SIM_CAMERA_HEIGHT: ${SIM_CAMERA_HEIGHT:-360}
+  SIM_DEPTH: ${SIM_DEPTH:-false}
+  SIM_DEPTH_HZ: ${SIM_DEPTH_HZ:-5}
   # Потолочная камера в сим-URDF (#5877): сенсор ceiling_camera_sensor, кадр в /ceiling_camera/image_raw.
   SIM_CEILING_CAMERA: ${SIM_CEILING_CAMERA:-false}
   SIM_CEILING_CAMERA_HZ: ${SIM_CEILING_CAMERA_HZ:-5}

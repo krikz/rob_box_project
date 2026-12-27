@@ -51,7 +51,9 @@ def test_topics_are_those_the_vision_nodes_and_the_sim_use():
     oak_source = gaze[gaze.index("class OakDSource") : gaze.index("class CeilingCameraSource")]
     assert f"topic = '{cd.OUT_TOPIC}'" in oak_source
     assert f"camera_info_topic = '{cd.INFO_TOPIC}'" in oak_source
-    assert f'OUT_TOPIC = "{cd.IN_TOPIC}"' in CAMERA_STREAM.read_text(encoding="utf-8")
+    assert f"depth_topic = '{cd.OUT_DEPTH_TOPIC}'" in oak_source
+    stream = CAMERA_STREAM.read_text(encoding="utf-8")
+    assert f'OUT_TOPIC = "{cd.IN_TOPIC}"' in stream and f'OUT_DEPTH_TOPIC = "{cd.IN_DEPTH_TOPIC}"' in stream
 
 
 def test_default_angle_is_the_angle_of_the_sim_camera():
@@ -147,6 +149,22 @@ def test_image_message_describes_the_frame():
     assert len(message.data) == 720 * 1280 * 3
     offset = 100 * message.step + 200 * 3
     assert list(message.data[offset : offset + 3]) == [10, 20, 30]
+
+
+def test_depth_of_the_sim_becomes_the_raw_depth_of_the_camera():
+    """PNG сима -> 16UC1 в миллиметрах: так глубину OAK-D читает gaze."""
+    cv2 = pytest.importorskip("cv2")
+    millimetres = numpy.array([[457, 2000, 0], [0, 14999, 65535]], dtype=numpy.uint16)
+    depth = cd.decode_depth(cv2.imencode(".png", millimetres)[1].tobytes())
+    message = cd.fill_image(types.SimpleNamespace(), _header(), depth)
+    assert (message.height, message.width, message.step, message.encoding) == (2, 3, 6, "16UC1")
+    assert numpy.frombuffer(message.data.tobytes(), dtype=numpy.uint16).tolist() == millimetres.ravel().tolist()
+
+
+def test_what_is_not_depth_is_not_published():
+    cv2 = pytest.importorskip("cv2")
+    colour = cv2.imencode(".png", numpy.zeros((2, 3, 3), dtype=numpy.uint8))[1].tobytes()
+    assert [cd.decode_depth(data) for data in (b"", b"not a picture", colour)] == [None, None, None]
 
 
 def test_camera_info_is_a_pinhole_without_distortion():
