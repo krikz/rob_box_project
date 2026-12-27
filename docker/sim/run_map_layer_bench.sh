@@ -1,10 +1,11 @@
 #!/bin/bash
 # Слой карты в чистом симе (#4369, ADR-0169 §7.2): находит ли робот предметы в кабинетах, помнит ли их после
-# перезапуска, замечает ли перестановку и молчит ли, когда сам не знает, где он. Gazebo, rtabmap, Nav2 и узел слоя на
-# одной amd64-машине, с конфигами робота (docker/sim/compose.yaml).
+# перезапуска, замечает ли перестановку, молчит ли, когда сам не знает, где он, и подъезжает ли к предмету по слову.
+# Gazebo, rtabmap, Nav2 и узел слоя на одной amd64-машине, с конфигами робота (docker/sim/compose.yaml).
 #
 # Из корня чекаута, образ собран (docker build -f docker/sim/Dockerfile -t rob_box_sim:local .):
-#   SIM_DRI_CARD=/dev/dri/card1 docker/sim/run_map_layer_bench.sh       карта, если её нет, шесть проездов и таблица
+#   SIM_DRI_CARD=/dev/dri/card1 docker/sim/run_map_layer_bench.sh       карта, если её нет, проезды, поездки, таблицы
+#   … docker/sim/run_map_layer_bench.sh trips                           одни поездки: карта и слой — с прошлого прогона
 #   … docker/sim/run_map_layer_bench.sh map                             снять карту этажа заново
 #
 # Карта этажа остаётся в building.db. Проезды идут подряд на одной её копии и с одним слоем, стек между ними — как
@@ -12,9 +13,11 @@
 #   включение 1   S1 — все кабинеты;
 #   включение 2   S2 — они же после перезапуска; S4 — робота перенесли в другой кабинет, а он об этом не знает;
 #   включение 3   S3 — мебель переставили, три проезда.
+# Поездки (S5) — отдельным включением, со слоем, каким он был после S2: мебель ещё на своих местах. Слой этот лежит
+# рядом с картой, в layer/. Возит робота его же тул go_to_map_item (rob_box_sim.map_item_trips).
 #
 # Переменные (кроме SIM_IMAGE, SIM_DRI_* из compose.yaml):
-#   MAP_LAYER_OUT   каталог карты и проездов      (docker/sim/map_layer)
+#   MAP_LAYER_OUT   каталог карты и прогонов      (docker/sim/map_layer)
 #   SIM_CORE_DIR    чекаут rob_box_dialog_core    (скачать тот же, что в образе узла слоя на роботе)
 #   SIM_PROJECT     compose-проект                (rob_box_sim_map_layer)
 #   SIM_PREFIX      префикс контейнеров           (rob-box-sim-map-layer)
@@ -94,18 +97,29 @@ turn_off() {
     down
 }
 
-# Проезд сценария. Его номер — ещё и зерно ошибок детектора.
-lap() {  # <номер> <сценарий>
-    local name="$1-${2,,}" dead
-    echo "=== проезд $name ($(stamp))"
-    in_stand python3 -u -m rob_box_sim.map_layer_bench lap "$2" --seed "$1" --out "/results/$name.json" 2>&1 \
+# Одна езда стенда: запись — $out/<имя>.json, журнал — $out/logs/<имя>.log.
+ride() {  # <имя> <модуль rob_box_sim и его слова>
+    local name="$1" dead
+    shift
+    echo "=== $name ($(stamp))"
+    in_stand python3 -u -m "$@" --out "/results/$name.json" 2>&1 \
         | quiet > "$out/logs/$name.log" \
-        || { tail -n 5 "$out/logs/$name.log" >&2; die "проезд $name сорвался ($out/logs/$name.log)"; }
+        || { tail -n 5 "$out/logs/$name.log" >&2; die "езда $name сорвалась ($out/logs/$name.log)"; }
     dead="$(fallen)"
     if [ -n "$dead" ]; then
         mv "$out/$name.json" "$out/$name.fallen"
-        die "за проезд $name упали: $dead — числа не робота ($out/logs)"
+        die "за езду $name упали: $dead — числа не робота ($out/logs)"
     fi
+}
+
+# Проезд сценария. Его номер — ещё и зерно ошибок детектора.
+lap() {  # <номер> <сценарий>
+    ride "$1-${2,,}" rob_box_sim.map_layer_bench lap "$2" --seed "$1"
+}
+
+# Таблица прогона и приговор.
+judge() {
+    on_host -m rob_box_sim.map_layer_metrics "$out" | tee "$out/report.md" || die "взяты не все планки ADR-0169 §7.2"
 }
 
 # Перенести робота туда, откуда начинается S4.
@@ -129,6 +143,8 @@ all_laps() {
     turn_off
     turn_on on-2
     lap 2 S2
+    rm -rf "$root/layer"
+    cp -r "$out/layer" "$root/layer"
     carry_away
     lap 3 S4
     turn_off
@@ -136,13 +152,30 @@ all_laps() {
     lap 4 S3
     lap 5 S3
     lap 6 S3
-    on_host -m rob_box_sim.map_layer_metrics "$out" | tee "$out/report.md" || die "взяты не все планки ADR-0169 §7.2"
+    turn_off
+    judge
+}
+
+# S5: пять поездок к предметам, которые слой нашёл сам.
+all_trips() {
+    [ -s "$root/building.db" ] && [ -d "$root/layer" ] || die "нет карты со слоем — сначала полный прогон ($root)"
+    open_run trips
+    cp "$root/building.db" "$out/maps/rtabmap.db"
+    cp "$root/layer/"* "$out/layer/"
+    turn_on on
+    ride trips rob_box_sim.map_item_trips
+    turn_off
+    judge
 }
 
 take_lock "$root/.$project.lock" "прогон слоя карты"
 need_core
 case "${1:-all}:$#" in
-    all:0) all_laps ;;
+    all:0)
+        all_laps
+        all_trips
+        ;;
     map:1) map_floor ;;
-    *) die "usage: $0 [map]" ;;
+    trips:1) all_trips ;;
+    *) die "usage: $0 [map | trips]" ;;
 esac

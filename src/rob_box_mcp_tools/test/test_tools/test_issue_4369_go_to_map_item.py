@@ -23,7 +23,7 @@ from rob_box_dialog import knowledge as kn
 from rob_box_mcp_tools.base import ToolExecutionType
 from rob_box_mcp_tools.core import action_outcome as ao
 from rob_box_mcp_tools.core import map_items
-from rob_box_mcp_tools.core.map_item_approach import Body
+from rob_box_mcp_tools.core.map_item_approach import GAPS_M, Body
 from rob_box_mcp_tools.map_pose import MapPose
 from rob_box_mcp_tools.waypoint_store import WaypointStore
 from rob_box_nav_common import map_layer_status
@@ -42,6 +42,8 @@ NOW = 1_797_984_000.0
 HERE = MapPose("ok", x=0.0, y=0.0, theta=0.0)
 LOST = MapPose("no_transform")
 BODY = Body(radius_m=0.5, cost_limit=150)
+#: Самое близкое место у дивана: он в четырёх метрах впереди.
+AT_COUCH_M = 4.0 - BODY.radius_m - GAPS_M[0]
 FREE, TIGHT, TAKEN, UNKNOWN = 0, 200, 254, 255
 
 
@@ -183,7 +185,7 @@ def test_drives_to_the_place_in_front_of_the_item_and_faces_it(robot):
     assert result.message == "Подъехал к предмету «диван»"
     ((frame_id, x, y, heading),) = tool.nav_client.goals
     assert frame_id == "map"
-    assert (x, y) == pytest.approx((4.0 - BODY.radius_m - 0.10, 0.0))
+    assert (x, y) == pytest.approx((AT_COUCH_M, 0.0))
     assert heading == pytest.approx(0.0)
 
 
@@ -199,8 +201,9 @@ def test_data_say_what_it_drove_to_and_where(robot):
         "last_seen": "10 минут назад",
         "distance_m": 4.0,
     }
-    assert data["goal"] == {"x": 3.4, "y": 0.0, "theta": pytest.approx(0.0)}
-    assert (data["frame_id"], data["gap_m"], data["path_m"], data["goal_checks"]) == ("map", 0.1, 3.4, 1)
+    assert data["goal"] == {"x": AT_COUCH_M, "y": 0.0, "theta": pytest.approx(0.0)}
+    assert (data["frame_id"], data["gap_m"], data["path_m"]) == ("map", GAPS_M[0], AT_COUCH_M)
+    assert data["goal_checks"] == 1
     assert data["summary"] == "Подъехал к предмету «диван»."
 
 
@@ -253,11 +256,11 @@ def test_place_behind_a_wall_is_not_a_place_at_the_item(robot, pose):
 
 def test_place_where_the_robot_stops_must_let_it_turn(robot):
     """Nav2 до цели не доезжает 0.25 м: на самом месте просторно, а встанет робот в тесноте и не повернётся."""
-    legs = Costmap(cost=lambda x, y: TIGHT if 3.05 < x < 3.3 else FREE)
+    legs = Costmap(cost=lambda x, y: TIGHT if 3.07 < x < 3.3 else FREE)
     tool = robot(the_layer(COUCH), costmap=legs)
     result = tool.execute(target="диван")
     ((_frame, x, y, _heading),) = tool.nav_client.goals
-    assert (x, y) == pytest.approx((2.95, 0.0))
+    assert (x, y) == pytest.approx((4.0 - BODY.radius_m - GAPS_M[2], 0.0))
     assert result.data["goal_checks"] > 1
 
 
@@ -391,7 +394,7 @@ def test_nickname_settles_which_one(robot):
     assert result.data[kn.NAV_TARGET_FIELD] == "диван Барсик"
     assert result.data["item"]["nickname"] == "Барсик"
     ((_frame, x, _y, _heading),) = tool.nav_client.goals
-    assert x == pytest.approx(4.0 - BODY.radius_m - 0.10)
+    assert x == pytest.approx(AT_COUCH_M)
 
 
 def test_nearest_is_the_nearest_to_the_robot_beside_a_landmark_too(robot):
@@ -553,4 +556,4 @@ def test_item_written_by_the_layer_node_has_every_field_the_trip_reads(robot):
     tool = robot(the_layer(asdict(couch)))
     assert tool.execute(target="диван").success is True
     ((_frame, x, _y, _heading),) = tool.nav_client.goals
-    assert x == pytest.approx(4.0 - BODY.radius_m - 0.10)
+    assert x == pytest.approx(AT_COUCH_M)

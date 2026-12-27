@@ -1,8 +1,9 @@
 """Слой карты в симе одной командой (#4369): docker/sim/compose.map_layer.yaml и docker/sim/run_map_layer_bench.sh.
 
 * оверлей добавляет узел слоя и сервис проездов, карту и слой держит в каталоге прогона, остальное — как у compose.yaml;
-* скрипт: карта этажа один раз, дальше шесть проездов с двумя перезапусками стека и переносом робота, в конце таблица.
-  Сбой назван, стек погашен, чужие контейнеры и уже идущий прогон не тронуты.
+* скрипт: карта этажа один раз, дальше шесть проездов с двумя перезапусками стека и переносом робота, потом поездки к
+  предметам со слоем, каким он был после второго проезда; у проездов и поездок — по таблице. Сбой назван, стек погашен,
+  чужие контейнеры и уже идущий прогон не тронуты.
 
 docker, curl и расчёт таблицы в тестах скрипта — фейки в PATH; нужен bash (на Windows эти тесты пропускаются).
 """
@@ -80,7 +81,9 @@ def test_layer_and_laps_run_one_code_of_the_checkout():
         "rob_box_sim": 1,
         "rob_box_perception": 1,
         "rob_box_nav_common": 1,
+        "rob_box_mcp_tools": 1,
         "rob_box_core": 1,
+        "rob_box_dialog": 1,
     }
 
 
@@ -116,6 +119,9 @@ case "$call" in
         result="$SIM_RESULTS_DIR/${call##*/}"
         basename "$result" .json >> "$SIM_RESULTS_DIR/layer/laps"
         cp "$SIM_RESULTS_DIR/layer/laps" "$result" ;;
+    *"map_item_trips "*)
+        touch "$FAKE_LOG.driven"
+        cp "$SIM_RESULTS_DIR/layer/laps" "$SIM_RESULTS_DIR/${call##*/}" ;;
 esac
 """
 #: Судят проезды test_sim_map_layer_metrics.py; здесь — что скрипт отдал судье и как обошёлся с приговором.
@@ -186,6 +192,7 @@ class Bench:
             (r"mode=(\w+) .* up -d ", "up {0}"),
             (r"map_layer_bench map$", "map"),
             (r"map_layer_bench lap (\w+) --seed (\d) ", "lap {0} {1}"),
+            (r"map_item_trips ", "trips"),
             (r"set_pose", "carry"),
         )
         found = [(re.search(pattern, call), step) for call in self.calls() for pattern, step in told]
@@ -197,6 +204,7 @@ LAPS = [
     *["up localization", "lap S2 2", "carry", "lap S4 3"],
     *["up localization", "lap S3 4", "lap S3 5", "lap S3 6"],
 ]
+TRIPS = ["up localization", "trips"]
 NAMES = ["1-s1", "2-s2", "3-s4", "4-s3", "5-s3", "6-s3"]
 
 
@@ -205,24 +213,41 @@ def test_first_run_maps_the_floor_then_drives_every_scenario(tmp_path):
     bench = Bench(tmp_path)
     done = bench.run()
     assert done.returncode == 0, done.stderr
-    assert bench.steps() == ["up mapping", "map", *LAPS]
-    laps = bench.out / "laps"
+    assert bench.steps() == ["up mapping", "map", *LAPS, *TRIPS]
+    laps, trips = bench.out / "laps", bench.out / "trips"
     assert sorted(path.stem for path in laps.glob("*.json")) == NAMES
-    # Слой у всех проездов один: перезапуск стека его не стёр.
+    # Слой у всех проездов один: перезапуск стека его не стёр. К предметам робот едет, пока мебель не переставляли.
     assert (laps / "6-s3.json").read_text(encoding="utf-8").split() == NAMES
+    assert (trips / "trips.json").read_text(encoding="utf-8").split() == NAMES[:2]
     report = "".join(f"| {name} |\n" for name in NAMES)
-    assert (laps / "report.md").read_text(encoding="utf-8") == report and done.stdout.endswith(report)
+    assert (laps / "report.md").read_text(encoding="utf-8") == report and report in done.stdout
+    assert (trips / "report.md").read_text(encoding="utf-8") == "| trips |\n" and done.stdout.endswith("| trips |\n")
     # Журналы узла — с каждого включения.
-    kept = {path.name for path in (laps / "logs").glob("on-?-map-layer.log")}
-    assert kept == {f"on-{number}-map-layer.log" for number in (1, 2, 3)}
+    kept = {path.name for path in bench.out.glob("*/logs/on*-map-layer.log")}
+    assert kept == {"on-1-map-layer.log", "on-2-map-layer.log", "on-3-map-layer.log", "on-map-layer.log"}
     assert " down " in bench.calls()[-1]
+
+
+@needs_bash
+def test_trips_alone_take_the_map_and_the_layer_of_the_last_run(tmp_path):
+    bench = Bench(tmp_path, floor="прежняя")
+    empty = bench.run("trips")
+    assert empty.returncode == 1 and "сначала полный прогон" in empty.stderr
+    assert bench.steps() == []
+    (bench.out / "layer").mkdir()
+    (bench.out / "layer" / "laps").write_text("1-s1\n2-s2\n", encoding="utf-8")
+    for _ in range(2):  # поездки слой прошлого прогона не портят
+        assert bench.run("trips").returncode == 0
+        assert bench.steps() == TRIPS
+        assert (bench.out / "trips" / "trips.json").read_text(encoding="utf-8").split() == NAMES[:2]
+    assert bench.floor.read_text(encoding="utf-8") == "прежняя"
 
 
 @needs_bash
 def test_floor_is_mapped_once_and_again_only_when_asked(tmp_path):
     bench = Bench(tmp_path, floor="прежняя")
     assert bench.run().returncode == 0
-    assert bench.steps() == LAPS
+    assert bench.steps() == [*LAPS, *TRIPS]
     assert bench.floor.read_text(encoding="utf-8") == "прежняя"  # проезды идут на копии
     assert bench.run("map").returncode == 0
     assert bench.steps() == ["up mapping", "map"]
@@ -245,9 +270,9 @@ def test_robot_is_carried_to_where_the_ride_begins(tmp_path):
     ("args", "broken", "reason"),
     [
         ((), {"FAKE_CRASH": "map_layer_bench map"}, "съёмка карты не доехала до конца"),
-        ((), {"FAKE_CRASH": "lap S3 --seed 5"}, "проезд 5-s3 сорвался"),
+        ((), {"FAKE_CRASH": "lap S3 --seed 5"}, "езда 5-s3 сорвалась"),
         ((), {"FAKE_CRASH": "set_pose"}, "робота не перенести"),
-        ((), {"FAKE_FALLEN": "map-layer"}, "за проезд 1-s1 упали: map-layer"),
+        ((), {"FAKE_FALLEN": "map-layer"}, "за езду 1-s1 упали: map-layer"),
         ((), {"FAKE_RC": "1"}, "взяты не все планки"),
         ((), {"SIM_CORE_DIR": "/nowhere"}, "нет /nowhere/src/rob_box_core"),
         (("fly",), {}, "usage:"),

@@ -1,9 +1,11 @@
-"""Сценарии слоя карты против планок ADR-0169 §7.2 (#4369): записи проездов → таблица. Без ROS.
+"""Сценарии слоя карты против планок ADR-0169 §7.2 (#4369): записи проездов и поездок → таблица. Без ROS.
 
     python3 -m rob_box_sim.map_layer_metrics docker/sim/map_layer/laps
+    python3 -m rob_box_sim.map_layer_metrics docker/sim/map_layer/trips
 
 Проезды идут по порядку имён файлов. Сценарий — это проезды подряд с одним ``scenario``: в S3 их три, в остальных один.
-S2, S3 и S4 сравнивают слой с тем, каким он был в конце предыдущего сценария.
+S2, S3 и S4 сравнивают слой с тем, каким он был в конце предыдущего сценария. S5 — поездки к предметам, у них своя
+запись (``map_item_trips``).
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from rob_box_core.object_classes import stale_misses_for
 from rob_box_nav_common.map_layer_status import CONFIRMED
 
 from rob_box_sim.loc_metrics import percentile, pose_error
+from rob_box_sim.map_item_trips import Trip
 from rob_box_sim.map_layer_lap import Lap
 
 #: S1: место предмета — до края настоящего, м; какую долю предметов, показанных столько раз, надо найти. Слою нужно
@@ -28,6 +31,11 @@ FOUND_SHARE = 0.9
 SHOWN_FRAMES = 7
 #: S4: робот думает, что он не там, где стоит, — ошибка места от этого, м.
 WRONG_POSE_M = 0.5
+#: S5: от корпуса до края предмета, м (ближе 0,1 сторож близости не даёт развернуться на 0,6 рад/с, а уезжать роботу
+#: разворотом); на столько градусов нос может смотреть мимо; слово сторожа локализации.
+NEAR_M = (0.1, 0.6)
+FACING_DEG = 30.0
+SURE = "confident"
 
 
 @dataclass(frozen=True)
@@ -103,6 +111,21 @@ def kidnapped(before: Lap | None, drives: Sequence[Lap]) -> list[Row]:
         _none("новых предметов по ним", len(born)),
         _none("состарено из стоявших", len(_aged(drives, _standing(before).keys()))),
     ]
+
+
+def arrived(trips: Sequence[Trip]) -> list[tuple[str, Row]]:
+    """S5: у каждого предмета робот встал рядом и лицом к нему, знает, где он, и дорогой ничего не задел."""
+    near, far = NEAR_M
+    bar = f"{near:g}–{far:g} м, лицом (≤ {FACING_DEG:g}°), место знает, ничего не задел"
+    rows = []
+    for trip in trips:
+        place = trip.data.get("localization", "?")
+        stands_well = near <= trip.gap_m <= far and trip.off_deg <= FACING_DEG
+        got = f"{trip.gap_m:.2f} м, мимо на {trip.off_deg:.0f}°, {place}, теснее всего {trip.clear_m:.2f} м"
+        if not trip.success:
+            got = f"не доехал («{trip.answer}»): {got}"
+        rows.append(Row(trip.said, bar, got, trip.success and stands_well and place == SURE and trip.clear_m > 0.0))
+    return [("S5", row) for row in rows]
 
 
 SCENARIOS: dict[str, Callable[[Lap | None, Sequence[Lap]], list[Row]]] = {
@@ -182,7 +205,12 @@ def _by_lap(what: str, limit: int, number: int | None) -> Row:
 
 
 def main(argv: Sequence[str]) -> int:
-    rows = evaluate([Lap.load(path) for path in sorted(Path(argv[0]).glob("*.json"))])
+    folder = Path(argv[0])
+    trips = folder / "trips.json"
+    if trips.exists():
+        rows = arrived(Trip.load_all(trips))
+    else:
+        rows = evaluate([Lap.load(path) for path in sorted(folder.glob("*.json"))])
     print(report(rows))
     return 0 if rows and all(row.ok for _, row in rows) else 1
 
