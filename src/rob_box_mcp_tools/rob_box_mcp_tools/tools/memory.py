@@ -33,6 +33,7 @@ from rob_box_dialog_host.fact_forget import count_facts, forget_facts
 from ..base import MCPTool, MCPToolParameter, MCPToolResult
 from . import face_notes
 from .confirm_question import DeleteConfirmation
+from .forget_person import Owners, forget_person, ros_owners
 
 #: Отказ тула памяти без собеседника (#4023): в вызове нет ``speaker_id``. Раньше запись шла в общие факты, а поиск и
 #: контекст - по памяти ВСЕХ людей (#1770: Telegram и оператор получали чужие факты).
@@ -230,21 +231,24 @@ def _forget_refused(reason: str, message: str, count: int = 0) -> MCPToolResult:
 
 
 class MemoryForgetTool(MCPTool):
-    """«Забудь, что я люблю чай», «сотри всё, что знаешь обо мне»: стереть записанное о собеседнике (#7152).
+    """«Забудь, что я люблю чай», «сотри всё, что знаешь обо мне», «забудь меня»: стереть память о собеседнике (#7152).
 
     Стирает только записи того, кто говорит (:func:`_person`); чужие и общие - никогда. Всё разом - после согласия:
     тул отвечает ``needs_forget_confirmation`` с числом записей, а вопрос и «да, забудь» - дело диалога
     (``knowledge.TOOL_QUESTIONS``); ``confirm=true`` без вопроса этому же человеку не засчитывается
     (:class:`DeleteConfirmation`): модель одним вызовом память не сотрёт. Что стёрто, говорит код по ``forgot`` -
-    списку, который вернула память.
+    списку, который вернула память. «Забудь меня» (``me``, ADR-0123 §11) - имя, голос, лицо и записи у всех хозяев
+    (``forget_person``), с тем же вопросом.
     """
 
     #: forgot[...] - ответ fact_forget.forget_facts
     event_source = "inproc:voice_memory"
 
-    def __init__(self, node: Any = None, clock: Callable[[], float] = time.time) -> None:
+    def __init__(self, node: Any = None, clock: Callable[[], float] = time.time,
+                 owners: Optional[Owners] = None) -> None:
         super().__init__(node)
         self._question = DeleteConfirmation(clock)
+        self._owners = owners
 
     @property
     def name(self) -> str:
@@ -255,8 +259,8 @@ class MemoryForgetTool(MCPTool):
         return (
             "Стереть из долгосрочной памяти записанное о собеседнике: «забудь, что я люблю чай», «сотри всё, что "
             "знаешь обо мне». Стирает только записи того, кто говорит. Одна запись - fact, по вызову на запись; всё - "
-            "everything=true, согласие «да, забудь» тул спросит сам. Что стёрто, скажет код - сам «забыл» не говори. "
-            "«Не забудь, …» - это memory_save."
+            "everything=true; «забудь меня» - me=true, вместе с именем, голосом и лицом. Согласие «да, забудь» тул "
+            "спросит сам. Что стёрто, скажет код - сам «забыл» не говори. «Не забудь, …» - это memory_save."
         )
 
     @property
@@ -276,6 +280,16 @@ class MemoryForgetTool(MCPTool):
                 name="everything",
                 type="boolean",
                 description="Стереть всё, что записано о собеседнике.",
+                required=False,
+                default=False,
+            ),
+            MCPToolParameter(
+                name="me",
+                type="boolean",
+                description=(
+                    "Забыть самого собеседника: имя, голос и лицо вместе с записями - «забудь меня», «забудь моё имя», "
+                    "«удали моё лицо»."
+                ),
                 required=False,
                 default=False,
             ),
@@ -301,6 +315,8 @@ class MemoryForgetTool(MCPTool):
         speaker_id = _person(kwargs)
         if speaker_id is None:
             return _no_person()
+        if kwargs.get("me"):
+            return self._forget_me(memory, speaker_id, bool(kwargs.get("confirm")))
         fact = str(kwargs.get("fact") or "").strip()
         everything = bool(kwargs.get("everything"))
         if not fact and not everything:
@@ -325,6 +341,24 @@ class MemoryForgetTool(MCPTool):
                   "count": len(forgot), "speaker_id": speaker_id},
             message=f"Стёрто записей: {len(forgot)}.",
         )
+
+    def _forget_me(self, memory: Any, speaker_id: str, confirm: bool) -> MCPToolResult:
+        """«Забудь меня»: спросить, затем стереть у всех хозяев; кто не ответил, назван в ``left``."""
+        if not self._question.settle(f"me:{speaker_id}", confirm):
+            return _forget_refused(kn.FORGET_ME_CONFIRM_REASON, "Забыть собеседника совсем: имя, голос, лицо и записи?")
+        if self._owners is None:
+            self._owners = ros_owners(self.node)
+        try:
+            done = forget_person(memory, speaker_id, self._owners)
+        except Exception as e:
+            self.log_error(f"[memory_forget] Error: {e}")
+            return MCPToolResult(success=False, data=None, message=f"Ошибка стирания: {e}")
+        self.log_info(f"[memory_forget] speaker={speaker_id} весь человек: стёрто={done.erased} осталось={done.left}")
+        if not done.erased:
+            return _forget_refused("owner_unavailable" if done.left else kn.NOTHING_RECORDED_REASON,
+                                   "Стереть не вышло: владельцы памяти не ответили." if done.left else "Стирать нечего.")
+        return MCPToolResult(success=True, data={**done.data(), "speaker_id": speaker_id},
+                             message=f"Человек забыт: {', '.join(done.erased)}.")
 
 
 class MemorySearchTool(MCPTool):

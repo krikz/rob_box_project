@@ -229,6 +229,13 @@ class FakeSpeakers:
         self._known[voice_id] = (sid, name)
         return sid
 
+    def forget(self, speaker_id: str) -> bool:
+        """«Забудь меня»: профиль стёрт, следующая фраза этого голоса - незнакомца; был ли он."""
+        voices = [voice for voice, (sid, _name) in self._known.items() if sid == speaker_id]
+        for voice in voices:
+            del self._known[voice]
+        return bool(voices)
+
     def result_for(self, voice_id: str) -> Dict[str, Any]:
         known = self._known.get(voice_id)
         if known is None:  # первая фраза голоса: профиль без имени заводится из неё (#3858)
@@ -325,8 +332,14 @@ class FakeTools:
             # сверка «ядро ↔ робот» грузит копию tools/memory.py из ядра (она для консоли rbx-chat), а «забудь» есть
             # только у робота
             if hasattr(mod, "MemoryForgetTool"):
-                self._memory_tools["memory_forget"] = mod.MemoryForgetTool(node, clock=self._stand.clock.now)
+                self._memory_tools["memory_forget"] = mod.MemoryForgetTool(
+                    node, clock=self._stand.clock.now, owners=self._owners())
         return self._memory_tools[name]
+
+    def _owners(self) -> Any:
+        """Хозяева «забудь меня» (#7152): голос - биометрия стенда; камеры и журнала встреч у него нет."""
+        return load_tool_module("forget_person").Owners(
+            voice=self._stand.speakers.forget, faces=lambda _speaker_id: [], meetings=lambda _faces: 0)
 
     async def execute(self, call: Any) -> ToolResult:
         args = dict(call.arguments)
