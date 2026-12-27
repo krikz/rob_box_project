@@ -31,6 +31,8 @@
 стишок, а форма пения закрыла бы ``request_music``. Мелодию играет синт, поёт хор по нотам; нот нет — тул так и скажет.
 «Включи X и спой» сперва спрашивает библиотеку: включить просят и свет. Каким голосом петь, хор не выбирает: эти слова
 просьбы — в строке лога, ``непонятые=[…]``.
+
+И у «спой весну», когда песню с этим названием робот уже пел (:mod:`.own_song`): играет запись, а не свой стишок.
 """
 
 from __future__ import annotations
@@ -47,6 +49,7 @@ from rob_box_music.source import SingContext, choose_sing
 from rob_box_music.track_edit import edit_route
 
 from .known_piece import named_order
+from .own_song import SING_VERBS, song_title
 from .sung_order import sung_order
 
 #: Вид провайдера генерации музыки на доске (``rob_box_dialog.knowledge.PROVIDER_KINDS``).
@@ -113,7 +116,7 @@ class SingRouteHost:
             what = "сет" if in_set else "музыку"
             self._log(f"{self._mark} [render] путь хода {way}: чем играть {what} дальше, заказ — кодом")
             return way
-        if not voiced and self._sung_piece(text):
+        if self._sung_by_name(text, voiced):
             return NAMED_ROUTE
         health, live = gen_health(self._states()), self._live()
         gen_ok = not live and (not health or health in PROVIDER_USABLE_HEALTH)
@@ -139,6 +142,18 @@ class SingRouteHost:
         self._log(
             f"{self._mark} [named] путь хода {NAMED_ROUTE}: «{piece.name}» просят сыграть и спеть, заказ — кодом{missed}"
         )
+        return True
+
+    def _sung_by_name(self, text: str, voiced: bool) -> bool:
+        """Спеть просят названную вещь, и поёт её хор; голос реестра («голосом Алисы») — живое пение."""
+        return not voiced and (self._sung_piece(text) or self._own_song(text))
+
+    def _own_song(self, text: str) -> bool:
+        """«Спой весну» — песню с этим названием робот уже пел, и просят только её. «Включи …» — :meth:`_named_piece`."""
+        title = song_title(text, SING_VERBS)
+        if not title or asks_more(text) or not self._known(text):
+            return False
+        self._log(f"{self._mark} [named] путь хода {NAMED_ROUTE}: «{title}» — робот знает, заказ — кодом")
         return True
 
     def _named_piece(self, text: str) -> str:
