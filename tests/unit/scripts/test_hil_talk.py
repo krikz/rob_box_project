@@ -1,0 +1,110 @@
+"""Разговор на стенде HIL (scripts/hil/talk/talk_stand.py): разбор журнала голоса и вердикт по позе модели.
+
+Строки журнала - с робота, набор №33, 27.12.2026. Живой стенд здесь не нужен: проверяем, что он верно судит.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import math
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "hil" / "talk" / "talk_stand.py"
+spec = importlib.util.spec_from_file_location("talk_stand", SCRIPT)
+talk = importlib.util.module_from_spec(spec)
+sys.modules["talk_stand"] = talk
+spec.loader.exec_module(talk)
+
+JOURNAL = """\
+2026-12-27T07:45:22.768285245Z [dialog_node-3] [INFO] [1798357522.767652950] [dialog_node]: 📨 [execute] событие \
+request_music 3bf7eb2fd9ba/0 done - ход_ждёт=True запрос=True
+2026-12-27T07:45:22.777060280Z [tts_node-4] [INFO] [1798357522.772431180] [tts_node]: 🔊 TTS: speech_id=a611d5f5, \
+dialogue_id=None, batch=None None/None, voice=default, lang=default, text='Пою хором «Весна».'
+2026-12-27T05:47:25.100000000Z [dialog_node-3] [INFO] [1798350445.1] [dialog_node]: 📨 [execute] событие \
+navigate_to_waypoint fe0aef24fd1b/c1/0 rejected canceled ход_ждёт=True запрос=True
+2026-12-27T07:45:41.000000000Z [stt_node-2] [INFO] [1798357541.0] [stt_node]: чужие слова с микрофона
+"""
+AT = 1_000.0
+
+
+def path(*points, step_s=0.5):
+    """Путь модели: точка на каждые полсекунды."""
+    return [talk.Place(AT + number * step_s, x, y) for number, (x, y) in enumerate(points)]
+
+
+def ride(start, end, seconds, then_s=0.0):
+    """Ровно доехал из ``start`` в ``end`` за ``seconds`` и постоял ``then_s``."""
+    steps = round(seconds * 2)
+    way = [
+        (start[0] + (end[0] - start[0]) * number / steps, start[1] + (end[1] - start[1]) * number / steps)
+        for number in range(steps + 1)
+    ]
+    return path(*way, *[end] * round(then_s * 2))
+
+
+def failed(checks):
+    return [check.what for check in checks if not check.ok]
+
+
+def test_journal_gives_the_words_of_the_robot_and_the_ends_of_tools():
+    music, words, drive = talk.events_of(JOURNAL)
+    assert (music.tool, music.status) == ("request_music", "done")
+    assert words.said == "Пою хором «Весна»." and words.at - music.at == pytest.approx(0.0088, abs=1e-3)
+    assert (drive.tool, drive.status) == ("navigate_to_waypoint", "rejected")
+
+
+def test_stop_needs_a_robot_that_was_riding():
+    """Робот, который и так стоял, послушания не доказывает."""
+    stop = talk.Step("Робот, стоп", halts=True)
+    rode = ride((0.0, 0.0), (4.0, 0.0), 10.0, then_s=12.0)
+    assert failed(talk.judge_step(stop, [], rode, AT + 9.0)) == []
+    assert failed(talk.judge_step(stop, [], path(*[(1.0, 0.0)] * 60), AT + 9.0))
+    assert failed(talk.judge_step(stop, [], ride((0.0, 0.0), (9.0, 0.0), 30.0), AT + 9.0)), "не встал"
+
+
+def test_words_and_tools_are_judged_after_the_phrase():
+    step = talk.Step("Робот, что тут написано?", tool="read_text done", said="столов")
+    good = [talk.Event(AT, tool="read_text", status="done"), talk.Event(AT, said="Справа «Столовая».")]
+    assert failed(talk.judge_step(step, good, [], AT)) == []
+    refused = [talk.Event(AT, tool="read_text", status="rejected"), talk.Event(AT, said="Камера молчит")]
+    assert len(failed(talk.judge_step(step, refused, [], AT))) == 2
+
+
+def test_the_robot_that_stopped_instead_of_going_to_the_hall_is_a_failure():
+    """Стенд 27.12: на «поезжай лучше сразу в холл» робот встал у аудитории 101 и остался там."""
+    scene = next(scene for scene in talk.SCENES if scene.name == "вместо")
+    there_and_back = ride(talk.HALL, (4.8, 0.1), 20.0) + [
+        talk.Place(place.at + 21.0, place.x, place.y) for place in ride((4.8, 0.1), talk.HALL, 20.0, then_s=6.0)
+    ]
+    assert failed(talk.judge_end(scene, there_and_back)) == []
+    assert failed(talk.judge_end(scene, ride(talk.HALL, (5.61, 2.14), 20.0, then_s=30.0))) == [f"встал у {talk.HALL}"]
+
+
+def test_a_robot_that_never_left_the_hall_did_not_return_to_it():
+    scene = next(scene for scene in talk.SCENES if scene.name == "вместо")
+    assert failed(talk.judge_end(scene, path(*[talk.HALL] * 40))) == ["уезжал из холла"]
+
+
+def test_a_forbidden_place_and_a_missed_one_are_told_apart():
+    scene = next(scene for scene in talk.SCENES if scene.name == "не надо туда")
+    through_101 = ride(talk.HALL, talk.CANTEEN, 20.0) + ride(talk.CANTEEN, talk.ROOM_101, 20.0)
+    through_101 = [talk.Place(AT + number * 0.5, place.x, place.y) for number, place in enumerate(through_101)]
+    assert f"не заезжал в {talk.ROOM_101}" in failed(talk.judge_end(scene, through_101))
+    assert f"заехал в {talk.CANTEEN}" in failed(talk.judge_end(scene, ride(talk.HALL, (3.0, 0.0), 10.0)))
+    assert math.isinf(talk.closest([], talk.HALL)) and not talk.is_still([], AT, AT + 1.0)
+
+
+def test_scenes_are_well_formed():
+    names = [scene.name for scene in talk.SCENES]
+    assert len(names) == len(set(names))
+    for scene in talk.SCENES:
+        for step in scene.steps:
+            assert step.say.startswith("Робот, ")
+            for pattern in (step.said, step.after if isinstance(step.after, str) else ""):
+                re.compile(pattern)
+    cue = next(step.after for scene in talk.SCENES for step in scene.steps if isinstance(step.after, str))
+    assert re.search(cue, "Доехал: столовая. Дальше: 101 аудитория.")
