@@ -1430,12 +1430,7 @@ class MCPServer(Node):
         try:
             context = project_perception_event(msg)
 
-            # battery_percent = None означает «данных о батарее ещё не было»
-            # (агрегатор пишет 0.0 В по умолчанию). Не путаем с «разряжена».
-            battery_percent = context["battery_percent"]
-            if battery_percent is not None:
-                self.battery_tool.update_battery(battery_percent)
-
+            self.battery_tool.update_battery(context["battery_voltage"])
             self.perception_context_tool.update_context(context)
 
         except Exception as e:

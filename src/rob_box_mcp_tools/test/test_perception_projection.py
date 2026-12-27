@@ -8,7 +8,7 @@
     Тот же приём, что в ``test_vision_event_parity.py`` для VisionEvent.
  2. REGRESSION A: батарея доходит до контекста. Раньше читалось
     ``msg.battery_percentage`` (в IDL — ``battery_voltage``) под ``hasattr``
-    → ``update_battery()`` не вызывался ни разу, тул всегда отвечал
+    → тулу батареи не доставалось ни одного замера, он всегда отвечал
     «Данные о батарее недоступны».
  3. REGRESSION B: ``timestamp`` не ноль. Раньше читалось ``msg.timestamp``
     (в IDL — ``stamp``, структура ``{sec, nanosec}``) → всегда 0.0.
@@ -186,8 +186,8 @@ def test_battery_voltage_reaches_context():
     ctx = project_perception_event(_FakePerceptionEvent(battery_voltage=38.4))
     assert ctx['battery_voltage'] == pytest.approx(38.4)
     assert ctx['battery_percent'] is not None
-    # кривая Li-ion 10S (rob_box_core.battery): 3.84 В на банку между 3.79 (50 %) и 3.85 (60 %)
-    assert ctx['battery_percent'] == pytest.approx(58.3333, abs=1e-3)
+    # между 38.3 В (25,5 мин) и 38.6 В (30 мин) из 34: rob_box_core.battery.DISCHARGE
+    assert ctx['battery_percent'] == pytest.approx(100 * 27 / 34)
 
 
 def test_timestamp_comes_from_stamp_not_zero():
@@ -352,16 +352,10 @@ def test_zero_volts_means_no_data_not_empty_battery():
 
 
 def test_voltage_to_percent_is_the_core_curve():
-    """Кривая живёт в rob_box_core.battery (10S Li-ion); проекция только импортирует."""
+    """Кривая живёт в rob_box_core.battery; проекция только импортирует."""
     from rob_box_core import battery
 
     assert voltage_to_percent is battery.voltage_to_percent
-    assert voltage_to_percent(42.0) == pytest.approx(100.0)
-    assert voltage_to_percent(41.0) == pytest.approx(90.0)
-    assert voltage_to_percent(36.0) == pytest.approx(15.0)
-    assert voltage_to_percent(32.0) == pytest.approx(0.0)
-    assert voltage_to_percent(45.0) == pytest.approx(100.0)
-    assert voltage_to_percent(29.0) == pytest.approx(0.0)
 
 
 # ---------- 6. что в кадре: issue #4352 --------------------------------------

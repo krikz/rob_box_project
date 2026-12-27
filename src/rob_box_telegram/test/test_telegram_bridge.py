@@ -541,6 +541,18 @@ class TestTelegramBridge(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(args[1][0], 7)
         self.assertIn("Не озвучил", args[1][1])
 
+    def test_the_robot_writes_about_its_battery_to_the_owner(self) -> None:
+        """#5396: разговора при этом нет - адрес чата из окружения, того же, что у сторожа здоровья."""
+        loop, queue = MagicMock(), MagicMock()
+        self.node._telegram_loop, self.node._response_queue = loop, queue
+        notice = MagicMock(data="🔋 Батарея садится. Сейчас 37,8 В.")
+        with patch.dict(os.environ, {"HEALTH_ALERT_CHAT_ID": "495"}):
+            self._subscription_for("/battery/notice").callback(notice)
+        loop.call_soon_threadsafe.assert_called_once_with(queue.put_nowait, (495, notice.data))
+        with patch.dict(os.environ, {"HEALTH_ALERT_CHAT_ID": ""}):  # некому: строка в журнал, а не сбой
+            self._subscription_for("/battery/notice").callback(notice)
+        loop.call_soon_threadsafe.assert_called_once()
+
     def test_replies_come_from_dialog_output_only(self) -> None:
         """Эха v1 ``/voice/dialogue/response`` нет (#4354 A3), ответ в чат — ``/dialog/output``."""
         topics = [s.topic for s in self.node._created_subscriptions]

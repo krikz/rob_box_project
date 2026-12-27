@@ -45,6 +45,7 @@ LLM в боте нет: текст из чата уходит диалогу (`d
 | `/dialog/output` | `rob_box_dialog_msgs/DialogOutput` | Ответы телеграм-агента в чат; песня, готовая по просьбе из чата |
 | `/voice/speech/event` | `rob_box_dialog_msgs/SpeechEvent` | Итог `/say`: прозвучало или нет |
 | `/avatar/command_result` | `std_msgs/String` | Ответ супервизор-агента |
+| `/battery/notice` | `std_msgs/String` | Робот сам пишет, что садится батарея, — в чат `HEALTH_ALERT_CHAT_ID` |
 | `/teleop_lock`, `/joystick_lock` | `std_msgs/Bool` | Занят ли руль — подписка, только пока жмут кнопки пульта или спрашивают `/avatar` |
 | `/rtabmap/grid_prob_map` | `nav_msgs/OccupancyGrid` | Карта для `/photo_map` |
 | `camera_topic`, `camera_depth_topic`, `camera_up_topic` | `sensor_msgs/CompressedImage` | Кадры — подписка только на время запроса фото |
