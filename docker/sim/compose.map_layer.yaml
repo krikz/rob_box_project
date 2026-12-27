@@ -51,4 +51,6 @@ services:
       - ../../src/rob_box_sim/rob_box_sim:/lap/rob_box_sim:ro
       - ../../src/rob_box_perception/rob_box_perception:/lap/rob_box_perception:ro
       - ../../src/rob_box_nav_common/rob_box_nav_common:/lap/rob_box_nav_common:ro
+      - ../../src/rob_box_mcp_tools/rob_box_mcp_tools:/lap/rob_box_mcp_tools:ro
       - ${SIM_CORE_DIR:?SIM_CORE_DIR — чекаут rob_box_dialog_core}/src/rob_box_core/rob_box_core:/lap/rob_box_core:ro
+      - ${SIM_CORE_DIR:?SIM_CORE_DIR — чекаут rob_box_dialog_core}/src/rob_box_dialog/rob_box_dialog:/lap/rob_box_dialog:ro
