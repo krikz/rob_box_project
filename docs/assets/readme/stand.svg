@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="1200" height="300" role="img" aria-labelledby="t d" font-family="Manrope, Inter, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif">
+<title id="t">Стенд: настоящий робот в выдуманном мире</title>
+<desc id="d">Gazebo на отдельном компьютере считает мир и датчики, а карта, навигация, зрение и диалог работают на платах самого робота.</desc>
+<defs>
+<linearGradient id="back" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#120f24"/><stop offset="1" stop-color="#221a49"/></linearGradient>
+<marker id="a34d399" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M1 1.2 8.6 5 1 8.8z" fill="#34d399"/></marker>
+<marker id="a38bdf8" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M1 1.2 8.6 5 1 8.8z" fill="#38bdf8"/></marker>
+</defs>
+<rect width="1200" height="300" rx="28" fill="url(#back)"/>
+<rect x="28" y="40" width="440" height="196" rx="18" fill="#1a1437" fill-opacity="1" stroke="#34d399" stroke-width="1.6"/>
+<rect x="46" y="60" width="6" height="26" rx="3" fill="#34d399"/>
+<text x="64" y="80" font-size="20" fill="#f5f3ff" font-weight="700" text-anchor="start">Выдуманный мир</text>
+<text x="64" y="106" font-size="15" fill="#c4bde3" font-weight="400" text-anchor="start">Gazebo на отдельном компьютере</text>
+<rect x="46" y="128" width="199" height="30" rx="15" fill="#34d399" fill-opacity=".13" stroke="#34d399" stroke-opacity=".38"/>
+<text x="145.577" y="148.075" font-size="14.5" fill="#f5f3ff" font-weight="400" text-anchor="middle">этаж с людьми и мебелью</text>
+<rect x="253.153" y="128" width="114" height="30" rx="15" fill="#34d399" fill-opacity=".13" stroke="#34d399" stroke-opacity=".38"/>
+<text x="309.956" y="148.075" font-size="14.5" fill="#f5f3ff" font-weight="400" text-anchor="middle">физика колёс</text>
+<rect x="374.759" y="128" width="64" height="30" rx="15" fill="#34d399" fill-opacity=".13" stroke="#34d399" stroke-opacity=".38"/>
+<text x="406.769" y="148.075" font-size="14.5" fill="#f5f3ff" font-weight="400" text-anchor="middle">лидар</text>
+<rect x="46" y="166" width="141" height="30" rx="15" fill="#34d399" fill-opacity=".13" stroke="#34d399" stroke-opacity=".38"/>
+<text x="116.647" y="186.075" font-size="14.5" fill="#f5f3ff" font-weight="400" text-anchor="middle">камера и глубина</text>
+<rect x="732" y="40" width="440" height="196" rx="18" fill="#1a1437" fill-opacity="1" stroke="#38bdf8" stroke-width="1.6"/>
+<rect x="750" y="60" width="6" height="26" rx="3" fill="#38bdf8"/>
+<text x="768" y="80" font-size="20" fill="#f5f3ff" font-weight="700" text-anchor="start">Настоящий робот</text>
+<text x="768" y="106" font-size="15" fill="#c4bde3" font-weight="400" text-anchor="start">все три платы, моторы выключены</text>
+<rect x="750" y="128" width="171" height="30" rx="15" fill="#38bdf8" fill-opacity=".13" stroke="#38bdf8" stroke-opacity=".38"/>
+<text x="835.725" y="148.075" font-size="14.5" fill="#f5f3ff" font-weight="400" text-anchor="middle">его карта и навигация</text>
+<rect x="929.449" y="128" width="150" height="30" rx="15" fill="#38bdf8" fill-opacity=".13" stroke="#38bdf8" stroke-opacity=".38"/>
+<text x="1004.67" y="148.075" font-size="14.5" fill="#f5f3ff" font-weight="400" text-anchor="middle">его зрение: Hailo-8</text>
+<rect x="750" y="166" width="148" height="30" rx="15" fill="#38bdf8" fill-opacity=".13" stroke="#38bdf8" stroke-opacity=".38"/>
+<text x="824.128" y="186.075" font-size="14.5" fill="#f5f3ff" font-weight="400" text-anchor="middle">его голос и диалог</text>
+<path d="M476 116 H724" fill="none" stroke="#34d399" stroke-width="2" stroke-linecap="round" marker-end="url(#a34d399)"/>
+<text x="600" y="78" font-size="14" fill="#c4bde3" font-weight="400" text-anchor="middle">скан лидара, кадры камеры,</text>
+<text x="600" y="97" font-size="14" fill="#c4bde3" font-weight="400" text-anchor="middle">одометрия</text>
+<path d="M724 178 H476" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" marker-end="url(#a38bdf8)"/>
+<text x="600" y="202" font-size="14" fill="#c4bde3" font-weight="400" text-anchor="middle">скорости колёс</text>
+<text x="600" y="272" font-size="15" fill="#8f86b8" font-weight="400" text-anchor="middle">робот не знает, что пол нарисован: едет, объезжает людей, читает таблички и отвечает, как на полу</text>
+</svg>
