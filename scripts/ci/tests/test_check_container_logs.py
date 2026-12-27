@@ -567,6 +567,45 @@ def test_real_error_in_a_kept_container_is_still_critical():
     assert result["findings"][0] == ("perception", "critical", real)
 
 
+TF_PAST = (
+    "[ERROR] [{at}] [transformPoseInTargetFrame]: Extrapolation Error looking up target frame: Lookup would require "
+    "extrapolation into the past.  Requested time 1798354640.955518 but the earliest data is at time 1798354642.616550, "
+    "when looking up transform from frame [base_footprint] to frame [map]"
+)
+# DEPLOY_STARTED_AT и старты держателей TF в секундах эпохи; ошибка — через столько секунд после старта описания робота.
+TREE_STARTED = datetime(2026, 12, 17, 13, 58, 0, tzinfo=timezone.utc)
+
+
+def tf_errors(*after_s):
+    lines = [TF_PAST.format(at=f"{TREE_STARTED.timestamp() + after:.9f}") for after in after_s]
+    return "\n".join(["[INFO] nav2 up", *lines])
+
+
+def run_tf(errors, tree_started="2026-12-17T13:58:00.5Z 0"):
+    return run_changed(
+        {"nav2": errors, "robot-state-publisher": "[INFO] up"},
+        {"nav2": "2026-12-17T13:32:27.1Z 0", "robot-state-publisher": tree_started},
+    )[1]
+
+
+def test_tf_errors_while_the_deploy_rebuilds_the_tf_tree_are_a_transient():
+    """27.12.2026, выкатка №33: описание робота пересоздано, `nav2` — нет; ошибки с 11-й по 21-ю секунду."""
+    result = run_tf(tf_errors(11.6, 15.0, 20.6))
+    assert result["critical"] == 0 and result["findings"] == []
+    assert "=== nav2 DEPLOY TRANSIENT" in "\n".join(result["report"])
+
+
+def test_tf_lost_after_the_rebuild_is_still_critical():
+    result = run_tf(tf_errors(11.6, 95.0))
+    assert result["critical"] == 1
+    assert result["findings"][0][2] == tf_errors(95.0).splitlines()[1]
+
+
+def test_tf_errors_without_a_rebuild_are_critical():
+    """Держателей TF выкатка не трогала: дерево пропало само."""
+    assert run_tf(tf_errors(11.6), tree_started="2026-12-17T13:32:27.1Z 0")["critical"] == 1
+
+
 def test_container_recreated_by_this_deploy_keeps_the_old_rules():
     """Пересозданный выкаткой контейнер: окно — с его старта, «Нода упала» решает дедуп, как раньше."""
     pi, result = run_changed({"perception": ECHO}, {"perception": "2026-12-17T13:58:31.4Z 0"})
