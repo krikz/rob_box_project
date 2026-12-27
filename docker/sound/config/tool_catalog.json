@@ -2578,6 +2578,40 @@
       ]
     },
     {
+      "llm_visible": true,
+      "operator_visible": false,
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "starts_music": false,
+      "execution_type": "fast",
+      "event_source": "inproc:health_agent",
+      "name": "power_off",
+      "description": "Выключить робота целиком: он остановится, попрощается и погасит свои платы. Обратно его включит только человек кнопкой питания. Для «выключайся», «отключись», «выключи себя», «заверши работу» - когда просят о самом роботе, а не о музыке, звуке или свете. Без confirm тул только спрашивает «Выключиться совсем?». Фразу «Выключаюсь» говорит код по факту: не пиши её сам.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "confirm": {
+            "type": "boolean",
+            "description": "true - только после того, как человек ответил «да» на вопрос «Выключиться совсем?» (его задаёт сам тул ответом needs_power_confirmation).",
+            "default": false
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "signature": {
+        "params": [
+          "confirm"
+        ],
+        "required": [],
+        "accepts_kwargs": true
+      },
+      "skill": [
+        "power"
+      ]
+    },
+    {
       "llm_visible": false,
       "operator_visible": true,
       "read_only": true,

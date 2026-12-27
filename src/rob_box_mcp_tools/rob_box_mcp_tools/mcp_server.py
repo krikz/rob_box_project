@@ -95,6 +95,7 @@ from .tools import (
     SetSpeedTool,
     GetRobotStatusTool,
     GetCurrentTimeTool,
+    PowerOffTool,
     GetPerceptionContextTool,
     GetBatteryLevelTool,
     StartMappingTool,
@@ -874,7 +875,8 @@ class MCPServer(Node):
         self.registry.register(NavigateToWaypointTool(self, self.waypoint_store))
         self.registry.register(NavigateToCoordinatesTool(self))
         self.registry.register(MoveDirectionTool(self, self.map_pose_source))
-        self.registry.register(StopNavigationTool(self))
+        stop_navigation = StopNavigationTool(self)
+        self.registry.register(stop_navigation)
         self.registry.register(ListWaypointsTool(self, self.waypoint_store, self.map_pose_source))
         self.registry.register(
             SaveWaypointTool(self, self.waypoint_store, self.map_pose_source, self.mapping_state)
@@ -915,6 +917,8 @@ class MCPServer(Node):
         self.registry.register(SetSpeedTool(self))
         self.registry.register(GetRobotStatusTool(self))
         self.registry.register(GetCurrentTimeTool(self))
+        # «робот, выключайся»: встать, попрощаться, погасить платы (агент здоровья); ядро знает тул с 0.7.336
+        self.registry.register(PowerOffTool(self, stop=lambda: stop_navigation.execute()))
 
         # Perception tools
         self.perception_context_tool = GetPerceptionContextTool(self)

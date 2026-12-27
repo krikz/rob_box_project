@@ -307,7 +307,7 @@ TOOL_OWNERS: Mapping[str, str] = {
     "list_tts_voices": "voice", "set_voice": "voice", "set_tts_provider": "voice", "set_speed": "voice",
     "set_pitch": "voice", "set_volume": "volume", "register_speaker": "speaker",
     "get_music_state": "music", "set_music_volume": "music", "request_music": "music", "generate_music": "music",
-    "dj_set": "music", "music_library": "music", "stop_music": "music",
+    "dj_set": "music", "music_library": "music", "stop_music": "music", "power_off": "power",
 }
 
 
@@ -391,6 +391,13 @@ class FakeTools:
 
     def _t_get_robot_status(self, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
         return True, {"position": {"x": 1.2, "y": 0.4, "yaw": 0.1}, "battery_level": 87.0, "systems": {}}
+
+    def _t_power_off(self, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+        """Настоящий тул (``tools/power.py``), подставной агент здоровья: все три платы ответили, гасить нечего (#5396)."""
+        tool = load_tool_module("power").PowerOffTool(
+            self._stand.ros_node, ask=lambda ask: (200, {"off": ["main", "vision", "sound"], "silent": []}))
+        result = tool.execute(**args)
+        return bool(result.success), dict(result.data or {})
 
     def _t_get_perception_context(self, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
         return True, {"faces": [], "objects": [], "people_count": 0, "summary": "никого в кадре, мастерская, ночь"}

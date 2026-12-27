@@ -53,6 +53,7 @@ KNOWN_SLICES: FrozenSet[str] = frozenset(
     {
         "core",
         "personality",
+        "voice",
         "operator.speech",
         "operator.admin",
         # #5895: список лиц и имя лицу - ТАРС и чату
