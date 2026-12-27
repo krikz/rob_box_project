@@ -14,9 +14,6 @@ radio.py — Per-chat ``/radio`` mode для AV-23 (issue #1915, P8).
 * Команда ``/radio on|off|status`` — per-chat, default ``off``.
 * При ``off`` поведение голосовых сообщений НЕ меняется: STT → текст.
 * При ``on`` голосовое сообщение идёт в рацию, STT НЕ запускается.
-* Публикация в ``/avatar/voice_in`` ОБЯЗАНА идти под
-  ``AcquireFloor(voice)`` (ADR-0028 §4.4). Иначе рация будет орать
-  одновременно с TTS/teleop-подсказками.
 * Тайминг публикации — реальное время воспроизведения (20 мс/чанк),
   чтобы ``sound_node`` (silence-timeout 300 мс) успевал сшить стрим.
 * Ограничения (защита от злоупотребления):
@@ -29,8 +26,6 @@ radio.py — Per-chat ``/radio`` mode для AV-23 (issue #1915, P8).
 -----------
 
 * ``voice_transcode.ogg_to_pcm16k`` — ffmpeg-based конвертер.
-* ``supervisor_client.SupervisorClient`` (Phase 1 monitor / Phase 2
-  active) — запрос voice_floor.
 * ``audio_common_msgs/AudioData`` — контейнер для чанков.
 
 Модуль не импортирует rclpy на уровне модуля (только лениво внутри
@@ -42,6 +37,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import time
 from typing import Any, Dict, Optional
 
 from .voice_transcode import (
@@ -57,11 +53,8 @@ logger = logging.getLogger(__name__)
 # Размер чанка в миллисекундах (как у quest-сервера,
 # ``docs/plans/2026-08-27-quest-voice-passthrough-design.md`` D7).
 DEFAULT_CHUNK_MS = 20
-# Время воспроизведения одного чанка в реальном времени (сек). Это
-# единственный «синхронизатор» — публикуем чанк, ждём ровно столько,
-# чтобы ``sound_node`` получил каждый чанк в свой OutputStream с
-# правильным таймингом.
-CHUNK_REALTIME_S = DEFAULT_CHUNK_MS / 1000.0
+# Сколько кусков уходит вперёд темпа речи: запас от рывков планировщика. Меньше очереди sound_node (10).
+LEAD_CHUNKS = 5
 
 # Состояние режима рации хранится в context.user_data под этим ключом
 # (per-chat). Значение — bool: True == ON.
@@ -69,7 +62,6 @@ _RADIO_STATE_KEY = "radio_mode"
 
 # Какие сообщения от оператора рация может подавать (для observability).
 RADIO_ACCEPTED_LOG = "radio accepted, %d bytes"
-RADIO_REJECTED_FLOOR_LOG = "radio rejected: voice_floor held by %s"
 RADIO_REJECTED_TOO_BIG_LOG = "radio rejected: file too large (%d > %d bytes)"
 RADIO_REJECTED_TOO_LONG_LOG = "radio rejected: duration %d > %d s"
 
@@ -93,15 +85,13 @@ class RadioPublisher:
     """Узел-агрегатор: объединяет транскод, чанкование и публикацию.
 
     Принимает ``node`` (TelegramNode), держит параметры ROS 2
-    (chunk_ms / max_duration / max_bytes) и владеет
-    ``SupervisorClient`` через ``node.supervisor``.
+    (chunk_ms / max_duration / max_bytes).
 
     Threading model:
       * ``publish_radio`` — async, вызывается из telegram-loop.
       * Чанки публикуются через ``node.publish_voice_audio_chunk``,
         которая дёргает rclpy-publisher (thread-safe).
-      * Реальное время отмеряется ``asyncio.sleep(CHUNK_REALTIME_S)``
-        — это даёт честный real-time темп без блокировки event-loop.
+      * Темп речи отмеряет ``asyncio.sleep`` — цикл бота при этом свободен.
 
     Concurrency:
       * ``_lock`` защищает от параллельных раций из одного чата (защита
@@ -218,60 +208,18 @@ class RadioPublisher:
                 duration_ms=duration_ms,
             )
 
-        # 4. Запрос voice_floor у супервизора. Если занят — отказываем.
-        supervisor = getattr(self._node, "supervisor", None)
-        if supervisor is None:
-            logger.error("radio: node has no supervisor client, refusing")
-            return RadioResult(
-                ok=False,
-                reason=RadioResult.REASON_NO_SUPERVISOR,
-                chunks=0,
-                bytes_=len(ogg_bytes),
-                duration_ms=duration_ms,
-            )
-
-        result_holder: Dict[str, Any] = {}
-
-        def _do_publish_chunks() -> None:
-            """Синхронная часть: нарезка и публикация чанков в ROS.
-
-            Запускается внутри ``supervisor.with_floor``, чтобы floor
-            удерживался на всё время стрима. ``asyncio.run`` тут нет —
-            мы публикуем ROS-сообщения напрямую (rclpy thread-safe).
-            Real-time темп отмеряет caller через ``asyncio.sleep``.
-            """
-            chunk_size = self._chunk_bytes
-            total = len(pcm)
-            chunks = 0
-            offset = 0
-            while offset < total:
-                piece = pcm[offset : offset + chunk_size]
-                offset += chunk_size
-                chunks += 1
-                if chunks > self._chunk_count_upper_bound:
-                    # Safety: больше чем можем обработать, дальше не шлём.
-                    break
-                self._node.publish_voice_audio_chunk(piece)
-            result_holder["chunks"] = chunks
-
-        # ``with_floor`` отдаёт ``AcquireResult``; внутри он сам
-        # выполняет callback и отпускает floor.
-        from .supervisor_client import Floor  # локальный импорт — избегаем цикла
-
-        floor_result = supervisor.with_floor(Floor.VOICE, _do_publish_chunks)
-        if not floor_result.granted:
-            held = floor_result.held_by or "другим оператором"
-            logger.info(RADIO_REJECTED_FLOOR_LOG, held)
-            return RadioResult(
-                ok=False,
-                reason=RadioResult.REASON_FLOOR_BUSY,
-                chunks=0,
-                bytes_=len(ogg_bytes),
-                duration_ms=duration_ms,
-                held_by=held,
-            )
-
-        chunks_published = int(result_holder.get("chunks", 0))
+        # 4. Кусок за куском, в темпе речи. Очередь sound_node — десять кусков: всё разом — и лишнее пропадает.
+        # Робот, 27.12.2026: из 457 кусков (9 с речи), посланных разом, дошло 10.
+        step_s = self._chunk_ms / 1000.0
+        started = time.monotonic()
+        chunks_published = 0
+        for offset in range(0, len(pcm), self._chunk_bytes):
+            if chunks_published >= self._chunk_count_upper_bound:
+                break
+            self._node.publish_voice_audio_chunk(pcm[offset : offset + self._chunk_bytes])
+            chunks_published += 1
+            due = started + (chunks_published - LEAD_CHUNKS) * step_s
+            await asyncio.sleep(max(0.0, due - time.monotonic()))
         logger.info(
             "radio: chat=%d published %d chunks (%d PCM bytes, %d ms)",
             chat_id,
@@ -280,15 +228,9 @@ class RadioPublisher:
             duration_ms,
         )
 
-        # 5. Real-time отмерить темп публикации: между чанками спим
-        # CHUNK_REALTIME_S. Это даёт sound_node равномерный поток.
-        if chunks_published > 0:
-            await asyncio.sleep(chunks_published * CHUNK_REALTIME_S)
-
-        # 6. Сигнал окончания стрима: stop в /voice/sound/stop.
-        # ``sound_node`` через VOICE_SILENCE_TIMEOUT (300 мс) сам
-        # закроет stream, но явный STOP надёжнее (barge-in уже
-        # использует его).
+        # 5. Дать прозвучать запасу и закрыть стрим. ``sound_node`` закрыл бы его и сам, через 300 мс тишины
+        # (VOICE_SILENCE_TIMEOUT), но явный STOP надёжнее.
+        await asyncio.sleep(min(LEAD_CHUNKS, chunks_published) * step_s)
         self._node.publish_voice_audio_stop()
 
         return RadioResult(
@@ -315,10 +257,8 @@ class RadioResult:
     REASON_TOO_BIG = "too_big"
     REASON_TOO_LONG = "too_long"
     REASON_TRANSCODE = "transcode_failed"
-    REASON_FLOOR_BUSY = "floor_busy"
-    REASON_NO_SUPERVISOR = "no_supervisor"
 
-    __slots__ = ("ok", "reason", "chunks", "bytes_", "duration_ms", "error", "held_by")
+    __slots__ = ("ok", "reason", "chunks", "bytes_", "duration_ms", "error")
 
     def __init__(
         self,
@@ -329,7 +269,6 @@ class RadioResult:
         bytes_: int,
         duration_ms: int,
         error: Optional[str] = None,
-        held_by: Optional[str] = None,
     ) -> None:
         self.ok = ok
         self.reason = reason
@@ -337,7 +276,6 @@ class RadioResult:
         self.bytes_ = bytes_
         self.duration_ms = duration_ms
         self.error = error
-        self.held_by = held_by
 
     def __repr__(self) -> str:  # pragma: no cover - debug only
         return (

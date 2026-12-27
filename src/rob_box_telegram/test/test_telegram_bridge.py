@@ -218,6 +218,7 @@ def _install_fake_rclpy() -> None:
         def __init__(self):
             self.data = ""
     std_msgs_msg.String = String
+    std_msgs_msg.Bool = type("Bool", (), {"data": False})
     std_msgs.msg = std_msgs_msg
     sys.modules["std_msgs"] = std_msgs
     sys.modules["std_msgs.msg"] = std_msgs_msg
@@ -521,11 +522,11 @@ class TestTelegramBridge(unittest.IsolatedAsyncioTestCase):
         loop, queue = MagicMock(), MagicMock()
         self.node._telegram_loop, self.node._response_queue = loop, queue
 
-        result = self.node.publish_tts_with_floor("Привет, мир & пока", receipt_chat_id=7)
+        speech_id = self.node.say_aloud("Привет, мир & пока", receipt_chat_id=7)
 
-        self.assertTrue(result.granted)
         self.assertEqual(pub.publish.call_count, 1)
         req = pub.publish.call_args.args[0]
+        self.assertEqual(req.speech_id, speech_id)
         self.assertEqual(req.agent, "telegram")
         self.assertEqual(req.text, "Привет, мир & пока")
         self.assertEqual([p.publish.call_count for p in others], before)
@@ -552,7 +553,7 @@ class TestTelegramBridge(unittest.IsolatedAsyncioTestCase):
         node = self._node_mod.TelegramNode()
         speech = next(p for p in node._created_publishers if p.topic == "/voice/speech/request")
         stt = next(p for p in node._created_publishers if p.topic == "/voice/stt/utterance")
-        node.publish_tts_with_floor("Ровно этот текст", receipt_chat_id=7)
+        node.say_aloud("Ровно этот текст", receipt_chat_id=7)
         self.assertEqual(speech.publish.call_count, 1)
         self.assertEqual(speech.publish.call_args.args[0].text, "Ровно этот текст")
         stt.publish.assert_not_called()

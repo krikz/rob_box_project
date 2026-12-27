@@ -132,7 +132,7 @@ LOGS = {
         "[INFO] [avatar_arbiter]: avatar_arbiter started: mode=active, zenoh=<unset>, typed_services=True",
     ],
     "telegram-bot": [
-        "[INFO] [telegram_node]: TelegramNode: thin ROS 2 bridge (W8), supervisor_mode=active (AV-10)",
+        "[INFO] [telegram_node]: TelegramNode: thin ROS 2 bridge (W8)",
         "[INFO] [telegram_node]: 📊 Telegram metrics server listening on :9101/metrics",
         "[INFO] [telegram_node]: 📨 [tg-in] chat_id=1 coordinator=false text=это не печатается",
     ],

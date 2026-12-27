@@ -137,7 +137,7 @@ class ClassConstsTests(unittest.TestCase):
         self.assertIsNone(swc._class_consts(cls)["t"])
 
     def test_module_const_reexported_as_class_attr(self):
-        # rob_box_telegram/supervisor_client.py shape: a module-level
+        # A module-level
         # constant re-exposed as a same-named class attribute so it's
         # reachable as ``self.TOPIC_STATE``.
         tree = ast.parse(
@@ -747,7 +747,7 @@ class MsgTypeResolutionTests(unittest.TestCase):
         # so the comparison works against another ``String`` import.
         scan = self._scan(
             {
-                "src/rob_box_telegram/rob_box_telegram/supervisor_client.py": (
+                "src/rob_box_telegram/rob_box_telegram/telegram_node.py": (
                     "from std_msgs.msg import String as RosString\n"
                     "class TelegramClient:\n"
                     "    def __init__(self):\n"

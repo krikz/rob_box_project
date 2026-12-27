@@ -12,7 +12,7 @@ from rob_box_dialog.address import is_coordinator_call
 from rob_box_dialog.chats import ASK_KIND, PHOTO_KIND, PROGRESS_KIND, chat_of
 from rob_box_dialog_msgs.msg import DialogOutput, SpeechEvent
 from rob_box_dialog_msgs.msg import Utterance as UtteranceMsg
-from std_msgs.msg import String
+from std_msgs.msg import Bool, String
 from telegram.ext import Application
 # AV-23 (issue #1915): ``audio_common_msgs`` — отдельный ROS-пакет, он есть
 # на роботе, но его нет в окружениях, где ``rob_box_telegram`` импортируют
@@ -69,10 +69,7 @@ from .observability import (
     start_metrics_server,
 )
 
-# AV-10 (issue #1604, ADR-0028 §4.4) — клиент avatar_supervisor.
-# Phase 1 живёт в monitor-режиме (только локальный grant), Phase 2
-# переключается параметром ``supervisor_mode=active``.
-from .supervisor_client import Floor, SupervisorClient
+from .wheel import WheelLocks
 from rob_box_supervisor.ros_exit import shutdown_rclpy
 
 _BE = QoSProfile(
@@ -223,16 +220,7 @@ def _flush_expired(receipts, send) -> None:
 
 
 class TelegramNode(Node):
-    """Telegram Bot API ↔ /voice/stt/utterance + /dialog/output bridge.
-
-    AV-10 (ADR-0028 §4.4): после рефакторинга эта нода — клиент
-    ``avatar_supervisor``. Движение и TTS публикуются только после
-    успешного ``AcquireFloor{client_id="telegram", floor=...}``.
-    """
-
-    # AV-10 — параметр для переключения monitor/active (Phase 1/2).
-    SUPERVISOR_MODE_PARAM = "supervisor_mode"
-    SUPERVISOR_DEFAULT_MODE = SupervisorClient.DEFAULT_MODE
+    """Telegram Bot API ↔ /voice/stt/utterance + /dialog/output bridge."""
 
     def __init__(self):
         super().__init__("telegram_node")
@@ -252,10 +240,6 @@ class TelegramNode(Node):
         self.declare_parameter("camera_linger_s", 10.0)
         # Issue #1160 — Prometheus metrics endpoint. 9101 — telegram-bot.
         self.declare_parameter("metrics_port", 9101)
-        # AV-10 — режим клиента супервизора: ``monitor`` (default,
-        # Phase 1 — все floors выдаются локально) или ``active``
-        # (Phase 2 — реальные service-calls в avatar_supervisor).
-        self.declare_parameter(self.SUPERVISOR_MODE_PARAM, self.SUPERVISOR_DEFAULT_MODE)
         # AV-23 (issue #1915, P8) — лимиты рации из Telegram.
         self.declare_parameter("radio_max_duration_s", 30.0)
         self.declare_parameter("radio_max_bytes", 5 * 1024 * 1024)
@@ -338,10 +322,10 @@ class TelegramNode(Node):
         )
         # Issue #1195 / PR-12a (#3706) — ответ телеграм-агента идёт в чат очередью (``_chat_echo_worker``).
         self._output_sub = _subscribe_replies(self, g)
-        # AV-10 — direct publishers оставлены как fallback для Phase 1
-        # (монитор-режим). Публикации идут только после успешного
-        # AcquireFloor (см. ``publish_move_with_floor``/``publish_tts_with_floor``).
+        # Кнопки движения: в лестнице twist_mux это 50 (ADR-0081). Кто рулит выше, говорит self.wheel.
         self.cmd_vel_pub = self.create_publisher(Twist, "/cmd_vel_web", _RE)
+        self.wheel = WheelLocks(self, Bool, _RE, callback_group=g)
+        self.create_timer(5.0, self.wheel.reap, callback_group=g)
         # ADR-0150 PR-3 (#3688): речь из Telegram — клиентом речи (агент telegram).
         speech_client.prepare(self, "request")
         # #3727: итог /say - по SpeechEvent той же реплики (finished / rejected{reason} / cancelled / таймаут), а не
@@ -375,27 +359,6 @@ class TelegramNode(Node):
             max_duration_s=float(p("radio_max_duration_s").value or 30.0),
             max_bytes=int(p("radio_max_bytes").value or 5 * 1024 * 1024),
         )
-        # AV-10 — клиент супервизора. Создаётся до старта telegram-loop,
-        # чтобы handlers могли безопасно вызывать ``acquire_floor``.
-        supervisor_mode = str(p(self.SUPERVISOR_MODE_PARAM).value or self.SUPERVISOR_DEFAULT_MODE)
-        self.supervisor = SupervisorClient(
-            node=self,
-            client_id="telegram",
-            mode=supervisor_mode,
-        )
-        # Пробрасываем клиент в handlers (callbacks/commands/messages
-        # читают ``context.bot_data["node"]``, поэтому достаточно
-        # установить атрибут на self — handler-ы уже берут ``node``).
-        # Heartbeat для teleop_floor — стартуем сразу, если active.
-        if supervisor_mode == "active":
-            self.supervisor.start_heartbeat()
-            # AV-10 — подписка на /avatar/state для UI-gate.
-            # handlers читают ``node.supervisor.state`` на каждый
-            # callback — состояние latched и обновляется из
-            # supervisor-ноды. _on_avatar_state сейчас только
-            # логирует (когда supervisor-нода появится, тут будет
-            # edit_message_text по сохранённым query_id).
-            self._avatar_state_unsubscribe = self.supervisor.subscribe_state(self._on_avatar_state)
         # Issue #1160 — Prometheus metrics server (этап 1).
         # Порт 9101 — стандартный для telegram-bot (см. observability).
         metrics_port = int(p("metrics_port").value or 0)
@@ -411,10 +374,7 @@ class TelegramNode(Node):
             self.get_logger().error("TELEGRAM_BOT_TOKEN not set")
             return
         self._start_telegram_bot(token)
-        self.get_logger().info(
-            "TelegramNode: thin ROS 2 bridge (W8), supervisor_mode="
-            f"{supervisor_mode} (AV-10)"
-        )
+        self.get_logger().info("TelegramNode: thin ROS 2 bridge (W8)")
 
     async def fetch_camera_frame(self, topic: str) -> Optional[bytes]:
         """Свежий кадр с камеры; подписывается на топик на время запроса."""
@@ -425,27 +385,6 @@ class TelegramNode(Node):
 
     def _on_map(self, m):
         self.latest_map_grid = m
-
-    def _on_avatar_state(self, state) -> None:
-        """AV-10: обработчик обновлений /avatar/state.
-
-        Пока супервизор-нода не задеплоен (Phase 1) — этот метод
-        вызывается один раз при init (subscribe_state даёт initial
-        dispatch) и больше не вызывается. В Phase 2 — это место для
-        ``bot.edit_message_text`` по запомненным query_id
-        движения-кнопок, чтобы при потере floor UI сразу
-        переключился на «read-only». UI gate в ``_handle_move`` уже
-        работает синхронно — здесь остаётся лог для observability.
-        """
-        if state.teleop_floor and state.teleop_floor != "telegram":
-            self.get_logger().info(
-                f"AV-10: teleop_floor у {state.teleop_floor}, " "movement buttons дизейблятся (UI gate в _handle_move)"
-            )
-        else:
-            self.get_logger().debug(
-                f"AV-10: /avatar/state teleop_floor={state.teleop_floor} "
-                f"voice_floor={state.voice_floor} mode={state.mode}"
-            )
 
     def request_chat_stop(self, chat_id: int) -> None:
         """Человек нажал «стоп» (#4243): индикатор хода снять, хост диалога попросить отменить ход этого чата.
@@ -508,41 +447,19 @@ class TelegramNode(Node):
     def publish_tts(self, text: str, speech_id: Optional[str] = None) -> str:
         """Сказать текст роботом (агент ``telegram``, ADR-0150 PR-3); вернуть ``speech_id``.
 
-        Старый код (commands.py say_handler, messages.py playvoice) зовёт
-        ``node.publish_tts(text)`` напрямую; ``publish_tts_with_floor`` — то же
-        после AcquireFloor(voice). Раньше реплика шла JSON-ом в
-        ``/voice/dialogue/response`` или старый TTS-топик (по режиму);
-        теперь — один ``SpeechRequest``, итог — ``SpeechEvent`` того же id.
+        Один ``SpeechRequest``, итог — ``SpeechEvent`` того же id. Очередь реплик ведёт владелец речи.
         """
         if is_metrics_enabled():
             record_telegram_message("out", message_type="voice")
         return speech_client.say(self, Utterance(text=text, sink=Sink.SPEAKERS, speech_id=speech_id), agent="telegram")
 
-    def publish_tts_with_floor(self, text: str, receipt_chat_id: Optional[int] = None):
-        """AV-10: publish TTS, обернув в AcquireFloor(voice).
+    def say_aloud(self, text: str, receipt_chat_id: Optional[int] = None) -> str:
+        """Сказать ``text`` в комнате; вернуть ``speech_id``.
 
         ``receipt_chat_id`` - чат, которому уйдёт квитанция по ``SpeechEvent`` этой реплики (#3727); ``None`` -
-        квитанции нет (старое поведение остальных вызывающих).
-
-        Returns:
-            ``AcquireResult`` — вызывающий код решает, что показать
-            пользователю (например, погасить кнопки если
-            ``granted=False``).
+        квитанции нет.
         """
-        return self.supervisor.with_floor(Floor.VOICE, lambda: _say_with_receipt(self, text, receipt_chat_id))
-
-    def publish_move_with_floor(self, twist):
-        """AV-10: publish cmd_vel, обернув в AcquireFloor(teleop).
-
-        Returns:
-            ``AcquireResult`` — handler решает, показать ли ошибку
-            «floor удерживает другой клиент» (например, Quest).
-        """
-
-        def _do_publish() -> None:
-            self.cmd_vel_pub.publish(twist)
-
-        return self.supervisor.with_floor(Floor.TELEOP, _do_publish)
+        return _say_with_receipt(self, text, receipt_chat_id)
 
     def publish_voice_audio_chunk(self, pcm_bytes: bytes) -> None:
         """AV-23: один PCM-чанк в /avatar/voice_in (radиo из Telegram).
@@ -752,13 +669,6 @@ def main(args=None):
     except KeyboardInterrupt:
         pass
     finally:
-        # AV-10: остановить heartbeat / освободить floors перед destroy.
-        sup = getattr(node, "supervisor", None)
-        if sup is not None:
-            try:
-                sup.shutdown()
-            except Exception as exc:  # noqa: BLE001
-                node.get_logger().warning(f"supervisor shutdown failed: {exc!r}")
         node.destroy_node()
         shutdown_rclpy(rclpy)  # обработчик SIGINT мог закрыть контекст сам - без RCLError и «failure 1» (ros_exit)
 

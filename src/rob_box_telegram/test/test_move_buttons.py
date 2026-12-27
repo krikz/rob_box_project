@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Пульт «Движение»: настоящий узел и настоящий обработчик кнопок, подменены только rclpy и Telegram.
+"""Пульт «Движение» и ``/avatar``: настоящий узел и настоящие обработчики, подменены только rclpy и Telegram.
+
+Занят ли руль, узел узнаёт из замков ``twist_mux`` (``wheel.py``): в этих тестах их присылает :meth:`MovePadCase.lock`.
+Без замка робот считается свободным, как и раньше.
 
 Повод: W8 (b2ed94808) убрал из узла ``max_linear_speed`` / ``max_angular_speed`` / ``move_duration``. Обработчик брал
 запасные числа из ``getattr``, ``telegram_bot.yaml`` ни на что не влиял, и ни один тест этого не видел.
@@ -50,7 +53,17 @@ class MovePadCase(unittest.IsolatedAsyncioTestCase):
             node._declared_parameters[name] = from_yaml.get(name, default_value)
 
         with patch.object(self.module.Node, "declare_parameter", declare_parameter):
-            return self.module.TelegramNode()
+            node = self.module.TelegramNode()
+        node.wheel._wait_s = 0.0  # замков никто не шлёт: ждать нечего
+        return node
+
+    @staticmethod
+    def lock(node, **raised) -> None:
+        """Замки на роботе: ``teleop_lock=True`` — руль у шлема, ``joystick_lock=True`` — включён пульт."""
+        node.wheel.look()
+        for sub in node._created_subscriptions:
+            if sub.topic in ("/teleop_lock", "/joystick_lock"):
+                sub.callback(SimpleNamespace(data=raised.get(sub.topic.strip("/"), False)))
 
     @staticmethod
     def sent(node) -> list:
@@ -120,19 +133,61 @@ class TestStopAfterPress(MovePadCase):
 
 
 class TestWhoHoldsTheWheel(MovePadCase):
-    async def test_state_says_other_client_drives(self):
-        node = self.make_node()
-        node.supervisor._state.teleop_floor = "quest:abc"
-        text, timers = await self.press(node, "forward")
-        self.assertEqual((self.sent(node), timers), ([], []))
-        self.assertIn("удерживает quest:abc", text)
+    """Замок глушит кнопку на роботе: бот называет того, кто рулит, а не говорит «поехал»."""
 
-    async def test_supervisor_refuses_the_wheel(self):
+    async def test_the_helmet_or_the_remote_drives(self):
+        for raised, who in (("teleop_lock", "рулит человек в шлеме"), ("joystick_lock", "рулят с пульта")):
+            with self.subTest(raised):
+                node = self.make_node()
+                self.lock(node, **{raised: True})
+                text, timers = await self.press(node, "forward")
+                self.assertEqual((self.sent(node), timers), ([], []))
+                self.assertIn(who, text)
+
+    async def test_free_wheel_moves_the_robot(self):
         node = self.make_node()
-        node.supervisor.set_test_mode("always_deny")
-        text, timers = await self.press(node, "forward")
-        self.assertEqual((self.sent(node), timers), ([], []))
-        self.assertIn("удерживает quest", text)
+        self.lock(node)
+        await self.press(node, "forward")
+        self.assertEqual(self.sent(node), [self.velocities["forward"]])
+
+    async def test_stop_goes_out_at_once_and_does_not_claim_what_it_cannot(self):
+        """Ноль уходит всегда, но «Остановлен» бот скажет, только если робот его послушал."""
+        node = self.make_node()
+        self.lock(node, teleop_lock=True)
+        text, _ = await self.press(node, "stop")
+        self.assertEqual(self.sent(node), [(0.0, 0.0)])
+        self.assertIn("рулит человек в шлеме", text)
+
+
+class TestAvatarCommand(MovePadCase):
+    async def ask(self, node) -> str:
+        commands = importlib.import_module("rob_box_telegram.handlers.commands")
+        message = MagicMock(reply_text=AsyncMock())
+        update = SimpleNamespace(effective_chat=SimpleNamespace(id=CHAT), message=message)
+        await commands.avatar_handler(update, SimpleNamespace(bot_data={"node": node}))
+        return message.reply_text.call_args.args[0]
+
+    async def test_it_names_the_driver(self):
+        node = self.make_node()
+        self.assertIn("не знаю", await self.ask(node))  # замков не слышно — так и сказано
+        self.lock(node)
+        self.assertIn("Руль свободен", await self.ask(node))
+        self.lock(node, joystick_lock=True)
+        self.assertIn("рулят с пульта", await self.ask(node))
+
+    async def test_buttons_of_the_old_card_turn_it_into_the_new_one(self):
+        """«Взять руль» осталась в старых чатах. Обещать руль бот больше не может."""
+        node = self.make_node()
+        self.lock(node, teleop_lock=True)
+        for data in ("floor:take:teleop", "floor:release:voice", "avatar:refresh"):
+            with self.subTest(data):
+                query = MagicMock(data=data, answer=AsyncMock(), edit_message_text=AsyncMock())
+                query.message.chat_id = CHAT
+                await self.callbacks.callback_handler(
+                    SimpleNamespace(callback_query=query), SimpleNamespace(bot_data={"node": node})
+                )
+                query.answer.assert_awaited_once()
+                self.assertIn("рулит человек в шлеме", query.edit_message_text.call_args.kwargs["text"])
 
 
 class TestRepeatedPress(MovePadCase):

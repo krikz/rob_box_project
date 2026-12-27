@@ -24,7 +24,8 @@ from .. import route_ask
 from ..auth import is_authorized
 from ..chat_refs import STOP_MOTION_WORDS
 from ..chat_sender import STOP_CALLBACK
-from ..keyboard_layouts import MOVE_ARROWS, MOVE_VELOCITIES, MOVEMENT_KEYBOARD
+from ..keyboard_layouts import AVATAR_KEYBOARD, MOVE_ARROWS, MOVE_VELOCITIES, MOVEMENT_KEYBOARD
+from ..wheel import look_at_wheel
 
 logger = logging.getLogger(__name__)
 
@@ -44,12 +45,8 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
 
     data = query.data
-    # На одно нажатие Telegram принимает один ответ: кнопки карточки /avatar и вопроса о маршруте отвечают
-    # сами, с текстом.
-    if data.startswith("floor:"):
-        await _handle_floor(query, context, data)
-        return
-    if data == "avatar:refresh":
+    # На одно нажатие Telegram принимает один ответ: кнопки /avatar и вопроса о маршруте отвечают сами, с текстом.
+    if data == "avatar:refresh" or data.startswith("floor:"):
         await _handle_avatar_refresh(query, context)
         return
     if data in route_ask.CALLBACKS:
@@ -80,90 +77,34 @@ def _limited(speed: float, limit: float) -> float:
 async def _handle_move(query, context, direction: str) -> None:
     """Publish velocity command for movement button press.
 
-    AV-10 (ADR-0028 §4.4): телеграм больше не публикует ``cmd_vel``
-    напрямую. Перед каждой командой движения бот просит у
-    ``avatar_supervisor`` floor ``teleop``. Если супервизор
-    отказывает (например, Quest уже держит ``teleop_floor``) —
-    кнопки гасятся и оператор видит «удерживается другим
-    оператором» (UX из ADR-0028 §6 Q3).
-
-    Дополнительно (UX ADR-0028 §6 Q3): если ``/avatar/state``
-    сообщает, что ``teleop_floor != "telegram"``, кнопки блокируются
-    сразу, без попытки acquire.
+    Руль занят (:mod:`..wheel`) — робот на кнопку не поедет, и бот говорит, кто рулит, а не «поехал».
     """
     node = _node(context)
-    linear, angular = MOVE_VELOCITIES.get(direction, (0.0, 0.0))
+    if direction == "stop":
+        node.cmd_vel_pub.publish(Twist())  # ноль уходит сразу: ответа замков «стоп» не ждёт
+    wheel = await look_at_wheel(node)
+    if wheel.who:
+        await _safe_edit(query, f"🚫 Сейчас {wheel.who}. Кнопки заработают, когда руль отпустят.", MOVEMENT_KEYBOARD)
+        return
+    if direction == "stop":
+        await _safe_edit(query, "⏹ Остановлен", MOVEMENT_KEYBOARD)
+        return
 
+    linear, angular = MOVE_VELOCITIES.get(direction, (0.0, 0.0))
     # Пределы — параметры узла (telegram_bot.yaml). Запасных чисел здесь нет намеренно: за ними пять месяцев
     # не было видно, что узел своих пределов не объявляет.
     twist = Twist()
     twist.linear.x = _limited(linear, node.max_linear_speed)
     twist.angular.z = _limited(angular, node.max_angular_speed)
-
-    # AV-10 — UI gate: если по данным супервизора floor сейчас не у
-    # нас, даже не пытаемся acquire (экономим service-call и даём
-    # мгновенный UX-фидбек).
-    current_state = node.supervisor.state
-    teleop_floor = current_state.teleop_floor
-    if teleop_floor is not None and teleop_floor != "telegram":
-        await _safe_edit(
-            query,
-            f"🚫 Управление удерживает {teleop_floor}. "
-            "Дождитесь, пока оператор в очках отпустит руль, "
-            "или используйте текстовые команды.",
-            MOVEMENT_KEYBOARD,
-        )
-        return
-
-    # AV-10 — acquire teleop_floor через супервизор.
-    result = node.publish_move_with_floor(twist)
-    if not result.granted:
-        held = result.held_by or "другим оператором"
-        await _safe_edit(
-            query,
-            f"🚫 Управление удерживает {held}. "
-            "Дождитесь, пока оператор в очках отпустит руль, "
-            "или используйте текстовые команды.",
-            MOVEMENT_KEYBOARD,
-        )
-        return
-
-    if direction == "stop":
-        await _safe_edit(query, "⏹ Остановлен", MOVEMENT_KEYBOARD)
-    else:
-        # Schedule stop after move_duration (только если floor всё ещё
-        # у нас — иначе _publish_stop тоже пройдёт через супервизор).
-        asyncio.get_event_loop().call_later(
-            node.move_duration,
-            lambda: _publish_stop(node),
-        )
-        # В ответе — скорость, которая ушла роботу, а не та, что просила кнопка.
-        await _safe_edit(
-            query,
-            f"{MOVE_ARROWS.get(direction, '🔄')} {direction} (lin={twist.linear.x}, ang={twist.angular.z})",
-            MOVEMENT_KEYBOARD,
-        )
-
-
-def _publish_stop(node) -> None:
-    """Publish zero velocity (called after move_duration timeout).
-
-    AV-10: через ``publish_move_with_floor`` — если floor уже не у
-    нас, останавливаться не нужно (другой клиент рулит).
-
-    AV-24: результат проверяем — если floor у другого клиента,
-    логируем (этот случай уже отфильтрован UI-gate'ом выше, но
-    race между gate'ом и таймером возможен).
-    """
-    twist = Twist()
-    result = node.publish_move_with_floor(twist)
-    if not result.granted:
-        # Это нормальный race: пока таймер ждал, Quest забрал floor.
-        # Ничего не делаем — другой клиент уже рулит.
-        logger.info(
-            "_publish_stop: floor удерживает %s (race с другим клиентом), " "stop не публикуем",
-            result.held_by or "unknown",
-        )
+    node.cmd_vel_pub.publish(twist)
+    # Одно нажатие — один рывок: через move_duration сам шлём ноль.
+    asyncio.get_event_loop().call_later(node.move_duration, lambda: node.cmd_vel_pub.publish(Twist()))
+    # В ответе — скорость, которая ушла роботу, а не та, что просила кнопка.
+    await _safe_edit(
+        query,
+        f"{MOVE_ARROWS.get(direction, '🔄')} {direction} (lin={twist.linear.x}, ang={twist.angular.z})",
+        MOVEMENT_KEYBOARD,
+    )
 
 
 async def _handle_quick(query, context, action: str) -> None:
@@ -249,101 +190,12 @@ async def _handle_volume(query, context, direction: str) -> None:
     await query.message.reply_text("🔊 Запрошено: громче" if direction == "up" else "🔉 Запрошено: тише")
 
 
-# ─── AV-24: floor-кнопки из /avatar ────────────────────────────────────────
-
-
-async def _handle_floor(query, context, data: str) -> None:
-    """Обработать нажатие ``floor:take:teleop|voice`` / ``floor:release:*``.
-
-    callback_data формат: ``floor:{take|release}:{teleop|voice}``.
-
-    На отказ показываем «кто держит» (held_by из ``AcquireResult``).
-    На успех — обновляем карточку с новым состоянием.
-    """
-    from ..avatar_card import build_floor_keyboard, format_avatar_card
-    from ..supervisor_client import Floor
-
-    node = _node(context)
-    bot_data = context.application.bot_data if hasattr(context, "application") else context.bot_data
-    store = bot_data.get("avatar_card_store")
-
-    _, _, action = data.partition(":")
-    op, _, floor_name = action.partition(":")
-    if op not in ("take", "release") or floor_name not in ("teleop", "voice"):
-        logger.warning("Unknown floor op: %s", data)
-        await query.answer()
-        return
-
-    floor = Floor.TELEOP if floor_name == "teleop" else Floor.VOICE
-
-    denied = None  # ответ супервизора, если он не дал floor
-    if op == "take":
-        result = node.supervisor.acquire_floor(floor)
-        denied = None if result.granted else result
-    else:
-        node.supervisor.release_floor(floor)
-
-    state = node.supervisor.state
-    text = format_avatar_card(state, now_s=store.now() if store else 0.0)
-    keyboard_rows = build_floor_keyboard(state.teleop_floor, state.voice_floor, client_id=node.supervisor.client_id)[
-        "rows"
-    ]
-    markup_rows = [[_button(btn["text"], btn["callback_data"]) for btn in row] for row in keyboard_rows]
-    from telegram import InlineKeyboardMarkup
-
-    reply_markup = InlineKeyboardMarkup(markup_rows)
-
-    if denied is not None:
-        held = denied.held_by or "другим оператором"
-        # Сначала отвечаем на callback (иначе крутилка в Telegram).
-        await query.answer(f"🚫 Руль/голос удерживает {held}", show_alert=False)
-        # Показываем «отказ» в самой карточке: пишем объяснение вверху.
-        denied_text = f"🚫 Не удалось взять {floor_name}: удерживает {held}.\n\n" + text
-        await _safe_edit(query, denied_text, reply_markup)
-        return
-
-    if op == "release":
-        await query.answer(f"✅ {floor_name} отдан", show_alert=False)
-    else:
-        await query.answer(f"✅ {floor_name} взят", show_alert=False)
-
-    await _safe_edit(query, text, reply_markup)
-
-    if store is not None:
-        store.register(query.message.chat_id, query.message.message_id, text, state)
-
-
 async def _handle_avatar_refresh(query, context) -> None:
-    """«Обновить» — форсированно перерисовать карточку из текущего state.
-
-    Полезно, когда ``AvatarCardStore`` подавил edit из-за throttling'а или
-    одинакового текста.
-    """
-    from ..avatar_card import build_floor_keyboard, format_avatar_card
-    from telegram import InlineKeyboardMarkup
-
-    node = _node(context)
-    bot_data = context.application.bot_data if hasattr(context, "application") else context.bot_data
-    store = bot_data.get("avatar_card_store")
-
-    state = node.supervisor.state
-    text = format_avatar_card(state, now_s=store.now() if store else 0.0)
-    keyboard_rows = build_floor_keyboard(state.teleop_floor, state.voice_floor, client_id=node.supervisor.client_id)[
-        "rows"
-    ]
-    markup_rows = [[_button(btn["text"], btn["callback_data"]) for btn in row] for row in keyboard_rows]
-    await query.answer("🔄 Обновлено")
-    await _safe_edit(query, text, InlineKeyboardMarkup(markup_rows))
-
-    if store is not None:
-        store.register(query.message.chat_id, query.message.message_id, text, state)
-
-
-def _button(text: str, callback_data: str):
-    """Ленивая обёртка — python-telegram-bot импортируется в handler'е."""
-    from telegram import InlineKeyboardButton
-
-    return InlineKeyboardButton(text=text, callback_data=callback_data)
+    """«Обновить» под ответом ``/avatar``. Кнопок «Взять руль» у бота больше нет, а в старых чатах они остались:
+    нажатие превращает прежнюю карточку в нынешнюю."""
+    wheel = await look_at_wheel(_node(context))
+    await query.answer("Обновлено")
+    await _safe_edit(query, wheel.text(), AVATAR_KEYBOARD)
 
 
 async def _safe_edit(query, text: str, reply_markup) -> None:
