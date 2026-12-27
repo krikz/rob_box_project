@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created": "2026-12-27",
-  "base_sha": "e3e7b0e80189224378509c1ee27bde638180d64b",
+  "base_sha": "93762e1f558ea3497b420c60f302a991d71e14c2",
   "limits": {
     "wmc": 80,
     "methods": 40
@@ -12,8 +12,8 @@
       "methods": 34
     },
     "src/rob_box_quest/rob_box_quest/quest_node.py:QuestBridge": {
-      "wmc": 152,
-      "methods": 59
+      "wmc": 148,
+      "methods": 58
     },
     "src/rob_box_quest/rob_box_quest/quest_node.py:QuestNode": {
       "wmc": 135,
@@ -23,13 +23,9 @@
       "wmc": 212,
       "methods": 54
     },
-    "src/rob_box_supervisor/rob_box_supervisor/arbiter_node.py:AvatarArbiter": {
-      "wmc": 92,
-      "methods": 30
-    },
     "src/rob_box_supervisor/rob_box_supervisor/supervisor_node.py:AvatarSupervisor": {
-      "wmc": 262,
-      "methods": 54
+      "wmc": 256,
+      "methods": 53
     },
     "src/rob_box_voice/rob_box_voice/audio_node.py:AudioNode": {
       "wmc": 121,

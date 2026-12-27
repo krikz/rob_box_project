@@ -1,9 +1,7 @@
 """DeadManCounter — счётчик ``dead_man_trips_total{client_id}`` (AV-6, ADR-0028 §6 Q4).
 
-Phase 1 (AV-6) только собирает метрику. Полный heartbeat-watcher с
-500 ms порогом и снятием teleop_floor (ADR-0028 §4.4 S10) появится в
-Phase 2 вместе с FSM/LockManager. Здесь — переносимый счётчик,
-которым удобно тестировать policy без ROS 2.
+Только счёт. Сам сторож (500 мс без heartbeat → руль снят, ADR-0028 §4.4
+S10) — ``AvatarArbiter._check_floor_expiry`` и ``LockManager``.
 """
 
 from __future__ import annotations

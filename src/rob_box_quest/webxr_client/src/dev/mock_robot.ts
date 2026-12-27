@@ -34,7 +34,6 @@ import {
   FrameType,
   type DecodedFrame
 } from "../wire/protocol";
-import { decodeMsgpackMap } from "../wire/msgpack";
 import {
   encodeLidar2d,
   encodeMap2d,
@@ -128,7 +127,7 @@ export interface MockRobotOptions {
   physicsStepMs?: number;
   /** Имя сборки клиента для `WELCOME.client_build` (#5721); `null` — «консоль» её не называет. */
   clientBuild?: string | null;
-  /** Что «узел консоли» говорит о службе руля и режимов (#5817); по умолчанию она видна. */
+  /** Что «узел консоли» говорит о службе руля (#5817); по умолчанию она видна. */
   supervisorService?: "ok" | "missing" | "unknown";
   /**
    * Сторож руля арбитра (`dead_man_timeout_ms` настоящего, 500 мс); 0 — без сторожа. Взводится явной заявкой руля:
@@ -141,14 +140,13 @@ export interface MockRobotOptions {
 export const SIM_DEAD_MAN_TIMEOUT_MS = 500;
 
 /** Команды супервизору, как их различает мок. */
-export type SimSupervisorOp = "set_mode" | "acquire_floor" | "release_floor" | "get_state";
+export type SimSupervisorOp = "acquire_floor" | "release_floor" | "get_state";
 
-/** Причина отказа узла, когда служба руля и режимов ему не видна (supervisor_call.py, #5817). */
+/** Причина отказа узла, когда служба руля ему не видна (supervisor_call.py, #5817). */
 export const SIM_SERVICE_UNAVAILABLE = "supervisor_service_unavailable";
 
 /** Код ошибки и имя вызова в причине отказа — как у настоящего узла (ws_server.py, quest_node.py). */
 const SIM_SERVICE_REFUSALS: Record<Exclude<SimSupervisorOp, "get_state">, { code: string; service: string }> = {
-  set_mode: { code: "MODE_CONFLICT", service: "set_avatar_mode" },
   acquire_floor: { code: "FLOOR_HELD", service: "acquire_floor" },
   release_floor: { code: "FLOOR_HELD", service: "release_floor" }
 };
@@ -241,10 +239,9 @@ export class MockSession {
       case FrameType.JSON_CMD:
         this.robot.dispatchCommand(this, parseJson(frame));
         return;
-      case FrameType.SET_MODE:
       case FrameType.ACQUIRE_FLOOR:
       case FrameType.RELEASE_FLOOR:
-        this.robot.applySupervisorFrame(this, frame.type, decodeMsgpackMap(frame.payload) ?? {});
+        this.robot.applySupervisorFrame(this, frame.type);
         return;
       case FrameType.VOICE_AUDIO:
         // Голос оператора симулятору некуда девать — молча глотаем, как
@@ -365,7 +362,7 @@ export class MockRobot {
    */
   clientBuild: string | null;
   /**
-   * Видна ли «узлу консоли» служба руля и режимов робота (#5817): идёт в `robot_status.supervisor_service`.
+   * Видна ли «узлу консоли» служба руля робота (#5817): идёт в `robot_status.supervisor_service`.
    * Поле можно менять на ходу — так симулятор показывает, как служба пропала и вернулась.
    */
   supervisorService: "ok" | "missing" | "unknown";
@@ -402,7 +399,6 @@ export class MockRobot {
   voiceState: "idle" | "listening" | "thinking" | "speaking" = "idle";
   private stopSequence = 0;
   private stopOwner: string | null = null;
-  supervisorMode = "avatar_present";
   supervisorVersion = 1;
   supervisorSinceMs: number;
   /** Nav2 симулятора (sim_nav.ts): цель, план, pure-pursuit. */
@@ -683,7 +679,6 @@ export class MockRobot {
       FrameType.STATE_UPDATE,
       0,
       encodeSupervisorState({
-        mode: this.supervisorMode,
         teleopHolder: this.teleopHolderFor(session),
         voiceHolder: null,
         sinceMs: this.supervisorSinceMs,
@@ -694,19 +689,18 @@ export class MockRobot {
   }
 
   /**
-   * Команда супервизору: режим, взять или отдать руль, спросить состояние.
+   * Команда супервизору: взять или отдать руль, спросить состояние.
    *
-   * Режим и руль у настоящего узла идут службой робота. Пока «узел» её не видит (#5817), он отказывает сразу, не
+   * Руль у настоящего узла идёт службой робота. Пока «узел» её не видит (#5817), он отказывает сразу, не
    * дожидаясь ответа, — тем же кодом и той же причиной, что настоящий (ws_server.py, supervisor_call.py).
    * Состояние узел отдаёт из своей памяти: оно доходит и без службы.
    */
-  supervisorCommand(session: MockSession, op: SimSupervisorOp, mode?: string): void {
+  supervisorCommand(session: MockSession, op: SimSupervisorOp): void {
     if (op !== "get_state" && this.supervisorService === "missing") {
       const refusal = SIM_SERVICE_REFUSALS[op];
       session.sendError(refusal.code, `${SIM_SERVICE_UNAVAILABLE}:${refusal.service}`);
       return;
     }
-    if (op === "set_mode" && mode !== undefined) this.setSupervisorMode(mode);
     if (op === "acquire_floor") {
       this.floorFree = false;
       this.deadManLifeMs = this.deadManTimeoutMs > 0 ? this.now() : null;
@@ -734,16 +728,8 @@ export class MockRobot {
     for (const session of this.sessions) if (session.authenticated) this.sendSupervisorState(session);
   }
 
-  applySupervisorFrame(session: MockSession, type: FrameType, body: Record<string, unknown>): void {
-    const op: SimSupervisorOp =
-      type === FrameType.SET_MODE ? "set_mode" : type === FrameType.ACQUIRE_FLOOR ? "acquire_floor" : "release_floor";
-    this.supervisorCommand(session, op, typeof body.mode === "string" ? body.mode : undefined);
-  }
-
-  setSupervisorMode(mode: string): void {
-    this.supervisorMode = mode;
-    this.supervisorVersion += 1;
-    this.supervisorSinceMs = this.now();
+  applySupervisorFrame(session: MockSession, type: FrameType): void {
+    this.supervisorCommand(session, type === FrameType.ACQUIRE_FLOOR ? "acquire_floor" : "release_floor");
   }
 
   // ── такт ──
@@ -1046,11 +1032,9 @@ export const DEFAULT_COMMANDS: Readonly<Record<string, MockCommandHandler>> = Ob
     robot.voiceState = "idle";
     session.sendEvent({ type: "voice_state", state: "idle" });
   },
-  supervisor_set_mode: supervisorCmd,
   supervisor_acquire_floor: supervisorCmd,
   supervisor_release_floor: supervisorCmd,
   supervisor_get_state: supervisorCmd,
-  avatar_set_mode: supervisorCmd,
   avatar_acquire_floor: supervisorCmd,
   avatar_release_floor: supervisorCmd,
   nav_goal: navGoalCmd,
@@ -1131,14 +1115,13 @@ function dockCmd({ robot, session, cmd }: MockCommandContext): void {
 /** Какая это команда супервизору: имена v1 (`supervisor_*`) и v2 (`avatar_*`) значат одно и то же. */
 export function simSupervisorOp(cmd: unknown): SimSupervisorOp {
   const name = typeof cmd === "string" ? cmd : "";
-  if (name.endsWith("_set_mode")) return "set_mode";
   if (name.endsWith("_acquire_floor")) return "acquire_floor";
   if (name.endsWith("_release_floor")) return "release_floor";
   return "get_state";
 }
 
 function supervisorCmd({ robot, session, cmd }: MockCommandContext): void {
-  robot.supervisorCommand(session, simSupervisorOp(cmd.cmd), typeof cmd.mode === "string" ? cmd.mode : undefined);
+  robot.supervisorCommand(session, simSupervisorOp(cmd.cmd));
 }
 
 // ────────────────────────── таблица стримов ──────────────────────────

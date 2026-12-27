@@ -390,7 +390,7 @@ body.desk[data-desk-theme="light"] {
 @media (max-width: 1180px) {
   .d-drive { padding: 14px; gap: 12px; }
   .d-speeds { min-width: 100px; font-size: 11px; }
-  .d-speeds svg, #d-mode { display: none; }
+  .d-speeds svg { display: none; }
   .d-pad { grid-template-columns: repeat(3, 42px); }
   #desk .d-pad button { height: 42px; }
   #d-mini { width: 120px; height: 98px; }

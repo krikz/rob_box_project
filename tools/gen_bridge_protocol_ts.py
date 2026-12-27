@@ -28,7 +28,7 @@ What it emits
   ``spec.payload``.
 * Discriminant-only string-literal types (``CommandName`` /
   ``EventName``).
-* Module-level constants (``ERROR_CODES``, ``MODES``, ``FLOORS``,
+* Module-level constants (``ERROR_CODES``, ``FLOORS``,
   ``VOICE_PRESETS``, ``VOICE_LANGUAGES``, ``QUALITY_LEVELS``,
   ``SUBPROTOCOLS_OFFERED``).
 
@@ -344,7 +344,6 @@ def generate(catalog) -> str:
 
     # -- Const arrays ----------------------------------------------------
     chunks.append("// Catalog tuples — single source of truth for whitelists.")
-    chunks.append(_render_const_array("MODES", catalog.MODES))
     chunks.append(_render_const_array("FLOORS", catalog.FLOORS))
     chunks.append(_render_const_array("VOICE_PRESETS", catalog.VOICE_PRESET_IDS))
     chunks.append(_render_const_array("VOICE_LANGUAGES", catalog.VOICE_LANGUAGES))

@@ -4,9 +4,8 @@
   <name>rob_box_supervisor</name>
   <version>0.1.0</version>
   <description>
-    Avatar Supervisor — единый координатор режимов аватара (Quest, Telegram).
-    Phase 1 (AV-9): monitor-режим — только публикует /avatar/state, не вмешивается.
-    Полная FSM/lock-manager — Phase 2 (AV-6). См. ADR-0028.
+    Avatar Supervisor — арбитр руля (avatar_arbiter) и агент оператора ТАРС (avatar_supervisor).
+    В monitor-режиме только публикует /avatar/state, не вмешивается. См. ADR-0028, ADR-0051.
   </description>
   <maintainer email="kukoreken@rob-box.local">krikz</maintainer>
   <license>MIT</license>
@@ -20,7 +19,7 @@
   <depend>geometry_msgs</depend>
   <!-- #3104: avatar_arbiter подписан на /odom (nav_msgs/Odometry от rtabmap icp_odometry). -->
   <depend>nav_msgs</depend>
-  <!-- AV-12 / ADR-0028 §4.3: typed IDL для acquire/release/mode сервисов.
+  <!-- AV-12 / ADR-0028 §4.3: typed IDL для acquire/release сервисов.
        Импорт через try-import (см. supervisor_node._try_load_supervisor_msgs) —
        если пакет не собран (например, mock-rclpy в CI), нода откатывается
        на std_srvs/Trigger + JSON fallback и остаётся в monitor (ADR-0028 §4.5). -->

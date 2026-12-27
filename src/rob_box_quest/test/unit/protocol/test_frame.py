@@ -73,11 +73,11 @@ class TestFrame:
 
 
 class TestSupervisorFrameTypes:
-    """AV-16: маппинг wire-фреймов 0x30..0x33 ↔ supervisor API (§3, docs §5.1)."""
+    """AV-16: маппинг wire-фреймов 0x31..0x33 ↔ supervisor API (§3, docs §5.1)."""
 
-    def test_set_mode_value(self):
-        # §3 строки 63-66: 0x30 SET_MODE
-        assert int(FrameType.SET_MODE) == 0x30
+    def test_retired_mode_frame_is_not_reused(self):
+        # 0x30 — смена режима аватара, снята (ADR-0028 §4.1): старая страница не должна попасть в чужую команду.
+        assert 0x30 not in {int(ftype) for ftype in FrameType}
 
     def test_acquire_floor_value(self):
         assert int(FrameType.ACQUIRE_FLOOR) == 0x31
@@ -88,12 +88,12 @@ class TestSupervisorFrameTypes:
     def test_state_update_value(self):
         assert int(FrameType.STATE_UPDATE) == 0x33
 
-    def test_roundtrip_set_mode_msgpack_payload(self):
+    def test_roundtrip_acquire_floor_msgpack_payload(self):
         # Payload — msgpack, не JSON: имитируем через raw bytes.
-        payload = b"\x82\xa8client_id\xa3q1\xa4mode\xa9mixed"
-        raw = encode_frame(FrameType.SET_MODE, stream_id=0, payload=payload)
+        payload = b"\x82\xa9client_id\xa2q1\xa5floor\xa6teleop"
+        raw = encode_frame(FrameType.ACQUIRE_FLOOR, stream_id=0, payload=payload)
         ftype, sid, got = decode_frame(raw)
-        assert ftype == FrameType.SET_MODE
+        assert ftype == FrameType.ACQUIRE_FLOOR
         assert sid == 0  # supervisor API — control-фрейм, stream_id = 0
         assert got == payload
 

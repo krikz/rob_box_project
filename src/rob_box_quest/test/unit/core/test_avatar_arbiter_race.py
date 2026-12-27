@@ -173,7 +173,7 @@ def test_force_release_for_other_session_no_op():
 
 def test_voice_and_teleop_independent():
     """Voice и teleop floor-ы живут раздельно — voice может держать B
-    пока teleop у A (типичный сценарий mixed: op на телеопе, телеграм
+    пока teleop у A (op на телеопе, телеграм
     на голосе).
 
     До #1999 локальный ``VoiceFloor`` мог конфликтовать с
@@ -256,13 +256,11 @@ def test_direct_cache_update_also_works():
         AvatarFloorSnapshot(
             teleop_holder="sessionA",
             voice_holder="sessionB",
-            avatar_mode="mixed",
             schema_version=2,
         )
     )
     assert cache.holder == "sessionA"
     assert cache.voice_holder == "sessionB"
-    assert cache.avatar_mode == "mixed"
 
 
 # === FLOOR_HELD rate-limit ==================================================

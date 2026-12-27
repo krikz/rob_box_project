@@ -27,14 +27,12 @@ EXPECTED_JSON_COMMANDS = {
     "voice_mode",
     "voice_listen_start",
     "voice_listen_stop",
-    "supervisor_set_mode",
     "supervisor_acquire_floor",
     "supervisor_release_floor",
     "supervisor_get_state",
     # [voice-vr 09 / issue #2194] канонические имена (ADR-0080 §1.2),
     # влиты в develop до voice-vr 10 — avatar_get_state НЕ регистрируем
     # (senderless, удалён).
-    "avatar_set_mode",
     "avatar_acquire_floor",
     "avatar_release_floor",
     "list_voices",

@@ -53,20 +53,6 @@ export function floorsLine(teleop: FloorLabel, voice: FloorLabel): string {
   return `руль ${floorWord(teleop) ?? "?"} · голос ${floorWord(voice) ?? "?"}`;
 }
 
-/** Режим аватара — слова строки «режим» экрана ТАРС (до #5844 — и заголовка пульта «РЕЖИМЫ»). */
-export const MODE_TITLES: Readonly<Record<string, string>> = Object.freeze({
-  off: "аватар выкл",
-  telegram_active: "telegram",
-  avatar_present: "вы — оператор",
-  mixed: "смешанный",
-  teleop_only: "только руль",
-  voice_only: "только голос"
-});
-
-export function modeTitle(mode: string): string {
-  return Object.prototype.hasOwnProperty.call(MODE_TITLES, mode) ? MODE_TITLES[mode] : mode;
-}
-
 /** Что делает микрофон оператора: режим PTT → слова. */
 export const PTT_TITLES: Readonly<Record<string, string>> = Object.freeze({
   none: "выключен",

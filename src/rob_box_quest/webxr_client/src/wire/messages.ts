@@ -50,7 +50,6 @@ import type {
   VoiceListenStartCmd,
   VoiceListenStopCmd,
   // Supervisor v2 (msgpack JSON-equivalent — meta-quest-api.md §5.1)
-  SupervisorSetModeCmd,
   SupervisorAcquireFloorCmd,
   SupervisorReleaseFloorCmd,
   SupervisorGetStateCmd,
@@ -78,7 +77,6 @@ export type {
   VoicePipelineCmd,
   VoiceListenStartCmd,
   VoiceListenStopCmd,
-  SupervisorSetModeCmd,
   SupervisorAcquireFloorCmd,
   SupervisorReleaseFloorCmd,
   SupervisorGetStateCmd,

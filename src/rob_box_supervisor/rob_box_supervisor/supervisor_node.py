@@ -1,10 +1,10 @@
 """AvatarSupervisor — ROS 2 нода-координатор аватара: голос + супервизор-агент.
 
 Разделение ролей (ADR-0051 §2.2, issue #1987):
-- Арбитраж floor/FSM + публикация ``/avatar/state`` вынесены в отдельную
+- Арбитраж руля + публикация ``/avatar/state`` вынесены в отдельную
   ноду ``avatar_arbiter`` (``rob_box_supervisor/arbiter_node.py``) — там
-  живут ``LockManager``/``ModeManager``/агрегатор и сервисы
-  ``/avatar_arbiter/{acquire_floor,release_floor,set_avatar_mode}``.
+  живут ``LockManager``/агрегатор и сервисы
+  ``/avatar_arbiter/{acquire_floor,release_floor}``.
 - Здесь (``AvatarSupervisor``) остаются:
   * voice-управление ``dialog_node``/``tts_node``: ``/avatar/set_voice_mode``,
     ``/avatar/set_voice``, ``/avatar/preview_voice*`` (ADR-0028 S5, AV-27);
@@ -139,22 +139,6 @@ def set_voice_body(voice_id: str, provider: str, agent: str | None = None) -> di
 # литералов по всему коду (ADR-0028 §4.5).
 MONITOR_MODE_REASON = "supervisor_in_monitor_mode"
 
-# Reason-коды для типизированных ответов. Экспортируются константами, чтобы
-# клиенты/тесты могли матчить без магических литералов (S14 ADR-0028).
-REASON_OK = "ok"
-REASON_GRANTED = "granted"
-REASON_RELEASED = "released"
-REASON_HELD_BY_OTHER = "held_by_other"
-REASON_BAD_REQUEST = "bad_request"
-REASON_CONFLICT = "conflict"
-REASON_PERMISSION_DENIED = "permission_denied"
-REASON_INVALID_EVENT = "invalid_event"
-REASON_INVALID_REQUEST = "invalid_request"
-REASON_APPLIED = "applied"
-# По ADR-0028 §4.5 — в monitor-режиме сервис НЕ вмешивается, но и НЕ
-# отказывает клиенту. Стандартное behaviour: applied=false, reason=MONITOR_MODE_REASON.
-REASON_MONITOR = MONITOR_MODE_REASON
-
 # ADR-0066 — после merge §6 dialog_node больше НЕ принимает параметр
 # ``voice_input_mode``. Управление личностью идёт через топик
 # ``/dialogue/control`` (String JSON, action: pause|resume). Внешний
@@ -243,11 +227,10 @@ PREVIEW_VOICE_ERROR_TOPIC: str = "/avatar/preview_voice/error"
 # ОБЯЗАНЫ совпадать с .msg — фиксируем строкой-константой, чтобы и
 # unit-тесты, и реальные сервисные ответы матчились без магических
 # литералов). Допустимые значения: 0 (UNKNOWN — для отказа/невалидного
-# запроса) и 1..6 для нормальных команд.
+# запроса) и 1, 2, 4..6 для нормальных команд; 3 (режим аватара) снят, номер не занимать.
 KIND_UNKNOWN: int = 0
 KIND_ACQUIRE_FLOOR: int = 1
 KIND_RELEASE_FLOOR: int = 2
-KIND_SET_AVATAR_MODE: int = 3
 KIND_SET_VOICE_MODE: int = 4
 KIND_EMERGENCY_STOP: int = 5
 KIND_HEARTBEAT: int = 6
@@ -264,7 +247,6 @@ EXECUTE_COMMAND_SERVICE: str = "/supervisor/execute"
 EXEC_REASON_UNKNOWN_KIND: str = "unknown_kind"
 EXEC_REASON_MONITOR_MODE: str = "monitor_mode"
 EXEC_REASON_HELD_BY_OTHER: str = "held_by_other"
-EXEC_REASON_MODE_CONFLICT: str = "mode_conflict"
 EXEC_REASON_BAD_REQUEST: str = "bad_request"
 EXEC_REASON_NOT_IMPLEMENTED: str = "not_implemented"
 EXEC_REASON_VOICE_MODE_REJECTED: str = "voice_mode_rejected"
@@ -287,7 +269,6 @@ EXEC_REASON_ARBITER_TIMEOUT: str = ARBITER_TIMEOUT_REASON
 # и т.п. (ADR-0051 §2.2).
 ARBITER_ACQUIRE_FLOOR: str = "/avatar_arbiter/acquire_floor"
 ARBITER_RELEASE_FLOOR: str = "/avatar_arbiter/release_floor"
-ARBITER_SET_AVATAR_MODE: str = "/avatar_arbiter/set_avatar_mode"
 
 
 def _normalize_voice_mode(value: Any) -> str:
@@ -465,11 +446,10 @@ AGENT_COMMAND_SOURCES: tuple[str, ...] = ("quest", "telegram")
 AGENT_COMMAND_TIMEOUT_S: float = 30.0
 
 
-# ── Арбитраж floor/FSM вынесен в avatar_arbiter (ADR-0051 §2.2, #1987) ──
-# Событийные имена FSM, wire-режимы, MODE_TRANSITIONS, floor-маппинги и
-# ленивая загрузка rob_box_supervisor_msgs больше НЕ живут здесь: всё это
-# переехало в rob_box_supervisor/arbiter_node.py (AvatarArbiter), который
-# владеет LockManager/FSM и /avatar/state. Этот модуль (AvatarSupervisor)
+# ── Арбитраж руля вынесен в avatar_arbiter (ADR-0051 §2.2, #1987) ──
+# Имена floor-ов и ленивая загрузка rob_box_supervisor_msgs живут в
+# rob_box_supervisor/arbiter_node.py (AvatarArbiter), который владеет
+# LockManager и /avatar/state. Этот модуль (AvatarSupervisor)
 # остаётся за голосом (voice-параметры dialog_node/tts_node) и
 # супервизор-агентом ТАРС (/avatar/command + /avatar/stt/result → AgentCore).
 
@@ -477,7 +457,7 @@ AGENT_COMMAND_TIMEOUT_S: float = 30.0
 class AvatarSupervisor(Node):
     """ROS 2 нода ``avatar_supervisor`` — голос + супервизор-агент (Vision Pi).
 
-    Арбитраж floor/FSM + /avatar/state вынесены в отдельную ноду
+    Арбитраж руля + /avatar/state вынесены в отдельную ноду
     ``avatar_arbiter`` (ADR-0051 §2.2, issue #1987): здесь остаются
     voice-параметры (``/avatar/set_voice_mode``, preset/language,
     ``/avatar/set_voice``, preview) и агент оператора ТАРС
@@ -750,20 +730,19 @@ class AvatarSupervisor(Node):
                 )
 
         # ── Bridge.execute(Command) — arbiter-клиенты (Phase 2, issue #2002) ──
-        # ACQUIRE/RELEASE_FLOOR и SET_AVATAR_MODE проксируются через
-        # avatar_arbiter (владелец LockManager/FSM после ADR-0051 §2.2).
+        # ACQUIRE/RELEASE_FLOOR проксируются через avatar_arbiter
+        # (владелец LockManager, ADR-0051 §2.2).
         # Клиенты (quest_node, telegram_node) после миграции ходят
         # через ``/supervisor/execute`` и не знают о существовании
         # arbiter-сервисов; Phase 3 удалит legacy-сервисы arbiter-а
         # полностью (issue #2002 план).
         #
-        # Клиенты создаются ЛЕНИВО (в первом execute() для floor/mode),
+        # Клиенты создаются ЛЕНИВО (в первом execute() для руля),
         # чтобы в monitor-режиме / без arbiter (CI mock-rclpy) supervisor
         # не падал на старте. create_client проверяет nested
         # ``.Request``/``.Response`` через ту же фабрику (issue #1904).
         self._arbiter_acquire_client: Any = None
         self._arbiter_release_client: Any = None
-        self._arbiter_set_mode_client: Any = None
         self._arbiter_srv_types: dict[str, Any] = {}
         # В active клиенты создаются сразу: первой заявке на руль не приходится ждать, пока новый клиент найдёт
         # сервис арбитра (#5594). В monitor вызов ничего не делает; ленивый путь в execute() остаётся.
@@ -775,13 +754,11 @@ class AvatarSupervisor(Node):
     def _ensure_arbiter_clients(self) -> bool:
         """Лениво создать ROS 2 service-клиенты к avatar_arbiter.
 
-        Возвращает ``True`` если все три клиента (acquire/release/set_mode)
-        доступны; ``False`` если IDL / rclpy недоступны (CI mock-stend без
-        arbiter — supervisor остаётся в facade_only для ACQUIRE/RELEASE/
-        SET_AVATAR_MODE). Не бросает исключений наружу: на mock-стенде
-        или в неполном workspace клиент будет ``None``, а :py:meth:`execute`
-        для floor/mode отдаст ``reason="arbiter_unavailable"`` (честный
-        FAIL, ADR-0018).
+        Возвращает ``True`` если оба клиента (acquire/release) доступны;
+        ``False`` если IDL / rclpy недоступны (CI mock-stend без arbiter).
+        Не бросает исключений наружу: на mock-стенде или в неполном
+        workspace клиент будет ``None``, а :py:meth:`execute` на заявку о
+        руле отдаст ``reason="arbiter_unavailable"`` (честный FAIL, ADR-0018).
 
         Создаём клиентов ТОЛЬКО в active-режиме (монитор не зовёт arbiter —
         S12, ADR-0028 §4.5). Монитор-путь идёт через ``EXEC_REASON_MONITOR_MODE``
@@ -792,33 +769,28 @@ class AvatarSupervisor(Node):
         if (
             self._arbiter_acquire_client is not None
             and self._arbiter_release_client is not None
-            and self._arbiter_set_mode_client is not None
         ):
             return True
         try:
             from rob_box_supervisor_msgs.srv import (  # noqa: PLC0415
                 AcquireFloor as _IdlAcquire,
                 ReleaseFloor as _IdlRelease,
-                SetAvatarMode as _IdlSetMode,
             )
 
             types_map = {
                 "acquire": _IdlAcquire,
                 "release": _IdlRelease,
-                "set_mode": _IdlSetMode,
             }
         except Exception:  # noqa: BLE001 — IDL недоступен (CI / dev-mode)
             try:
                 from mock_rob_box_supervisor_msgs_srv import (  # type: ignore[import-not-found]  # noqa: PLC0415
                     AcquireFloor as _MockAcquire,
                     ReleaseFloor as _MockRelease,
-                    SetAvatarMode as _MockSetMode,
                 )
 
                 types_map = {
                     "acquire": _MockAcquire,
                     "release": _MockRelease,
-                    "set_mode": _MockSetMode,
                 }
             except Exception:  # noqa: BLE001
                 return False
@@ -838,13 +810,9 @@ class AvatarSupervisor(Node):
             self._arbiter_release_client = self.create_client(
                 types_map["release"], ARBITER_RELEASE_FLOOR, **group
             )
-            self._arbiter_set_mode_client = self.create_client(
-                types_map["set_mode"], ARBITER_SET_AVATAR_MODE, **group
-            )
         except Exception:  # noqa: BLE001 — rclpy недоступен
             self._arbiter_acquire_client = None
             self._arbiter_release_client = None
-            self._arbiter_set_mode_client = None
             return False
         self._arbiter_srv_types = types_map
         return True
@@ -854,8 +822,7 @@ class AvatarSupervisor(Node):
         """Sync-проксирование Command в arbiter через ROS 2 service-call.
 
         Вызывается из :py:meth:`execute` для KIND_ACQUIRE_FLOOR/
-        KIND_RELEASE_FLOOR/KIND_SET_AVATAR_MODE в active-режиме, после
-        успешного :py:meth:`_ensure_arbiter_clients` (т.е. клиенты и
+        KIND_RELEASE_FLOOR в active-режиме, после успешного :py:meth:`_ensure_arbiter_clients` (т.е. клиенты и
         srv-типы гарантированно инициализированы).
 
         Стратегия вызова:
@@ -878,9 +845,6 @@ class AvatarSupervisor(Node):
         * RELEASE_FLOOR: ``{success, reason, applied}`` →
           ``Response{accepted=applied, applied, reason,
           contacted_service=ARBITER_RELEASE_FLOOR}``
-        * SET_AVATAR_MODE: ``{success, mode, reason, applied}`` →
-          ``Response{accepted=applied, applied, reason, actual_mode=mode,
-          contacted_service=ARBITER_SET_AVATAR_MODE}``
         """
         client_id = str(getattr(command, "client_id", "") or "")
         if kind == KIND_ACQUIRE_FLOOR:
@@ -896,13 +860,6 @@ class AvatarSupervisor(Node):
             floor = str(getattr(command, "floor", "") or "")
             return self._call_arbiter_floor(
                 client, srv_name, command, client_id=client_id, floor=floor, kind_hint="release"
-            )
-        if kind == KIND_SET_AVATAR_MODE:
-            client = self._arbiter_set_mode_client
-            srv_name = ARBITER_SET_AVATAR_MODE
-            mode = str(getattr(command, "avatar_event", "") or "")
-            return self._call_arbiter_set_mode(
-                client, srv_name, command, client_id=client_id, mode=mode
             )
         # Сюда не должны попасть — execute() уже отфильтровал unknown kind.
         return _make_execute_response(
@@ -965,48 +922,6 @@ class AvatarSupervisor(Node):
             srv_name,
             request_obj,
             kind_hint=kind_hint,
-            client_id=client_id,
-        )
-
-    def _call_arbiter_set_mode(
-        self,
-        client: Any,
-        srv_name: str,
-        command: Any,
-        *,
-        client_id: str,
-        mode: str,
-    ) -> Any:
-        """Проксировать SET_AVATAR_MODE в avatar_arbiter.
-
-        ``mode`` — целевой avatar-режим (``off``/``telegram_active``/
-        ``avatar_present``/``mixed``), как требует wire-контракт
-        ``meta-quest-api.md`` §3. Пустая строка → ``bad_request``.
-        """
-        if not mode:
-            return _make_execute_response(
-                accepted=False,
-                applied=False,
-                reason=EXEC_REASON_BAD_REQUEST,
-                held_by=client_id,
-            )
-        try:
-            request_obj = client.srv_type.Request()  # type: ignore[attr-defined]
-            request_obj.client_id = client_id  # type: ignore[attr-defined]
-            request_obj.mode = mode  # type: ignore[attr-defined]
-        except Exception:  # noqa: BLE001
-            return _make_execute_response(
-                accepted=False,
-                applied=False,
-                reason=EXEC_REASON_BAD_REQUEST,
-                held_by=client_id,
-                contacted_service=srv_name,
-            )
-        return self._dispatch_arbiter_call(
-            client,
-            srv_name,
-            request_obj,
-            kind_hint="set_mode",
             client_id=client_id,
         )
 
@@ -1224,40 +1139,31 @@ class AvatarSupervisor(Node):
         """Единый фасад «клиент ↔ supervisor» через :class:`Command`.
 
         Phase 1 (эта карточка) делает **только диспетчеризацию** по
-        ``command.kind`` + честный FAIL/OK по reason-кодам; **никаких**
-        side-effects на floor/avatar-mode (это удел avatar_arbiter, ADR-0051
-        §2.2). Для команд, которые исторически жили в arbiter
-        (ACQUIRE/RELEASE_FLOOR, SET_AVATAR_MODE), supervisor в Phase 1
-        возвращает ``accepted=true, applied=false, reason="facade_only"`` —
-        клиенту это явный сигнал «фасад есть, логика ещё у arbiter; иди
-        к нему». Полная миграция — Phase 2 отдельной карточкой.
+        ``command.kind`` + честный FAIL/OK по reason-кодам. Руль
+        (ACQUIRE/RELEASE_FLOOR) выдаёт и забирает avatar_arbiter (ADR-0051
+        §2.2): заявка уходит ему, а клиент получает его ответ.
 
         Карта ``kind → поведение`` (Phase 1) делегирована приватным
         диспетчерам (ADR-0021 R1, декомпозиция CC=16→≤15 per method,
         issue t_ef140676):
 
-        * ``KIND_ACQUIRE_FLOOR`` / ``KIND_RELEASE_FLOOR`` /
-          ``KIND_SET_AVATAR_MODE`` → :py:meth:`_dispatch_floor_or_avatar_mode`.
+        * ``KIND_ACQUIRE_FLOOR`` / ``KIND_RELEASE_FLOOR`` →
+          :py:meth:`_dispatch_floor`.
         * ``KIND_SET_VOICE_MODE`` → :py:meth:`_dispatch_voice_mode`.
         * ``KIND_EMERGENCY_STOP`` → :py:meth:`_dispatch_emergency_stop`.
         * ``KIND_HEARTBEAT`` → :py:meth:`_dispatch_heartbeat`.
-        * ``KIND_UNKNOWN`` (kind вне [1..6] или битый payload) →
+        * ``KIND_UNKNOWN`` (незнакомый kind или битый payload) →
           accepted=false reason="unknown_kind".
 
         Параметр ``command`` — любой объект с атрибутами ``kind``,
-        ``client_id``, ``floor``, ``avatar_event``, ``voice_mode``,
-        ``emergency``. На mock-стенде conftest подсовывает SimpleNamespace
+        ``client_id``, ``floor``, ``voice_mode``, ``emergency``. На mock-стенде conftest подсовывает SimpleNamespace
         или MagicMock — читаем через ``getattr`` с дефолтом, чтобы
         не падать на отсутствующих полях.
         """
         kind = _coerce_kind(getattr(command, "kind", KIND_UNKNOWN))
 
-        if kind in (
-            KIND_ACQUIRE_FLOOR,
-            KIND_RELEASE_FLOOR,
-            KIND_SET_AVATAR_MODE,
-        ):
-            return self._dispatch_floor_or_avatar_mode(command, kind)
+        if kind in (KIND_ACQUIRE_FLOOR, KIND_RELEASE_FLOOR):
+            return self._dispatch_floor(command, kind)
         if kind == KIND_SET_VOICE_MODE:
             return self._dispatch_voice_mode(command, kind)
         if kind == KIND_EMERGENCY_STOP:
@@ -1278,13 +1184,11 @@ class AvatarSupervisor(Node):
     # ExecuteResponse. Семантика 1-в-1 с прежним execute() — тесты
     # test_execute_command.py матрицу 6×5+1+3 должны проходить без правок.
 
-    def _dispatch_floor_or_avatar_mode(
-        self, command: Any, kind: int
-    ) -> Any:
-        """ACQUIRE/RELEASE_FLOOR + SET_AVATAR_MODE → arbiter proxy.
+    def _dispatch_floor(self, command: Any, kind: int) -> Any:
+        """ACQUIRE/RELEASE_FLOOR → arbiter proxy.
 
-        Phase 2 (issue #2002): arbiter — реальный владелец LockManager/FSM
-        после ADR-0051 §2.2 (issue #1987). Клиенты ходят через
+        Phase 2 (issue #2002): arbiter — владелец LockManager после
+        ADR-0051 §2.2 (issue #1987). Клиенты ходят через
         ``/supervisor/execute`` и не должны знать о существовании arbiter.
         """
         client_id = getattr(command, "client_id", "") or ""
@@ -1305,9 +1209,8 @@ class AvatarSupervisor(Node):
             )
         if not self._ensure_arbiter_clients():
             # Arbiter недоступен (CI mock без него, или workspace без
-            # пересборки IDL). Честный FAIL (ADR-0018): не притворяемся
-            # что проксировали, а явно отдаём reason=arbiter_unavailable
-            # (НЕ facade_only — это уже сделано, Phase 2 закрывает gap).
+            # пересборки IDL). Честный FAIL (ADR-0018): не притворяемся,
+            # что проксировали, а явно отдаём reason=arbiter_unavailable.
             return _make_execute_response(
                 accepted=True,
                 applied=False,
@@ -1315,8 +1218,7 @@ class AvatarSupervisor(Node):
                 held_by=str(client_id),
             )
         # Делегируем arbiter-у. ACQUIRE → granted/applied, RELEASE →
-        # applied, SET_AVATAR_MODE → applied/actual_mode. Маппинг полей
-        # см. ниже в _proxy_to_arbiter_sync.
+        # applied. Маппинг полей — в _proxy_to_arbiter_sync.
         return self._proxy_to_arbiter_sync(kind, command)
 
     def _dispatch_voice_mode(self, command: Any, kind: int) -> Any:

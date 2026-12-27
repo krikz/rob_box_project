@@ -2,8 +2,6 @@
 //
 // Клиент получает `STATE_UPDATE` (frame 0x33) с msgpack-payload вида:
 //   {
-//     mode: "off" | "telegram_active" | "avatar_present" | "mixed"
-//         | "teleop_only" | "voice_only",
 //     floors: {
 //       teleop: { client_id: "uuid" | null, since_ms: number } | null,
 //       voice:  { client_id: "uuid" | null, since_ms: number } | null
@@ -20,16 +18,6 @@
 // payload → null).
 
 import type { MsgpackValue } from "../wire/msgpack";
-
-/** Режим аватара, как его видит supervisor (ADR-0028 §4.1). */
-export type AvatarMode =
-  | "off"
-  | "telegram_active"
-  | "avatar_present"
-  | "mixed"
-  | "teleop_only"
-  | "voice_only"
-  | string; // forward-compat: неизвестный серверный режим не должен ломать UI
 
 export type FloorName = "teleop" | "voice";
 
@@ -50,7 +38,6 @@ export interface SupervisorEvent {
 }
 
 export interface SupervisorState {
-  mode: AvatarMode;
   teleopFloor: FloorHolder;
   voiceFloor: FloorHolder;
   /** Когда сервер прислал это состояние (мс с epoch). */
@@ -61,7 +48,6 @@ export interface SupervisorState {
 
 /** Каркас для случая «STATE_UPDATE ещё не пришёл» — отличается от «свободен». */
 export const UNKNOWN_SUPERVISOR_STATE: SupervisorState = Object.freeze({
-  mode: "?",
   teleopFloor: Object.freeze({ clientId: null, sinceMs: 0 }) as FloorHolder,
   voiceFloor: Object.freeze({ clientId: null, sinceMs: 0 }) as FloorHolder,
   updatedMs: 0
@@ -97,19 +83,16 @@ function asSupervisorEvent(raw: unknown): SupervisorEvent | null {
 
 /**
  * Разобрать msgpack-map в `SupervisorState`. Возвращает `null`, если
- * payload не map или обязательные поля битые (mode/floors отсутствуют
- * или неправильного типа) — UI должен показать `?`, а не выдумывать
- * «off / свободен» (ADR-0018 честность в UI).
+ * payload не map или в нём нет ни одного floor-а — UI должен показать
+ * `?`, а не выдумывать «свободен» (ADR-0018 честность в UI).
  */
 export function parseSupervisorState(map: unknown): SupervisorState | null {
   if (map === null || typeof map !== "object" || Array.isArray(map)) return null;
   const m = map as Record<string, MsgpackValue>;
-  const mode = m.mode;
-  if (typeof mode !== "string") return null;
 
   // Основной формат — плоский, как его пакует сервер
   // (`rob_box_supervisor/core/state.py::pack`):
-  //   {mode, teleop_floor, voice_floor, last_event, since_ms, version}
+  //   {teleop_floor, voice_floor, last_event, since_ms, version}
   // где *_floor = null | {client_id, since_ms, last_heartbeat_ms}.
   // Дополнительно принимаем вложенный вариант `floors: {teleop, voice}`
   // (черновик meta-quest-api §3) — forward-compat, если сервер сменит форму.
@@ -130,7 +113,6 @@ export function parseSupervisorState(map: unknown): SupervisorState | null {
   const updatedMs =
     typeof updatedMsRaw === "number" && Number.isFinite(updatedMsRaw) ? updatedMsRaw : 0;
   return {
-    mode,
     teleopFloor: teleop ?? { clientId: null, sinceMs: 0 },
     voiceFloor: voice ?? { clientId: null, sinceMs: 0 },
     updatedMs,
@@ -308,12 +290,12 @@ export const ARM_NOTES = {
 export const ARBITER_SILENT_ALERT = "Робот не отвечает — руль недоступен";
 
 /**
- * Строка тревоги, пока узел консоли не видит службу руля и режимов робота (#5817).
+ * Строка тревоги, пока узел консоли не видит службу руля робота (#5817).
  *
  * Робот при этом слышен: видео идёт, снимки арбитра приходят, руль по ним «свободен» — а заявка на руль до робота
  * не доходит (`robot_status.supervisor_service = "missing"`); без руля не уходит и цель с плана. Так было
  * 14.12.2026 после перезапуска шлюза (#5772). Лечится на стороне площадки, оператору остаётся это знать.
- * Узел проверяет одну службу — ту, через которую идут руль и режимы; об остальных службах робота строка не говорит.
+ * Узел проверяет одну службу — ту, через которую идёт руль; об остальных службах робота строка не говорит.
  */
 export const SERVICE_MISSING_ALERT = "Служба руля не видна — руль недоступен";
 
@@ -347,7 +329,7 @@ export function armNoteLines(note: string): string[] {
  * Арбитр пишет в состояние последнее срабатывание своего сторожа (``last_event``: ``dead_man_trip`` с
  * ``client_id`` и счётчиком). Если в состоянии, где руля у нас уже нет, это событие про нас и в прежнем состоянии
  * его не было — руль снят из-за тишины: 0,5 с робот не получал от консоли heartbeat. Иначе причина клиенту
- * неизвестна (смена режима, перезапуск арбитра), и плитка её не выдумывает: «руль снят роботом».
+ * неизвестна (например, перезапуск арбитра), и плитка её не выдумывает: «руль снят роботом».
  *
  * @param prev         состояние до этого обновления (в нём руль был наш)
  * @param next         состояние, в котором руля у нас нет; null — состояние потеряно

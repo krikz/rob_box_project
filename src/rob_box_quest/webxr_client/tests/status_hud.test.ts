@@ -190,7 +190,6 @@ describe("таблица статуса: что нарисовано", () => {
   });
 
   const supervisor = parseSupervisorState({
-    mode: "avatar_present",
     teleop_floor: { client_id: "quest:me", since_ms: 1 },
     voice_floor: null,
     since_ms: 1
@@ -258,7 +257,7 @@ describe("таблица статуса: что нарисовано", () => {
   it("служба руля пропала: «НЕТ СЛУЖБЫ» красным сразу, не дожидаясь секунды; вернулась — сразу «СВОБОДЕН» (#5817)", () => {
     const hud = createStatusHud();
     const wheelCell = (): DrawnText => drawn[drawn.findIndex((item) => item.text === "РУЛЬ") + 1];
-    const free = parseSupervisorState({ mode: "avatar_present", teleop_floor: null, voice_floor: null, since_ms: 1 })!;
+    const free = parseSupervisorState({ teleop_floor: null, voice_floor: null, since_ms: 1 })!;
     hud.setSupervisor(free, "quest:me");
     hud.setStatus(status());
     vi.advanceTimersByTime(1000);

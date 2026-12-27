@@ -119,7 +119,6 @@ describe("buildInfoRows", () => {
     const r = buildInfoRows({
       link: "есть",
       floor: "руль мой · голос свободен",
-      mode: "смешанный",
       ptt: "выключен",
       lastReplyAt: "12:34:56",
       llm: "  "
@@ -127,7 +126,6 @@ describe("buildInfoRows", () => {
     const m = new Map([...r.service, ...r.context].map((x) => [x.label, x.value]));
     expect(m.get("связь")).toBe("есть");
     expect(m.get("права")).toBe("руль мой · голос свободен");
-    expect(m.get("режим")).toBe("смешанный");
     expect(m.get("микрофон")).toBe("выключен");
     expect(m.get("реплика")).toBe("12:34:56");
     expect(m.get("модель")).toBe(INFO_DASH);
@@ -137,7 +135,7 @@ describe("buildInfoRows", () => {
   it("подписи строк — слова оператора: без латиницы и не длиннее колонки подписей (issue #5837)", () => {
     const r = buildInfoRows({});
     const labels = [...r.service, ...r.context].map((row) => row.label);
-    expect(labels).toEqual(["связь", "права", "режим", "микрофон", "модель", "синтез", "зовут", "реплика", "тема", "рядом"]);
+    expect(labels).toEqual(["связь", "права", "микрофон", "модель", "синтез", "зовут", "реплика", "тема", "рядом"]);
     for (const label of labels) {
       expect(label, label).not.toMatch(/[A-Za-z]/);
       // Колонка значений начинается за INFO_LABEL_SAMPLE: подпись длиннее наехала бы на значение.

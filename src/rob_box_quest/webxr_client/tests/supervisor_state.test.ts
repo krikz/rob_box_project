@@ -30,7 +30,6 @@ import {
 } from "../src/state/supervisor_state";
 
 const flat = (over: Record<string, unknown> = {}) => ({
-  mode: "avatar_present",
   teleop_floor: { client_id: "quest-1", since_ms: 1000, last_heartbeat_ms: 1500 },
   voice_floor: null,
   last_event: null,
@@ -43,7 +42,6 @@ describe("parseSupervisorState", () => {
   it("парсит плоский серверный формат (teleop_floor / voice_floor)", () => {
     const st = parseSupervisorState(flat());
     expect(st).not.toBeNull();
-    expect(st!.mode).toBe("avatar_present");
     expect(st!.teleopFloor).toEqual({ clientId: "quest-1", sinceMs: 1000 });
     expect(st!.voiceFloor).toEqual({ clientId: null, sinceMs: 0 });
     expect(st!.updatedMs).toBe(900);
@@ -51,7 +49,6 @@ describe("parseSupervisorState", () => {
 
   it("принимает вложенный вариант floors:{teleop,voice} (forward-compat)", () => {
     const st = parseSupervisorState({
-      mode: "mixed",
       floors: {
         teleop: { client_id: "quest-1", since_ms: 5 },
         voice: { client_id: "tg-42", since_ms: 7 }
@@ -65,11 +62,11 @@ describe("parseSupervisorState", () => {
   });
 
   it("map без floor-полей вообще → null (не выдумываем «свободно»)", () => {
-    expect(parseSupervisorState({ mode: "off", since_ms: 1 })).toBeNull();
+    expect(parseSupervisorState({ since_ms: 1, version: 1 })).toBeNull();
   });
 
-  it("mode не строка → null", () => {
-    expect(parseSupervisorState({ mode: 7, teleop_floor: null, voice_floor: null })).toBeNull();
+  it("режима аватара в состоянии нет: поле mode от арбитра до №36 не читается (ADR-0028 §4.1)", () => {
+    expect(parseSupervisorState(flat({ mode: "off" }))).toEqual(parseSupervisorState(flat()));
   });
 
   it("не-map payload → null", () => {
@@ -86,13 +83,8 @@ describe("parseSupervisorState", () => {
   });
 
   it("отсутствующий since_ms/updated_ms → 0, а не NaN", () => {
-    const st = parseSupervisorState({ mode: "off", teleop_floor: null, voice_floor: null });
+    const st = parseSupervisorState({ teleop_floor: null, voice_floor: null });
     expect(st!.updatedMs).toBe(0);
-  });
-
-  it("неизвестный серверный режим не ломает парсинг (forward-compat)", () => {
-    const st = parseSupervisorState(flat({ mode: "future_mode_x" }));
-    expect(st!.mode).toBe("future_mode_x");
   });
 });
 

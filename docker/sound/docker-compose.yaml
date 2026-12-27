@@ -459,9 +459,9 @@ services:
       logging: "promtail"
 
   # ============ Avatar Arbiter (ADR-0051 §2.2, issue #1987) — Sound Pi с волны 2 (ADR-0159 В9) ============
-  # Отдельная нода без LLM: арбитр floor/FSM (LockManager, ModeManager,
-  # агрегатор), сервисы /avatar_arbiter/{acquire_floor,release_floor,
-  # set_avatar_mode}, публикация /avatar/state. Арбитраж вынесен из
+  # Отдельная нода без LLM: арбитр руля (LockManager, агрегатор),
+  # сервисы /avatar_arbiter/{acquire_floor,release_floor},
+  # публикация /avatar/state. Арбитраж вынесен из
   # supervisor (там остались голос + супервизор-агент оператора).
   #
   # Переиспользует supervisor-образ: тот собирает ВЕСЬ пакет

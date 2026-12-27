@@ -66,8 +66,6 @@ export interface Tars1Info {
   link?: string | null;
   /** Чьи руль и голос: «руль мой · голос свободен». */
   floor?: string | null;
-  /** Режим аватара словами мостика (state/bridge_words.ts): «вы — оператор», «смешанный». */
-  mode?: string | null;
   /** Микрофон оператора: «выключен», «рация», «голосом робота». */
   ptt?: string | null;
   /** Время последней реплики ТАРС (чч:мм:сс). */
@@ -110,7 +108,6 @@ export function buildInfoRows(info: Tars1Info): InfoRows {
     service: [
       { label: "связь", value: val(info.link) },
       { label: "права", value: val(info.floor) },
-      { label: "режим", value: val(info.mode) },
       { label: "микрофон", value: val(info.ptt) },
       { label: "модель", value: val(info.llm) },
       { label: "синтез", value: val(info.tts) },

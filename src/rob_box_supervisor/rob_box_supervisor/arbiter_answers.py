@@ -34,15 +34,6 @@ def fill_release_floor_response(response: Any, body: dict) -> Any:
     return response
 
 
-def fill_set_avatar_mode_response(response: Any, body: dict) -> Any:
-    """``SetAvatarMode.Response``: ``success``, ``mode``, ``reason``, ``applied``."""
-    response.success = bool(body["success"])
-    response.mode = str(body.get("mode", ""))
-    response.reason = str(body.get("reason", ""))
-    response.applied = bool(body.get("applied", False))
-    return response
-
-
 def survives_handler_error(service_name: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """Декоратор обработчика сервиса ``(self, request, response)``: его ошибка не завершает узел.
 

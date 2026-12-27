@@ -210,7 +210,7 @@ export interface RobotStatusInput {
   tsMs: number;
   /** Возраст одометрии робота у узла консоли, мс; −1 — ещё не приходила (#5768). */
   robotAgeMs: number;
-  /** Видна ли «узлу консоли» служба руля и режимов (#5817); по умолчанию видна. */
+  /** Видна ли «узлу консоли» служба руля (#5817); по умолчанию видна. */
   supervisorService?: "ok" | "missing" | "unknown";
   /** Сколько тем и служб «не слышны» из-за разных версий сообщения (#6302); по умолчанию расхождений нет. */
   typeMismatchCount?: number;
@@ -243,7 +243,6 @@ export function encodeVoiceState(state: string, tsMs: number, detail?: string): 
 // ────────────────────────── STATE_UPDATE (supervisor) ──────────────────────────
 
 export interface SupervisorStateInput {
-  mode: string;
   teleopHolder: string | null;
   voiceHolder: string | null;
   sinceMs: number;
@@ -257,7 +256,6 @@ export function encodeSupervisorState(s: SupervisorStateInput): Uint8Array {
       ? null
       : { client_id: holder, since_ms: Math.round(s.sinceMs), last_heartbeat_ms: Math.round(s.sinceMs) };
   return encodeMsgpackMap({
-    mode: s.mode,
     teleop_floor: floor(s.teleopHolder),
     voice_floor: floor(s.voiceHolder),
     last_event: s.lastEvent,

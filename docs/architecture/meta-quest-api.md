@@ -73,11 +73,11 @@
 | `0x11` | `JSON_CMD` | client → server | JSON object; `cmd` is one of the implemented commands catalogued in §5 |
 | `0x12` | `JSON_EVENT` | server → client | см. §6 |
 | `0x20` | `GOODBYE` | обе стороны | `{reason: "user_logout"\|"shutdown"\|"timeout"\|"auth_fail"}` |
-| `0xFF` | `ERROR` | обе стороны | `{code: "AUTH_FAIL"\|"BAD_PAYLOAD"\|"RATE_LIMIT"\|"TOPIC_UNKNOWN"\|"FLOOR_HELD"\|"MODE_CONFLICT"\|"INTERNAL", message: "..."}` |
-| `0x30` | `SET_MODE` | client → supervisor | msgpack `{client_id, mode: "off"\|"telegram_active"\|"avatar_present"\|"mixed"\|"teleop_only"\|"voice_only"}` |
+| `0xFF` | `ERROR` | обе стороны | `{code: "AUTH_FAIL"\|"BAD_PAYLOAD"\|"RATE_LIMIT"\|"TOPIC_UNKNOWN"\|"FLOOR_HELD"\|"INTERNAL", message: "..."}` |
+| `0x30` | — | — | снят вместе с режимами аватара ([ADR-0028](../adr/0028-avatar-supervisor.md) §4.1); номер не занимать, ответ — `ERROR{BAD_PAYLOAD}` |
 | `0x31` | `ACQUIRE_FLOOR` | client → supervisor | msgpack `{client_id, floor: "teleop"\|"voice"}` |
 | `0x32` | `RELEASE_FLOOR` | client → supervisor | msgpack `{client_id, floor: "teleop"\|"voice"}` |
-| `0x33` | `STATE_UPDATE` | supervisor → client | msgpack `{state: <packed AvatarState>}` — публикуется на каждое изменение FSM/floor-ов + 1 Hz keep-alive |
+| `0x33` | `STATE_UPDATE` | supervisor → client | msgpack `{state: <packed AvatarState>}` — публикуется на каждую перемену floor-ов + 1 Hz keep-alive |
 
 > **AV-19 (issue #1911, ADR-0028 §4.4 S10)** — heartbeat-контракт:
 > пока клиент держит `teleop_floor`, он шлёт `teleop_heartbeat` (см.
@@ -101,27 +101,6 @@ client → JSON_CMD(teleop_twist)           (loop, 30 Hz max)
 ...
 client → GOODBYE(reason="user_logout")
 ```
-
-**FSM режимов супервизора** (источник истины —
-[ADR-0028 §4.1](../adr/0028-avatar-supervisor.md#41-режимы-аватара-fsm)):
-
-```mermaid
-stateDiagram-v2
-    [*] --> off
-    off --> telegram_active : telegram_acquire_floor
-    off --> avatar_present  : quest_acquire_floor
-    telegram_active --> mixed : quest_acquire_floor (teleop only)
-    telegram_active --> avatar_present : quest_acquire_full_floor
-    avatar_present --> mixed : telegram_acquire_voice_floor
-    avatar_present --> telegram_active : quest_release + telegram_holds
-    mixed --> telegram_active : quest_release_teleop
-    mixed --> avatar_present : telegram_release_voice
-    telegram_active --> off : telegram_release (timeout 30s no activity)
-    avatar_present --> off : quest_release (timeout 30s no activity)
-    mixed --> off : both_release
-```
-
-`SET_MODE` (`0x30`) без согласования с FSM даёт `ERROR{MODE_CONFLICT}` (§8).
 
 ## 4. `BINARY_FRAME` — server → client data streams
 
@@ -320,12 +299,10 @@ payload. Он не является частью текущего wire-прот�
 | `voice_mode` | implemented | Phase 2.1+ | `voice_mode_ack` |
 | `voice_listen_start` / `voice_listen_stop` | implemented | Phase 2.1+ / ADR-0071 | `voice_listen_ack` |
 | `stream_select` | implemented | Phase 2 / R10 | `stream_select_ack` |
-| `supervisor_set_mode` | implemented | Phase 2 / AV-16 | `supervisor_state` или `MODE_CONFLICT` |
 | `supervisor_acquire_floor` | implemented | Phase 2 / AV-16 | `supervisor_state` или `FLOOR_HELD` |
 | `supervisor_release_floor` | implemented | Phase 2 / AV-16 | `supervisor_state` или `FLOOR_HELD` |
 | `supervisor_get_state` | implemented | Phase 2 / AV-16 | `supervisor_state` |
-| `avatar_set_mode` | implemented | Phase 2 / AV-16 / voice-vr 09 | канонический алиас `supervisor_set_mode` (ADR-0080 §1.2); `supervisor_state` или `MODE_CONFLICT` |
-| `avatar_acquire_floor` | implemented | Phase 2 / AV-16 / voice-vr 09 | канонический алиас `supervisor_acquire_floor`; `supervisor_state` или `FLOOR_HELD` |
+| `avatar_acquire_floor` | implemented | Phase 2 / AV-16 / voice-vr 09 | канонический алиас `supervisor_acquire_floor` (ADR-0080 §1.2); `supervisor_state` или `FLOOR_HELD` |
 | `avatar_release_floor` | implemented | Phase 2 / AV-16 / voice-vr 09 | канонический алиас `supervisor_release_floor`; `supervisor_state` или `FLOOR_HELD` |
 | `list_voices` | implemented | Phase 2 / AV-27 | `voice_list` из локального snapshot |
 | `set_voice` | implemented | Phase 2 / AV-27/28 | `voice_set_ack` или `voice_set_nack` |
@@ -684,7 +661,7 @@ Phase 2 (R10). Сервер отвечает `JSON_EVENT{type: "stream_list", it
 
 ### 5.1. Supervisor-команды (Phase 2, subprotocol `robbox-quest-v2`)
 
-Те же 4 supervisor-команды из §3 (`0x30`–`0x33`) доступны как `JSON_CMD`
+Те же supervisor-команды из §3 (`0x31`–`0x33`) доступны как `JSON_CMD`
 для HTTP/REST-клиентов и для v1-инфраструктуры (`JSON_CMD` уже работает
 в `rob_box_quest`). Бинарные frame-типы — preferred для Quest-клиента;
 JSON-обёртка нужна для admin-панели и тестовых клиентов. Caddy/daemon
@@ -692,7 +669,6 @@ JSON-обёртка нужна для admin-панели и тестовых к�
 
 | `cmd` (JSON) | Эквивалент frame | Поля | Ошибки |
 |---|---|---|---|
-| `supervisor_set_mode` | `0x30 SET_MODE` | `client_id`, `mode` | `MODE_CONFLICT` (FSM отклонила) |
 | `supervisor_acquire_floor` | `0x31 ACQUIRE_FLOOR` | `client_id`, `floor` | `FLOOR_HELD` (другой клиент) |
 | `supervisor_release_floor` | `0x32 RELEASE_FLOOR` | `client_id`, `floor` | `FLOOR_HELD` (not_held_by_caller); идемпотентно для своего floor |
 | `supervisor_get_state` | `0x33 STATE_UPDATE` | — | — (poll-эквивалент) |
@@ -719,7 +695,7 @@ JSON-обёртка нужна для admin-панели и тестовых к�
 | выдан | арбитр | публикует `/avatar/state` сразу, не на тике 1 Гц; сервер рассылает `STATE_UPDATE`; запросившему — `JSON_EVENT{type:"supervisor_state", state}` |
 | руль наш | клиент | увидел себя в `STATE_UPDATE` → `ARM`, twist 30 Гц и heartbeat 10 Гц. Руль без heartbeat живёт 0,5 с |
 | отказ | сервер | `ERROR{FLOOR_HELD}`, `message` — причина: `held_by_other; held_by=<client_id>`, `arbiter_timeout`, `supervisor_service_timeout:acquire_floor` и т. п. Клиент снимает взвод и пишет причину на плитке; «руль у другого» — только при `held_by_other` |
-| служба не видна | сервер | узел перед вызовом спрашивает у ROS, видна ли ему `/supervisor/execute` (`Client.service_is_ready()`). Не видна — запрос не уходит, отказ сразу, без ожидания 0,8 с: причина `supervisor_service_unavailable:acquire_floor`, на плитке «руль недоступен». То же для `avatar_release_floor` и `SET_MODE`. Раз в секунду узел кладёт итог той же проверки в `robot_status.supervisor_service` (§4) — мостик показывает «НЕТ СЛУЖБЫ» до первой заявки, а не после неё (issue #5817) |
+| служба не видна | сервер | узел перед вызовом спрашивает у ROS, видна ли ему `/supervisor/execute` (`Client.service_is_ready()`). Не видна — запрос не уходит, отказ сразу, без ожидания 0,8 с: причина `supervisor_service_unavailable:acquire_floor`, на плитке «руль недоступен». То же для `avatar_release_floor`. Раз в секунду узел кладёт итог той же проверки в `robot_status.supervisor_service` (§4) — мостик показывает «НЕТ СЛУЖБЫ» до первой заявки, а не после неё (issue #5817) |
 | нет ответа | клиент | 1,5 с без подтверждения → взвод снимается, на плитке «робот не ответил» |
 | DISARM | клиент | клик по взведённому стику: нулевой twist, затем `JSON_CMD{cmd:"avatar_release_floor", kind:"teleop"}` |
 | руль снят | сервер | прежнему держателю `JSON_EVENT{floor_lost}`, затем всем `STATE_UPDATE`. Клиент снимает взвод и пишет на плитке причину: «руль снят: нет связи» — если в `last_event` состояния стоит новое `dead_man_trip` с его `client_id` (сторож арбитра 0,5 с не получал heartbeat); «руль забрал другой» — если у руля новый держатель; иначе «руль снят роботом» (причины клиент не знает и не выдумывает). После разрыва связи взвод тоже снят — «связь прервалась», руль берут заново |
@@ -1187,7 +1163,6 @@ QuestNode alert timer 1 Гц):**
 | `INTERNAL` | неожиданная ошибка сервера | UI показывает «Server error, reconnect» |
 | `PROTOCOL_VERSION` | subprotocol не совпадает с поддерживаемой версией (см. §11) | close socket, UI «Update client» |
 | `FLOOR_HELD` | `0x31 ACQUIRE_FLOOR` / `supervisor_acquire_floor` — запрошенный floor уже держит другой `client_id`; или `0x32 RELEASE_FLOOR` для floor-а, который клиент не держит. **AV-19**: также шлётся при `teleop_twist` без своего `teleop_floor` (`require_teleop_floor=true`), rate-limited ≤ 1 Гц. | показать «Floor held by another operator» (см. ADR-0028 §4.2 transfer-протокол) или тост «возьми руль» (AV-19) |
-| `MODE_CONFLICT` | `0x30 SET_MODE` / `supervisor_set_mode` — FSМ супервизора отклонила переход | показать «Mode not allowed now» |
 
 ## 9. Rate limits (Phase 1)
 
@@ -1258,7 +1233,7 @@ Server-side enforcement — token bucket per client; reset при reconnect.
 | Subprotocol | Поколение клиента | Обязательные frame-типы | Эндпоинт |
 |---|---|---|---|
 | `robbox-quest-v1` | Phase 1 (Quest → `rob_box_quest`) | `0x01`..`0x20`, `0xFF`, `0x10`–`0x12` | `wss://<vision-pi>:8443/quest` |
-| `robbox-quest-v2` | Phase 2 (Quest → `avatar_supervisor`) | `0x01`..`0x20`, `0xFF`, `0x30`–`0x33` | тот же endpoint, маршрутизация по `subprotocol` |
+| `robbox-quest-v2` | Phase 2 (Quest → `avatar_supervisor`) | `0x01`..`0x20`, `0xFF`, `0x31`–`0x33` | тот же endpoint, маршрутизация по `subprotocol` |
 
 **Negotiation (aiohttp, при WS-handshake):** сервер объявляет оба subprotocol
 через `WebSocketResponse(protocols=("robbox-quest-v2", "robbox-quest-v1"))`.
@@ -1270,16 +1245,16 @@ aiohttp выбирает первый совпавший из объявленн
 
 **Backward-compat:** при `subprotocol = "robbox-quest-v1"` сервер (Phase 2 build)
 отвечает `ERROR{PROTOCOL_VERSION}` и **немедленно закрывает сокет** при попытке
-v1-клиента отправить `0x30`/`0x31`/`0x32` (supervisor-команды); v1-сессии НЕ
+v1-клиента отправить `0x31`/`0x32` (supervisor-команды); v1-сессии НЕ
 получают `0x33 STATE_UPDATE` ни в ответ на команды, ни в keep-alive 1 Hz
 (см. §11.2 для деталей по выбранному поведению). v1 клиент не понимает
-`0x30`–`0x33`, а v2-сессия требует supervisor-aware flow. Клиент обязан быть
+`0x31`–`0x33`, а v2-сессия требует supervisor-aware flow. Клиент обязан быть
 перекомпилирован с флагом `--subprotocol=v2` перед подключением к Phase 2
 серверу.
 
 **Forward-compat:** v2 сервер также принимает `subprotocol = "robbox-quest-v1"`
 *только* в режиме `monitor` (ADR-0028 §4.5) — read-only наблюдение за
-камерами/лидаром/роботом; supervisor-команды (`0x30`–`0x33`, §5.1) молча
+камерами/лидаром/роботом; supervisor-команды (`0x31`–`0x33`, §5.1) молча
 игнорируются с лог-записью `client_id=... subprotocol=v1 ignored supervisor
 frame 0x3X`. Это нужно для поэтапного rollout: сначала деплоим supervisor в
 `monitor`, потом обновляем Quest-клиент.
@@ -1294,12 +1269,11 @@ frame 0x3X`. Это нужно для поэтапного rollout: сначал
 
 | Действие клиента | v1-сессия | v2-сессия |
 |---|---|---|
-| `0x30 SET_MODE` (msgpack) | `ERROR{PROTOCOL_VERSION}` + close | `Bridge.supervisor_set_mode` → `STATE_UPDATE` (msgpack) при `applied=true`, `ERROR{MODE_CONFLICT}` иначе |
 | `0x31 ACQUIRE_FLOOR` (msgpack) | `ERROR{PROTOCOL_VERSION}` + close | `Bridge.supervisor_acquire_floor` → `STATE_UPDATE` при `granted=true`, `ERROR{FLOOR_HELD}` (с `held_by` в message) иначе |
 | `0x32 RELEASE_FLOOR` (msgpack) | `ERROR{PROTOCOL_VERSION}` + close | `Bridge.supervisor_release_floor` → `STATE_UPDATE` при `applied=true`, `ERROR{FLOOR_HELD}` (с `held_by`) иначе |
 | `0x33 STATE_UPDATE` (от клиента) | — `STATE_UPDATE` только server→client | — `STATE_UPDATE` только server→client |
 | сервер шлёт `0x33 STATE_UPDATE` | не отправляется (§11.2 per-row) | broadcast на каждое изменение `/avatar/state` + keep-alive 1 Hz (§3 строка 66) |
-| `JSON_CMD{supervisor_set_mode}` etc. (§5.1) | `ERROR{PROTOCOL_VERSION}` | `JSON_EVENT{type:supervisor_state, state, ts_ms}` |
+| `JSON_CMD{supervisor_acquire_floor}` и другие (§5.1) | `ERROR{PROTOCOL_VERSION}` | `JSON_EVENT{type:supervisor_state, state, ts_ms}` |
 
 **Почему `ERROR`, а не молча игнорировать.** Альтернативой была бы «молча
 проглатывать 0x31 на v1-сессии с лог-записью `subprotocol=v1 ignored`. Это тот
@@ -1307,7 +1281,7 @@ frame 0x3X`. Это нужно для поэтапного rollout: сначал
 поэтому v1-клиент СРАЗУ получит явный сигнал обновиться через
 `ERROR{PROTOCOL_VERSION}`. См. §8 коды ошибок.
 
-**`client_id` — серверный, не client-supplied.** Все supervisor-вызовы (`0x30..0x32`,
+**`client_id` — серверный, не client-supplied.** Все supervisor-вызовы (`0x31`, `0x32`,
 JSON-эквиваленты) получают `client_id = "quest:<session_id>"`, сформированный
 сервером в момент HELLO. Значение `client_id` из payload-а **игнорируется**, при
 несовпадении пишется WARNING в лог. Защита от Telegram-spoofing: клиент НЕ
