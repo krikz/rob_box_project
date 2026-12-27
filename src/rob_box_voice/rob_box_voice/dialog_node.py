@@ -104,6 +104,7 @@ from rob_box_dialog_host.music_player_state import MUSIC_EVENT_TOPIC, MUSIC_STAT
 from rob_box_dialog_host.speaker_memory import SpeakerMemory
 from rob_box_dialog_host.tts_voice_registry import robot_default_voice
 from rob_box_dialog_host.people_registry import PeopleRegistry
+from rob_box_dialog_host.trip_left import TripLeft
 from rob_box_dialog_host.waypoint_registry import WaypointRegistry
 from rob_box_dialog_msgs.msg import DialogOutput
 from rob_box_dialog_msgs.msg import Intent as IntentMsg
@@ -657,6 +658,8 @@ class DialogNode(Node):
         self._map_items = MapItemRegistry()
         self.create_subscription(String, registry_feeds.MAP_ITEMS_TOPIC, registry_feeds.feeder(self._map_items),
                                  registry_feeds.latched_qos())
+        self._trip_left = TripLeft()  # остаток пути поездки: «далеко ещё?», слова по дороге (ADR-0165 §9.5)
+        self.create_subscription(String, registry_feeds.TRIP_LEFT_TOPIC, registry_feeds.feeder(self._trip_left), 1)
         self._ports = V2Ports(
             self,
             llm,
@@ -670,6 +673,7 @@ class DialogNode(Node):
             waypoints=self._waypoints.names,
             people=self._people.names,
             map_items=self._map_items.names,
+            trip_left=self._trip_left.meters,
         )
         self._sound_answer = wire_sound_answer(self)
         self._reporter = ProviderStateReporter(
