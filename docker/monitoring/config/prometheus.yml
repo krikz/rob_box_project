@@ -2,10 +2,6 @@ global:
   scrape_interval: 15s
   evaluation_interval: 15s
 
-# Alert rules (ADR-0017, SL-2): zenoh-router SPOF-мониторинг
-rule_files:
-  - /etc/prometheus/prometheus_rules.yml
-
 scrape_configs:
   # Цели на роботе: cAdvisor трёх плат (ADR-0159) и метрики сервисов Sound Pi (issue #1160:
   # voice-assistant 9100/9110–9113, telegram-bot 9101, supercollider 9102).
@@ -16,8 +12,7 @@ scrape_configs:
   #
   # Метки job, instance, host и service каждой цели заданы в файле целей. Метка job из файла заменяет
   # имя этого задания: ряды по-прежнему называются cadvisor-main, cadvisor-vision, cadvisor-sound,
-  # voice-assistant, telegram-bot и supercollider — на них стоят правила (prometheus_rules.yml),
-  # панели Grafana и ТАРС. Цель без метки job получила бы job="robot"; этого не допускает
+  # voice-assistant, telegram-bot и supercollider — на них стоят панели Grafana и ТАРС. Цель без метки job получила бы job="robot"; этого не допускает
   # scripts/testing/test_monitoring_config.py.
   - job_name: 'robot'
     # Реже общих 15 с (ADR-0180): опрос идёт с робота на площадку по радио, а cAdvisor и так обновляет числа
