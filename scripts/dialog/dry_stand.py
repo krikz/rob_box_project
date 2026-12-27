@@ -321,8 +321,11 @@ class FakeTools:
             mod = load_memory_tools()
             node = self._stand.ros_node
             self._memory_tools = {"memory_save": mod.MemorySaveTool(node), "memory_search": mod.MemorySearchTool(node),
-                                  "memory_context": mod.MemoryContextTool(node),
-                                  "memory_forget": mod.MemoryForgetTool(node, clock=self._stand.clock.now)}
+                                  "memory_context": mod.MemoryContextTool(node)}
+            # сверка «ядро ↔ робот» грузит копию tools/memory.py из ядра (она для консоли rbx-chat), а «забудь» есть
+            # только у робота
+            if hasattr(mod, "MemoryForgetTool"):
+                self._memory_tools["memory_forget"] = mod.MemoryForgetTool(node, clock=self._stand.clock.now)
         return self._memory_tools[name]
 
     async def execute(self, call: Any) -> ToolResult:
