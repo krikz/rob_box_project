@@ -14,6 +14,7 @@ import math
 import pytest
 
 from rob_box_mcp_tools.core import map_items, map_signs
+from rob_box_mcp_tools.core.map_item_approach import GAPS_M
 from rob_box_mcp_tools.map_pose import MapPose
 from rob_box_nav_common import map_layer_status
 
@@ -147,7 +148,7 @@ def test_drives_up_to_the_side_it_is_read_from(robot):  # noqa: F811
     result = tool.execute(target="к табличке про огнетушитель")
     assert result.message == "Подъехал к надписи «Огнетушитель проверен 03.2026»"
     ((_frame, x, y, heading),) = tool.nav_client.goals
-    assert (x, y) == pytest.approx((4.0 - BODY.radius_m - 0.10, 0.0)) and heading == pytest.approx(0.0)
+    assert (x, y) == pytest.approx((4.0 - BODY.radius_m - GAPS_M[0], 0.0)) and heading == pytest.approx(0.0)
     assert result.data["item"]["text"] == "Огнетушитель проверен 03.2026"
 
 
