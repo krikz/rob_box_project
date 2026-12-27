@@ -224,6 +224,8 @@ services:
       # override через .env.secrets или env_file.
       - TZ=${ROBOT_TIMEZONE:-Europe/Moscow}
       - ROBOT_TIMEZONE=${ROBOT_TIMEZONE:-Europe/Moscow}
+      # Город, о котором «какая завтра погода» без места (rob_box_core.web_search); другой - в .env площадки.
+      - HOME_PLACE=${HOME_PLACE:-Москва}
       # OpenAI SDK logging (set to debug for HTTP traffic dump, info for request-level, off for silent)
       - OPENAI_LOG=info
       # Executor spin diagnostics (mcp_server): logs wakeups + ready-entity distribution every ~10s.

@@ -298,6 +298,7 @@ def build_host(node: Any) -> Tuple[Any, Any]:
     from rob_box_voice import robot_profile  # noqa: PLC0415
     from rob_box_dialog_host import command_bridge  # noqa: PLC0415
     from rob_box_dialog_host.dialog_v2_ports import CallCounter, V2Ports, counted_wrapper  # noqa: PLC0415
+    from rob_box_dialog_host.now_section import now_section  # noqa: PLC0415
 
     from rob_box_supervisor.operator_prompt import operator_prompt  # noqa: PLC0415
     from rob_box_voice.core import mind_feed  # noqa: PLC0415
@@ -335,7 +336,7 @@ def build_host(node: Any) -> Tuple[Any, Any]:
     engine = TurnEngine(session, ports,
                         system_prompt=operator_prompt(operator_rules(profile.operator_persona), owners=profile.owners),
                         log=node.get_logger(),
-                        sections=lambda _snap, _text: {"operator_journal": node._render_journal_context(),
+                        sections=lambda _snap, _text: {**now_section(), "operator_journal": node._render_journal_context(),
                                                        "robot_tasks": robot_tasks.section()},
                         events=mind)
     wire_late(base, engine, ports)  # поздний итог - журналу хода и оператору (#5824)
