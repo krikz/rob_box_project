@@ -6,8 +6,8 @@
 
 Режимы вывода:
   - default: человекочитаемый текст (для лога workflow + step summary).
-  - --json: machine-readable JSON (issue #1396 артефакт
-    e2e-voice-timing-<run_id>.json) с полной разбивкой:
+  - --json: machine-readable JSON (issue #1396: ``timing.json`` в артефакте
+    e2e-voice-artifacts-<run_id>) с полной разбивкой:
       wake_to_stt_end_ms, stt_to_llm_ms, llm_to_tts_start_ms,
       tts_to_playback_start_ms, playback_duration_ms, total_latency_ms.
 

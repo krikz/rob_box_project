@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Архив артефактов прогонов `L-E2E Voice Test` из GitHub Actions (issue #4512).
 
-logs/timing живут 7 дней, artifacts 14, model 30: после марафона их надо забрать.
+logs живут 7 дней, artifacts 14: после марафона их надо забрать. Прогоны до 27.12.2026 клали ещё timing, model и diff.
 Артефакт `recording` НЕ берём: там голоса людей. Архив в репо не кладём.
 
 Раскладка: <root>/<run_id>/<имя артефакта>/... и рядом _artifact.json.

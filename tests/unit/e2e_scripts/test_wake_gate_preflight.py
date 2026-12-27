@@ -423,10 +423,10 @@ class TestE2EScriptWakeGateContract:
         )
 
     def test_script_emits_skip_wake_gate_cold_start_marker(self):
-        """E2E_STEP <label> SKIP wake-gate-cold-start — маркер для пост-валидатора."""
+        """E2E_STEP <label> SKIP wake-gate-cold-start — маркер в выводе."""
         text = E2E_SCRIPT.read_text()
         assert "SKIP wake-gate-cold-start" in text, (
-            "SKIP marker not emitted — post-validator can't distinguish systemic vs acceptance fail"
+            "SKIP marker not emitted — systemic and acceptance fails look the same"
         )
 
     def test_script_emits_gate1_skip_wake_gate_marker(self):

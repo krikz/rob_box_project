@@ -103,8 +103,6 @@ vision-сервисов в `ci/image-versions` тоже не были заком
 
 ## Связанные ADR
 
-- ADR-0014 — merge-gate требует e2e-доклад в issue перед `kanban complete`
-- ADR-0015 — naming convention веток (z-{agent}/*, z-{e2e}/*, copilot/*)
 - **ADR-0094** — фиксация текущего `.image-versions.*` flow (SHA-теги в текущую
   ветку через `update-image-versions` job build-workflow) + lint-чекер phantom
   env-переменных (`scripts/ci/check_image_versions_usage.sh`). Заменяет
