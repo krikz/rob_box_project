@@ -24,39 +24,40 @@ from ._ros_stubs import RosStubs
 
 _ros = RosStubs()
 with _ros:
-    from rob_box_mcp_tools.tools import chimera_decide as decide
+    from rob_box_mcp_tools.chimera_package import Cry
+    from rob_box_mcp_tools.tools import chimera
 _ros_stubs = _ros.fixture()
 
 pytestmark = pytest.mark.unit
 
 REQUEST = "9f4aaeb3-1c52-4d1e-8a41-000000000001"
-GROOVE = {"action": "call", "creature": "битбокс", "call": "качающий"}
-HEAD = "[ответ действием: chimera_perform call (creature: битбокс; call: качающий)"
+ASKED = {"creature": "слон", "text": "изобрази слона"}
+HEAD = "[ответ действием: chimera_perform слон (call: труба)"
 
 
-def _profile():
-    """Профиль с настоящим клипом (не заглушка шагов 0.1/0.2): как поставка на роботе."""
-    return decide.ChimeraProfile(creatures={"битбокс": ("качающий",)}, phrases={"privet": "привет"},
-                                 calls={"битбокс:качающий": "beatbox_groove_16k.wav"}, stub=False)
+class _Node:
+    def create_publisher(self, *_args):
+        return None
+
+    def get_logger(self):
+        return self
+
+    def info(self, *_args):
+        pass
 
 
-def _clip_data(stage, request_id=REQUEST):
-    plan = decide.decide("call", _profile(), creature="битбокс", call_name="качающий")
-    assert plan.plays and plan.route == decide.ROUTE_CLIP
-    return decide.outcome_of(plan, stage, request_id).as_data()
+def _clip_data(monkeypatch, kind, reason=""):
+    """Данные исхода тула, когда нода звука первой ответила событием ``kind``."""
+    event = types.SimpleNamespace(kind=kind, reason=reason, KIND_SKIPPED="skipped", KIND_FINISHED="finished")
+    monkeypatch.setattr(chimera, "ask_sound", lambda *_args, **_kwargs: (REQUEST, event))
+    tool = chimera.ChimeraPerformTool(_Node(), cries=(Cry("слон", "труба", "elephant_trumpet.wav"),))
+    return tool.execute(**ASKED).data
 
 
-def test_clip_that_started_carries_the_sound_request_in_the_field_the_journal_reads():
-    data = _clip_data({"stage": "started"})
+def test_clip_that_started_carries_the_sound_request_in_the_field_the_journal_reads(monkeypatch):
+    data = _clip_data(monkeypatch, "started")
     assert (data["status"], data["reason"]) == ("pending", "started")
     assert data[kn.OWNER_REQUEST_FIELD] == REQUEST
-
-
-def test_long_action_has_no_sound_request_to_wait_for():
-    """Речь и пение Химерой идут владельцу исполнения без запроса звука: id пуст - конец звука его не закроет."""
-    plan = decide.decide("speak", _profile(), phrase_id="privet", timbre="male")
-    data = decide.outcome_of(plan, {"stage": "started"}, "").as_data()
-    assert data["status"] == "pending" and data[kn.OWNER_REQUEST_FIELD] == ""
 
 
 def _journal_after_the_tool(data):
@@ -67,9 +68,9 @@ def _journal_after_the_tool(data):
         executor.on_event(owner_event(request, tool_result))
 
     executor = Executor(send)
-    [result] = asyncio.run(executor.run([ToolCall(kn.CHIMERA_TOOL, GROOVE)], Session("personality").snapshot, "t1"))
+    [result] = asyncio.run(executor.run([ToolCall(kn.CHIMERA_TOOL, ASKED)], Session("personality").snapshot, "t1"))
     log = TurnLog()
-    log.begin("t1", 0, "битбокс")
+    log.begin("t1", 0, "изобрази слона")
     log.result("t1", result)
     return log, result
 
@@ -78,17 +79,17 @@ def _said(log):
     return [entry.text() for entry in log.window() if entry.role == ASSISTANT]
 
 
-def test_end_of_the_sound_request_closes_the_record_the_tool_left_going():
-    log, result = _journal_after_the_tool(_clip_data({"stage": "started"}))
+def test_end_of_the_sound_request_closes_the_record_the_tool_left_going(monkeypatch):
+    log, result = _journal_after_the_tool(_clip_data(monkeypatch, "started"))
     assert (result.status, result.reason) == ("pending", "started")
     assert _said(log) == [f"{HEAD} — идёт (started)]"]
     assert action_ended(log, REQUEST, "done") is True
     assert _said(log) == [f"{HEAD} — сделано]"]
 
 
-def test_clip_the_sound_owner_refused_at_once_is_final_and_needs_no_end():
+def test_clip_the_sound_owner_refused_at_once_is_final_and_needs_no_end(monkeypatch):
     """Первое событие - пропуск (занято, файла нет): исход тула итоговый, событие конца его не трогает."""
-    log, result = _journal_after_the_tool(_clip_data({"stage": "skipped", "reason": "busy"}))
+    log, result = _journal_after_the_tool(_clip_data(monkeypatch, "skipped", "busy"))
     assert (result.status, result.reason) == ("rejected", "busy")
     assert action_ended(log, REQUEST, "done") is False
     assert _said(log) == [f"{HEAD} — отказ (busy)]"]

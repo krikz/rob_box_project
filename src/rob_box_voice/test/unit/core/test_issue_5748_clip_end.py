@@ -1,6 +1,7 @@
 """#5748 - клип Химеры доиграл, а в окне хода он навсегда «идёт (started)».
 
-Робот, 14.12.2026 (журнал ``voice-assistant``, реплики текстом в ``/voice/stt/utterance``):
+Робот, 14.12.2026 (журнал ``voice-assistant``, реплики текстом в ``/voice/stt/utterance``). Клипом тогда был битбокс,
+теперь клипами остались крики зверей:
 
     11:46:57.361 [sound_node] ▶️ Играю: beatbox_groove_16k.wav
     11:46:57.381 [dialog_node] 📨 [execute] событие chimera_perform 9f4aaeb33fc5/0 pending started
@@ -27,22 +28,22 @@ from rob_box_dialog.respond import ActionResult  # noqa: E402
 from rob_box_dialog.turn_log import ASSISTANT, TurnLog  # noqa: E402
 from rob_box_voice.core import clip_end, plan_host  # noqa: E402
 
-GROOVE = {"action": "call", "creature": "битбокс", "call": "качающий"}
+TRUMPET = {"creature": "слон", "text": "изобрази слона", "call": "труба"}
 REF = "9f4aaeb3-1c52-4d1e-8a41-000000000001"
-HEAD = "[ответ действием: chimera_perform call (creature: битбокс; call: качающий)"
+HEAD = "[ответ действием: chimera_perform слон (call: труба)"
 GOING = f"{HEAD} — идёт (started)]"
 
 
 def _sounding(ref=REF):
     """Исход ``chimera_perform`` в журнале хода: клип зазвучал, в данных - id запроса звука."""
-    data = {**GROOVE, "status": "pending", "reason": "started", kn.OWNER_REQUEST_FIELD: ref, "route": "clip",
-            "clip": "beatbox_groove_16k.wav", "sang": False}
+    data = {**TRUMPET, "status": "pending", "reason": "started", kn.OWNER_REQUEST_FIELD: ref,
+            "clip": "elephant_trumpet.wav"}
     return ActionResult("t1/0", 0, "personality", kn.CHIMERA_TOOL, kn.TOOL_CLASSES[kn.CHIMERA_TOOL], "pending",
                         "started", data)
 
 
 def _asked(log, ref=REF):
-    log.begin("t1", 0, "битбокс")
+    log.begin("t1", 0, "изобрази слона")
     log.result("t1", _sounding(ref))
     return log
 
@@ -80,7 +81,7 @@ class _Node:
 
 def _event(kind, request_id=REF, reason=""):
     event = M.SoundEvent()
-    event.kind, event.request_id, event.reason, event.sound = kind, request_id, reason, "beatbox_groove_16k.wav"
+    event.kind, event.request_id, event.reason, event.sound = kind, request_id, reason, "elephant_trumpet.wav"
     return event
 
 
@@ -164,7 +165,7 @@ def test_sound_nobody_asked_for_changes_nothing_and_is_not_logged():
 
 
 def test_sound_without_a_request_id_closes_nothing():
-    """Сигнал хода (earcon) идёт без id запроса, и длинное действие Химеры кладёт в данные пустой id."""
+    """Сигнал хода (earcon) идёт без id запроса."""
     node = _Node()
     log = _asked(node._engine.log, ref="")
     assert clip_end.on_sound(node, "finished", "") is False

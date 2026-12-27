@@ -346,8 +346,7 @@ def _collect_module_list_constants(tree: ast.Module) -> dict[str, ast.AST]:
 
 
 #: Tools whose ``description`` property is computed at runtime. Each entry
-#: rebuilds the exact same string from the exact same source. Резолвер Химеры
-#: дописывается ниже, рядом с ``_chimera_action_values``: текст берёт тот же список.
+#: rebuilds the exact same string from the exact same source.
 DYNAMIC_DESCRIPTIONS: dict[str, Any] = {}
 
 
@@ -419,8 +418,9 @@ def _set_styles_values() -> list[str]:
     return list(_knowledge().GEN_STYLES)
 
 
-def _chimera_package():
-    """``chimera_package`` из дерева репо. Без ROS и без ``rob_box_music``: каталог их не импортирует."""
+def _chimera_creature_values() -> list[str]:
+    """``chimera_perform.creature`` — звери, чьи крики лежат в поставке: тот же ``chimera_package.creatures``, что и у
+    тула. Чекаут ``sound_pack/chimera`` деплой монтирует в ``/ws/sound_pack/chimera``."""
     import importlib.util
 
     path = REPO_ROOT / "src" / "rob_box_mcp_tools" / "rob_box_mcp_tools" / "chimera_package.py"
@@ -430,65 +430,7 @@ def _chimera_package():
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
-    return module
-
-
-def _chimera_delivery_dir() -> str:
-    """Чекаут ``sound_pack/chimera`` — тот же каталог, что деплой монтирует в ``/ws/sound_pack/chimera``."""
-    return str(REPO_ROOT / "sound_pack" / "chimera")
-
-
-def _chimera_offer():
-    """``chimera_offer`` из файла пакета пина. Без ROS: описание и поля схемы живут в ядре диалога."""
-    import importlib.util
-
-    path = core_file("rob_box_dialog", "chimera_offer.py")
-    spec = importlib.util.spec_from_file_location("_chimera_offer_for_catalog", path)
-    if spec is None or spec.loader is None:
-        raise ToolSourceError(f"cannot load {path}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-def _chimera_action_values() -> list[str]:
-    """``chimera_perform.action`` — ``enum_values`` поставки, не вторая таблица (ADR-0148, #5152)."""
-    return list(_chimera_package().enum_values(_chimera_delivery_dir())[0])
-
-
-def _chimera_description() -> str:
-    """Текст ``chimera_perform`` из действий поставки — тот же список, что enum ``action``."""
-    return _chimera_offer().perform_description(_chimera_action_values())
-
-
-DYNAMIC_DESCRIPTIONS["chimera_perform"] = _chimera_description  # текст из enum поставки, не вторая копия строки
-
-
-def _chimera_creature_values() -> list[str]:
-    """``chimera_perform.creature`` — существа той же поставки."""
-    return list(_chimera_package().enum_values(_chimera_delivery_dir())[1])
-
-
-def _chimera_call_values() -> list[str]:
-    """``chimera_perform.call`` — вызовы той же поставки."""
-    return list(_chimera_package().enum_values(_chimera_delivery_dir())[2])
-
-
-def _chimera_call_param() -> dict[str, Any]:
-    """``chimera_perform.call`` целиком: enum и описание с парами «существо — вызовы» (#5492).
-
-    Тул строит описание из своего профиля той же ``chimera_package.call_description``; здесь — из того же
-    каталога поставки. Плоские списки существ и вызовов без пар дают модели «птица + писк» и отказ тула.
-    """
-    package = _chimera_package()
-    return {
-        "name": "call",
-        "type": "string",
-        "description": package.call_description(package.read_calls(_chimera_delivery_dir())),
-        "required": False,
-        "enum": _chimera_call_values(),
-    }
+    return list(module.creatures(str(REPO_ROOT / "sound_pack" / "chimera")))
 
 
 def _dialog_knowledge() -> Any:
@@ -554,7 +496,6 @@ def _face_param() -> dict[str, Any]:
 DYNAMIC_PARAMS = {
     ("play_animation", "face"): _face_param,
     ("play_animation", "duration"): _duration_param,
-    ("chimera_perform", "call"): _chimera_call_param,  # enum и пары «существо — вызовы» из поставки
 }
 
 
@@ -579,7 +520,6 @@ DYNAMIC_ENUMS = {
     ("generate_music", "style"): _gen_style_values,
     ("edit_music", "change"): _edit_values,
     ("dj_set", "styles[]"): _set_styles_values,  # ``items`` массива: ключ — имя параметра + «[]»
-    ("chimera_perform", "action"): _chimera_action_values,  # поставка #5152, не литерал speak/sing/play
     ("chimera_perform", "creature"): _chimera_creature_values,
 }
 
