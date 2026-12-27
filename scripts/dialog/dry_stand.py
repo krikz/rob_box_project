@@ -321,7 +321,8 @@ class FakeTools:
             mod = load_memory_tools()
             node = self._stand.ros_node
             self._memory_tools = {"memory_save": mod.MemorySaveTool(node), "memory_search": mod.MemorySearchTool(node),
-                                  "memory_context": mod.MemoryContextTool(node)}
+                                  "memory_context": mod.MemoryContextTool(node),
+                                  "memory_forget": mod.MemoryForgetTool(node)}
         return self._memory_tools[name]
 
     async def execute(self, call: Any) -> ToolResult:
@@ -340,12 +341,13 @@ class FakeTools:
                           is_error=not ok, data=data)
 
     def _dispatch(self, name: str, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
-        if name in ("memory_save", "memory_search", "memory_context"):
+        if name in ("memory_save", "memory_search", "memory_context", "memory_forget"):
             self._stand.touch("memory")
             result = self._memory(name).execute(**args)
             data = dict(result.data or {})
             if not result.success:
-                data = {**data, "status": "rejected", "reason": (result.message or result.error or "error")[:120]}
+                # причина тула (``no_person``, ``needs_forget_confirmation``) главнее его слов: по ней фраза отказа
+                data = {"reason": (result.message or result.error or "error")[:120], **data, "status": "rejected"}
             return bool(result.success), data
         handler = getattr(self, f"_t_{name}", None)
         if handler is None:

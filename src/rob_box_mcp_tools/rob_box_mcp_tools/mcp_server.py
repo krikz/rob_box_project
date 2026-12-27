@@ -117,6 +117,7 @@ from .tools import (
     SetTtsProviderTool,
     ListTtsVoicesTool,
     MemorySaveTool,
+    MemoryForgetTool,
     MemorySearchTool,
     MemoryContextTool,
     RtttlLibrary,
@@ -979,6 +980,7 @@ class MCPServer(Node):
 
         # Memory tools (долгосрочная память + семантический поиск)
         self.registry.register(MemorySaveTool(self))
+        self.registry.register(MemoryForgetTool(self))
         self.registry.register(MemorySearchTool(self))
         self.registry.register(MemoryContextTool(self))
 

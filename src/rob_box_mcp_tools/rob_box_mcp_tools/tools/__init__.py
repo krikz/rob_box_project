@@ -110,6 +110,7 @@ __all__ = [
     "MergePeopleTool",
     # Memory tools
     "MemorySaveTool",
+    "MemoryForgetTool",
     "MemorySearchTool",
     "MemoryContextTool",
     # Music tools

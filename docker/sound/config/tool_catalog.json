@@ -1457,6 +1457,52 @@
       "starts_music": false,
       "execution_type": "medium",
       "event_source": "inproc:voice_memory",
+      "name": "memory_forget",
+      "description": "Стереть из долгосрочной памяти записанное о собеседнике: «забудь, что я люблю чай», «сотри всё, что знаешь обо мне». Стирает только записи того, кто говорит. Одна запись - fact, по вызову на запись; всё - everything=true, согласие «да, забудь» тул спросит сам. Что стёрто, скажет код - сам «забыл» не говори. «Не забудь, …» - это memory_save.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "fact": {
+            "type": "string",
+            "description": "Запись, которую стереть: дословно из speaker_memory.facts или из memory_search. Там её нет - одно-два слова, о чём она.",
+            "default": ""
+          },
+          "everything": {
+            "type": "boolean",
+            "description": "Стереть всё, что записано о собеседнике.",
+            "default": false
+          },
+          "confirm": {
+            "type": "boolean",
+            "description": "Ставит код после «да, забудь» человека.",
+            "default": false
+          },
+          "speaker_id": {
+            "type": "string",
+            "description": "Ставит код: чьи записи стирать."
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "signature": {
+        "params": [],
+        "required": [],
+        "accepts_kwargs": true
+      },
+      "skill": [
+        "memory"
+      ]
+    },
+    {
+      "llm_visible": true,
+      "operator_visible": false,
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "starts_music": false,
+      "execution_type": "medium",
+      "event_source": "inproc:voice_memory",
       "name": "memory_save",
       "description": "Сохранить факт или предпочтение пользователя в долгосрочную память. Используй после того как узнал что-то важное: имя, предпочтение, привычку. Данные сохраняются между сессиями и помогут лучше обслуживать пользователя в будущем.",
       "parameters": {
