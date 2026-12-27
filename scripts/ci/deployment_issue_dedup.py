@@ -985,7 +985,7 @@ WARNING_EXCLUDE_BY_SCOPE = {
         # False (устройство занято?). Используется дефолт firmware."
         # whenever the UAC1.0 ReSpeaker rejects the audio_node-issued
         # high-pass filter control. The fallback to firmware default is
-        # intentional (ADR-0013 §3.5: "USB write timeout / unknown device
+        # intentional (ADR-0013 §6: "USB write timeout / unknown device
         # → log-warning, нода продолжает работать с firmware default").
         # Real audio_node failures (ASLA fatal, JACK
         # ProcessGraphAsyncMaster timeouts that miss recovery, sclang

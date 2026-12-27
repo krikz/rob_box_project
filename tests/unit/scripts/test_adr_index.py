@@ -141,5 +141,27 @@ def test_paths_of_other_repositories_and_of_old_commits_are_left_alone(repo):
     assert problems(repo) == ""
 
 
+def test_links_to_missing_sections_are_found_everywhere(repo):
+    write(
+        repo,
+        "docs/adr/0150-dialog.md",
+        VOICE + "\n## 5. Действия\n\n1. Вопрос.\n\n### 5.5 Срок\n\n**5.5.3 Отказ.** Молча не бывает.\n",
+    )
+    write(repo, "src/node.py", "# ADR-0150 §5, §5.1 и §5.5.3; у снятого раздел не проверить: ADR-0014 §2\n")
+
+    assert problems(repo) == "", "раздел — заголовок, пункт списка или абзац с жирным номером"
+
+    write(repo, "src/node.py", "# срок и отказ (ADR-0150 §5.5, §18.3)\n")
+
+    assert problems(repo) == "src/node.py:1: в ADR-0150 нет раздела 18.3"
+
+
+def test_a_missing_section_may_belong_to_a_removed_decision_with_the_same_number(repo):
+    write(repo, "docs/adr/0014-again.md", VOICE.replace("0150", "0014"))
+    write(repo, "src/node.py", "# почему карточка одна — ADR-0014 §2\n")
+
+    assert "в ADR-0014 нет раздела 2; под этим номером было и снятое — docs/adr/removed.md" in problems(repo)
+
+
 def test_this_repository_keeps_the_order():
     assert adr_index.check(ROOT) == []

@@ -743,7 +743,7 @@ def test_extract_relevant_log_line_ignores_rtabmap_scan_normal_k_transfer() -> N
 
 
 def test_extract_relevant_log_line_ignores_audio_node_hpfonoff_fallback() -> None:
-    """Issue #1680, deploy round-244 (ADR-0013 §3.5): voice-assistant's
+    """Issue #1680, deploy round-244 (ADR-0013 §6): voice-assistant's
     audio_node attempts to apply HPFONOFF (high-pass filter) to the UAC1.0
     ReSpeaker. When the device rejects the write_parameter call (busy or
     unsupported on non-XVF-3000 hardware), the node logs a warning and
