@@ -20,8 +20,6 @@ for _hw in ("pyaudio", "usb", "usb.core", "usb.util", "sounddevice"):
 from rob_box_voice.core import forget_voice  # noqa: E402
 from rob_box_voice.utils.speaker_embeddings import SpeakerDatabase  # noqa: E402
 
-pytestmark = pytest.mark.unit
-
 
 def _voice(index):
     vector = np.zeros(256, dtype=np.float32)
