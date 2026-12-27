@@ -23,7 +23,7 @@ ADR-0022 §4.1 GATE-1 — обязательный acceptance.json (next to scen
 ## Что НЕ меняется
 
 - `check_acceptance()` (per-step) — остаётся, это legacy/расширенный контракт
-  (issue #1396: `expected_keywords`, `response_max_ms`).
+  (issue #1396: `expected_keywords`).
 - ADR-0022 GATE-1 — **top-level aggregate** layer поверх per-step.
 - `--text` single-shot — НЕ требует acceptance.json (smoke-test остаётся
   для fast iteration).
@@ -50,8 +50,6 @@ ADR-0022 §4.1 GATE-1 — обязательный acceptance.json (next to scen
   tools; если хотя бы один не сработал, e2e-done не ставится,
   ADR-0022 §5.3).
 - `must_not_call` — НИ ОДНОГО из них не должно быть вызвано ни в одном шаге.
-- Допустимые дополнительные поля (forward-compat): `expected_keywords`,
-  `response_max_ms`, `must_call_for_renardo_request` (negative control).
 
 ## Архитектура изменений
 

@@ -273,6 +273,27 @@ def test_v2_reply_after_the_aggregate_belongs_to_its_turn():
     assert [t.stt_to_first_tts_ms for t in turns] == pytest.approx([1280.1, 2959.6, 241.0], abs=0.1)
 
 
+def test_first_sound_is_the_reply_heard_not_the_tail_of_the_previous_turn(tmp_path):
+    """A2 — до звука, а не до отправки в синтез. Живой прогон 52070446429 (27.12): 2871 мс до синтеза, 4064 до звука."""
+    story, clock = _turns(
+        tmp_path,
+        ("dialog_node", 1, "🎤 STT: робот расскажи сказку"),
+        ("dialog_node", 2, FORM),
+        ("dialog_node", 3, END),
+        ("tts_node", 4, "🔊 TTS: speech_id=aa1, voice=default, text='Жил-был енот.'"),
+        ("tts_node", 4.1, "🔊 TTS: speech_id=aa2, voice=default, text='Конец.'"),
+        ("tts_node", 5, "🗣️ SpeechEvent started speech_id=aa1 agent=personality"),
+        ("dialog_node", 10, "🎤 STT: робот который час"),
+        ("tts_node", 10.5, "🗣️ SpeechEvent started speech_id=aa2 agent=personality"),
+        ("dialog_node", 11, FORM),
+        ("dialog_node", 12, END),
+        ("tts_node", 12.5, "🔊 TTS: speech_id=bb1, voice=default, text='Полдень.'"),
+        ("tts_node", 14, "🗣️ SpeechEvent started speech_id=bb1 agent=personality"),
+    )
+    assert [story.stt_to_first_sound_ms, clock.stt_to_first_sound_ms] == pytest.approx([4000, 4000])
+    assert "| A2 `stt_to_first_sound_ms`" in turn_metrics.render([story, clock], [])
+
+
 def test_v2_tier1_commands_are_counted():
     lines = logparse.read_lines(V2_FIXTURE)
     assert "(команды кодом, 0 LLM): 1." in turn_metrics.render(logparse.split_turns(lines), lines)

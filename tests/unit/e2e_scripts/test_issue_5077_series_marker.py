@@ -504,12 +504,11 @@ def test_marker_file_is_deployed_with_the_harness():
     Пропущенный файл даёт молчаливую деградацию: source падает, решение
     не определено, и прогон краснеет с диагнозом про робота (класс #1735).
 
-    Отдельного input для id серии нет: у workflow_dispatch потолок 25 inputs,
-    и он уже занят (тест #3972). Id едет в triggered_by_reason маркером
-    series=<id>, который ставит только раннер марафона.
+    Отдельного input для id серии нет: когда его вводили, все 25 inputs workflow_dispatch были заняты. Id едет в
+    triggered_by_reason маркером series=<id>, который ставит только раннер марафона.
     """
     workflow = (REPO_ROOT / ".github" / "workflows" / "L-E2E Voice Test.yml").read_text(encoding="utf-8")
     assert "scp " in workflow and "e2e_series_marker.sh" in workflow
     assert "export E2E_SERIES_ID=" in workflow, "id серии не доходит до харнесса на 249"
     assert "series=[A-Za-z0-9_-]*" in workflow, "id серии не читается из причины диспатча"
-    assert "e2e_series_id:" not in workflow, "26-й input упирается в потолок GitHub"
+    assert "e2e_series_id:" not in workflow, "у id серии один путь - причина диспатча"

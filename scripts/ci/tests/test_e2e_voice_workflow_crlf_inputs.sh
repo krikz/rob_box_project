@@ -113,7 +113,7 @@ fi
 # --- Test 2: env-inputs sanitized (есть CLEAN-переменные) --------------------
 echo ""
 echo "=== Test 2: env-inputs sanitized (есть *_CLEAN переменные) ==="
-for var in SCENARIO_FILE_CLEAN ACCEPTANCE_FILE_CLEAN VOICE_TEXT_CLEAN VOICE_CLEAN PATTERNS_CLEAN RETRIES_CLEAN REACT_WINDOW_CLEAN CHECK_TG_ECHO_CLEAN PR_NUMBER_CLEAN REF_CLEAN; do
+for var in SCENARIO_FILE_CLEAN ACCEPTANCE_FILE_CLEAN VOICE_TEXT_CLEAN VOICE_CLEAN PATTERNS_CLEAN RETRIES_CLEAN REACT_WINDOW_CLEAN CHECK_TG_ECHO_CLEAN; do
     if grep -q "${var}=" "$WORKFLOW"; then
         pass "переменная ${var} присутствует"
     else
@@ -161,18 +161,9 @@ else
     fail "SCENARIO_FILE env" "объявлен только в $_steps_with_env шаге (нужно ≥2)"
 fi
 
-# --- Test 6: model.json использует jq (JSON-safe) ---------------------------
+# --- Test 6: Summary step тоже sanitized ------------------------------------
 echo ""
-echo "=== Test 6: model.json через jq (CR/LF/quote safe) ==="
-if grep -q 'jq -n' "$WORKFLOW"; then
-    pass "jq -n используется для model.json"
-else
-    fail "jq -n для model.json" "не найдено — heredoc ломается на CRLF"
-fi
-
-# --- Test 7: Summary step тоже sanitized ------------------------------------
-echo ""
-echo "=== Test 7: Summary step sanitization ==="
+echo "=== Test 6: Summary step sanitization ==="
 # Берём 50 строк после 'name: Summary' и ищем VOICE_TEXT в env.
 if grep -A50 'name: Summary' "$WORKFLOW" | head -50 | grep -q 'VOICE_TEXT:'; then
     pass "Summary имеет VOICE_TEXT в env"
@@ -180,9 +171,9 @@ else
     fail "Summary env" "VOICE_TEXT не в env Summary"
 fi
 
-# --- Test 8: регрессия — НЕ задето ничего лишнего ----------------------------
+# --- Test 7: регрессия — НЕ задето ничего лишнего ----------------------------
 echo ""
-echo "=== Test 8: регрессия — sanity check структуры ==="
+echo "=== Test 7: регрессия — sanity check структуры ==="
 # Workflow должен остаться валидным YAML (хотя бы минимальная проверка)
 _yaml_lines=$(grep -c '^      - name:' "$WORKFLOW" || true)
 if [ "$_yaml_lines" -ge 20 ]; then

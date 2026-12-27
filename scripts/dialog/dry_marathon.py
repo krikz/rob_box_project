@@ -30,7 +30,7 @@ import re
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE))
@@ -336,15 +336,14 @@ def role_busy(stand: DryStand) -> Any:
 
 def build_real_stand(providers: Sequence[str], workdir: Path, deadline_s: Optional[float], *,
                      variant: str = "A", router: Any = None, memory_path: Optional[Path] = None,
-                     model: str = "", clock: Any = None,
-                     system_patch: Optional[Callable[[str], str]] = None, role_voices: bool = False) -> DryStand:
+                     model: str = "", clock: Any = None, role_voices: bool = False) -> DryStand:
     """Стенд с настоящей цепочкой LLM (ключи из окружения; нет ключа — ``RuntimeError`` от сборки цепочки).
 
     ``variant``/``router`` - кто понимает фразу (``understanding_variants``), ``memory_path`` - постоянная e2e-память
     консоли, ``model`` - модель цепочки (одна на все её провайдеры: у фолбека с другим API свою не задать),
-    ``system_patch`` - правка системного промпта только для стенда (консоль ``--speech-text``), ``role_voices`` -
-    каталог голосов ролей, как у робота (``plan_host.perform_busy``): код даёт героям выступления голоса, и
-    валидатор сверяет число героев с каталогом; без него голоса сегментов не решаются (марафон - как было)."""
+    ``role_voices`` - каталог голосов ролей, как у робота (``plan_host.perform_busy``): код даёт героям выступления
+    голоса, и валидатор сверяет число героев с каталогом; без него голоса сегментов не решаются (марафон - как было).
+    """
     from rob_box_llm.provider import LLMSettings  # noqa: PLC0415
     from rob_box_dialog_host.dialog_v2_ports import CallCounter, assemble_llm  # noqa: PLC0415
 
@@ -354,8 +353,6 @@ def build_real_stand(providers: Sequence[str], workdir: Path, deadline_s: Option
     llm, system = assemble_llm(providers, counter, prompt=robot_prompt(),
                                settings=LLMSettings(model=model) if model else None, log=relay, busy=busy,
                                owners=robot_owners())
-    if system_patch:
-        system = system_patch(system)
     stand = DryStand(llm, counter, system, workdir, variant=variant, router=router, memory_path=memory_path,
                      clock=clock)
     holder.append(stand)

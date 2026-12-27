@@ -41,14 +41,6 @@ CACHE_DIR = Path(os.environ.get("STUDIO_TMP", REPO_ROOT / "docker" / "studio" / 
 # («Источник: …»), поэтому оно обязано быть публичным текстом (channel_lib).
 ROBOT_RUN_SOURCE = "журнал прогонов РОББОКС"
 
-# Сколько раз факт показывали. Счётчик для учёта и для отчёта сессии.
-#
-# Раньше по нему факт уходил в «отложенное» после трёх показов. Теперь отказ —
-# только явный («Мимо»); молчание снимает черновик по TTL (studio_state.
-# expire_stale_drafts) и возвращает факт в pending. Поэтому число показов
-# ограничивать нельзя: это не приговор факту, а счётчик внимания.
-MAX_ATTEMPTS = 3
-
 # Какие темы считаются «видимым изменением» — по ним есть что показать (бриф, шаг 2).
 # Пишем и словами («навигация»), и scope'ами в скобках («fix(nav): …») — в заголовках
 # PR тема живёт во втором, а в теле — в первом.
@@ -267,23 +259,13 @@ def refetch_fact_by_key(repo: str, key: str) -> dict:
     }
 
 
-def partition_facts(facts: list, closed: set) -> tuple:
-    """Разделить факты на показываемые и отложенные.
+def open_facts(facts: list, closed: set) -> list:
+    """Факты, которые ещё можно показать: всё, кроме закрытых — вышедших в канал и отклонённых кнопкой.
 
-    Отложенным раньше становился факт, который показали `MAX_ATTEMPTS` раз и
-    не взяли: молчание приравнивалось к отказу, и событие терялось (разбор
-    11.11, факт `pr:4555` ушёл в deferred после трёх показов).
-
-    Теперь отказ — только ЯВНЫЙ: товарищ Шифу нажал «Мимо», факт попал в
-    `rejected`, а `rejected` входит в `closed` и отсекается здесь. Показ без
-    ответа факт не наказывает: черновик протухает по TTL, факт возвращается
-    в `pending`, и следующая сессия берётся за него снова.
-
-    `deferred` остаётся в отчёте сессии для совместимости, но всегда пуст:
-    отложенных по счётчику показов быть не должно.
+    Сколько раз факт показывали, здесь не смотрим: молчание — не отказ (ADR-0170 §2, разбор 11.11 — факт `pr:4555`
+    потерялся после трёх показов). Показанное уходит в конец очереди баллами (`studio_topic.REPEAT_PENALTY`).
     """
-    fresh = [f for f in facts if not (f.get("key") and f.get("key") in closed)]
-    return fresh, []
+    return [fact for fact in facts if not (fact.get("key") and fact.get("key") in closed)]
 
 
 def covered_from_posts(queue_dir: Path, facts: list) -> set:
@@ -692,20 +674,6 @@ def collect_runs(repo: str, since: str) -> list:
     return facts
 
 
-def _route_goals(text: str) -> int:
-    """Сколько целей маршрута было ПОСТАВЛЕНО: строки журнала с меткой GOAL_START.
-
-    Метка стоит вторым полем после времени: «08:24:17.873 GOAL_START M1 target=…».
-    Сколько из них робот достиг — ``_route_outcome``.
-    """
-    goals = 0
-    for line in (text or "").splitlines():
-        parts = line.split()
-        if len(parts) >= 2 and parts[1] == "GOAL_START":
-            goals += 1
-    return goals
-
-
 ROUTE_SUCCESS = ("STATUS_SUCCEEDED", "SUCCEEDED")  # result= у GOAL_END, когда робот дошёл до цели
 
 
@@ -749,7 +717,6 @@ def _read_json(path: Path) -> dict:
 # времени, номера ревизии и отладочной метки) и берём одного представителя
 # группы. Настоящие прогоны depot4495 и depot4682 — разные корни, поэтому
 # остаются каждый своим фактом (ADR-0171, раздел 2а).
-DEBUG_MARKERS = ("debug", "diag", "recur")
 DEBUG_SEGMENT_RE = re.compile(r"^(?:debug|diag|recur\d*)$")
 RUN_TS_RE = re.compile(r"_\d{8}T\d{6}Z$")
 RUN_REV_RE = re.compile(r"_r\d+$")
@@ -1148,40 +1115,11 @@ def collect_new_files(repo_root: Path, since: str) -> list:
     return facts
 
 
-def load_state(path: Path) -> dict:
-    """Совместимость: состояние читает общий модуль studio_state."""
-    return st.load_state(path)
-
-
-def _unused_load_state(path: Path) -> dict:
-    if not path.exists():
-        return {}
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (ValueError, OSError):
-        return {}
-
-
-def save_last_session(path: Path, when: str) -> None:
-    state = st.load_state(path)
-    state["last_session"] = when
-    st.save_state(path, state)
-
-
-def save_state(path: Path, state: dict) -> None:
-    """Сохранить состояние атомарно."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(path)
-
-
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--repo", default=os.environ.get("GH_REPO", DEFAULT_REPO))
     ap.add_argument("--state", type=Path, default=DEFAULT_STATE)
     ap.add_argument("--since", help="метка прошлой сессии (ISO); по умолчанию — из state.json или сутки назад")
-    ap.add_argument("--no-save", action="store_true", help="не обновлять метку сессии (пробный запуск)")
     args = ap.parse_args()
 
     state = st.load_state(args.state)
@@ -1271,11 +1209,7 @@ def main() -> int:
                 facts.append(fact)
         print(f"восстановлено потерянных фактов: {len(lost)}", file=sys.stderr)
 
-    fresh, deferred = partition_facts(facts, closed)
-
-    if not args.no_save:
-        state["deferred"] = sorted(set(state.get("deferred", [])) | set(deferred))
-        st.save_state(args.state, state)
+    fresh = open_facts(facts, closed)
 
     payload = {
         "since": since,
@@ -1284,7 +1218,6 @@ def main() -> int:
         "visible_facts": [f for f in fresh if f.get("visible")],
         "fact_count": len(fresh),
         "closed_count": len(closed),
-        "deferred": sorted(set(deferred)),
         "withdrawn": sorted(set(withdrawn)),
     }
     print(json.dumps(payload, ensure_ascii=False, indent=2))

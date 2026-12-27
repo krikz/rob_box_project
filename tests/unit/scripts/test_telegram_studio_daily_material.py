@@ -134,10 +134,10 @@ def test_expired_draft_button_answers_not_crashes():
 # ------------------------------------------------------------------ 2. Игнор ≠ отказ
 
 
-def test_shown_but_ignored_fact_is_not_deferred():
-    """Показ без ответа не отправляет факт в deferred.
+def test_shown_but_ignored_fact_stays_open():
+    """Показ без ответа факта не закрывает.
 
-    Отказ — только явный («Мимо»). Раньше три показа равнялись отказу, и
+    Отказ — только явный («Отклонить»). Раньше три показа равнялись отказу, и
     факт `pr:4555` исчез из ленты навсегда.
     """
     facts = [
@@ -145,11 +145,9 @@ def test_shown_but_ignored_fact_is_not_deferred():
         _fact("pr:4600"),
     ]
 
-    fresh, deferred = facts_mod.partition_facts(facts, set())
-
     # Факт, который показывали много раз, но НЕ отклоняли, — показывается снова.
-    assert "pr:4555" not in deferred
-    assert "pr:4555" in {f["key"] for f in fresh}
+    assert [fact["key"] for fact in facts_mod.open_facts(facts, set())] == ["pr:4555", "pr:4600"]
+    assert [fact["key"] for fact in facts_mod.open_facts(facts, {"pr:4555"})] == ["pr:4600"]
 
 
 def test_attempts_do_not_grow_per_show_of_same_post():
@@ -165,7 +163,7 @@ def test_attempts_do_not_grow_per_show_of_same_post():
 
 
 def test_rejected_fact_stays_closed():
-    """Явный отказ («Мимо») закрывает факт: обратно он не возвращается."""
+    """Явный отказ («Отклонить») закрывает факт: обратно он не возвращается."""
     state = {"pending": [{"key": "pr:4555"}]}
 
     st.mark_rejected(state, {"pr:4555"}, _iso(datetime.now(timezone.utc)))

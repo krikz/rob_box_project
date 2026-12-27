@@ -14,7 +14,7 @@ SCRIPT = REPO / "scripts" / "observability" / "log_watch_daily.sh"
 def test_the_daily_wrapper_is_valid_bash_and_takes_the_core_of_the_pin():
     assert subprocess.run(["bash", "-n", str(SCRIPT)], capture_output=True).returncode == 0
     text = SCRIPT.read_text(encoding="utf-8")
-    assert "install_dialog_core.sh" in text and "docker/sound/voice_assistant/Dockerfile" in text
+    assert "install_dialog_core.sh" in text
     assert "--send-tg" not in text, "в Telegram смотритель без слова владельца не пишет"
     assert "--cases" in text and "--json" in text
 

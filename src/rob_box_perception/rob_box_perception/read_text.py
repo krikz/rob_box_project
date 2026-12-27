@@ -53,6 +53,8 @@ PLACE_MAX_CHARS = 60
 WHAT_MAX_CHARS = 120
 #: Рамка в ответе модели - в тысячных долях ширины и высоты кадра.
 BOX_SCALE = 1000
+#: Рамка ближе этого к краю кадра - надпись видна не вся, доли кадра: у обрезанной модель ставит 0,993-1.
+FRAME_EDGE = 0.01
 
 #: Наклон таблички мерим по полосе шире рамки во столько раз: стена вокруг таблички - в той же плоскости.
 PLANE_WIDEN = 1.4
@@ -180,12 +182,19 @@ def level_of(camera: Camera) -> Level:
     )
 
 
+def cut_off(box: Optional[Sequence[float]]) -> bool:
+    """Ушла ли надпись за край кадра. На стенде из «УЧЕБНЫЙ КОРПУС» так вышло «БОКС Й КОРПУС»."""
+    return box is not None and (min(box) <= FRAME_EDGE or max(box) >= 1.0 - FRAME_EDGE)
+
+
 def spot_of(view: View, box: Optional[Sequence[float]], camera: Optional[Camera]) -> Dict[str, Any]:
     """Где надпись от камеры по полу, м: ``ahead_m`` вперёд, ``right_m`` вправо, ``up_m`` вверх, ``width_m`` ширина;
     ``slope`` - на сколько метров табличка уходит вдаль на метр вправо, ``None`` - наклон не измерить. Места нет -
     ``trouble`` с причиной."""
     if box is None:
         return {"trouble": "нет рамки"}
+    if cut_off(box):  # середины у неё не видно, и слово - не то, что написано
+        return {"trouble": "видна не вся"}
     if camera is None:
         return {"trouble": "как стоит камера, неизвестно"}
     height, width = view.rgb.shape[:2]
@@ -292,6 +301,8 @@ class TextReader:
         camera = self._camera(chosen.frame_id) if result.get("texts") else None
         for row in result.get("texts", ()):
             row["spot"] = spot_of(chosen, row["box"], camera)
+            if cut_off(row["box"]):  # человеку скажем «видна не вся»: слова с неё обрезаны
+                row["place"] = ", ".join(filter(None, (row["place"], "видна не вся")))
         self._keep(result, archive, frames[0])
         return result
 

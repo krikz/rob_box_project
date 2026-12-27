@@ -13,13 +13,11 @@
 
 from __future__ import annotations
 
-import argparse
 import base64
 import json
 import os
 import re
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -681,34 +679,6 @@ def media_line(idea: dict) -> str:
     return "; ".join(parts)
 
 
-def build_prompt(facts: list, rules: str, media_ref: str = "") -> str:
-    """Промпт: только факты и правила, никаких просьб «придумай».
-
-    По брифу сначала в личку уходит СПИСОК ИДЕЙ, а не готовые посты: текст пишется
-    позже, только для идеи, которую Шифу взял. Поэтому здесь body_html не просим.
-    """
-    return (
-        "Ты готовишь СПИСОК ИДЕЙ для Telegram-канала проекта робота. У тебя есть только "
-        "факты ниже и правила канала. НИЧЕГО, чего нет в фактах, ты не пишешь: ни новых "
-        "чисел, ни новых имён, ни предположений. Если фактов мало — верни пустой массив ideas.\n\n"
-        f"ПРАВИЛА КАНАЛА:\n{rules}\n\n"
-        "В постах не пиши внутреннюю кухню проекта: номера PR и issue, имена "
-        "веток, файлы и пути репозитория. Пиши про то, что изменилось для "
-        "робота и для читателя.\n\n"
-        f"ФАКТЫ (источник каждого обязателен):\n{extract_fact_text(facts)}\n\n"
-        f"МЕДИА: {media_ref or 'готового медиа нет — в поле media_ref оставь пустым'}\n\n"
-        "Верни СТРОГО JSON без пояснений:\n"
-        '{"ideas": [{"id": "i1", "title": "о чём пост — одна строка", '
-        '"facts": ["использованные факты"], "show": "что показать: готовое медиа из '
-        'репозитория, инфографика или «нужна съёмка»", "deadline": "примерный срок", '
-        '"media_ref": "путь к готовому медиа или пустая строка"}]}\n\n'
-        "Требования: title — до 80 знаков, без кавычек; facts — только точные формулировки "
-        "фактов выше, иначе идея будет отклонена; show — что именно показать читателю; "
-        "deadline — когда лучше опубликовать (например «на следующей неделе»); "
-        "media_ref — путь к файлу из репозитория, если он уже готов, иначе пустая строка."
-    )
-
-
 def call_minimax(
     prompt: str,
     model: str = DEFAULT_MODEL,
@@ -802,39 +772,6 @@ def _fact_numbers(fact: dict) -> set:
 def _fact_refs(fact: dict) -> set:
     """Номера PR/issue из источника факта: «PR #4502» — их можно упоминать в тексте."""
     return set(re.findall(r"#(\d{1,6})\b", fact.get("source") or ""))
-
-
-def _claim_matches_fact(claim: str, fact_claim: str) -> bool:
-    """Совпадает ли источник, указанный моделью, с фактом.
-
-    Модель цитирует факт — но не может его ДОПИСАТЬ. Раньше сверка шла
-    по префиксу в обе стороны, и приписка «12 м, Саша рад» проходила:
-    начиналась с факта «12 м», а значит «содержала» его. Теперь приписка
-    с именем или числом, которых в факте нет, — уже не совпадение.
-    """
-    raw_claim = (claim or "").strip()
-    raw_fact = (fact_claim or "").strip()
-    low_claim = raw_claim.lower()
-    low_fact = raw_fact.lower()
-    if not low_claim or not low_fact:
-        return False
-    if low_fact.startswith(low_claim):
-        # Модель процитировала часть факта — законно.
-        return True
-    if not low_claim.startswith(low_fact):
-        return False
-    cut = len(raw_fact)
-    tail = raw_claim[cut:]
-    if not tail.strip(" ,;:-—."):
-        return True
-    # Хвост есть — проверяем, что в нём нет придуманного: чисел и имён.
-    if re.search(r"\d", tail):
-        return False
-    if re.search(r"[А-ЯЁ][а-яё]{1,}", tail):
-        return False
-    if re.search(r"\b(?:раз|два|три|четыре|пять|шесть|семь|восемь|девять|десять)\b", tail):
-        return False
-    return True
 
 
 # Частые русские имена: слово из этого списка — человек, а не термин.
@@ -1093,29 +1030,6 @@ def check_against_facts(body: str, facts: list, own_facts: Optional[list] = None
     return problems
 
 
-def match_fact_keys(idea: dict, facts: list) -> list:
-    """Ключи фактов, которые идея действительно использует.
-
-    Модель возвращает тексты утверждений, а не ключи. Сопоставляем по началу текста:
-    если утверждение модели начинается с утверждения факта — факт использован.
-    """
-    used = []
-    for claim in idea.get("facts") or []:
-        claim = (claim or "").strip().lower()
-        if not claim:
-            continue
-        for fact in facts:
-            fact_claim = (fact.get("claim") or "").strip().lower()
-            if not fact_claim:
-                continue
-            if claim.startswith(fact_claim[:60]) or fact_claim.startswith(claim[:60]):
-                key = fact.get("key")
-                if key and key not in used:
-                    used.append(key)
-                break
-    return used
-
-
 def extract_tags(body: str) -> list:
     """Хештеги из текста — по порядку появления, только из словаря канала.
 
@@ -1141,39 +1055,6 @@ def with_tags(body: str, tags: list) -> str:
         lines[-1] = f"{last} {' '.join(missing)}"
         return "\n".join(lines)
     return body.rstrip() + "\n\n" + " ".join(missing)
-
-
-def validate_idea(idea: dict, facts: list) -> list:
-    """Проверка идеи кодом: тема, источники, что показать, срок.
-
-    Идея — это ещё не пост: текста в ней нет by design (бриф: сначала список идей).
-    Поэтому проверяем то, что в идее есть.
-    """
-    problems = []
-    title = (idea.get("title") or "").strip()
-    if not title:
-        problems.append("пустая тема идеи")
-    elif len(title) > 120:
-        problems.append(f"тема {len(title)} знаков, много")
-    if not (idea.get("facts") or []):
-        problems.append("у идеи нет фактов")
-    # Поле facts из ответа модели проверяем: Шифу не должен увидеть выдуманные источники.
-    for claim in idea.get("facts") or []:
-        claim = (claim or "").strip().lower()
-        if not claim:
-            continue
-        known = any(_claim_matches_fact(claim, (fact.get("claim") or "").strip()) for fact in facts)
-        if not known:
-            problems.append(f"источник «{claim[:40]}» не найден среди фактов")
-    title = (idea.get("title") or "").strip()
-    if title:
-        # Заголовок — тоже текст для читателя: имя или ключ в нём недопустимы.
-        problems += check_against_facts(title, facts)
-    if not (idea.get("show") or "").strip():
-        problems.append("не сказано, что показать")
-    if not (idea.get("deadline") or "").strip():
-        problems.append("не назван примерный срок")
-    return problems
 
 
 def validate_post(
@@ -1485,70 +1366,3 @@ def check_why(why: str, facts: list, own_facts: Optional[list] = None) -> list:
             problems.append(f"в why {what}")
     problems += [f"why: {p}" for p in check_against_facts(why, facts, own_facts=own_facts)]
     return problems
-
-
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--facts", type=Path, required=True, help="JSON с фактами (вывод studio_facts.py)")
-    ap.add_argument("--out", type=Path, help="куда записать идеи (JSON)")
-    ap.add_argument("--model", default=DEFAULT_MODEL)
-    ap.add_argument("--repo-root", type=Path, default=REPO_ROOT)
-    ap.add_argument("--produce", type=Path, help="JSON с одной согласованной идеей: написать текст поста")
-    ap.add_argument("--instruction", default="", help="правка текста (кнопки итерации)")
-    args = ap.parse_args()
-
-    data = json.loads(args.facts.read_text(encoding="utf-8"))
-    facts = data.get("facts", data) if isinstance(data, dict) else data
-    visible_facts = [f for f in facts if f.get("visible")]
-
-    # Режим производства: пишем текст поста по согласованной идее.
-    if args.produce:
-        idea = json.loads(args.produce.read_text(encoding="utf-8"))
-        if isinstance(idea, dict) and "idea" in idea:
-            idea = idea["idea"]
-        # Факты идеи — по её ключам, а не по всем: текст должен опираться на своё.
-        keys = set(idea.get("fact_keys") or [])
-        own = [f for f in facts if f.get("key") in keys] or visible_facts
-        result = produce_post(idea, own, model=args.model, repo_root=args.repo_root)
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0 if result.get("ok") else 1
-
-    if not visible_facts:
-        payload = {"ideas": [], "reason": "нет видимых фактов — показывать нечего"}
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
-        return 0
-
-    prompt = build_prompt(visible_facts, load_rules(args.repo_root))
-    result = call_minimax(prompt, model=args.model)
-    if "error" in result:
-        print(json.dumps({"ideas": [], "error": result["error"]}, ensure_ascii=False, indent=2))
-        return 1
-
-    ideas = result.get("ideas") or []
-    # Идентификатор задаёт код: модель каждый раз начинает с «i1», и идеи разных сессий
-    # слипались бы в одну. Префикс с датой сессии делает их разными и узнаваемыми.
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
-    checked = []
-    for index, idea in enumerate(ideas, start=1):
-        idea = dict(idea)
-        idea["id"] = f"i{stamp}-{index}"
-        # Ключи фактов: по ним студия поймёт, что событие уже показано.
-        idea["fact_keys"] = match_fact_keys(idea, visible_facts)
-        # Полные факты идеи: нужны, чтобы поставить событие в ожидание
-        # (иначе оно предлагалось бы снова каждую сессию).
-        idea["fact_dicts"] = [f for f in visible_facts if f.get("key") in set(idea["fact_keys"])]
-        problems = validate_idea(idea, visible_facts)
-        idea["problems"] = problems
-        idea["ok"] = not problems
-        checked.append(idea)
-    payload = {"ideas": checked, "fact_count": len(visible_facts)}
-    text = json.dumps(payload, ensure_ascii=False, indent=2)
-    if args.out:
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(text, encoding="utf-8")
-    print(text)
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

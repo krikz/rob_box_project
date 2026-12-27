@@ -707,7 +707,7 @@ def test_without_a_draft_the_answer_does_not_send_him_to_a_button(env, monkeypat
     assert not st.load_state(path).get("pending_request"), "предлагать кнопку не над чем — просьба не запоминается"
 
     plain = {"answer": "Скан — хорошая тема для поста.", "offer": "none"}
-    monkeypatch.setattr(studio, "run_reply_agent", lambda text, idea: json.dumps(plain, ensure_ascii=False))
+    monkeypatch.setattr(studio, "run_reply_agent", lambda text, draft_id: json.dumps(plain, ensure_ascii=False))
     studio.reply_to_shifu(bot, path, "Как тебе скан?", out=quiet)
     assert bot.calls[-1][1] == "Скан — хорошая тема для поста.", "ответ без кнопок не трогаем"
 

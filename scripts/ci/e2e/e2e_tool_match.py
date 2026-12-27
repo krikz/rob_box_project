@@ -966,17 +966,12 @@ def count_end_failures(logs: str, min_end: int) -> list:
     return ["count reaches %d, need at least %d (#4077 n802: silent cut)" % (reach, int(min_end))]
 
 
-def step_verdict(acc: dict, logs: str, *, label: str = "", timing_path: str = "") -> dict:
+def step_verdict(acc: dict, logs: str, *, label: str = "") -> dict:
     """Вердикт ``acceptance`` шага по логу шага: те же правила, что исполняет ``check_acceptance`` на роботе.
 
     ``acc`` — блок ``acceptance`` шага сценария, ``logs`` — лог шага (дампы LLM-запроса и ответа режутся
-    здесь, #3860, #4694),
-    ``timing_path`` — ``timing.json`` харнесса для ``response_max_ms`` (пусто — не проверяется). Результат — словарь
-    ``acceptance.json`` (``pass``, ``reason``, поля диагностики).
+    здесь, #3860, #4694). Результат — словарь ``acceptance.json`` (``pass``, ``reason``, поля диагностики).
     """
-    import json  # noqa: PLC0415
-    import os  # noqa: PLC0415
-
     logs = strip_llm_request_dump(logs)
     expected_call = acc.get("expected_tool_calls", []) or []
     must_not = acc.get("must_not_call", []) or []
@@ -995,7 +990,6 @@ def step_verdict(acc: dict, logs: str, *, label: str = "", timing_path: str = ""
             continue
         discovery_tools.append(_dt)
     voice_changed_req = bool(acc.get("voice_changed", False))
-    response_max_ms = acc.get("response_max_ms", 0) or 0
 
     recognized = ""
     m = re.search(r"✅ ПРИНЯТО(?: \([^)]*\))?:\s*(.+)", logs)
@@ -1054,14 +1048,6 @@ def step_verdict(acc: dict, logs: str, *, label: str = "", timing_path: str = ""
                 + ", ".join(f"{v}->{d}" for v, _p, d in set_voice_matches)
             )
 
-    measured_ms = None
-    if timing_path and os.path.exists(timing_path):
-        try:
-            with open(timing_path, encoding="utf-8") as fh:
-                measured_ms = json.load(fh).get("metrics_ms", {}).get("total_latency_ms")
-        except Exception:  # noqa: BLE001 — нет timing.json: response_max_ms не проверяется
-            pass
-
     failures: list = []
     if missing_expected:
         failures.append(f"expected tool calls not invoked: {missing_expected}")
@@ -1088,8 +1074,6 @@ def step_verdict(acc: dict, logs: str, *, label: str = "", timing_path: str = ""
     failures.extend(registration_fail)
     if not voice_change_ok:
         failures.append(voice_change_detail)
-    if response_max_ms and measured_ms and measured_ms > response_max_ms:
-        failures.append(f"response time {measured_ms}ms > max {response_max_ms}ms")
     return {
         "label": label,
         "expected_tool_calls": expected_call,
@@ -1121,8 +1105,6 @@ def step_verdict(acc: dict, logs: str, *, label: str = "", timing_path: str = ""
         "voice_changed": voice_changed_req,
         "voice_change_ok": voice_change_ok,
         "voice_change_detail": voice_change_detail,
-        "response_max_ms": response_max_ms,
-        "measured_total_ms": measured_ms,
         "pass": not failures,
         "reason": "; ".join(failures) if failures else "all checks passed",
     }

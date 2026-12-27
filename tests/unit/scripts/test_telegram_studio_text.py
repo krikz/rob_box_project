@@ -158,7 +158,8 @@ def test_call_minimax_parses_json(monkeypatch):
 
         @staticmethod
         def json():
-            return {"choices": [{"message": {"content": '{"ideas": [{"id": "i1"}]}'}, "finish_reason": "stop"}]}
+            content = '{"body_html": "текст", "tags": []}'
+            return {"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}
 
     class FakeRequests:
         @staticmethod
@@ -167,7 +168,7 @@ def test_call_minimax_parses_json(monkeypatch):
 
     monkeypatch.setitem(sys.modules, "requests", FakeRequests)
     result = text_mod.call_minimax("тест", api_key="k")
-    assert result["ideas"][0]["id"] == "i1"
+    assert result["body_html"] == "текст"
 
 
 def test_call_minimax_reports_empty_content(monkeypatch):
@@ -253,31 +254,6 @@ def test_api_key_in_text_is_rejected():
     body = "Ключ sk-abcdefghijklmnopqrstuvwxyz1234567890 в конфиге"
     problems = text_mod.validate_post(body, ["#роббокс"], make_facts())
     assert any("ключ API" in p for p in problems)
-
-
-def test_idea_without_show_or_deadline_is_rejected():
-    """По брифу у идеи есть «что показать» и «примерный срок»."""
-    idea = {
-        "title": "Тема",
-        "facts": ["Сторож локализации не считает потерю опоры успехом"],
-        "show": "",
-        "deadline": "",
-    }
-    problems = text_mod.validate_idea(idea, make_facts())
-    assert any("что показать" in p for p in problems)
-    assert any("срок" in p for p in problems)
-
-
-def test_idea_with_invented_source_is_rejected():
-    """Поле facts модели проверяется: выдуманный источник — не источник."""
-    idea = {
-        "title": "Тема",
-        "facts": ["Андрей переписал навигацию"],
-        "show": "скриншот",
-        "deadline": "на следующей неделе",
-    }
-    problems = text_mod.validate_idea(idea, make_facts())
-    assert any("не найден среди фактов" in p for p in problems)
 
 
 # --- 20.12: пост по видео Шифу дважды отбит за «Nokia» и хештеги только полем tags ----------------

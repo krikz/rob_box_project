@@ -28,7 +28,7 @@ import ast
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 _TS_LINE = re.compile(
     r"^\[(?P<node>[^\]]+)\] \[(?P<level>[A-Z]+)\] \[(?P<ts>\d+\.\d+)\] \[[^\]]*\]: (?P<msg>.*)$"
@@ -44,6 +44,8 @@ TURN_AGGREGATE_MARK = "📊 [turn]"
 SUPERVISOR_END_MARK = "🛰 [tars-v2] request="
 LLM_REQUEST_MARK = "🔎 LLM REQUEST START"
 TTS_MARK = "🔊 TTS: speech_id="
+#: Реплика зазвучала (нода речи). Между ``🔊 TTS`` и ею — синтез: у потокового MiniMax около секунды.
+SPEECH_STARTED_MARK = "SpeechEvent started"
 LLM_OUTPUT_MARK = "📤 LLM OUTPUT:"
 CODE_PHRASE_MARK = "фраза кода вместо ответа модели:"
 #: Записи бэклога, отданные LLM в ход: до ADR-0150 PR-5 — блок «flushed», после — снимок ``recent_unaddressed`` (≤ 1),
@@ -69,6 +71,7 @@ _PROMPT_OVER = re.compile(r" over=(\S+)")
 _TTS_TEXT = re.compile(r"text='(?P<text>.*)$")
 _QUOTED_TAIL = re.compile(r"'(?P<text>.*)$")
 _LLM_CALLS = re.compile(r"llm_calls=(\d+)")
+_SPEECH_ID = re.compile(r"speech_id=(\w+)")
 _TURN_AGENT = re.compile(r"\bagent=(\S+)")
 
 
@@ -115,6 +118,7 @@ class Turn:
     tools_failed: List[str] = field(default_factory=list)
     first_tts_ts: Optional[float] = None
     first_tts_line: Optional[int] = None
+    first_sound_ts: Optional[float] = None
     tts_texts: List[Tuple[int, str]] = field(default_factory=list)
     backlog_entries: int = 0
     speeches: List[Speech] = field(default_factory=list)
@@ -130,6 +134,13 @@ class Turn:
         if self.stt_ts is None or self.first_tts_ts is None:
             return None
         return (self.first_tts_ts - self.stt_ts) * 1000.0
+
+    @property
+    def stt_to_first_sound_ms(self) -> Optional[float]:
+        """A2 (ADR-0150 §14): от распознанной фразы до первого звука ответа, мс."""
+        if self.stt_ts is None or self.first_sound_ts is None:
+            return None
+        return (self.first_sound_ts - self.stt_ts) * 1000.0
 
 
 def read_lines(path: Path) -> List[LogLine]:
@@ -189,6 +200,7 @@ def _group_speeches(items: Sequence[Tuple[int, str, str]]) -> List[Speech]:
 
 def _fill_window(turn: Turn, window: Sequence[LogLine]) -> None:
     speech_items: List[Tuple[int, str, str]] = []
+    own_speech: Set[str] = set()  # реплики этого хода: в его окне может зазвучать и хвост прошлого
     in_turn = False
     for line in window:
         msg = line.msg
@@ -224,6 +236,12 @@ def _fill_window(turn: Turn, window: Sequence[LogLine]) -> None:
                 turn.tts_texts.append((line.lineno, speech[1]))
                 if turn.first_tts_ts is None and line.ts is not None:
                     turn.first_tts_ts, turn.first_tts_line = line.ts, line.lineno
+        speech_id = _SPEECH_ID.search(msg)
+        if speech_id and TTS_MARK in msg:
+            own_speech.add(speech_id[1])
+        elif speech_id and SPEECH_STARTED_MARK in msg and speech_id[1] in own_speech:
+            if turn.first_sound_ts is None:
+                turn.first_sound_ts = line.ts
     turn.speeches = _group_speeches(speech_items)
 
 

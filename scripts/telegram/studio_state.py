@@ -19,9 +19,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator, Optional
 
-# Сколько раз факт можно предлагать, прежде чем он станет отложенным.
-MAX_ATTEMPTS = 3
-
 # Сколько ждать ответа на черновик, прежде чем он протухнет (ADR-0170).
 #
 # Разбор 11.11: черновик p20261109-810 провисел в proposed с 09.11, товарищ Шифу
@@ -106,8 +103,8 @@ def draft_seen_at(record: dict) -> Optional[datetime]:
 
 
 def default_state() -> dict:
-    """Состояние по умолчанию: смещение getUpdates, список идей, словарь постов."""
-    return {"offset": 0, "ideas": [], "posts": {}, "messages": []}
+    """Состояние по умолчанию: смещение getUpdates, словарь постов, разговор."""
+    return {"offset": 0, "posts": {}, "messages": []}
 
 
 def load_state(path: Path) -> dict:
@@ -228,15 +225,10 @@ def keep_collected(state: dict, facts: list, closed: Optional[set] = None) -> No
 
 
 def save_pending(state: dict, facts: list, post_id: str = "") -> None:
-    """Запомнить факты, которые ушли в идеи: их событие ещё не показано.
+    """Запомнить факты, которые ушли в черновик: их событие ещё не показано читателю.
 
-    Счётчик `attempts` растёт на КАЖДЫЙ показ. Раньше по нему же факт уходил
-    в `deferred` после трёх показов, то есть игнор товарища Шифа приравнивался
-    к отказу и событие терялось (разбор 11.11, факт pr:4555).
-
-    Теперь отказ — только явный: товарищ Шифу нажал «Мимо» (mark_rejected).
-    Показы считаем, но в `deferred` по ним не уводим — протухший черновик
-    возвращает факт в pending (expire_stale_drafts).
+    Счётчик `attempts` растёт на КАЖДЫЙ показ, но факта не отнимает: отказ — только явный, кнопкой «Отклонить»
+    (mark_rejected), а протухший черновик возвращает факт в pending (expire_stale_drafts, ADR-0170 §2).
     """
     pending = {f.get("key"): f for f in state.get("pending", [])}
     for fact in facts:
@@ -337,8 +329,3 @@ def mark_rejected(state: dict, keys: set, when: Optional[str] = None) -> None:
     for key in keys:
         rejected[key] = {"at": when or now_iso()}
     drop_pending(state, keys)
-
-
-def defer_exhausted(state: dict, keys: set) -> None:
-    """Отложить факты, которые предлагали слишком много раз."""
-    state["deferred"] = sorted(set(state.get("deferred", [])) | set(keys))

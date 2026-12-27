@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -108,7 +109,21 @@ def test_marathon_reads_value_from_act_log(tmp_path):
     assert p.stdout.decode().strip() == "deaf:2,no_speech:1", p
 
 
+def test_the_core_is_there_before_the_detectors():
+    """С 22.12 копии ядра в репозитории нет: шаг падал на импорте, а в артефакт ехал отчёт прошлого прогона."""
+    step = WORKFLOW.split("name: Turn-failure verdicts", 1)[1].split("- name:", 1)[0]
+    assert step.index("install_dialog_core.sh") < step.index("turn_failures_summary.py")
+    assert "$ART_DIR/turn_failures.json" in step
+
+
+def test_a_run_keeps_its_files_to_itself():
+    """/tmp раннера живёт между прогонами: файл с общим именем уезжал бы в чужой артефакт."""
+    workflow = WORKFLOW.replace("${{ github.run_id }}", "${RID}")
+    pushed = set(re.findall(r"\$\{E2E_HOST\}:/tmp/([\w.]+)", workflow))  # харнесс кладётся на katana заново
+    for name in set(re.findall(r"/tmp/((?:voice_)?e2e_[^\s\"'*:;)/]+)", workflow)):
+        own = "${RID}" in name or "${RUN_ID}" in name
+        assert own or name in pushed or name == "e2e_core_venv", f"/tmp/{name} — общее имя"
+
+
 def test_workflow_and_marathon_are_wired():
-    assert "scripts/ci/e2e/turn_failures_summary.py" in WORKFLOW
-    assert 'cp -f /tmp/e2e_turn_failures.json "$ART_DIR/turn_failures.json"' in WORKFLOW
     assert 'marathon_summary_value "$act_log" turn_failures' in MARATHON and "turn_failures.tsv" in MARATHON
