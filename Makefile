@@ -1,11 +1,9 @@
-# Rob_Box — короткие цели: гард CC, сводка STT, сборка и проверки CI локально.
+# Rob_Box — короткие цели: гард CC, сборка и проверки CI локально.
 # (Цели test-tts* ушли вместе с копией ядра: тесты провайдера MiniMax TTS гоняет CI
 # репозитория ядра krikz/rob_box_dialog_core, #4932.)
 #
 # Targets:
 #   make lint-cc          — run the ADR-0145 CC-budget guard locally (CI mirror).
-#   make stt-tars-stats   — empirical STT-distortion summary for helm
-#                           wake-word «ТАРС» (ADR-0114 §2.3).
 #
 # Сборка и анализ — ТЕМ ЖЕ кодом, что в CI (run 36351952819):
 #   make build-list                  — что можно собрать (из docker/build-manifest.yaml)
@@ -18,14 +16,12 @@
 #   make audit                       — G-Architecture Audit (статическая часть)
 #   make ci WF='G-Run Tests' [JOB=…] — любой workflow; CI_FLAGS='--with-install --step …'
 
-.PHONY: lint-cc stt-tars-stats help \
+.PHONY: lint-cc help \
         build-list build-base build build-all build-help ci-list ci lint audit
 
 help:
 	@echo "Available targets:"
 	@echo "  make lint-cc            Run ADR-0145 CC-budget guard (src/rob_box_*)"
-	@echo "  make stt-tars-stats     Empirical STT-distortion summary for helm wake-word «ТАРС» (ADR-0114)."
-	@echo "                            Pass JSONL=<path> and/or YAML=<path>. Use --diff for candidates."
 	@echo ""
 	@echo "Build (same engine as CI: scripts/build/build.py → buildx_build.sh):"
 	@echo "  make build-list | build-base [BASE=x] | build SERVICE=x | build PI=vision | build-all"
@@ -39,15 +35,6 @@ help:
 # that shrinks a grandfathered method.
 lint-cc:
 	python scripts/lint/cc_budget.py
-
-# ADR-0114 §2.3 — сухая сводка STT-семплов «ТАРС» с шлема (без правок YAML).
-# Требует:  ROBBOX_STT_COLLECT=1 при работе stt_node + наличие JSONL.
-# Пример:   JSONL=data/stt_tars_samples.jsonl make stt-tars-stats
-#           JSONL=data/stt_tars_samples.jsonl make stt-tars-stats ARGS='--diff --top 30'
-JSONL ?= data/stt_tars_samples.jsonl
-ARGS  ?=
-stt-tars-stats:
-	python3 scripts/stt/tars_stats.py $(JSONL) $(ARGS)
 
 # ---- Сборка: тот же манифест и движок, что в L-Build workflow --------------
 BUILD_PY    := python3 scripts/build/build.py
