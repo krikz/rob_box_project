@@ -2,13 +2,15 @@
 
 Тул ``memory_forget`` (``mcp_server``) просит темой :data:`FORGET_TOPIC` - JSON ``{request_id, speaker_id}``; ответ -
 :data:`FORGOTTEN_TOPIC`, ``{request_id, speaker_id, ok}``: ``ok`` - профиль был и стёрт. Вместе со строкой уходят имя,
-кличка, описание персонажа и эмбеддинги (``SpeakerDatabase.delete_speaker``). Следующая фраза этого голоса - фраза
-незнакомца.
+кличка, описание персонажа и эмбеддинги (``SpeakerDatabase.delete_speaker``), а за ними - счётчик встреч этого голоса.
+Следующая фраза этого голоса - фраза незнакомца. Стереть не вышло - ответа нет: тул дождётся срока и скажет об этом.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
+import sqlite3
 from typing import Any
 
 from rob_box_voice.core import unnamed_voice
@@ -41,11 +43,35 @@ def forget(node: Any, request: str) -> "dict | None":
     except (ValueError, KeyError, TypeError):
         node.get_logger().warning("⚠️ [forget] просьба забыть голос не разобрана")
         return None
-    ok = bool(speaker_id) and node._db.delete_speaker(speaker_id)
+    try:
+        ok = bool(speaker_id) and node._db.delete_speaker(speaker_id)
+    except sqlite3.Error as exc:
+        node.get_logger().error(f"❌ [forget] профиль голоса id={speaker_id[:8]} не стёрт: {exc}")
+        return None
     if ok:
         unnamed_voice.forget(node, speaker_id)  # рост галереи шёл в этот профиль - больше некуда
+        _forget_visits(node, speaker_id)
     node.get_logger().info(f"🧽 [forget] профиль голоса id={speaker_id[:8]}: {'стёрт' if ok else 'такого нет'}")
     return {"request_id": request_id, "speaker_id": speaker_id, "ok": ok}
+
+
+def _forget_visits(node: Any, speaker_id: str) -> None:
+    """Когда и сколько раз робот говорил с этим голосом (``harness_voice.db``, ведёт диалог): профиля нет - счётчик
+    ничей. Не вышло - голос уже стёрт, а в счётчике имени нет."""
+    from rob_box_harness.memory import SQLiteVoiceMemory, speaker_scope
+
+    async def clear() -> None:
+        store = SQLiteVoiceMemory(db_path=str(node.get_parameter("memory_db_path").value or "/data/harness_voice.db"))
+        try:
+            await store.init()
+            await store.clear_facts(speaker_scope(speaker_id))
+        finally:
+            await store.teardown()
+
+    try:
+        asyncio.run(clear())
+    except Exception as exc:  # noqa: BLE001 - узел не роняем
+        node.get_logger().warning(f"⚠️ [forget] счётчик встреч id={speaker_id[:8]} не стёрт: {exc}")
 
 
 __all__ = ["FORGET_TOPIC", "FORGOTTEN_TOPIC", "attach", "forget"]

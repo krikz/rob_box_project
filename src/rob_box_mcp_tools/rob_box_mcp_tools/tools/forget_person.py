@@ -1,8 +1,8 @@
 """«Забудь меня»: человек уходит из памяти у всех владельцев сразу (ADR-0123 §11, #7152).
 
-Что робот помнит о человеке, лежит у четырёх хозяев: голос и имя - ``speaker_id_node`` (профиль голоса), лицо со
-снимками, кличкой и делами - ``FaceStore`` на Vision Pi, встречи - журнал ``sightings_store``, записи - память тулов
-(``VoiceMemory``). Каждый стирает своё сам; здесь - порядок и честный итог: что стёрто и до кого не достучались.
+Что робот помнит о человеке, лежит у четырёх хозяев: голос, имя и счёт разговоров - ``speaker_id_node`` (профиль
+голоса), лицо со снимками, кличкой и делами - ``FaceStore`` на Vision Pi, встречи - журнал ``sightings_store``, записи -
+память тулов (``VoiceMemory``). Каждый стирает своё сам; здесь - порядок и честный итог: что стёрто и что осталось.
 
 Лицо ищем по голосу: запись лица, связанная с этим голосом (``face_voice_binding``). Лицо без связи с голосом стоящему
 рядом не приписываем - чужое не стираем.
@@ -68,16 +68,17 @@ def listed(words: Sequence[str]) -> str:
 
 
 def forget_person(memory: Any, speaker_id: str, owners: Owners) -> Forgotten:
-    """Стереть человека у всех хозяев. Голос - последним: пока он есть, по нему находится лицо, и прерванное стирание
-    можно повторить той же просьбой."""
+    """Стереть человека у всех хозяев. Голос - последним и только когда владелец лиц ответил: по голосу находится лицо,
+    и недоделанное можно повторить той же просьбой. Стёрли бы голос при молчащей камере - лицо с именем осталось бы
+    навсегда: искать его уже не по чему."""
     faces = owners.faces(speaker_id)
     records = len(forget_facts(memory, speaker_id))
     for face_id in faces or ():  # записи о человеке, которого робот видел (``memory_save about=``)
         records += len(forget_facts(memory, face_owner(face_id[:8])))
     owners.meetings(faces or ())
-    voice = owners.voice(speaker_id)
+    voice = None if faces is None else owners.voice(speaker_id)
     erased = [*(("имя", "голос") if voice else ()), *(("лицо",) if faces else ()), *(("записи",) if records else ())]
-    left = [*(("имя и голос",) if voice is None else ()), *(("лицо",) if faces is None else ())]
+    left = [*(("имя", "голос") if voice is None else ()), *(("лицо",) if faces is None else ())]
     return Forgotten(erased, left, records)
 
 

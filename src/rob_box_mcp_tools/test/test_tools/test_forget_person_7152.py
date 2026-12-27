@@ -3,7 +3,8 @@
 Контракт:
   1. Сначала вопрос ``needs_forget_me_confirmation``; ``confirm`` без него не засчитывается.
   2. Стёрты голос, лица этого голоса, их встречи, записи о человеке и записи о его лице; чужое не тронуто.
-  3. Кто из хозяев не ответил - назван в ``left``; не ответил никто - отказ, а не «забыл».
+  3. Что не вышло - названо в ``left``; не ответил никто - отказ, а не «забыл». Камера не ответила - голос цел: по нему
+     ищется лицо, и просьбу можно повторить.
 """
 
 import importlib.util
@@ -102,20 +103,27 @@ def test_no_face_and_no_records_are_not_named(modules, memory):
     assert len(_left(memory)) == 3
 
 
-def test_an_owner_that_did_not_answer_is_named(modules, memory):
-    """Камера на другой плате не ответила: записи и голос стёрты, лицо - нет, и робот так и говорит."""
-    tool, _asked = _tool(modules, memory, faces=None)
+@pytest.mark.parametrize("silent, asked_owners, said", [
+    ({"faces": None}, ["faces", "meetings"],
+     "Стёр записи. А имя, голос и лицо — не вышло, попроси ещё раз чуть позже."),
+    ({"voice": None}, ["faces", "meetings", "voice"],
+     "Стёр лицо и записи. А имя и голос — не вышло, попроси ещё раз чуть позже."),
+], ids=["camera", "biometrics"])
+def test_what_was_not_erased_is_named_and_can_be_asked_again(modules, memory, silent, asked_owners, said):
+    """Камера на другой плате молчит - голос не трогаем: стёртый голос оставил бы лицо с именем навсегда."""
+    tool, asked = _tool(modules, memory, **silent)
     tool.execute(me=True, speaker_id=SASHA)
     done = tool.execute(me=True, confirm=True, speaker_id=SASHA)
-    assert done.success and done.data["partly"] is True
-    assert _said(done) == "Стёр имя, голос и записи. А лицо — не вышло, попроси ещё раз чуть позже."
+    assert done.success and done.data["partly"] is True and [owner for owner, _whose in asked] == asked_owners
+    assert _said(done) == said
 
 
 def test_nobody_answered_is_not_forgotten(modules, memory):
     tool, _asked = _tool(modules, memory, voice=None, faces=None)
     tool.execute(me=True, speaker_id="spk_new")
     done = tool.execute(me=True, confirm=True, speaker_id="spk_new")
-    assert not done.success and _said(done) == "Не вышло стереть — записи остались."
+    assert not done.success
+    assert _said(done) == "Не вышло: хозяева памяти не ответили, и я всё ещё помню тебя. Попроси ещё раз чуть позже."
 
 
 def test_yes_to_all_records_does_not_forget_the_person(modules, memory):
