@@ -72,6 +72,8 @@ CRITICAL_SYNTHS: tuple = (
     "rhodes", "triwave", "spark",
     # ядро 0.7.239 (#6884): бас synthwave
     "wsawbass",
+    # ядро 0.7.331 (#7152): русские народные лиды
+    "balalaika", "gusli", "bayan",
 )
 
 

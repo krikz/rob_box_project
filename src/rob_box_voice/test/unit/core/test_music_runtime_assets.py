@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from rob_box_dialog import prompts
+from rob_box_voice.core.sc_only_custom_synthdefs import CUSTOM_SC_ONLY_SYNTH_NAMES
 
 
 # Resolve repo root by walking up the tree until we find the ``docker/`` and
@@ -108,17 +109,16 @@ def test_start_voice_assistant_reports_honest_failure_not_degraded_but_usable() 
     assert "--critical-synth strangerbrass" in content
 
 
+def test_start_voice_assistant_validates_every_repo_owned_synthdef() -> None:
+    """Синт из репозитория, не доехавший до scsynth, на старте виден словами, а не тишиной вместо балалайки (#7152)."""
+    content = START_VOICE_ASSISTANT_PATH.read_text(encoding="utf-8")
+
+    missing = [name for name in CUSTOM_SC_ONLY_SYNTH_NAMES if f"--critical-synth {name} " not in content]
+    assert not missing
+
+
 def test_sc_only_custom_synthdef_files_exist_for_repo_owned_palette() -> None:
-    for synth_name in (
-        "warmpad",
-        "retrobass",
-        "supersawlead",
-        "imperialbrass",
-        "marchstrings",
-        "strangerpulsepad",
-        "strangerarp",
-        "strangerbrass",
-    ):
+    for synth_name in CUSTOM_SC_ONLY_SYNTH_NAMES:
         synth_path = CUSTOM_SYNTHDEF_DIR / f"{synth_name}.scd"
         assert synth_path.exists()
         content = synth_path.read_text(encoding="utf-8")

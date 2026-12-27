@@ -15,6 +15,9 @@ CUSTOM_SC_ONLY_SYNTH_NAMES = (
     "strangerpulsepad",
     "strangerarp",
     "strangerbrass",
+    "balalaika",
+    "gusli",
+    "bayan",
 )
 
 
