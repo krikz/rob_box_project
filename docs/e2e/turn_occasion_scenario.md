@@ -36,7 +36,7 @@ occasion=...)` → `_run_turn` → TTS-реплика «о, привет, Ден
 || Артефакт | Где проверять | Статус на 2026-09-15 |
 |---|---|---|---|
 | ADR-0103 смержен | `git merge-base --is-ancestor e7c9abc6 HEAD` → exit 0 | ✅ merged 2026-09-15 13:37 |
-| ADR-0102 принят | `docs/adr/0102-turn-occasion-api-contract.md` в `develop` | ⏳ PR #2581 OPEN |
+| ADR-0102 принят | `docs/adr/removed.md#0102-turn-occasion-api-contract` в `develop` | ⏳ PR #2581 OPEN |
 | `core/occasion.py` существует | `git ls-files src/rob_box_voice/rob_box_voice/core/occasion.py` | ❌ нет (после PR-A) |
 | `OccasionGate.may_speak` импортируется | `python -c "from rob_box_voice.core.occasion import OccasionGate"` | ❌ нет (после PR-A) |
 | `EventDetector` имеет прода-импортёра | `git grep "from rob_box_perception.core.event_detector import EventDetector" -- src/ \| wc -l` → ≥2 (тест + `core/occasion.py`) | ⏳ (после PR-A, ADR-0103 §6.9) |
@@ -629,8 +629,7 @@ docker logs voice-assistant 2>&1 | grep -E '👤 \[встреча\]|🗣 \[вс�
    свежего кадра сливать не с кем;
 2. требует **ровно одно** лицо в этом кадре
    (`len(self._last_frame_person_ids) != 1` → отказ) — двое в кадре
-   слияния не дают, это открытый вопрос ADR-0105 §3 п.4, здесь не
-   решается;
+   слияния не дают;
 3. если у этого `speaker_id` уже есть привязанное лицо (другое) —
    отказ с логом про «дубли профилей, ADR-0123 §9.1» (см. §9.6 ниже);
 4. иначе — `FaceStore.attach_name(person_id, name, speaker_id=...)`.
@@ -670,16 +669,6 @@ docker logs vision-face 2>&1 | grep '\[слияние\]'
   момент, зависит от голосового шва, не от лицевого кода. Пока дубли не
   слиты в один профиль, воспроизводимость сценария «имя привязалось к
   тому же человеку» не гарантирована.
-- **Побочная находка, вне scope #2599, но заслуживает отдельной
-  карточки**: комментарий в `hailo_models.yaml:184-190` прямо
-  фиксирует, что `embedding_dim: 128`, зафиксированное в
-  ADR-0089/ADR-0106/ADR-0123 §4.1, — ошибка; реальный ArcFace HEF на
-  Vision Pi отдаёт **512**-мерный вектор (замерено 22.09.2026,
-  `hailortcli parse-hef`). `FaceStore._prepare_embedding` эту
-  размерность не хардкодит и фиксирует её по первому увиденному
-  эмбеддингу, так что код работает корректно и без исправления ADR —
-  но текст ADR-0123 §4.1 всё ещё говорит «128-dim», и это стоит
-  поправить отдельной правкой ADR, не этим документом.
 - **Снимок фигуры (`body_snapshot`, ADR-0123 §4.2) и сравнение
   «было/стало» (§7)** не реализованы этой карточкой (#2599 PR-C
   закрывает только узнавание + Встречу + повод, ADR-0123 §9 пп.3;

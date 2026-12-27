@@ -80,7 +80,7 @@ from .core.music_code_feed import MusicCodeRelay  # noqa: E402
 from .core.hil_state import HilStateRelay  # noqa: E402
 from .core.nav_activity import NavActivityRelay, subscribe_nav_activity  # noqa: E402
 from .server.stream_sources import ROS_STREAMS_ALWAYS, StreamSources  # noqa: E402
-from .core import tars_console  # noqa: E402
+from .core import tars_console, tars_panel  # noqa: E402
 from .core.teleop import TeleopController
 from .server.client_silence import console_was_driving
 from .server.session import WATCHDOG_TIMEOUT_S as SESSION_WATCHDOG_TIMEOUT_S
@@ -475,7 +475,7 @@ class QuestBridge:
         # Phase 2 (issue #2002): supervisor service-client — ЕДИНЫЙ
         # /supervisor/execute (ExecuteCommand). Legacy Trigger-клиенты
         # на /avatar_arbiter/{acquire_floor,release_floor,set_avatar_mode}
-        # удалены в Phase 2 C3 (см. ADR-0013 — incremental delivery).
+        # удалены в Phase 2 C3 (см. ADR-AF-0013 — маленькие PR).
         # None в unit-тестах моста; реальный клиент создаётся в QuestNode
         # и прокидывается через ``supervisor_execute_client=``. Sync-обёртки
         # supervisor_acquire_floor / supervisor_release_floor /
@@ -1908,10 +1908,6 @@ class QuestNode(Node):
             self._on_tars1_text,
             10,
         )
-        # issue #2113 — consumer /avatar/tars/panel_url: avatar_supervisor
-        # (tars_panel.py) публикует URL Grafana-панели после LLM tool call
-        # show_metrics(query). Relay в JSON_EVENT (type="tars_panel_url");
-        # клиент — tars2Panel.setPanelUrl/setState в main.ts.
         # issue #3253 Ш3 — служебная информация экрана ТАРС 1: DJ-режим/тема
         # и узнанный по голосу собеседник сводятся в событие tars_status
         # (core/tars_status.py); клиент кладёт его в tars1Panel.setInfo.
@@ -2050,17 +2046,7 @@ class QuestNode(Node):
         )
         self._nav_activity_subs = subscribe_nav_activity(self, self._nav_activity)
         self._nav_activity_timer = self.create_timer(1.0, self._nav_activity.on_timer)
-        self._tars_panel_url_sub = self.create_subscription(
-            String,
-            "/avatar/tars/panel_url",
-            self._on_tars_panel_url,
-            10,
-        )
-        # issue #2184 — consumer /avatar/tars/panel_data: те же tool call'ы,
-        # но с РЯДАМИ ТОЧЕК из Prometheus/Loki, а не с одной ссылкой.
-        # Relay в JSON_EVENT (type="tars_panel_data"); клиент рисует их на
-        # canvas (tars2Panel.setPanelData). URL-канал выше остаётся ради
-        # обратной совместимости со старыми сборками клиента.
+        # Графики ТАРС (ADR-0085): ответ супервизора с рядами точек → событие шлему, рисует он сам.
         self._tars_panel_data_sub = self.create_subscription(
             String,
             "/avatar/tars/panel_data",
@@ -2122,7 +2108,7 @@ class QuestNode(Node):
                 "dead-man enforcement недоступен (ADR-0028 §4.5 monitor-safe)."
             )
 
-        # Phase 2 (issue #2002, ADR-0013): supervisor service-client —
+        # Phase 2 (issue #2002, ADR-AF-0013): supervisor service-client —
         # ЕДИНЫЙ /supervisor/execute (ExecuteCommand.srv, ADR-0051 §2.1).
         # supervisor.execute(Command) реально проксирует в avatar_arbiter
         # (LockManager/FSM, ADR-0051 §2.2). Старые Trigger-клиенты
@@ -2336,7 +2322,7 @@ class QuestNode(Node):
             heartbeat_pub=self._heartbeat_pub,
             # Phase 2 (issue #2002): QuestBridge теперь ходит через
             # ЕДИНЫЙ /supervisor/execute (ExecuteCommand.srv). Legacy
-            # Trigger-клиенты на /avatar_arbiter/* удалены (ADR-0013).
+            # Trigger-клиенты на /avatar_arbiter/* удалены (ADR-AF-0013).
             supervisor_execute_client=self._srv_execute,
             avatar_state_subscription=self._avatar_state_sub,
         )
@@ -2397,7 +2383,7 @@ class QuestNode(Node):
         # см. `_on_depth_image` и streams/registry.py.
         #
         # camera_oak_color остаётся как depthai-stub (отдельная карточка,
-        # правило маленьких PR — ADR-0013): capture-поток стартует,
+        # правило маленьких PR — ADR-AF-0013): capture-поток стартует,
         # ``OakDepthaiSource.open()`` возвращает False на образе без
         # depthai → поток тихо завершается. Цвет на роботе уже приходит
         # через ROS-топик camera_rear (0x1001), см. `_on_camera_image`.
@@ -3129,76 +3115,11 @@ class QuestNode(Node):
             self.get_logger().debug,
         )
 
-    def _on_tars_panel_url(self, msg: String) -> None:
-        """ROS /avatar/tars/panel_url → JSON_EVENT (type=tars_panel_url).
-
-        issue #2113: ``tars_panel.py`` (avatar_supervisor) публикует URL
-        Grafana-панели после LLM tool call ``show_metrics(query)``.
-        Контракт входа — String JSON
-        ``{request_id, url, status, error}``. ``status="error"`` → ``url``
-        пуст — клиент обязан показать честное состояние (см.
-        ``tars2_metrics_panel.ts`` ``setState("error")``), а не пустую
-        панель. Битый JSON молча дропаем (тот же best-effort relay, что у
-        ``_on_avatar_command_result``/``_on_tars1_text``).
-        """
-        try:
-            payload = json.loads(msg.data or "")
-        except (json.JSONDecodeError, TypeError):
-            return
-        if not isinstance(payload, dict):
-            return
-        event = {
-            "type": "tars_panel_url",
-            "request_id": str(payload.get("request_id", "") or ""),
-            "url": str(payload.get("url", "") or ""),
-            "status": str(payload.get("status", "") or ""),
-            "error": str(payload.get("error", "") or ""),
-            "ts_ms": int(time.time() * 1000),
-        }
-        try:
-            self.ws_server.broadcast_json_event(event)
-        except Exception as e:  # noqa: BLE001
-            self.get_logger().debug(f"tars_panel_url broadcast failed: {e}")
-
     def _on_tars_panel_data(self, msg: String) -> None:
-        """ROS /avatar/tars/panel_data → JSON_EVENT (type=tars_panel_data).
-
-        issue #2184: ``tars_panel.py`` публикует сюда результат запроса в
-        Prometheus/Loki — ряды точек, которые клиент рисует сам. Контракт
-        входа — String JSON ``{request_id, status, datasource, query, note,
-        summary, series, lines, available, url, error}``.
-
-        Полезная нагрузка режется по размеру перед broadcast'ом: PromQL с
-        широким селектором способен вернуть десятки рядов, а WebSocket-канал
-        Quest'а общий с телеметрией (ADR-0060). Супервизор уже ограничивает
-        ряды (MAX_SERIES=6), здесь — страховка от «чужого» publisher'а.
-        """
-        try:
-            payload = json.loads(msg.data or "")
-        except (json.JSONDecodeError, TypeError):
-            return
-        if not isinstance(payload, dict):
-            return
-        series = payload.get("series")
-        lines = payload.get("lines")
-        event = {
-            "type": "tars_panel_data",
-            "request_id": str(payload.get("request_id", "") or ""),
-            "status": str(payload.get("status", "") or ""),
-            "datasource": str(payload.get("datasource", "") or ""),
-            "query": str(payload.get("query", "") or ""),
-            "note": str(payload.get("note", "") or ""),
-            "summary": str(payload.get("summary", "") or ""),
-            "series": series[:8] if isinstance(series, list) else [],
-            "lines": lines[:40] if isinstance(lines, list) else [],
-            "url": str(payload.get("url", "") or ""),
-            "error": str(payload.get("error", "") or ""),
-            "ts_ms": int(time.time() * 1000),
-        }
-        try:
-            self.ws_server.broadcast_json_event(event)
-        except Exception as e:  # noqa: BLE001
-            self.get_logger().debug(f"tars_panel_data broadcast failed: {e}")
+        """ROS /avatar/tars/panel_data → JSON_EVENT tars_panel_data: ряды точек, которые шлем рисует сам (ADR-0085)."""
+        event = tars_panel.panel_event(msg.data)
+        if event is not None:
+            tars_console.relay_events([event], self.ws_server.broadcast_json_event, self.get_logger().debug)
 
     def _send_alert_event(self, alert: Alert, *, active: bool) -> None:
         """Сформировать JSON_EVENT для robot_alert и разослать всем сессиям."""

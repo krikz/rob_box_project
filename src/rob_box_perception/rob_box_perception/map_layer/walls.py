@@ -3,7 +3,8 @@
 Преобразование Хафа предлагает прямую, клетки вдоль неё её уточняют. Стена кончается там, где лидар видел свободное
 место, — в двери. Место, которого он не видел, её не рвёт: за диваном стена продолжается.
 
-Мебель, стоящая посреди комнаты, стен не даёт. Шкаф вплотную к стене для лидара и есть стена.
+Мебель, стоящая посреди комнаты, стен не даёт: ни та, которую лидар обошёл кругом, ни та, у которой видел одно лицо.
+Шкаф, который занял стену от угла до угла, для лидара и есть стена.
 """
 
 from __future__ import annotations
@@ -21,6 +22,8 @@ _CORNER = math.sqrt(0.5)
 #: Столько прямых подряд без стены — искать хватит. Замер: на этаже учебного корпуса, повёрнутом и с потерей половины
 #: клеток, следующая стена находилась не дальше двадцатой прямой.
 _MISSES = 100
+#: Место свободно или неизвестно, если таких клеток в нём не меньше: у края вещи лидар дрожит.
+_MOSTLY = 0.7
 
 
 class Wall(NamedTuple):
@@ -73,10 +76,11 @@ def find_walls(grid: GridView, params: WallParams = WallParams()) -> Tuple[Wall,
         if piece is None:
             votes.reject()
             misses += 1
-        else:
+            continue
+        if not sheet.is_front(line, piece):
             walls.append(sheet.wall(line, piece))
-            votes.withdraw(sheet.take(line, piece))
-            misses = 0
+        votes.withdraw(sheet.take(line, piece))
+        misses = 0
     return tuple(walls)
 
 
@@ -130,6 +134,7 @@ class _Sheet:
         self._params = params
         self._wall = occupied & ~furniture
         self._hidden = unknown | furniture
+        self._unknown, self._free = unknown, ~unknown & ~occupied
         #: Середины клеток стен, (столбец, строка).
         self.points = np.argwhere(self._wall)[:, ::-1] + 0.5
         self.shape = cells.shape
@@ -158,6 +163,29 @@ class _Sheet:
         ends = ends * self._grid.resolution + [self._grid.origin_x, self._grid.origin_y]
         begin, end = sorted(np.round(ends, 2).tolist())
         return Wall(*begin, *end)
+
+    def is_front(self, line: _Line, piece: _Piece) -> bool:
+        """Лицо вещи, а не стена: короткое, обойти его можно с обоих концов, а что за ним — не видно.
+
+        У простенка между дверями лидар видел обе стороны, у наружной стены по концам не пусто, а другая стена.
+        """
+        cell = self._grid.resolution
+        if (piece.last - piece.first + 1) * cell > self._params.front_m:
+            return False
+        aside = np.arange(1, max(round(self._params.around_m / cell), 1) + 1)
+        beyond = (piece.first - 1 - aside, piece.last + 1 + aside)
+        if any(self._share(self._free, line, steps, np.zeros(1)) < _MOSTLY for steps in beyond):
+            return False
+        steps, behind = np.arange(piece.first, piece.last + 1), self._half + aside
+        return any(self._share(self._unknown, line, steps, side) >= _MOSTLY for side in (behind, -behind))
+
+    def _share(self, mask: np.ndarray, line: _Line, along: np.ndarray, across: np.ndarray) -> float:
+        """Какая доля клеток на этих шагах вдоль прямой и поперёк неё — из маски. За краем карты — ни одной."""
+        aside = np.array([-line.along[1], line.along[0]])
+        points = line.point + np.outer(along, line.along)[:, None] + np.outer(across, aside)[None]
+        column, row = np.moveaxis(np.floor(points).astype(np.int64), 2, 0)
+        inside = (row >= 0) & (row < mask.shape[0]) & (column >= 0) & (column < mask.shape[1])
+        return float(np.count_nonzero(mask[row[inside], column[inside]]) / row.size)
 
     def _is_wall(self, piece: _Piece) -> bool:
         long_enough = piece.seen * self._grid.resolution >= self._params.min_length_m

@@ -4,8 +4,8 @@ Schema is encoded as msgpack and wrapped in ``std_msgs/String`` on the wire
 to avoid introducing a new IDL for a high-frequency introspection topic.
 
 This is the **single** place where the transport format of ``/avatar/state``
-is defined. The supervisor (``supervisor_node``) and any client (currently
-``supervisor_client`` in ``rob_box_telegram``) MUST round-trip via
+is defined. The arbiter (``arbiter_node``) and any client (currently the
+helmet console, ``rob_box_quest``) MUST round-trip via
 :func:`encode_for_ros_string` / :func:`decode_from_ros_string` and MUST NOT
 hand-roll their own msgpack packb + JSON/utf-8 conversion. Centralising the
 codec here is the fix for the silent desync where the publisher
@@ -198,7 +198,7 @@ class StateTransportError(ValueError):
 
     Distinguishes wire-level problems (no ``b64:`` prefix, broken base64,
     non-dict payload) from schema-level :class:`StateVersionError`. Callers
-    in production code (``supervisor_client``, ``quest_node``) should catch
+    in production code (``quest_node``) should catch
     this AND log at WARN (rate-limited), not silently swallow — silent
     failure is exactly what issues #1906 and #5559 were.
     """

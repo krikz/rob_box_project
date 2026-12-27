@@ -222,7 +222,6 @@ COPY src/rob_box_mcp_tools/resource /ws/src/rob_box_mcp_tools/resource
 # Шаг 5: Копируем launch файлы и конфигурации
 COPY src/rob_box_voice/launch /ws/src/rob_box_voice/launch
 COPY src/rob_box_voice/config /ws/src/rob_box_voice/config
-COPY src/rob_box_voice/prompts /ws/src/rob_box_voice/prompts
 
 
 # ============================================================
@@ -323,7 +322,7 @@ COPY docker/sound/voice_assistant/custom_synthdefs /ws/custom_synthdefs
 # Ставится ДО colcon: colcon собирает только ROS-хосты (rob_box_voice) и
 # полный ROS-пакет rob_box_mcp_tools, а ядро уже лежит в окружении.
 RUN pip3 install --no-cache-dir \
-    "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.291"
+    "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.320"
 
 # ============================================
 # 🚀 СБОРКА ROS2 ПАКЕТОВ

@@ -20,6 +20,8 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../../.." && pwd)"
+# Python под Windows путь MSYS («/d/…») не откроет: из Git Bash вердикт падал уже после удачного прогона.
+pypath() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
 if [ -n "${HIL_CONF:-}" ]; then
     # shellcheck source=/dev/null
     . "$HIL_CONF"
@@ -125,7 +127,8 @@ main() {
         || fail "запись пробника не забрана"
     rsh "$HIL_MAIN_HOST" "docker logs -t --since $since $GUARD 2>&1" >"$HIL_BLIND_OUT/guard.log" \
         || fail "журнал $GUARD не забран"
-    "$PYTHON" "$HERE/blind_verdict.py" --probe "$HIL_BLIND_OUT/probe.log" --guard "$HIL_BLIND_OUT/guard.log" \
+    "$PYTHON" "$(pypath "$HERE/blind_verdict.py")" --probe "$(pypath "$HIL_BLIND_OUT/probe.log")" \
+        --guard "$(pypath "$HIL_BLIND_OUT/guard.log")" \
         | tee "$HIL_BLIND_OUT/verdict.txt"
     rc=${PIPESTATUS[0]}
     log "запись: $HIL_BLIND_OUT"

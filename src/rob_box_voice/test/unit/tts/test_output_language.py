@@ -1,7 +1,6 @@
 """AV-28 — язык произношения на конкретную реплику (per-utterance override).
 
-`ros2-audio-contract-spec.md` §2.2 объявляет `language` варьирующимся
-параметром («ROS-param minimax_language ИЛИ override»), но override не был
+Язык реплики — «ROS-param minimax_language ИЛИ override», но override не был
 реализован: dialog_node переписывал реплику оператора на французский, а
 tts_node синтезировал её со статическим `minimax_language="ru"`. Из-за этого
 «работали только русский и английский» — на остальных языках робот выдавал

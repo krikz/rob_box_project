@@ -231,8 +231,7 @@ def _dialogue_control_publisher(node: Any) -> Any:
 
 
 # AV-27 / issue #1919 — TTS picker топики (симметрично /avatar/set_voice_mode).
-# Payload — JSON в std_msgs/String, как принято в supervisor_node. См.
-# docs/architecture/tts-picker-ros-path.md §128-150.
+# Payload — JSON в std_msgs/String, как принято в supervisor_node.
 SET_VOICE_TOPIC: str = "/avatar/set_voice"
 PREVIEW_VOICE_TOPIC: str = "/avatar/preview_voice"
 PREVIEW_VOICE_RESULT_TOPIC: str = "/avatar/preview_voice/result"
@@ -256,7 +255,7 @@ KIND_HEARTBEAT: int = 6
 # Имя единого сервиса для всего шва «клиент ↔ supervisor». Клиенты
 # (Quest, Telegram, будущий web-admin) после миграции (Phase 2) будут
 # дёргать только его; в Phase 1 legacy-сервисы остаются и продолжают
-# работать — никаких breaking changes (ADR-0013 incremental delivery).
+# работать — никаких breaking changes (ADR-AF-0013, маленькие PR).
 EXECUTE_COMMAND_SERVICE: str = "/supervisor/execute"
 
 # Reason-коды для Response.msg (должны совпадать со списком в
@@ -592,17 +591,7 @@ class AvatarSupervisor(Node):
         # tool_provider: "ros_mcp" (реальные MCP-инструменты через
         # LLMToolCallAdapter → /mcp/execute), "fake"/"none" — тесты/smoke.
         self.declare_parameter("tool_provider", "ros_mcp")
-        # ADR-0083 §E — память оператора больше НЕ отдельный файл. Оба
-        # агента (personality + operator) пишут в ``/data/harness_voice.db``
-        # через ``SQLiteVoiceMemory(agent=...)``: ``agent='operator'`` для
-        # ТАРС, ``agent='personality'`` для личности. Колонка ``agent``
-        # в ``facts`` создана миграцией 011_agent_namespace.sql (PR #2276).
-        #
-        # Параметр ``operator_db_path`` оставлен в виде DEPRECATED
-        # fallback — общий host-path ``./data/voice:/data`` уже
-        # смонтирован у supervisor и voice-assistant.
-        self.declare_parameter("sqlite_db_path", "/data/harness_voice.db")
-        self.declare_parameter("operator_db_path", "/data/harness_voice.db")
+        # Память ТАРС — журнал действий. Своей базы фактов у него нет (ADR-0083 §2.4).
         self.declare_parameter("journal_path", "/data/operator_journal.jsonl")
         # Записи журнала старше N секунд не уходят в инжект ТАРС (#3297).
         self.declare_parameter("journal_max_age_s", 1800)
@@ -700,12 +689,7 @@ class AvatarSupervisor(Node):
         )
         self._grip_metrics = self._build_grip_metrics()
 
-        # Issue #2113 (quest #2112) — TARS 2 panel dispatcher. Превращает
-        # LLM tool call ``show_metrics(query)`` в URL Grafana-панели и
-        # публикует его в ``/avatar/tars/panel_url`` (на этот топик уже
-        # подписан Quest-клиент). Регистрация tool'а — в ``_build_operator_tools``
-        # ниже, после инициализации AgentCore/registry (tars_panel.register_tool
-        # дёргается в той же фазе, что и MCP-tools).
+        # Панель метрик TARS 2 (ADR-0085): запрос тула ``show_metrics`` → данные Prometheus/Loki → шлем.
         try:
             from rob_box_supervisor.tars_panel import (  # noqa: PLC0415
                 TarsPanelDispatcher,
@@ -714,10 +698,7 @@ class AvatarSupervisor(Node):
             self._tars_panel_dispatcher = TarsPanelDispatcher(self)
         except Exception as exc:  # noqa: BLE001
             # Не валим supervisor из-за optional фичи: warn и идём дальше.
-            self.get_logger().warning(
-                f"[issue #2113] TarsPanelDispatcher init failed: {exc}"
-            )
-            self._tars_panel_dispatcher = None
+            self.get_logger().warning(f"[tars_panel] панель метрик не поднялась: {exc}")
 
         # Метрики (см. rob_box_voice.observability.metrics). Регистрируются
         # лениво через get_metric — если prometheus_client недоступен,
@@ -729,7 +710,7 @@ class AvatarSupervisor(Node):
         # ── Bridge.execute(Command) — единый шов «клиент ↔ supervisor»
         # (ADR-0051 §2.1, issue #2002). В Phase 1 фасад работает ПАРАЛЛЕЛЬНО
         # с legacy сервисами (``/avatar_arbiter/*``): никаких breaking changes
-        # (ADR-0013). Полная миграция клиентов — отдельная карточка Phase 2.
+        # (ADR-AF-0013). Полная миграция клиентов — отдельная карточка Phase 2.
         #
         # Регистрация ``/supervisor/execute`` через IDL-тип
         # ``ExecuteCommand`` (из rob_box_supervisor_msgs). На mock-стенде
@@ -1906,28 +1887,9 @@ class AvatarSupervisor(Node):
             # Итог тула транспорт ждёт столько же, сколько исполнитель хода (#5632): по умолчанию он ждал
             # 10 с любой тул, и поездка дольше 10 с у оператора кончалась «Не могу поехать», пока робот ехал.
             provider = ROSMCPToolProvider(bridge, tool_timeouts=transport_timeouts())
+            # Реестр оператора - каталог тулов продукта: модель видит только его, исполняет всё ``/mcp/execute``.
+            # Свой тул супервизора сюда не добавить - модель его не увидит.
             registry = ToolRegistry(for_operator=True)
-            # Issue #2113 (quest #2112) — TARS 2 tool: ``show_metrics``.
-            # Регистрируется ДО ``provider.update_tools``, чтобы у LLM
-            # уже была актуальная спецификация. Dispatcher уже создан в
-            # ``__init__``; если он упал там (например, тест без ROS) —
-            # пропускаем регистрацию без exception.
-            if getattr(self, "_tars_panel_dispatcher", None) is not None:
-                try:
-                    self._tars_panel_dispatcher.register_tool(registry)
-                except Exception as exc:  # noqa: BLE001
-                    self._log.warning(
-                        f"[issue #2113] show_metrics tool registration "
-                        f"failed: {exc}"
-                    )
-            # Issue #3655 — ``list_faces``: список у владельца
-            # ``/perception/people`` (OP_LIST). Диск ``/data/faces`` на Sound
-            # не читаем. Локальный инструмент ТАРС, в MCP не попадает (ADR-0123).
-            from rob_box_supervisor.face_roster_tool import (  # noqa: PLC0415
-                register_list_faces_tool,
-            )
-
-            register_list_faces_tool(registry, node=self)
             provider.update_tools(
                 [
                     {
@@ -2563,9 +2525,9 @@ def main(args: Optional[list] = None) -> None:
     deadlock-голоду subscriber'а ``/mcp/result``: пока основной поток блокирован
     в ``LLMToolCallAdapter.execute_tool_call_sync.result_event.wait()``,
     callback ``on_result`` не мог быть доставлен → стабильный таймаут 10 с.
-    Решение — ``MultiThreadedExecutor`` (как в ``dialogue_node.main``): тогда
+    Решение — ``MultiThreadedExecutor``: тогда
     ``ReentrantCallbackGroup`` адаптера реально диспетчеризует callback в
-    фоновом потоке. См. ADR-0072.
+    фоновом потоке. Вернуть один поток — вернуть таймаут каждого тула.
     """
     if not rclpy.ok():
         rclpy.init(args=args)

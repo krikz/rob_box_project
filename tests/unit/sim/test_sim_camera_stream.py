@@ -167,7 +167,47 @@ def test_quality_outside_1_to_100_is_refused(bad):
         cs.checked_quality(bad)
 
 
+# ---------------------------------------------------------------- глубина
+
+
+def _depth(rows):
+    return numpy.array(rows, dtype=numpy.float32)
+
+
+def test_depth_goes_in_millimetres_and_nothing_seen_is_zero():
+    """Gazebo: метры вдоль оси, бесконечность - пусто, минус бесконечность - ближе предела. У OAK-D пусто - ноль."""
+    cv2 = pytest.importorskip("cv2")
+    metres = _depth([[0.4567, 2.0, numpy.inf], [-numpy.inf, numpy.nan, 14.9994]])
+    png = cs.encode_depth(3, 2, 12, "32FC1", metres.tobytes())
+    decoded = cv2.imdecode(numpy.frombuffer(png, dtype=numpy.uint8), cv2.IMREAD_UNCHANGED)
+    assert decoded.dtype == numpy.uint16
+    assert decoded.tolist() == [[457, 2000, 0], [0, 0, 14999]]
+
+
+def test_depth_row_padding_is_dropped_and_the_far_end_does_not_wrap():
+    cv2 = pytest.importorskip("cv2")
+    rows = _depth([[1.0, 80.0, 9.0], [2.0, 3.0, 9.0]])  # третий столбец - хвост строки
+    png = cs.encode_depth(2, 2, 12, "32FC1", rows.tobytes())
+    decoded = cv2.imdecode(numpy.frombuffer(png, dtype=numpy.uint8), cv2.IMREAD_UNCHANGED)
+    assert decoded.tolist() == [[1000, cs.DEPTH_MAX_MM], [2000, 3000]]
+
+
+@pytest.mark.parametrize(
+    "width, height, step, encoding, size",
+    [(4, 2, 16, "16UC1", 32), (4, 2, 12, "32FC1", 32), (4, 2, 16, "32FC1", 31), (0, 2, 0, "32FC1", 0)],
+)
+def test_depth_that_cannot_be_read_is_not_sent(width, height, step, encoding, size):
+    pytest.importorskip("cv2")
+    assert cs.encode_depth(width, height, step, encoding, bytes(size)) is None
+
+
 # ---------------------------------------------------------------- проводка
+
+
+def test_raw_depth_stays_on_the_sandbox_too():
+    assert cs.RAW_DEPTH_TOPIC.startswith("/sim/")
+    bridge = BRIDGE_HIL.read_text(encoding="utf-8")
+    assert f"ros_topic_name: {cs.RAW_DEPTH_TOPIC}\n  gz_topic_name: /camera/depth/image_raw\n" in bridge
 
 
 def test_raw_frame_stays_on_the_sandbox_and_jpeg_goes_to_the_topic_of_the_real_camera():

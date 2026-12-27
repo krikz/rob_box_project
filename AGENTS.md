@@ -100,20 +100,25 @@
 
 Зелёные pytest и flake8 — ещё не зелёный CI. Перед пушем прогони то, что гоняет `G: Lint Code`:
 `python scripts/lint/{cc_budget,cc_budget_refs,class_budget,seam_without_consumer,ownership_check,temp_adr0148_check}.py`
-и `bash scripts/lint/validate_adr_namespace.sh --ref origin/develop` (на Windows — `python -X utf8`).
+и `python scripts/lint/adr_index.py --check` (на Windows — `python -X utf8`).
 
 ### Тесты `tests/unit`
 
-- В CI каталог идёт целиком, четырьмя заданиями разом: `python -m pytest tests/unit --shard 2/4 -o addopts=""` — одна доля, без ключа — весь каталог. Новый `test_*.py` в `tests/unit/**` подключается сам, в workflow его не вписывай. Остальные `test_*.py` и `test_*.sh` вне `src/` — вписывай в шаг workflow, если их каталог не идёт целиком (сторож `scripts/lint/script_test_wiring.py`).
+- В CI каталог идёт целиком, двумя заданиями разом, каждое в четыре потока: `python -m pytest tests/unit --shard 2/2 -n 4 --dist loadfile -o addopts=""` — одна доля, без `--shard` — весь каталог. Новый `test_*.py` в `tests/unit/**` подключается сам, в workflow его не вписывай. Остальные `test_*.py` и `test_*.sh` вне `src/` — вписывай в шаг workflow, если их каталог не идёт целиком (сторож `scripts/lint/script_test_wiring.py`).
 - Файл теста проходит и один: `pytest tests/unit/…/test_файл.py`. Не опирайся на путь в `sys.path` или состояние, которые оставил тест из другого файла: в другой доле его нет.
 - Пакет, нужный тесту каталога, ставь в задании `unit-tree-tests` (`.github/workflows/G-Lint Code.yml`). С `importorskip` без пакета тест пропускается молча, и CI остаётся зелёным.
 - Тест, который запускает настоящий скрипт с подменённым `sleep`, проверь на ожидание по часам (`SECONDS`, `date`): подмена превращает его в пустой цикл на весь срок (#5624).
 
 ### ADR
 
-- Файл `docs/adr/NNNN-<kebab-slug>.md`, заголовок `# ADR-NNNN: …`. Номер — следующий свободный на `origin/develop` **и** в открытых PR. Коллизию ловит `scripts/lint/validate_adr_namespace.sh` (hard gate в `G: Lint Code`).
-- **Серия `AF-` заморожена с 05.11.2026** (ADR-0162 §3 п. 4, решение Шифу 05.11): новые процессные ADR пишутся в общей серии `NNNN`. Файлы `docs/adr/AF-*.md` остаются как история; гард по-прежнему проверяет оба домена.
-- Переименовать (перенумеровать) старый ADR — только с согласия Шифу.
+Порядок — [ADR-0181](docs/adr/0181-adr-order.md), список действующих — [docs/adr/README.md](docs/adr/README.md).
+
+- В `docs/adr` лежит только то, что действует. Ссылка на номер, которого там нет, — смотри `docs/adr/removed.md`: что решали, чем заменили и где текст.
+- Новое решение — `docs/adr/NNNN-<kebab-slug>.md`, номер следующий свободный, сразу под заголовком статус, тема и суть. Ошибку, план работ и замер в ADR не пишем.
+- Код отменил решение — в том же PR удали файл и добавь строку в `removed.md`; отменил часть — поставь «частично» и напиши, что устарело.
+- После правки: `python3 scripts/lint/adr_index.py` (список собирает он, руками не правим). В CI он же с `--check`.
+- Номера решений и их разделов не меняем: на них ссылается код. Раздел по ссылке «ADR-NNNN §X» обязан быть, это тоже
+  проверяет `--check`.
 
 ### Документы
 
@@ -153,7 +158,7 @@
 - `docs/adr/0162-current-agent-process.md` — почему процесс один и что из hermes/agent-flow выведено.
 - `docs/adr/0163-docs-structure-and-spec-driven-deprecation.md` — карта документации, одна точка входа.
 - `docs/adr/AF-0013-incremental-delivery-over-big-bang.md` — правила размера PR.
-- `docs/architecture/tts-extension-points.md` — `capability-honest` (no silent degradation) в TTS.
+- `src/rob_box_voice/README.md` — голос робота: сервис обещает только то, что умеет, отказ слышен, а не молчит.
 - `docs/README.md` — карта документации.
 - `CONTEXT.md` — словарь терминов проекта.
 - `docs/shifu-decisions.md` — решения товарища Шифу по датам и тегам.

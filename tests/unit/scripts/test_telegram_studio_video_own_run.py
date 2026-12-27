@@ -8,7 +8,7 @@
 * правила «самый длинный заезд с максимальным покрытием» в коде не было;
 * `Gate.fetch()` не перезаписывал непустой файл, поэтому кэш `route.log` остался от 07.11.
 
-Плюс разрыв в самом счёте целей: факт (`_route_goals`) считает ВСЕ `GOAL_START` — их у
+Плюс разрыв в самом счёте целей: факт считает ВСЕ `GOAL_START` (`studio_facts._route_outcome`) — их у
 `depot4682` десять, а `mapping_window()` считал только `M*` — пять. Читатель видел «10 целей»,
 в ролике было пять.
 
@@ -21,6 +21,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "scripts" / "telegram"))
 
+import studio_facts as facts_mod  # noqa: E402
 import studio_material as material  # noqa: E402
 import studio_motion as motion  # noqa: E402
 import studio_video as video  # noqa: E402
@@ -33,10 +34,6 @@ RUN_DEBUG = "depot4682_baseline_m1_20261111T224053Z"
 
 LONG = {"goals": 10, "sim_s": 1561, "map_snapshots": 1193, "pose_rows": 15340}
 SHORT = {"goals": 10, "sim_s": 1406, "map_snapshots": 915, "pose_rows": 13803}
-
-# Покрытие траектории из poses.csv (span_x, span_y, длина пути).
-COVER_LONG = (22.92, 13.86, 161.25)
-COVER_SHORT = (8.15, 10.86, 137.22)
 
 CATALOG = [
     {"id": "depot", "label": "склад Depot: вид сверху и камера", "kind": "frames", "topic": ""},
@@ -128,38 +125,6 @@ def test_own_run_never_replaced_by_warehouse_view():
     plan = video.plan_by_code(post_for(RUN_LONG), "вид сверху", CATALOG, ["run_view", "top_view"], facts)
     assert plan["runs"] == [RUN_LONG]
     assert material.TOP_RUN not in plan["runs"]
-
-
-# --- «самый длинный заезд с максимальным покрытием» ---------------------------
-
-
-def test_longest_run_by_coverage():
-    """Покрытие больше — заезд длиннее: depot4682 побеждает depot4495."""
-    runs = [
-        {"id": RUN_SHORT, "cover": COVER_SHORT, "goals": 10},
-        {"id": RUN_LONG, "cover": COVER_LONG, "goals": 10},
-    ]
-    best = material.best_run(runs)
-    assert best == RUN_LONG
-
-
-def test_longest_run_skips_debug():
-    """Отладочный прогон (одна цель, покрытие ничтожное) в выдачу не попадает."""
-    runs = [
-        {"id": RUN_DEBUG, "cover": (0.4, 0.3, 1.2), "goals": 1},
-        {"id": RUN_LONG, "cover": COVER_LONG, "goals": 10},
-    ]
-    assert material.best_run(runs) == RUN_LONG
-
-
-def test_longest_run_empty():
-    assert material.best_run([]) == ""
-
-
-def test_run_measure_rejects_empty():
-    """Прогон без измерений — не материал."""
-    assert material.measure_run(None) is None
-    assert material.measure_run([]) is None
 
 
 # --- «самый длинный заезд» по данным фактов ----------------------------------
@@ -310,7 +275,7 @@ def test_goals_count_all_goals():
             "08:24:20.873 GOAL_END R1 sim=40.0 frame=260",
         ]
     )
-    assert material.route_goals(route) == 2
+    assert facts_mod._route_outcome(route)[0] == 2
     assert video.mapping_window(route) == (10.0, 40.0)
 
 

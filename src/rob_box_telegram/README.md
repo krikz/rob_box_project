@@ -37,7 +37,6 @@ LLM в боте нет: текст из чата уходит диалогу (`d
 | `/avatar/voice_in` | `audio_common_msgs/AudioData` | Рация: голос оператора в динамик |
 | `/voice/sound/stop` | `std_msgs/String` | Конец передачи рации |
 | `/avatar/command` | `std_msgs/String` | Команды супервизор-агенту |
-| `/teleop_heartbeat` | `rob_box_supervisor_msgs/TeleopHeartbeat` | Удержание руля; только `supervisor_mode: active` |
 
 ### Подписан
 
@@ -46,12 +45,11 @@ LLM в боте нет: текст из чата уходит диалогу (`d
 | `/dialog/output` | `rob_box_dialog_msgs/DialogOutput` | Ответы телеграм-агента в чат; песня, готовая по просьбе из чата |
 | `/voice/speech/event` | `rob_box_dialog_msgs/SpeechEvent` | Итог `/say`: прозвучало или нет |
 | `/avatar/command_result` | `std_msgs/String` | Ответ супервизор-агента |
-| `/avatar/state` | `std_msgs/String` | Кто держит руль и голос; только `supervisor_mode: active` |
+| `/teleop_lock`, `/joystick_lock` | `std_msgs/Bool` | Занят ли руль — подписка, только пока жмут кнопки пульта или спрашивают `/avatar` |
 | `/rtabmap/grid_prob_map` | `nav_msgs/OccupancyGrid` | Карта для `/photo_map` |
 | `camera_topic`, `camera_depth_topic`, `camera_up_topic` | `sensor_msgs/CompressedImage` | Кадры — подписка только на время запроса фото |
 
-Сервисы: `/perception/people` и `/perception/observe/clip` (лица и клипы, Vision Pi), `/supervisor/execute`
-(`supervisor_mode: active`).
+Сервисы: `/perception/people` и `/perception/observe/clip` (лица и клипы, Vision Pi).
 
 ## Ход в чате: индикатор, «стоп», цитата
 
@@ -93,8 +91,17 @@ LLM в боте нет: текст из чата уходит диалогу (`d
 Одно нажатие — одна команда скорости, через `move_duration` секунд бот шлёт «стоп». Скорости кнопок — таблица
 `MOVE_VELOCITIES` в `keyboard_layouts.py` (до 0,2 м/с и 0,4 рад/с); `max_linear_speed` и `max_angular_speed` могут их
 только уменьшить. Больше 0,5 с в `move_duration` не действует: контроллер колёс сам тормозит без новых команд
-(`cmd_vel_timeout` в `docker/main/config/controllers/controller_manager.yaml`). Если руль держит другой клиент
-(оператор в очках), кнопка отвечает «Управление удерживает …» и ничего не публикует.
+(`cmd_vel_timeout` в `docker/main/config/controllers/controller_manager.yaml`).
+
+Рулит человек в шлеме или включён пульт — робот на кнопку не поедет: `twist_mux` её глушит ([ADR-0081][0081]). Бот
+это знает (`wheel.py`) и отвечает «Сейчас рулит человек в шлеме», а не «поехал». `/avatar` говорит, кто рулит сейчас.
+Права на руль бот не просит.
+
+## Рация
+
+`/radio on` — голосовые из этого чата звучат из динамика робота голосом человека, `/radio off` — снова
+распознаются. Запись уходит в `/avatar/voice_in` кусками по 20 мс в темпе речи (`radio.py`): очередь у `sound_node` —
+десять кусков, посланное разом теряется.
 
 ## Настройки
 
@@ -110,7 +117,6 @@ LLM в боте нет: текст из чата уходит диалогу (`d
 | `voice_stt_method` | `yandex` | `yandex` (запасной — Vosk на роботе) или `whisper` |
 | `voice_stt_language` | `ru-RU` | Язык распознавания |
 | `radio_max_duration_s`, `radio_max_bytes`, `radio_chunk_ms` | 30 с, 5 МиБ, 20 мс | Пределы рации |
-| `supervisor_mode` | `monitor` | `active` — руль и голос выдаёт супервизор |
 | `metrics_port` | 9101 | Метрики Prometheus |
 
 Переменные окружения — `docker/sound/.env.secrets` на роботе:
@@ -141,6 +147,7 @@ docker compose -f docker/sound/docker-compose.yaml restart telegram-bot
 ## Зависимости
 
 - `python-telegram-bot` 21.x (async API);
-- пакеты репозитория `rob_box_dialog_msgs`, `rob_box_perception_msgs`, `rob_box_supervisor`,
-  `rob_box_supervisor_msgs`;
+- пакеты репозитория `rob_box_dialog_msgs`, `rob_box_perception_msgs`, `rob_box_supervisor`;
 - ядро диалога `rob_box_core` / `rob_box_dialog` (pip, пин — `docker/sound/telegram_bot/Dockerfile`).
+
+[0081]: ../../docs/adr/0081-teleop-floor-twist-mux-bridge.md

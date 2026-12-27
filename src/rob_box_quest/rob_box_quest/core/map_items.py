@@ -1,9 +1,10 @@
-"""Мебель и стены карты на мостике (#5473, ADR-0169).
+"""Мебель, стены и прочитанные надписи карты на мостике (#5473, #7302, ADR-0169).
 
 Чистая логика без ROS. Слой карты на Main рассказывает о Предметах и стенах защёлкнутой темой ``/map_layer/items``
 (``rob_box_nav_common.map_layer_status``): полными записями, с позами камеры и приметами. Плану этажа нужно меньше —
-как предмет зовут, где он стоит, какой он ширины и на месте ли. Здесь сообщение сжимается до этого и становится
-событием ``map_items`` для клиента мостика; здесь же решается, пора ли событие слать.
+как предмет зовут, где он стоит, какой он ширины и на месте ли. Надпись на плане — такой же предмет, а зовут его
+текстом с таблички в кавычках. Здесь сообщение сжимается до этого и становится событием ``map_items`` для клиента
+мостика; здесь же решается, пора ли событие слать.
 
 Правило ADR-0018: нет источника — нет события. Пропавшие предметы (``gone``) на план не идут. Тема говорит только о
 переменах, поэтому тишина — не признак беды: мебель и стены остаются, пока слой не расскажет о другой карте.
@@ -41,8 +42,12 @@ def _name(raw: dict[str, Any]) -> str:
         return ""
     portrait = raw.get("portrait")
     nickname = portrait.get("nickname") if isinstance(portrait, dict) else ""
-    name = " ".join([item_word(class_name), *str(nickname or "").split()])
-    return name if len(name) <= MAX_NAME_CHARS else name[: MAX_NAME_CHARS - 1] + "…"
+    return _fit(" ".join([item_word(class_name), *str(nickname or "").split()]), MAX_NAME_CHARS)
+
+
+def _fit(name: str, limit: int) -> str:
+    """Имя не длиннее подписи; лишнее — многоточием."""
+    return name if len(name) <= limit else name[: limit - 1] + "…"
 
 
 def _item(raw: Any) -> Optional[dict[str, Any]]:
@@ -59,6 +64,17 @@ def _item(raw: Any) -> Optional[dict[str, Any]]:
         "width": max(0.0, _finite(raw.get("extent_m")) or 0.0),
         "stale": raw.get("state") == map_layer_status.STALE,
     }
+
+
+def _sign(raw: Any) -> Optional[dict[str, Any]]:
+    """Прочитанная надпись — предметом плана: «Склад № 3» в кавычках."""
+    if not isinstance(raw, dict):
+        return None
+    text, x, y = " ".join(str(raw.get("text") or "").split()), _finite(raw.get("x")), _finite(raw.get("y"))
+    if not text or x is None or y is None:
+        return None
+    width = max(0.0, _finite(raw.get("width_m")) or 0.0)
+    return {"name": f"«{_fit(text, MAX_NAME_CHARS - 2)}»", "x": x, "y": y, "width": width, "stale": False}
 
 
 def _wall(raw: Any) -> Optional[list[float]]:
@@ -95,8 +111,9 @@ def parse_layer(text: Any) -> tuple[Optional[dict[str, Any]], Optional[str]]:
         return None, "сообщение чужого формата"
     notes: list[str] = []
     present = [raw for raw in layer["items"] if not _is_gone(raw)]
+    furniture = _fitting(present, _item, MAX_ITEMS, "предметы", notes)
     snapshot = {
-        "items": _fitting(present, _item, MAX_ITEMS, "предметы", notes),
+        "items": furniture + _fitting(layer.get("signs"), _sign, MAX_ITEMS - len(furniture), "надписи", notes),
         "walls": _fitting(layer.get("walls"), _wall, MAX_WALLS, "стены", notes),
     }
     return snapshot, "; ".join(notes) or None

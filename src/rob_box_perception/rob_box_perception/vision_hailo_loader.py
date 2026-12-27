@@ -8,8 +8,8 @@
 Сам ROS-узел (`vision_hailo_node.py`) импортирует `make_loader`
 отсюда. На Pi с rclpy + HailoRT — работает real loader; в CI — stub.
 
-Phase 1.5 (issue #2398): `RealHEFLoader.infer()` реализует полный
-real-inference pipeline поверх HailoRT modern async API:
+`RealHEFLoader.infer()` (issue #2398) — полный pipeline поверх HailoRT
+modern async API:
 
     JPEG/PNG bytes → cv2 decode → letterbox 640×640 → NHWC uint8
         → HailoRT VDevice.run() (YOLOv8n HEF)
@@ -20,15 +20,10 @@ Failure policy (ADR-0018 capability-honest): любой сбой HailoRT
 (init / run / post-process) propagates как exception. Узел
 логирует и пропускает кадр — НЕ silent fallback на stub.
 
-Binding install strategy — см. ADR-0099:
-  - Phase 1 (current default): `hailo_platform` опциональный, lazy import.
-    На CI без Hailo apt-repo / Developer Zone wheel — ImportError → путь
-    stub. Тесты (test_real_loader_init_failure_is_available_false в
-    test_vision_hailo_phase15.py:292-296) зафиксированы на этот контракт.
-  - Phase 1.5 (отдельная карточка): install через Hailo Developer Zone
-    .deb (HailoRT) + .whl (Python binding). Тогда же делается fatal
-    `import hailo_platform` в Dockerfile и acceptance §9 расширяется
-    проверкой `is_available() → True`.
+`hailo_platform` импортируется лениво, при открытии ускорителя (ADR-0099):
+на роботе библиотеку кладёт сборка, а в CI её нет — `is_available()`
+отвечает False, `infer()` поднимает ImportError
+(test_real_loader_init_failure_is_available_false).
 """
 
 from __future__ import annotations

@@ -238,8 +238,14 @@ def test_answer_clip_stop_is_skipped_not_finished(node, tmp_path, monkeypatch):
     node.playback_manager.play_audio.side_effect = stop_during_play
     node.play_sound_thread("bird", "bird", "clip-1")
     last = _sound_events(node)[-1]
-    assert (last.kind, last.reason) == (SoundEvent.KIND_SKIPPED, "stopped")
+    assert (last.kind, last.reason) == (SoundEvent.KIND_SKIPPED, "cancelled")
     node.playback_manager.stop_playback.assert_called()
+
+    # Следующий крик доигрывает: до 27.12 флаг стопа не снимался, и после первого «стоп» каждый клип звался оборванным.
+    node.playback_manager.play_audio.side_effect = None
+    node.play_sound_thread("bird", "bird", "clip-2")
+    last = _sound_events(node)[-1]
+    assert (last.request_id, last.kind, last.reason) == ("clip-2", SoundEvent.KIND_FINISHED, "")
 
 
 def test_ordinary_sound_stop_still_finishes_when_play_returns_true(node):
@@ -258,33 +264,36 @@ def test_radio_stop_does_not_silence_an_ordinary_effect(node):
     node.sound_stop_callback(types.SimpleNamespace(data="STOP"))
     node.playback_manager.stop_playback.assert_not_called()
 
-    node.current_sound = "bird"
+    node.is_playing, node.current_sound, node._request_id = True, "bird", "clip-1"
     node._answer_ids = {"bird"}
     node.sound_stop_callback(types.SimpleNamespace(data="STOP"))
     node.playback_manager.stop_playback.assert_called()
 
 
-def test_stop_before_the_clip_thread_starts_is_skipped(node, tmp_path, monkeypatch):
-    """STOP до входа в поток клипа не забывается: поток видит уже поднятый флаг и не говорит ``finished``."""
+def test_stop_before_the_clip_thread_starts_means_no_sound_at_all(node, tmp_path, monkeypatch):
+    """STOP между запросом и стартом потока: канал уже занят клипом, но звучать ему нельзя."""
     monkeypatch.setattr(node, "sound_answer_clip_dir", str(tmp_path))
     (tmp_path / "bird.wav").write_bytes(b"")
     node._answer_ids = {"bird"}
     node.sounds["bird"] = _segment()
-    node._answer_stop.set()
-    node.play_sound_thread("bird", "bird", "clip-early")
-    last = _sound_events(node)[-1]
-    assert (last.kind, last.reason) == (SoundEvent.KIND_SKIPPED, "stopped")
+    _trigger(node, "bird", "clip-early")
+    node.sound_stop_callback(types.SimpleNamespace(data="STOP"))
+    node.play_sound_thread(*_Thread.started[-1].args)
+    (only,) = _sound_events(node)
+    assert (only.request_id, only.kind, only.reason) == ("clip-early", SoundEvent.KIND_SKIPPED, "cancelled")
+    node.playback_manager.play_audio.assert_not_called()
+    assert node.is_playing is False
 
 
 def test_stop_drops_a_queued_answer_clip_and_keeps_an_ordinary_one(node):
-    """STOP снимает ждущий клип режима (``skipped{stopped}``) и не трогает обычный эффект в очереди."""
+    """STOP снимает ждущий клип режима (``skipped{cancelled}``) и не трогает обычный эффект в очереди."""
     node._answer_ids = {"bird"}
     node.is_playing, node.current_sound = True, "button_click"
     node._queued = ("bird", "bird", "queued-clip")
     node.sound_stop_callback(types.SimpleNamespace(data="STOP"))
     assert node._queued is None
     dropped = _sound_events(node)[-1]
-    assert (dropped.kind, dropped.reason, dropped.request_id) == (SoundEvent.KIND_SKIPPED, "stopped", "queued-clip")
+    assert (dropped.kind, dropped.reason, dropped.request_id) == (SoundEvent.KIND_SKIPPED, "cancelled", "queued-clip")
 
     node._queued = ("ui_confirm", "ui_confirm", "queued-earcon")
     node.sound_stop_callback(types.SimpleNamespace(data="STOP"))
@@ -342,7 +351,7 @@ def test_chimera_abort_skips_finished_and_does_not_silence_another_sound(node):
         types.SimpleNamespace(data=json.dumps({"sound": "owl_hoot", "request_id": "rq-owl", "source": "chimera"}))
     )
     assert node.abort_request("chimera") is True
-    node.playback_manager.stop_playback.assert_called_with("chimera")
+    node.playback_manager.stop_playback.assert_called_with("sound_node")
     node.play_sound_thread(*_Thread.started[-1].args)
     last = _sound_events(node)[-1]
     assert (last.request_id, last.kind, last.reason) == ("rq-owl", SoundEvent.KIND_SKIPPED, "cancelled")

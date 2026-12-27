@@ -1243,6 +1243,8 @@ def code_call(tool: RequestMusicTool, intent: str, text: str, mood: Optional[str
     обычный заказ."""
     if intent == BACKING_INTENT:
         return tool_result(backing_order(tool.backing, mood, min_seconds), "бит не заиграл")
+    if intent == KNOWN_INTENT and tool.choir is not None and tool.choir.knows(text):
+        return MCPToolResult(success=True, data={"ok": True, "known": True})  # песню уже пели: :mod:`.own_song`
     if intent == KNOWN_INTENT:
         return MCPToolResult(success=True, data=known_answer(tool._slots, tool._pieces, text))  # noqa: SLF001
     return None
@@ -1252,9 +1254,9 @@ def early_answer(tool: RequestMusicTool, set_id: Optional[str], intent: str, tex
                  turn_id: Optional[str], chat: Optional[str] = None,
                  recited: Optional[str] = None) -> Optional[MCPToolResult]:
     """Заказ, который до выбора пути не доходит: в этом ходе уже запущен сет ``set_id``, просили битбокс (#5542) или
-    хор — «спой хором X», «сочини и спой хором» (#5542), «сыграй X и спой» (#4014). Хора нет (``tool.choir``) — путь
-    прежний, с честным отказом. «Сыграй вживую» под сетом меняет, чем он играет, а не ставит вместо него трек
-    (#6949)."""
+    хор — «спой хором X», «сочини и спой хором» (#5542), «сыграй X и спой» (#4014), песню, которую он уже пел, — «спой
+    весну» (:mod:`.own_song`). Хора нет (``tool.choir``) — путь прежний, с честным отказом. «Сыграй вживую» под сетом
+    меняет, чем он играет, а не ставит вместо него трек (#6949)."""
     if set_id is not None:
         return tool_result({"ok": False, "reason": SET_PLAYING, "set_id": set_id,
                             "detail": "сет запущен в этом ходе и играет — заказ его не заменяет"},
@@ -1264,8 +1266,12 @@ def early_answer(tool: RequestMusicTool, set_id: Optional[str], intent: str, tex
     turned = tool.render.instead_of_order(heard_text or text)
     if turned is not None:
         return MCPToolResult(success=True, data=turned)
-    asked = choir_words(intent, text, heard_text) if tool.choir is not None else None
-    return tool.choir.start(tool, *asked, turn_id, chat=chat, recited=recited or "") if asked is not None else None
+    if tool.choir is None:
+        return None
+    asked = choir_words(intent, text, heard_text)
+    if asked is not None:
+        return tool.choir.start(tool, *asked, turn_id, chat=chat, recited=recited or "")
+    return tool.choir.sing_own(heard_text or text, chat)
 
 
 def classic_outcome(owner: Any, work: str, chosen: Tuple[Any, Dict[str, Any], List[str], int],

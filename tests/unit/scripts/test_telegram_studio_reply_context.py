@@ -85,8 +85,8 @@ def test_a_failure_an_approved_post_and_a_reel_are_named_plainly(monkeypatch, tm
     assert "выйдет 24.12 в 11:00 по GMT+1" in approved and "ближайший слот" not in approved, "срок — из записи поста"
     undated = reply.build_prompt("когда выйдет?", dict(DRAFT, status="approved"), {})
     assert "дату Шифу не называй" in undated, "срока в записи нет — модель дату не выдумывает"
-    bare = reply.build_prompt("привет", {"id": "i1", "title": "идея"}, {})
-    assert "Что студия сделала с этим черновиком и где результат:" not in bare, "у идеи без действий раздела нет"
+    bare = reply.build_prompt("привет", {"id": "p1", "title": "черновик"}, {})
+    assert "Что студия сделала с этим черновиком и где результат:" not in bare, "у черновика без действий раздела нет"
 
 
 def test_a_silent_model_is_asked_again_and_the_reason_goes_to_the_journal(monkeypatch, capsys):
@@ -95,19 +95,19 @@ def test_a_silent_model_is_asked_again_and_the_reason_goes_to_the_journal(monkey
         subprocess.CompletedProcess([], 0, json.dumps({"answer": "Картинка — в последнем сообщении.", "offer": "post"}), ""),
     ]
     monkeypatch.setattr(cs.subprocess, "run", lambda cmd, **kwargs: answers.pop(0))
-    raw = cs.run_reply_agent("и где?", {"id": "p1"})
+    raw = cs.run_reply_agent("и где?", "p1")
     assert cs.split_reply(raw) == ("Картинка — в последнем сообщении.", "post") and not answers
     assert "ответчик: попытка 1 без ответа — Ответ не прошёл проверку: в ответе номер PR" in capsys.readouterr().err
 
     monkeypatch.setattr(cs.subprocess, "run", lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 1, "", ""))
-    assert cs.run_reply_agent("и где?", {}) == ""
+    assert cs.run_reply_agent("и где?") == ""
     assert capsys.readouterr().err.count("без ответа — код 1, вывода нет") == 2
 
 
 def test_when_the_model_stays_silent_the_owner_is_told_it_is_a_fault_not_a_refusal(tmp_path, monkeypatch):
     path = tmp_path / "state.json"
     st.save_state(path, {"posts": {"p20261220-246": dict(DRAFT, active_at=1.0)}})
-    monkeypatch.setattr(cs, "run_reply_agent", lambda text, idea: "")
+    monkeypatch.setattr(cs, "run_reply_agent", lambda text, draft_id: "")
     sent = []
 
     class Bot:

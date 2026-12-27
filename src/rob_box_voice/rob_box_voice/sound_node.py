@@ -34,10 +34,7 @@ from .audio_playback_manager import AudioPlaybackManager
 from .core.sound_answer import (
     CLIP_DIR_PARAM,
     MANIFEST_PARAM,
-    StopFlag,
-    arm,
     clip_file_ready,
-    clip_outcome,
     clip_path,
     default_manifest,
     load_manifest,
@@ -45,6 +42,7 @@ from .core.sound_answer import (
 from .core.sound_requests import (  # noqa: F401 - EARCON_SOUNDS читают тесты и скрипты
     EARCON_SOUNDS,
     SKIP_BUSY,
+    SKIP_CANCELLED,
     SKIP_ERROR,
     SKIP_NOT_FOUND,
     SoundRequestsMixin,
@@ -90,32 +88,27 @@ def load_answer_clips(node) -> int:
 
 
 def drop_queued_answer_clips(node) -> None:
-    """Снять из очереди клип режима. Обычный эффект в очереди «стоп» не трогает.
-
-    Ждущий клип иначе стартует из ``release_channel`` после обрыва и доигрывает до ``finished``:
-    код скажет «Сказал.» про звук, который останавливали.
-    """
+    """Снять из очереди клип режима, иначе он зазвучит после «стоп». Обычный эффект в очереди «стоп» не трогает."""
     with node._play_lock:
         queued = node._queued
         if queued is None or queued[0] not in node._answer_ids:
             return
         node._queued = None
-    node._skip(queued[2], queued[1], "stopped")
+    node._skip(queued[2], queued[1], SKIP_CANCELLED)
 
 
 def dispatch_sound_stop(node, data: str) -> None:
     """Голый ``STOP`` — рация и клип режима. JSON — обрыв Химеры. Чужое тело не трогает никого.
 
-    ``sd.stop()`` зовётся, только если сейчас играет клип режима: конец PTT публикует тот же STOP,
-    и глушить им обычный эффект или Химеру нельзя. Очередь снимается только у клипов режима.
+    Обрывается, только если сейчас звучит клип режима: конец PTT публикует тот же STOP, и глушить им обычный
+    эффект или Химеру нельзя. Очередь снимается только у клипов режима.
     """
     body = data.strip()
     if body.upper() == "STOP":
         node._close_voice_stream()
-        node._answer_stop.set()
         drop_queued_answer_clips(node)
         if node.current_sound in node._answer_ids:
-            node.playback_manager.stop_playback(node_name="sound_node")
+            node.abort_request(node._request_id)
         return
     if body.startswith("{"):
         abort_chimera(node, body)
@@ -178,7 +171,7 @@ class SoundNode(SoundRequestsMixin, Node):
         # Параметры
         self.declare_parameter("sound_pack_dir", "/ws/sound_pack")  # Docker path по умолчанию
         self.declare_parameter("volume_db", -12.0)  # Регулировка громкости (dB), -12dB ≈ 24% громкости
-        # Каталог режима «отвечай звуками» (ADR-0175 §1.2). Пустой каталог файлов — пакета §0.1 ещё нет.
+        # Каталог режима «отвечай звуками» (ADR-0175 §1.2). Пустой каталог файлов — криков нет.
         self.declare_parameter(MANIFEST_PARAM, default_manifest())
         self.declare_parameter(CLIP_DIR_PARAM, "")
 
@@ -191,7 +184,6 @@ class SoundNode(SoundRequestsMixin, Node):
         self.volume_db = self.get_parameter("volume_db").value
         self.sound_answer_manifest = str(self.get_parameter(MANIFEST_PARAM).value or "")
         self.sound_answer_clip_dir = str(self.get_parameter(CLIP_DIR_PARAM).value or "")
-        self._answer_stop = StopFlag()
         self._answer_ids = (
             {clip.clip_id for clip in load_manifest(self.sound_answer_manifest).clips}
             if self.sound_answer_manifest
@@ -475,11 +467,13 @@ class SoundNode(SoundRequestsMixin, Node):
 
     def play_sound_thread(self, sound_name: str, trigger: str, request_id: str = ""):
         """Воспроизведение звука в отдельном потоке; ``started`` -> ``finished`` | ``skipped{busy|error}``."""
-        self.is_playing = True
-        self.current_sound = sound_name
+        if self.aborted(request_id):  # «стоп» успел раньше потока: канал занят, но звук ещё не начался
+            self._skip(request_id, trigger, SKIP_CANCELLED)
+            self.release_channel()
+            return
+        self.is_playing, self.current_sound, self._request_id = True, sound_name, request_id
         self.publish_sound_event(request_id, SoundEvent.KIND_STARTED, sound_name)
         outcome, reason = SoundEvent.KIND_FINISHED, ""
-        generation = arm(self._answer_stop) if sound_name in self._answer_ids else None
 
         try:
             self.get_logger().info(f"▶️ Играю: {sound_name}")
@@ -518,13 +512,10 @@ class SoundNode(SoundRequestsMixin, Node):
             if self.aborted(request_id):
                 # стоп оборвал sd.play: цикл play_audio вышел как успех, но звук не доиграл
                 self.get_logger().info(f"⏹️ Оборвано: {sound_name}")
-                outcome, reason = SoundEvent.KIND_SKIPPED, "cancelled"
+                outcome, reason = SoundEvent.KIND_SKIPPED, SKIP_CANCELLED
             elif not success:
                 self.get_logger().warning(f"⚠️  Аудио устройство занято, пропуск {sound_name}")
                 outcome, reason = SoundEvent.KIND_SKIPPED, SKIP_BUSY
-            elif clip_outcome(self._answer_stop, generation, True) == "stopped":
-                self.get_logger().info(f"🔇 Оборван: {sound_name}")
-                outcome, reason = SoundEvent.KIND_SKIPPED, "stopped"
             else:
                 self.get_logger().info(f"✅ Завершено: {sound_name}")
 

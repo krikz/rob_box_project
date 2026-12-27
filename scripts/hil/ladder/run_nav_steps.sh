@@ -16,6 +16,8 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../../.." && pwd)"
+# Python под Windows путь MSYS («/d/…») не откроет: из Git Bash вердикт падал уже после удачного прогона.
+pypath() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
 if [ -n "${HIL_CONF:-}" ]; then
     # shellcheck source=/dev/null
     . "$HIL_CONF"
@@ -88,7 +90,7 @@ main() {
     take_log nav2 "$since" nav2.log
     take_log followpath-watchdog "$since" watchdog.log
 
-    "$PYTHON" "$HERE/nav_steps_verdict.py" "$HIL_NAV_STEPS_OUT" | tee "$HIL_NAV_STEPS_OUT/verdict.txt"
+    "$PYTHON" "$(pypath "$HERE/nav_steps_verdict.py")" "$(pypath "$HIL_NAV_STEPS_OUT")" | tee "$HIL_NAV_STEPS_OUT/verdict.txt"
     local rc=${PIPESTATUS[0]}
     log "запись: $HIL_NAV_STEPS_OUT"
     return "$rc"

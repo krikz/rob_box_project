@@ -19,13 +19,8 @@ operator_admin.py - Операторские инструменты суперв
   обязательная санитизация перед выдачей агенту.
 * :class:`ContainerStatusTool` — restart-count/CPU/RAM/uptime контейнеров
   через Prometheus ``/api/v1/query`` (cAdvisor уже отдаёт метрики).
-* :class:`ShowMetricsTool` (issue #2113, #2184) — публикует запрос в топик
-  ``/avatar/tars/panel_request``, на который подписан
-  :class:`rob_box_supervisor.tars_panel.TarsPanelDispatcher`, и ЖДЁТ ответа
-  в ``/avatar/tars/panel_data``: dispatcher выполняет запрос в
-  Prometheus/Loki и отдаёт реальные ряды точек (их же рисует Quest-клиент
-  на экране TARS 2). Тул возвращает LLM последние значения, чтобы ТАРС
-  называл числа, а не рапортовал об открытии панели.
+* :class:`ShowMetricsTool` (ADR-0085) — просит данные у супервизора и ждёт ответа;
+  те же ряды рисует шлем на экране TARS 2, модель получает последние значения.
 
 Все четыре ``execution_type = ToolExecutionType.MEDIUM`` (2-10s): зависят от
 сетевых вызовов и ROS-discovery. ``read_only=True``.
@@ -779,33 +774,15 @@ def _loki_node_fallback(
 
 
 # ----------------------------------------------------------------------------
-# show_metrics (issue #2113 / TARS 2 metrics panel)
+# show_metrics: панель метрик TARS 2 (ADR-0085)
 # ----------------------------------------------------------------------------
 #
-# Контракт входа/выхода зафиксирован в
-# ``rob_box_supervisor.tars_panel.TarsPanelDispatcher`` (issue #2113):
-#
-# * ``/avatar/tars/panel_request`` (sub) — JSON ``{"request_id": str,
-#   "query": str, "datasource": "prometheus"|"loki"}``;
-# * ``/avatar/tars/panel_url`` (pub) — JSON ``{"request_id": str,
-#   "url": str, "status": "ok"|"error", "error": str?}``.
-#
-# Этот тул — MCP-обёртка первой части конвейера: публикует запрос, и
-# сразу возвращает LLM короткий текстовый статус («Опубликовал запрос»).
-# Сам URL собирает ``TarsPanelDispatcher`` и публикует в ``/avatar/tars/panel_url``
-# отдельно — Quest-клиент уже подписан на этот топик.
-#
-# Грейсфул degrade: если нода не ROS (юнит-тесты без rclpy) —
-# ``execute()`` возвращает ``success=False`` с понятным сообщением,
-# вместо AttributeError. Это согласуется с ADR-0018 (честный FAIL).
+# Тул публикует запрос в ``/avatar/tars/panel_request`` и ждёт ответ с данными в ``/avatar/tars/panel_data``; данные
+# достаёт и шлему отдаёт супервизор (``rob_box_supervisor.tars_panel``, там же состав обоих сообщений). Слова словаря
+# метрик - ``rob_box_supervisor.metrics_source.METRIC_DICTIONARY``; те же имена в описании тула сверяет тест
+# ``test_metrics_source.py`` супервизора.
 
-
-# Поддерживаемые datasource'ы — те же, что и в TarsPanelDispatcher
-# (см. _DATASOURCE_PATH в ``rob_box_supervisor.tars_panel``). Дублируем
-# список здесь, чтобы тул умел валидировать ``datasource`` ДО публикации
-# (TARS panel dispatcher всё равно их проверит и опубликует status=error
-# при неизвестном — но мы экономим round-trip и не шумим в логе
-# ``/avatar/tars/panel_request`` с заведомо битыми запросами).
+# Те же источники, что в ``tars_panel.SUPPORTED_DATASOURCES``: неизвестный отклоняем сразу, не гоняя запрос по шине.
 _SHOW_METRICS_DATASOURCES = ("prometheus", "loki")
 
 # Сколько ждём ответ супервизора на ``/avatar/tars/panel_data``.
@@ -844,21 +821,7 @@ def _latest_values(series: Any) -> Dict[str, Any]:
 
 
 class ShowMetricsTool(MCPTool):
-    """Публикация LLM tool-call ``show_metrics`` в ``/avatar/tars/panel_request``.
-
-    Используется оператором (ТАРС, через ``/mcp/execute``) — показать
-    операторский мониторинг (Grafana) на боковом экране TARS 2
-    (Captain Bridge в Quest-клиенте). Тонкая обёртка над двумя топиками:
-
-    * in:  ``query`` (PromQL/LogQL) + опциональный ``datasource``;
-    * out: запрос в ``/avatar/tars/panel_request``, ответ с URL — в
-      ``/avatar/tars/panel_url`` (в Quest).
-
-    Сама сборка URL — в :class:`rob_box_supervisor.tars_panel.TarsPanelDispatcher`
-    (его публикация в ``/avatar/tars/panel_url`` уже подписана
-    Quest-клиентом, см. ADR-0060). Этот тул ничего не знает про
-    Grafana/Prometheus — только шлёт запрос и ждёт ответа через ROS-шину.
-    """
+    """Метрики и журнал на экран TARS 2 в шлеме; итог модели - последние значения, а не «открыл панель»."""
 
     @property
     def name(self) -> str:
@@ -872,19 +835,14 @@ class ShowMetricsTool(MCPTool):
     @property
     def description(self) -> str:
         return (
-            "Показать телеметрию робота на боковом экране TARS 2 "
-            "(Captain Bridge) и получить её значения. Тул выполняет запрос "
-            "в Prometheus (метрики) или Loki (логи) и возвращает последние "
-            "значения — отвечай оператору ИМИ, а не фразой «открыл панель». "
-            "Используй когда просят показать графики, метрики, логи, CPU, "
-            "память, latency, ошибки ('покажи дрейф CPU', 'открой ошибки "
-            "stt_node'). Рабочие запросы: "
-            "'rate(process_cpu_seconds_total[5m])' — CPU, "
-            "'process_resident_memory_bytes' — RAM, 'up' — живость "
-            "экспортеров, 'rate(voice_llm_request_duration_seconds_sum[5m]) "
-            "/ rate(voice_llm_request_duration_seconds_count[5m])' — "
-            "задержка LLM. Простые слова ('cpu', 'память', 'latency') тоже "
-            "принимаются — они резолвятся по живому каталогу метрик."
+            "Показать телеметрию робота на боковом экране TARS 2 (Captain Bridge) и получить её значения. "
+            "Отвечай оператору самими значениями, а не фразой «открыл панель». Звать на просьбы о графиках, метриках, "
+            "загрузке процессора, памяти, задержках. Метрику называй словом: 'cpu' — загрузка процессоров плат, "
+            "'memory' — занятая память плат, 'container_cpu' и 'container_memory' — какие контейнеры грузят процессор "
+            "и занимают память, 'llm_latency', 'stt_latency', 'tts_latency' — задержки модели, распознавания и "
+            "синтеза речи, 'barge_in' — перебивания, 'voice_confidence' — уверенность опознания голоса, "
+            "'services_up' — отвечают ли цели метрик. PromQL пиши, только если нужного слова нет. Ошибки и журнал — "
+            "datasource='loki' и LogQL: '{container=\"voice-assistant\"} |= \"ERROR\"'."
         )
 
     @property
@@ -894,10 +852,8 @@ class ShowMetricsTool(MCPTool):
                 name="query",
                 type="string",
                 description=(
-                    "PromQL-выражение (напр. "
-                    "'rate(process_cpu_seconds_total[5m])'), LogQL-запрос "
-                    "(напр. '{job=\"voice\"}') или простое слово-метрика "
-                    "('cpu', 'память', 'latency'). Обязательный."
+                    "Слово-метрика ('cpu', 'memory', 'container_cpu', 'llm_latency'), своё выражение PromQL или, для "
+                    "'loki', LogQL ('{container=\"voice-assistant\"} |= \"ERROR\"'). Обязательный."
                 ),
                 required=True,
             ),
@@ -1035,14 +991,7 @@ class ShowMetricsTool(MCPTool):
         query: str,
         datasource: str = "prometheus",
     ) -> MCPToolResult:
-        """Опубликовать запрос в ``/avatar/tars/panel_request``.
-
-        Возвращает короткий статус — LLM проговорит его оператору
-        («Готово, открыл панель на TARS 2»). Сам URL собирает
-        ``TarsPanelDispatcher`` в ``rob_box_supervisor.tars_panel``
-        и публикует в ``/avatar/tars/panel_url`` (на этот топик уже
-        подписан Quest-клиент).
-        """
+        """Запрос супервизору и его ответ: значения для модели; рисует шлем по тому же ответу."""
         query = (query or "").strip()
         datasource = (datasource or "prometheus").strip().lower() or "prometheus"
 
@@ -1066,11 +1015,7 @@ class ShowMetricsTool(MCPTool):
             f"show_metrics: datasource={datasource}, query={query[:64]!r}"
         )
 
-        # 8-hex request_id — совпадает с TarsPanelDispatcher (uuid4 hex).
-        # Корреляция между запросом и публикацией URL в
-        # ``/avatar/tars/panel_url`` нужна только для дедупа в
-        # Quest-клиенте (issue #2113 §«request_id»).
-        request_id = uuid.uuid4().hex[:8]
+        request_id = uuid.uuid4().hex[:8]  # по нему узнаём свой ответ в /avatar/tars/panel_data
         if self._panel_request_pub is None:
             # Нода без ROS (юнит-тест без rclpy.create_publisher) — честный
             # отказ вместо AttributeError. ADR-0018: «честный FAIL лучше

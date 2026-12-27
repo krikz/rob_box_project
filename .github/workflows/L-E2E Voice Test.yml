@@ -38,11 +38,6 @@ on:
           - silero
           - minimax
           - yandex
-      voice_file:
-        description: 'DEPRECATED (atomic harness synthesizes on the fly). Kept for backward compat.'
-        required: false
-        default: ''
-        type: string
       scenario_file:
         description: 'Path to scenario JSON in repo (.github/e2e/scenarios/*.json). Overrides voice_text.'
         required: false
@@ -58,34 +53,6 @@ on:
         required: false
         default: ''
         type: string
-      acceptance_check:
-        description: 'DEPRECATED alias for patterns (legacy e2e-process contract). Same comma-separated grep -E.'
-        required: false
-        default: ''
-        type: string
-      volume:
-        description: Speaker volume percent
-        required: false
-        default: '100'
-      record_seconds:
-        description: DEPRECATED — atomic harness waits for full cycle itself
-        required: false
-        default: '90'
-      llm:
-        description: LLM model id (e.g. minimax-m2, deepseek-r1) — for provenance
-        required: false
-        default: 'minimax-m2'
-        type: string
-      tts:
-        description: TTS voice id (e.g. minimax-male-qn-qingse, edge-ru-female) — for provenance
-        required: false
-        default: 'minimax-male-qn-qingse'
-        type: string
-      stt:
-        description: STT provider (e.g. yandex, silero-vosk) — for provenance
-        required: false
-        default: 'yandex'
-        type: string
       retries:
         description: Max play attempts per step (atomic harness retries on no-accept)
         required: false
@@ -94,11 +61,6 @@ on:
         description: Seconds to wait for full STT->LLM->TTS cycle after play
         required: false
         default: '40'
-      acceptance_feature:
-        description: 'Optional feature acceptance check (e.g. speaker_profile). When set, the run FAILS if the evidence is missing.'
-        required: false
-        default: ''
-        type: string
       check_tg_echo:
         description: 'Issue #1196 L2 — after the voice round, verify telegram_node got the dialogue response (metrics :9101 / send_message evidence). Diagnostic only, does not fail the verdict.'
         required: false
@@ -166,6 +128,9 @@ jobs:
     # непонятно даже, докуда дошли. Лучше дать запас, чем гадать по
     # обрезанному логу.
     timeout-minutes: 60
+    env:
+      # Всё, что прогон кладёт в артефакты.
+      ART_DIR: /tmp/e2e_artifacts_${{ github.run_id }}
 
     steps:
       - name: Trigger source (issue #1527)
@@ -185,6 +150,17 @@ jobs:
           TBC_CLEAN=$(printf '%s' "$TRIGGERED_BY_CARD" | tr -d '\r\n')
           TBR_CLEAN=$(printf '%s' "$TRIGGERED_BY_REASON" | tr -d '\r\n')
           echo "🔧 Triggered by: ${TBS_CLEAN} / agent=${TBA_CLEAN} / card=${TBC_CLEAN} / reason=${TBR_CLEAN}"
+
+      # /tmp раннера — это /tmp katana, он живёт между прогонами. Поэтому у прогона свой каталог: из общих имён в
+      # артефакт с 22.12 попадал отчёт прошлого прогона. Чужое старше двух недель стирается: за два месяца набралось
+      # 1600 штук, 16 ГБ, а артефакты GitHub хранит 14 дней.
+      - name: Results directory of this run, old ones off the disk
+        run: |
+          rm -rf "$ART_DIR"
+          mkdir -p "$ART_DIR"
+          find /tmp -mindepth 1 -maxdepth 1 \( -name 'e2e_*' -o -name 'dialog_e2e_*' -o -name 'voice_e2e_*' \) \
+            -mtime +14 -exec rm -rf {} + || true
+
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
@@ -292,7 +268,6 @@ jobs:
           VOICE_TEXT: ${{ inputs.voice_text }}
           VOICE: ${{ inputs.voice }}
           PATTERNS: ${{ inputs.patterns }}
-          ACCEPTANCE_CHECK: ${{ inputs.acceptance_check }}
           RETRIES: ${{ inputs.retries }}
           REACT_WINDOW: ${{ inputs.react_window }}
           CHECK_TG_ECHO: ${{ inputs.check_tg_echo }}
@@ -367,10 +342,7 @@ jobs:
 
       - name: E2E voice test (atomic harness)
         env:
-          # Issue #1353: передаём GITHUB_RUN_ID в харнесс, чтобы он создал
-          # симлинк /tmp/dialog_e2e_${run_id}.wav на свой $OUT_DIR/recording.wav
-          # (контракт для upload-artifact ниже — иначе артефакт
-          # e2e-voice-recording-<run_id> всегда пустой).
+          # Issue #1353: по этому номеру харнесс называет каталог прогона, а шаги ниже его находят.
           GITHUB_RUN_ID: ${{ github.run_id }}
           # Ретро t_4cf2811e (round-166): sanitized inputs (см. шаг выше).
           SCENARIO_FILE: ${{ inputs.scenario_file }}
@@ -378,7 +350,6 @@ jobs:
           VOICE_TEXT: ${{ inputs.voice_text }}
           VOICE: ${{ inputs.voice }}
           PATTERNS: ${{ inputs.patterns }}
-          ACCEPTANCE_CHECK: ${{ inputs.acceptance_check }}
           RETRIES: ${{ inputs.retries }}
           REACT_WINDOW: ${{ inputs.react_window }}
           CHECK_TG_ECHO: ${{ inputs.check_tg_echo }}
@@ -389,6 +360,8 @@ jobs:
           TRIGGERED_BY_REASON: ${{ inputs.triggered_by_reason }}
         run: |
           RID="${{ github.run_id }}"
+          # С этой минуты шаг «Collect robot logs» берёт журнал робота.
+          echo "E2E_STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
           YKEY="$(cat "$YKEY_LOCAL" 2>/dev/null || true)"
           MMKEY="$(cat "$MMKEY_LOCAL" 2>/dev/null || true)"
 
@@ -401,10 +374,9 @@ jobs:
           # voice_text / patterns — multi-line, режем ТОЛЬКО \r (LF — легитимный
           # контент, ретро t_4cf2811e).
           VOICE_TEXT_CLEAN=$(printf '%s' "$VOICE_TEXT" | tr -d '\r')
-          # patterns / acceptance_check — comma-separated; обрезка \r обязательна,
+          # patterns — через запятую; обрезка \r обязательна,
           # \n — допустим (на случай, если upstream переслал multi-line).
           PATTERNS_CLEAN=$(printf '%s' "$PATTERNS" | tr -d '\r')
-          ACCEPTANCE_CHECK_CLEAN=$(printf '%s' "$ACCEPTANCE_CHECK" | tr -d '\r')
           CHECK_TG_ECHO_CLEAN=$(printf '%s' "$CHECK_TG_ECHO" | tr -d '\r\n')
           TTS_PROVIDER_CLEAN=$(printf '%s' "$TTS_PROVIDER" | tr -d '\r\n')
           [ -n "$TTS_PROVIDER_CLEAN" ] || TTS_PROVIDER_CLEAN=auto
@@ -421,12 +393,7 @@ jobs:
           else
             CMD="/tmp/e2e_voice_test.sh --text '$VOICE_TEXT_CLEAN' --voice '$VOICE_CLEAN'"
           fi
-          # patterns: если acceptance_check (legacy) задан, а patterns нет — используем его
-          PATTERNS_VAL="$PATTERNS_CLEAN"
-          if [ -z "$PATTERNS_VAL" ]; then
-            PATTERNS_VAL="$ACCEPTANCE_CHECK_CLEAN"
-          fi
-          [ -n "$PATTERNS_VAL" ] && CMD="$CMD --patterns '$PATTERNS_VAL'"
+          [ -n "$PATTERNS_CLEAN" ] && CMD="$CMD --patterns '$PATTERNS_CLEAN'"
           CMD="$CMD --retries $RETRIES_CLEAN --react-window $REACT_WINDOW_CLEAN"
           # Кто озвучивает команду на 249. auto = проба yandex -> minimax ->
           # silero один раз за прогон; явно заданный провайдер не
@@ -449,8 +416,8 @@ jobs:
             *) echo "E2E_FATAL: e2e_marathon_phase='$E2E_PHASE_CLEAN' — ожидается first|middle|last" >&2; exit 2 ;;
           esac
 
-          # Issue #5077 — id серии. Отдельного input нет: у workflow_dispatch потолок
-          # 25 inputs (тест #3972), и он уже занят. Id едет в triggered_by_reason
+          # Issue #5077 — id серии. Отдельного input нет: когда его вводили, все 25
+          # inputs workflow_dispatch были заняты. Id едет в triggered_by_reason
           # маркером series=<id>, который ставит только run_night_marathon.sh.
           # Берём первое совпадение и режем до букв, цифр, _ и -, чтобы значение
           # не попало в shell на 249 как код. Нет маркера — прогон без серии.
@@ -476,584 +443,107 @@ jobs:
             "IFS= read -r YANDEX_API_KEY; IFS= read -r MINIMAX_API_KEY; export YANDEX_API_KEY MINIMAX_API_KEY; \
              eval \"\$(ssh-agent -s)\" > /dev/null; trap 'ssh-agent -k > /dev/null' EXIT; ssh-add -q - || exit 1; \
              export ROBOT_HOST='${E2E_ROBOT_HOST}'; export ROBOT_SSH_PORT='${E2E_ROBOT_SSH_PORT}'; export GITHUB_RUN_ID='${RID}'; export E2E_SERIES_ID='${SERIES_CLEAN}'; \
-             ${CMD} 2>&1 | tee /tmp/e2e_atomic_out.log"
+             ${CMD} 2>&1 | tee /tmp/e2e_atomic_out_${RID}.log"
 
-          echo "=== E2E stdout ==="
-          # `|| true`: этот повторный cat — ЧИСТО косметический, он только
-          # перекладывает лог в job log viewer и ни во что не читается
-          # (вердикт разбирает следующий шаг, из своего ssh). Шаги Actions
-          # идут под `bash -e`, поэтому сетевой чих на этом cat'е ронял
-          # весь шаг ПОСЛЕ успешно завершённого прогона робота, а вместе с
-          # ним — все шаги без if: always(). Полностью зелёный прогон
-          # превращался в красный CI без единого отличимого признака.
-          ssh $E2E_SSH "ros2@${E2E_HOST}" "cat /tmp/e2e_atomic_out.log" || true
-
-      - name: Verdict from atomic harness
-        run: |
-          # Под `bash -e` падение команды в подстановке роняет шаг молча.
-          # Разделяем «ssh не дошёл» и «харнесс не дал вердикта»: первое —
-          # инфра и требует отдельной формулировки, второе — настоящий
-          # красный. До этого оба выглядели как «verdict missing».
-          OUT="$(ssh $E2E_SSH "ros2@${E2E_HOST}" "cat /tmp/e2e_atomic_out.log 2>/dev/null")" || OUT=""
-          if [ -z "$OUT" ]; then
-            echo "❌ не удалось прочитать /tmp/e2e_atomic_out.log с ${E2E_HOST} (ssh/scp или пустой лог)."
-            echo "   Это ИНФРА билд-машины, а не регресс робота — не заводи баг на voice-стек по этому шагу."
-            exit 1
-          fi
-          echo "$OUT" | tee /tmp/e2e_verdict.log
-          # Кем озвучивались команды — первым делом в лог шага: без этого
-          # «FAIL synth» читался как баг робота, а не как мёртвый провайдер.
-          echo "$OUT" | grep -E "^E2E_TTS_PROVIDER |TTS probe " || echo "ℹ️  TTS provider marker не найден (старый харнесс на 249?)"
-          if grep -q "E2E_TTS_PROVIDER none" <<<"$OUT"; then
-            echo "❌ Ни один TTS-провайдер не синтезирует команды — это инфра, не робот."
-          fi
-          if grep -q "E2E_VERDICT PASS" <<<"$OUT"; then
-            echo "✅ E2E PASS"
-          elif grep -q "E2E_VERDICT FAIL" <<<"$OUT"; then
-            echo "❌ E2E FAIL"
-            exit 1
-          else
-            echo "❌ E2E verdict missing (harness crash?)"
-            exit 1
-          fi
-
-      - name: Write model.json (multi-model provenance)
-        # Без if: always() шаг пропускался при FAIL, а «Upload model.json»
-        # ниже (if: always()) всё равно запускался и оставлял в job'е аннотацию
-        # `No files were found with the provided path: model.json` — она видна
-        # в прогоне 35650107068. Файл собирается из одних inputs, робот для
-        # него не нужен, так что писать его при падении не только можно, но и
-        # нужно: provenance важнее всего как раз на красном прогоне.
+      # Вердикт считает харнесс, один раз (ADR-0015): verdict.txt — PASS или FAIL, summary.json — причина. Здесь его читают
+      # и переводят на слова; журнал робота второй раз не судят. Каталог назван номером прогона, чужой вердикт сюда не
+      # попадёт. if: always() — чтобы причина была названа и тогда, когда шаг выше упал.
+      - name: Verdict (ADR-0015)
         if: ${{ always() }}
-        env:
-          # Ретро t_4cf2811e: JSON-сериализация в heredoc небезопасна, если
-          # input содержит сырые CR/LF/кавычки — сломанный JSON. Прогоняем
-          # через jq, который сам эскейпит control-символы.
-          LLM: ${{ inputs.llm }}
-          TTS: ${{ inputs.tts }}
-          STT: ${{ inputs.stt }}
-          VOICE: ${{ inputs.voice }}
-          VOICE_TEXT: ${{ inputs.voice_text }}
-          SCENARIO_FILE: ${{ inputs.scenario_file }}
-          ACCEPTANCE_FILE: ${{ inputs.acceptance_file }}
-          PATTERNS: ${{ inputs.patterns }}
-          CHECK_TG_ECHO: ${{ inputs.check_tg_echo }}
         run: |
-          RID="${{ github.run_id }}"
-          # JSON-safe сериализация через jq (CR/LF/кавычки эскейпятся автоматически).
-          # Ретро t_4cf2811e: heredoc-сборка ломалась на input с CRLF/переводами строк.
-          jq -n \
-            --arg llm      "$LLM" \
-            --arg tts      "$TTS" \
-            --arg stt      "$STT" \
-            --arg voice    "$VOICE" \
-            --arg voice_text    "$VOICE_TEXT" \
-            --arg scenario_file "$SCENARIO_FILE" \
-            --arg acceptance_file "$ACCEPTANCE_FILE" \
-            --arg patterns  "$PATTERNS" \
-            --arg check_tg_echo "$CHECK_TG_ECHO" \
-            --arg harness   "e2e_voice_test.sh (atomic v2)" \
-            --arg ts        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            --arg run_id    "$RID" \
-            '{llm:$llm, tts:$tts, stt:$stt, voice:$voice,
-              voice_text:$voice_text,
-              scenario_file:$scenario_file,
-              acceptance_file:$acceptance_file,
-              patterns:$patterns,
-              check_tg_echo:$check_tg_echo,
-              harness:$harness, ts:$ts, run_id:$run_id}' \
-            > model.json
-          cat model.json
+          OUT_DIR="/tmp/e2e_v2_${{ github.run_id }}"
+          VERDICT="$(ssh $E2E_SSH "ros2@${E2E_HOST}" "cat $OUT_DIR/verdict.txt")" || VERDICT=""
+          KIND="$(ssh $E2E_SSH "ros2@${E2E_HOST}" "cat $OUT_DIR/summary.json" | jq -r '.fail_kind // empty')" || KIND=""
+          case "$VERDICT" in
+            PASS)
+              echo "✅ E2E ПРОШЁЛ"
+              exit 0
+              ;;
+            FAIL) ;;
+            *)
+              echo "❌ Вердикта нет: харнесс упал раньше или сборочная машина не отвечает. Это инфра, а не робот."
+              exit 1
+              ;;
+          esac
+          case "$KIND" in
+            feature)     echo "❌ Робот ответил, но проверка сценария не прошла (patterns, acceptance)" ;;
+            llm_error)   echo "❌ Модель или синтез речи робота вернули ошибку" ;;
+            infra|synth) echo "❌ Инфра: команду не синтезировали или она не годится микрофону; робот не судился" ;;
+            stand)       echo "❌ Стенд: колонка не сыграла фразу; робот не судился" ;;
+            *)           echo "❌ Робот не ответил" ;;
+          esac
+          exit 1
 
       - name: Collect robot logs
-        # ADR-0090 §2.1 (t_e8072691 blocker): всегда собирать docker logs робота,
-        # даже при verdict=failure или cancelled — иначе diag-helper не может
-        # применить decision tree (a)/(b)/(c). Аналог с шагом 17 (line 691).
+        # ADR-0090 §2.1: журнал робота собирается и на упавшем, и на отменённом прогоне, с его начала - акт длиннее
+        # четверти часа.
         if: ${{ always() }}
         run: |
           RID="${{ github.run_id }}"
           LOG="/tmp/voice_e2e_${RID}.log"
           ssh $E2E_SSH -p "${E2E_ROBOT_SSH_PORT}" "ros2@${E2E_ROBOT_HOST}" \
-            "docker logs voice-assistant --since 15m 2>&1" > "$LOG" || \
+            "docker logs voice-assistant --since ${E2E_STARTED:-60m} 2>&1" > "$LOG" || \
             echo "Failed" > "$LOG"
           echo "Log lines: $(wc -l < "$LOG")"
 
-      # ⚠️ Здесь был ВТОРОЙ шаг «Collect e2e artifacts from build machine»
-      # (одноимённый с тем, что ниже). Удалён 22.09.2026 по разбору прогона
-      # 35658231116. Он собирал rsync'ом /tmp/e2e_v2_<RID> в тот же самый
-      # путь /tmp/e2e_artifacts_<RID>, который нижний шаг открывает с
-      # `rm -rf` — то есть вся его работа гарантированно стиралась через
-      # несколько шагов. При этом у него не было `if: always()`, так что на
-      # красных прогонах он и вовсе не запускался: полезной работы — ноль,
-      # а один лишний ssh+rsync к 249 внутри 45-минутного бюджета — был.
-      # Хуже: «E2E timing metrics» между двумя шагами копировал timing.json
-      # в $LOCAL_ART_DIR «для единого скачивания», и этот файл тем же
-      # `rm -rf` удалялся, а нижний шаг его не добавлял. Подшивка timing.json
-      # перенесена в нижний шаг, после того как он сформирует свой ART_DIR.
-      # Ещё он содержал fallback «взять самый свежий /tmp/e2e_v2_* по mtime»,
-      # который ниже удалён намеренно (ретро 22.08 t_944df2c5, issue #1506 —
-      # тянул чужие прогоны в звуковые артефакты).
-
-      # Issue #1396: PR diff — «что нового в этом PR» для ретро-инженера.
-      # Если задан вход pr_number — скачиваем его; иначе берём текущий PR
-      # ветки (если HEAD запушено из PR — workflow refs фигурирует).
-      - name: Compute PR diff (issue #1396)
-        # Переименован: шаг НИЧЕГО не загружает, он готовит $DIFF_FILE —
-        # загрузкой занимается одноимённый (до этой правки) шаг
-        # `actions/upload-artifact` в конце job'а. Два разных шага с одним
-        # именем в UI Actions читались как повтор одной работы.
-        #
-        # if: always() — без него шаг пропускался при FAIL, DIFF_FILE не
-        # создавался, а upload-шаг с `if-no-files-found: ignore` молча
-        # проглатывал пропажу. То есть артефакт «что изменилось в этом PR»
-        # отсутствовал ровно на красных прогонах, где он и нужен для разбора.
-        if: ${{ always() }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Ретро t_4cf2811e: pr_number / ref могут содержать CR (upstream JSON
-          # body с CRLF). Sanitize перед использованием в [ -n ... ] / gh pr diff.
-          PR_NUMBER: ${{ inputs.pr_number }}
-          REF: ${{ github.event.inputs.ref }}
-          PR_NUM_AUTO: ${{ github.event.pull_request.number }}
-        run: |
-          RID="${{ github.run_id }}"
-          DIFF_FILE="/tmp/e2e_pr_diff_${RID}.patch"
-          PR_NUM=""
-          # CRLF sanitization (single-line).
-          PR_NUMBER_CLEAN=$(printf '%s' "$PR_NUMBER" | tr -d '\r\n')
-          REF_CLEAN=$(printf '%s' "$REF" | tr -d '\r\n')
-          PR_NUM_AUTO_CLEAN=$(printf '%s' "$PR_NUM_AUTO" | tr -d '\r\n')
-          # 1) Если в inputs pr_number (или event payload) — используем
-          if [ -n "$PR_NUMBER_CLEAN" ]; then
-            PR_NUM="$PR_NUMBER_CLEAN"
-          elif [ -n "$PR_NUM_AUTO_CLEAN" ]; then
-            PR_NUM="$PR_NUM_AUTO_CLEAN"
-          fi
-          if [ -n "$PR_NUM" ]; then
-            echo "PR diff source: #$PR_NUM"
-            gh pr diff "$PR_NUM" > "$DIFF_FILE" 2>/dev/null || echo "" > "$DIFF_FILE"
-          elif [ -n "$REF_CLEAN" ]; then
-            # 2) Fallback: diff текущей ветки против develop (если trigger=ref)
-            REF="$REF_CLEAN"
-            git fetch origin develop:refs/remotes/origin/develop 2>/dev/null || true
-            git diff "refs/remotes/origin/develop...${REF}" > "$DIFF_FILE" 2>/dev/null \
-              || echo "" > "$DIFF_FILE"
-            echo "PR diff source: git diff origin/develop...${REF}"
-          else
-            echo "⚠️ No PR number / ref — пустой diff (workflow без PR-контекста)"
-            echo "(empty diff — workflow_dispatch без PR)" > "$DIFF_FILE"
-          fi
-          ls -la "$DIFF_FILE"
-          wc -l "$DIFF_FILE"
-          echo "DIFF_FILE=$DIFF_FILE" >> "$GITHUB_ENV"
-      - name: Validate e2e result (real robot response)
-        # bug(run 35658231116, 22.09.2026): без if: always() этот шаг был
-        # МЁРТВЫМ КОДОМ на каждом реальном падении. Шаг «Verdict from atomic
-        # harness» выше делает `exit 1` при E2E_VERDICT FAIL, а у этого шага
-        # условия не было — GitHub Actions по умолчанию ставит success(), и
-        # ~115 строк классификации (feature-fail / llm-error / infra-fail /
-        # no-reaction, ADR-AF-0024 verdict.txt как SoT) НЕ выполнялись ровно
-        # в том случае, для которого написаны. Классификация работала только
-        # когда харнесс уже сказал PASS.
-        # Читающий job'у видел название шага и думал, что падение
-        # классифицировано; шага в логе не было вообще.
+      # Тот же разбор журнала, что у приёмки диалога (ADR-0150 §14): вызовы модели на ход, реплика → первый звук,
+      # токены. Текстов реплик в таблице нет.
+      - name: Turn metrics (response speed)
         if: ${{ always() }}
         run: |
-          RID="${{ github.run_id }}"
-          LOG="/tmp/voice_e2e_${RID}.log"
-          # ADR-AF-0024 (harness-verdict-sot): источник истины — ВЫВОД ХАРНЕССА.
-          # Шаг "Verdict from atomic harness" сохранил stdout харнесса
-          # (e2e_atomic_out.log с 249) в /tmp/e2e_verdict.log. Харнесс сам
-          # пишет verdict-маркеры в stdout (E2E_REACTION_OK / E2E_NO_REACTION
-          # / E2E_FEATURE_FAIL и т.п.) И в OUT_DIR/verdict.txt на 249. Один
-          # из двух каналов может пострадать от tee-race / ssh-флапа; используем
-          # ОБА и приоритизируем verdict.txt (single source of truth, см. ADR-AF-0024).
-          VERDICT_LOG="/tmp/e2e_verdict.log"
-          # verdict.txt лежит в /tmp/e2e_v2_<RID>/verdict.txt на 249 — там же,
-          # где его положил ensure_outdir в harness (e2e_voice_test.sh:1054 / :1100).
-          # Содержимое: "PASS" или "FAIL" (плюс маркер E2E_* в строке stdout-фоллбэка).
-          VERDICT_TXT_LOCAL="/tmp/e2e_verdict_${RID}.txt"
-          echo "--- VERDICT_PULL: тяну /tmp/e2e_v2_${RID}/verdict.txt с 249 ---"
-          if scp $E2E_SSH \
-              "ros2@${E2E_HOST}:/tmp/e2e_v2_${RID}/verdict.txt" \
-              "$VERDICT_TXT_LOCAL" 2>&1 | tail -3; then
-            if [ -s "$VERDICT_TXT_LOCAL" ]; then
-              V_BYTES=$(stat -c %s "$VERDICT_TXT_LOCAL" 2>/dev/null || echo 0)
-              echo "VERDICT_PULL: $VERDICT_TXT_LOCAL ($V_BYTES bytes) → harness SoT verdict"
-              # Подмешиваем содержимое verdict.txt в VERDICT_LOG, чтобы дальнейшая
-              # цепочка grep'ов не падала в harness-output-missing, если stdout-tee
-              # в /tmp/e2e_verdict.log потерялся. Так получаем 1-канал для всей
-              # валидации (а не два параллельных).
-              if [ -s "$VERDICT_LOG" ]; then
-                # Tee-race: stdout-tee записался, но неполный (обрезан/буферизован).
-                # Конкатим harness verdict.txt в конец, чтобы маркеры E2E_* нашлись.
-                printf '\n--- VERDICT_PULL (ADR-AF-0024 fallback, %s bytes) ---\n' "$V_BYTES" >> "$VERDICT_LOG"
-                cat "$VERDICT_TXT_LOCAL" >> "$VERDICT_LOG"
-              else
-                echo "WARN: $VERDICT_LOG пустой/потерян → используем verdict.txt напрямую"
-                cp "$VERDICT_TXT_LOCAL" "$VERDICT_LOG"
-              fi
-            else
-              echo "VERDICT_PULL: $VERDICT_TXT_LOCAL пустой (harness не дописал verdict.txt)"
-            fi
-          else
-            echo "VERDICT_PULL: scp /tmp/e2e_v2_${RID}/verdict.txt не удался — фоллбэк на /tmp/e2e_verdict.log"
-          fi
-          FAIL=""
-          WARN=""
-          echo "--- e2e validation markers ---"
-          if [ ! -s "$VERDICT_LOG" ]; then
-            echo "❌ Harness output missing ($VERDICT_LOG) — cannot validate"
-            FAIL="harness-output-missing"
-          elif grep -q "E2E_REACTION_OK" "$VERDICT_LOG"; then
-            echo "✅ SPEECH: робот ответил (харнесс: E2E_REACTION_OK)"
-          elif grep -q "E2E_FEATURE_FAIL" "$VERDICT_LOG"; then
-            echo "❌ FEATURE FAIL: робот ответил, но фича-ассерт (patterns/acceptance/GATE-1) не выполнен"
-            FAIL="${FAIL:+$FAIL,}feature-fail"
-          elif grep -q "E2E_LLM_ERROR" "$VERDICT_LOG"; then
-            echo "❌ LLM ERROR: LLM/TTS вернул ошибку (не квота/fallback)"
-            FAIL="${FAIL:+$FAIL,}llm-error"
-          elif grep -q "E2E_INFRA_FAIL" "$VERDICT_LOG"; then
-            echo "❌ INFRA FAIL: синтез/воспроизведение упали на билд-машине"
-            FAIL="${FAIL:+$FAIL,}infra-fail"
-          elif grep -q "E2E_NO_REACTION" "$VERDICT_LOG"; then
-            echo "❌ NO REACTION: харнесс 3 раза проиграл команду — робот не ответил"
-            FAIL="${FAIL:+$FAIL,}no-reaction"
-          elif grep -q "E2E_VERDICT PASS" "$VERDICT_LOG"; then
-            # Stale-ветка со старым харнессом (без E2E_REACTION_OK), но PASS:
-            # доверяем вердикту харнесса — он сам проверял цикл (ADR-0015).
-            if grep -q "✅ ПОЛНЫЙ ЦИКЛ (акцепт + LLM + TTS)" "$VERDICT_LOG"; then
-              echo "✅ SPEECH: робот ответил (харнесс PASS + ПОЛНЫЙ ЦИКЛ; старый харнесс без маркера)"
-            else
-              echo "✅ SPEECH: робот ответил (харнесс E2E_VERDICT PASS — доверяем, ADR-0015)"
-            fi
-          elif grep -q "E2E_VERDICT FAIL" "$VERDICT_LOG"; then
-            echo "❌ Harness FAIL: харнесс сам зафейлил цикл"
-            FAIL="harness-fail"
-          else
-            # Совсем старый харнесс: нет ни маркеров, ни вердикта — fallback
-            # на docker-логи (позиция TTS относительно STT).
-            echo "⚠️ Harness output without verdict markers — fallback to docker logs"
-            if grep -q "E2E_REACTION_OK" "$LOG"; then
-              echo "✅ SPEECH: робот ответил (docker log marker)"
-            elif grep -q "E2E_NO_REACTION" "$LOG"; then
-              echo "❌ NO REACTION (docker log marker)"
-              FAIL="${FAIL:+$FAIL,}no-reaction"
-            else
-              stt_line="$(grep -n "Получена фраза" "$LOG" | head -1 | cut -d: -f1 || echo 0)"
-              tts_line="$(grep -n "TTS finished" "$LOG" | head -1 | cut -d: -f1 || echo 0)"
-              if [ -n "$stt_line" ] && [ -n "$tts_line" ] && [ "$tts_line" -gt "$stt_line" ] 2>/dev/null; then
-                echo "✅ SPEECH: робот ответил ПОСЛЕ команды (TTS finished после STT-фразы)"
-              elif grep -q "TTS finished" "$LOG"; then
-                echo "❌ ONLY GREETING: TTS был ДО команды (приветствие) — ответа на команду НЕТ"
-                FAIL="${FAIL:+$FAIL,}no-speech-after-command"
-              else
-                echo "❌ NO SPEECH: робот не произнёс ответ"
-                FAIL="${FAIL:+$FAIL,}no-speech"
-              fi
-            fi
-          fi
-          # 3) TTS fallback — WARNING, не FAIL (робот мог ответить Silero)
-          if grep -qE "MiniMax auth error|переключаюсь на Silero|Silero v5 fallback" "$LOG"; then
-            echo "⚠️  TTS FALLBACK: MiniMax квота/ошибка → Silero. Основному голосу нужно внимание."
-            WARN="tts-fallback"
-          else
-            echo "✅ TTS: основной голос без fallback"
-          fi
-          if [ -n "$FAIL" ]; then
-            echo ""
-            echo "❌❌ E2E НЕ ПРОШЁЛ: $FAIL — нужен повторный прогон (e2e:rejected)"
-            exit 1
-          fi
-          if [ -n "$WARN" ]; then
-            echo ""
-            echo "⚠️  E2E ПРОШЁЛ с предупреждением: $WARN (STT ок + ответ после команды, но TTS fallback)"
-            exit 0
-          fi
-          echo ""
-          echo "✅ E2E ПРОШЁЛ: STT распознал + ответ после команды + основной голос"
-
-      - name: Verify feature acceptance (issue #1077 speaker profiles)
-        if: ${{ always() && inputs.acceptance_feature == 'speaker_profile' }}
-        run: |
-          RID="${{ github.run_id }}"
-          LOG="/tmp/voice_e2e_${RID}.log"
-          ACCEPT_FILE="/tmp/e2e_acceptance_${RID}.txt"
-          : > "$ACCEPT_FILE"
-          FAIL=""
-          echo "--- e2e acceptance: speaker_profile (#1077) ---"
-          # 3) SQLite: факты реально сохранены (самое честное доказательство).
-          #    bug(разбор 35658231116, 22.09.2026): запрос ходил в
-          #    '/root/.rob_box/voice.db', в таблицу `facts` с колонками
-          #    scope/key/value. Проверено на роботе:
-          #        ls /root/.rob_box/     -> No such file or directory
-          #        SELECT ... FROM facts  -> sqlite3.OperationalError:
-          #                                  no such table: facts
-          #    Реальность: /data/voice_memory.db, таблица voice_facts
-          #    (id, fact, category, created_at, speaker_id). Проверка была
-          #    СТРУКТУРНО неспособна пройти, а `2>/dev/null || true` прятал
-          #    ошибку: шаг всегда писал «факты НЕ найдены» и валил job с
-          #    no-sqlite-facts. Классический FAIL, указывающий не туда.
-          #
-          #    Запрос ОДНОЙ строкой намеренно: heredoc внутри блочного
-          #    скаляра YAML требует нулевой колонки и ломает отступы файла.
-          #    Числа тянем grep'ом без обратных ссылок sed — они не переживают
-          #    двойное экранирование через ssh.
-          #    stderr НЕ глушим: по нему отличаем сбой запроса от «фактов нет».
-          DB_ERR="/tmp/e2e_dbfacts_err_${RID}.txt"
-          DB_OUT="$(ssh $E2E_SSH -p "${E2E_ROBOT_SSH_PORT}" "ros2@${E2E_ROBOT_HOST}" \
-            "docker exec voice-assistant python3 -c \"import json,sqlite3; c=sqlite3.connect('file:/data/voice_memory.db?mode=ro',uri=True); t=c.execute('SELECT COUNT(*) FROM voice_facts').fetchone()[0]; b=c.execute('SELECT COUNT(*) FROM voice_facts WHERE speaker_id IS NOT NULL').fetchone()[0]; r=c.execute('SELECT id,fact,category,speaker_id FROM voice_facts ORDER BY created_at DESC LIMIT 5').fetchall(); print(json.dumps({'total':t,'speaker_bound':b,'recent':[[str(x) for x in q] for q in r]},ensure_ascii=False))\"" 2>"$DB_ERR")" || DB_OUT=""
-          if [ -z "$DB_OUT" ]; then
-            # Пусто — значит мы НЕ СПРОСИЛИ, а не «фактов нет». Разные вещи,
-            # и раньше обе давали одну и ту же пустую строку.
-            echo "⚠️ SQLite: запрос на роботе не выполнился — ИНФРА (ssh / docker exec / схема), не регресс памяти."
-            echo "   stderr: $(tail -5 "$DB_ERR" 2>/dev/null | tr '\n' ' ')"
-            echo "   По этому шагу баг на voice-стек НЕ заводим."
-            echo "SQLITE_SPEAKER_FACTS=infra_error" >> "$ACCEPT_FILE"
-            tail -20 "$DB_ERR" 2>/dev/null >> "$ACCEPT_FILE" || true
-          else
-            echo "$DB_OUT"
-            echo "$DB_OUT" >> "$ACCEPT_FILE"
-            DB_BOUND="$(printf '%s' "$DB_OUT" | grep -oE '"speaker_bound": *[0-9]+' | grep -oE '[0-9]+' | tail -1)"
-            DB_TOTAL="$(printf '%s' "$DB_OUT" | grep -oE '"total": *[0-9]+' | grep -oE '[0-9]+' | tail -1)"
-            case "$DB_BOUND" in ''|*[!0-9]*) DB_BOUND=0 ;; esac
-            case "$DB_TOTAL" in ''|*[!0-9]*) DB_TOTAL=0 ;; esac
-            if [ "$DB_BOUND" -gt 0 ]; then
-              echo "✅ SQLite: фактов, привязанных к диктору — $DB_BOUND из $DB_TOTAL (voice_memory.db)"
-              echo "SQLITE_SPEAKER_FACTS=ok" >> "$ACCEPT_FILE"
-            elif [ "$DB_TOTAL" -gt 0 ]; then
-              # Состояние на 22.09.2026: 96 фактов, из них 0 с speaker_id.
-              # memory_save отрабатывает, связка факт<->диктор — нет. Отдельный
-              # исход нужен затем, что иначе «нет привязанных» читается как
-              # «память не работает», и разбор уходит не туда.
-              echo "❌ SQLite: фактов $DB_TOTAL, но НИ ОДИН не привязан к диктору (speaker_id IS NULL)."
-              echo "   memory_save отрабатывает, а связка факт<->диктор — нет. Копать speaker_id в memory_save, а не память целиком."
-              echo "SQLITE_SPEAKER_FACTS=not_speaker_bound" >> "$ACCEPT_FILE"
-              FAIL="${FAIL:+$FAIL,}facts-not-speaker-bound"
-            else
-              echo "❌ SQLite: в voice_facts нет ни одного факта — память не сохранила ничего"
-              FAIL="${FAIL:+$FAIL,}no-sqlite-facts"
-            fi
-          fi
-          echo "--- acceptance evidence ---"
-          cat "$ACCEPT_FILE"
-          echo "---"
-          # Дублируем в step summary (видно в сводке run)
           {
-            echo "### ✅/❌ Acceptance: speaker_profile (#1077)"
-            cat "$ACCEPT_FILE"
-          } >> "$GITHUB_STEP_SUMMARY"
-          if [ -n "$FAIL" ]; then
-            echo "❌❌ ACCEPTANCE НЕ ПРОШЁЛ: $FAIL — фича #1077 не подтверждена"
-            exit 1
-          fi
-          echo "✅ ACCEPTANCE ПРОШЁЛ: speaker_tag → профиль scope=speaker:<tag> в SQLite"
+            echo "### Ходы прогона"
+            echo ""
+            python3 scripts/dialog/turn_metrics.py "/tmp/voice_e2e_${{ github.run_id }}.log"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: E2E timing metrics (response speed)
-        if: ${{ always() }}
-        env:
-          # Ретро t_4cf2811e: voice_text может нести trailing \r. Sanitize.
-          VOICE_TEXT: ${{ inputs.voice_text }}
-        run: |
-          RID="${{ github.run_id }}"
-          VTXT_RAW="$VOICE_TEXT"
-          # voice_text — multi-line, режем ТОЛЬКО \r (LF — легитимный контент).
-          VTXT=$(printf '%s' "$VTXT_RAW" | tr -d '\r')
-          # Текст — для step summary, JSON — отдельный артефакт (issue #1396)
-          python3 scripts/ci/e2e/e2e_timing.py "/tmp/voice_e2e_${RID}.log" "${VTXT}" \
-            | tee /tmp/e2e_timing.txt
-          python3 scripts/ci/e2e/e2e_timing.py "/tmp/voice_e2e_${RID}.log" "${VTXT}" --json \
-            > /tmp/e2e_timing.json 2>/dev/null || echo '{"error":"timing json failed","partial_data":true}' > /tmp/e2e_timing.json
-          # Подшивка в единый артефакт-дир НЕ здесь: шаг «Collect e2e
-          # artifacts from build machine» ниже начинается с `rm -rf`
-          # /tmp/e2e_artifacts_<RID>, поэтому копия, положенная тут, всегда
-          # удалялась (разбор прогона 35658231116). Копирование перенесено
-          # в конец того шага. Здесь только /tmp/e2e_timing.json, который
-          # забирает отдельный upload-артефакт.
-          # Дублируем в step summary (видно в сводке run, не только в логе)
-          {
-            echo "### ⏱ Response timing (команда → ответ)"
-            cat /tmp/e2e_timing.txt
-          } >> "$GITHUB_STEP_SUMMARY"
-          echo "TIMING_JSON_FILE=/tmp/e2e_timing.json" >> "$GITHUB_ENV"
-
-      # #4512 (шаг 1 PR #4603): офлайн-вердикты детекторов сбоя хода («робот глух», «ход без речи») по логу акта.
-      # Репо публичное: в артефакт и сводку идут только счётчики и коды причин, без текстов реплик.
-      # Отчёт не красит акт (continue-on-error, rc всегда 0).
+      # #4512: «робот глух» и «ход без речи» по журналу акта. Репо публичное: в артефакт и сводку идут только счётчики
+      # и коды причин. Прогон этот шаг не красит.
       - name: Turn-failure verdicts (offline, no texts)
         if: ${{ always() }}
         continue-on-error: true
+        timeout-minutes: 5
         run: |
-          RID="${{ github.run_id }}"
-          python3 scripts/ci/e2e/turn_failures_summary.py "/tmp/voice_e2e_${RID}.log" /tmp/e2e_turn_failures.json \
-            | tee /tmp/e2e_turn_failures.txt || echo '{"error":"turn_failures_summary failed"}' > /tmp/e2e_turn_failures.json
+          # Детекторам нужны таблицы ядра диалога, а копии ядра в репозитории с 22.12 нет (#6858). Окружение с ним
+          # живёт на раннере и обновляется, когда сменился пин.
+          python3 -m venv /tmp/e2e_core_venv
+          export PATH="/tmp/e2e_core_venv/bin:$PATH"
+          bash scripts/testing/install_dialog_core.sh
           {
-            echo "### Сбои хода (детекторы #4512)"
-            cat /tmp/e2e_turn_failures.txt
-          } >> "$GITHUB_STEP_SUMMARY"
+            echo ""
+            echo "### Сбои хода"
+            python3 scripts/ci/e2e/turn_failures_summary.py "/tmp/voice_e2e_${{ github.run_id }}.log" \
+              "$ART_DIR/turn_failures.json"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # Issue #1381: артефакты должны прикладываться даже при FAIL (no-reaction).
-      # Сначала тянем всё что есть на build-machine (249) в локальный кэш на runner,
-      # затем upload читает уже локальные файлы. Все шаги с if: always().
-      # scp — нативный способ копирования (ssh cat > $ART_DIR писал бы
-      # в path runner'а изнутри ssh-shell'а на 249, что не работает).
+      # Issue #1381: артефакты прикладываются и при FAIL. Каталог прогона с katana копируется на раннер, его читают шаги ниже.
       - name: Collect e2e artifacts from build machine
         if: ${{ always() }}
         run: |
           RID="${{ github.run_id }}"
-          ART_DIR="/tmp/e2e_artifacts_${RID}"
-          rm -rf "$ART_DIR"
-          mkdir -p "$ART_DIR"
+          RUN_DIR="/tmp/e2e_v2_${RID}"
 
-          # 1) Список найденных файлов на 249 — для диагностики
-          echo "=== files on ${E2E_HOST} matching expected patterns ==="
-          ssh $E2E_SSH "ros2@${E2E_HOST}" '
-            set +e
-            for f in /tmp/dialog_e2e_'"${RID}"'.wav \
-                     /tmp/dialog_e2e_*.wav \
-                     /tmp/e2e_atomic_out.log; do
-              [ -f "$f" ] && echo "FOUND $f ($(stat -c %s "$f" 2>/dev/null) bytes)" || true
-            done
-            for d in /tmp/e2e_v2_*; do
-              [ -d "$d" ] && echo "DIR $d" || true
-            done
-            echo "---END-LIST---"
-          ' 2>&1 | tee /tmp/e2e_collect.log || true
-
-          # 2) Каталог /tmp/e2e_v2_<RID> целиком (verdict.txt, model.json,
-          #    step_*.log, scenario_parsed.txt, scenario.json и т.п.).
-          #
-          #    Харнесс e2e_voice_test.sh пишет OUT_DIR=/tmp/e2e_v2_${RUN_ID}
-          #    (line 82 e2e_voice_test.sh). Берём ТОЛЬКО этот каталог —
-          #    legacy /tmp/e2e_v2_* от старых run'ов содержат файлы с
-          #    кириллицей + '?' (до BUG-B t_f0612a43 не было safe_label),
-          #    upload-artifact@v7 отвергает их с NTFS-ограничениями
-          #    ("? < > | * : \r \n"). Тащить всю историю и фильтровать
-          #    на runner'е нет смысла — медленнее с каждым run'ом, плюс
-          #    sanitize не успевает за 80+ legacy каталогов (issue #1506,
-          #    runs 162/163/165/166/167 все FAIL на одной и той же ошибке).
-          #
-          #    Исторически тут стоял вариант с trailing-dot в source path —
-          #    **deprecated с OpenSSH 9.0+** (changelog: «when copying
-          #    local files to a remote host, the path with /<dot> suffix
-          #    for source was rejected as "unexpected filename"»). На
-          #    runner'ах ubuntu-24.04 каждая итерация сыпала 80+ ошибок и
-          #    никакие файлы не копировались (см. issue #1478, run #32255219770).
-          #
-          #    Используем `rsync -a` поверх ssh — работает на любой версии
-          #    OpenSSH, копирует рекурсивно, трейлинг-слэш означает
-          #    «содержимое каталога» (аналог `cp -r src/. dst/`).
-          #
-          #    Fallback: если /tmp/e2e_v2_<RID> не существует (например
-          #    harness упал до mkdir), берём 2 самых свежих /tmp/e2e_v2_*
-          #    по mtime — отладочный набор всё равно нужен.
-          primary_dir="/tmp/e2e_v2_${RID}"
-          if ssh $E2E_SSH "ros2@${E2E_HOST}" \
-               "[ -d '$primary_dir' ]" 2>/dev/null; then
-            e2e_v2_dirs="$primary_dir"
-            echo "  primary: $primary_dir"
+          # Только каталог этого прогона: из соседних в артефакт попадали чужие записи (#1506). Имена файлов в нём
+          # латинские (safe_label), другие upload-artifact не примет. rsync, а не scp: новый OpenSSH отвергает путь
+          # с точкой на конце, а без неё копирует сам каталог (#1478).
+          if ssh $E2E_SSH "ros2@${E2E_HOST}" "[ -d $RUN_DIR ]"; then
+            rsync -a -e "ssh $E2E_SSH" "ros2@${E2E_HOST}:$RUN_DIR/" "$ART_DIR/e2e_v2_${RID}/" \
+              || echo "WARN: каталог прогона скопирован не весь"
           else
-            echo "  WARN: $primary_dir отсутствует на 249 — harness не создал OUT_DIR (crash до mkdir?). НЕ тяну stale legacy e2e_v2_* (ретро 22.08 t_944df2c5 — они полили звуковые артефакты файлами 08-13/08-15)"
-            e2e_v2_dirs=""
+            echo "WARN: $RUN_DIR на katana нет — харнесс упал раньше, чем его создал"
           fi
-          if [ -n "$e2e_v2_dirs" ]; then
-            for d in $e2e_v2_dirs; do
-              bn=$(basename "$d")
-              mkdir -p "$ART_DIR/$bn"
-              echo "  rsync -a $d/ → $ART_DIR/$bn/"
-              rsync -a -e "ssh $E2E_SSH" \
-                "ros2@${E2E_HOST}:$d/" "$ART_DIR/$bn/" 2>&1 | tail -5 || true
-            done
-          else
-            echo "  no /tmp/e2e_v2_* dirs on 249"
-          fi
+          scp $E2E_SSH "ros2@${E2E_HOST}:/tmp/e2e_atomic_out_${RID}.log" "$ART_DIR/e2e_atomic_out.log" \
+            || echo "WARN: вывода харнесса на katana нет"
 
-          # 2.5) Sanitize: upload-artifact@v7 запрещает символы в именах
-          #      файлов (NTFS-ограничения: " ? < > | * : \r \n). До BUG-B
-          #      t_f0612a43 safe_label() ещё не существовало и legacy-каталоги
-          #      12-18.08 содержат файлы вроде `synth_Робот, что у тебя в
-          #      музыкальной библиотеке?.log`. Если rsync принёс такие
-          #      файлы (primary-каталог этого RID вряд ли, но fallback
-          #      по mtime может), заменяем '?' на '_' чтобы upload
-          #      не падал. `rename` доступен в Ubuntu/Debian через
-          #      пакет rename (perl-based). Если нет — fallback на
-          #      bash-цикл с mv.
-          if [ -d "$ART_DIR" ]; then
-            bad_count=$(find "$ART_DIR" -depth -name '*?*' -type f 2>/dev/null | wc -l)
-            if [ "$bad_count" -gt 0 ]; then
-              echo "  sanitize: найдено $bad_count файлов с '?' в имени — заменяю на '_'"
-              if command -v rename >/dev/null 2>&1; then
-                find "$ART_DIR" -depth -name '*?*' -type f -exec rename 's/\?/_/g' {} + || true
-              else
-                # bash fallback: экранируем '?' в шаблоне find и mv
-                find "$ART_DIR" -depth -name '*?*' -type f | while read -r f; do
-                  new_f="${f//\?/_}"
-                  [ "$f" != "$new_f" ] && mv "$f" "$new_f" 2>/dev/null || true
-                done
-              fi
-            fi
-          fi
-
-          # 3) Полный stdout харнесса (если нет — skip)
-          if ssh $E2E_SSH "ros2@${E2E_HOST}" \
-               '[ -f /tmp/e2e_atomic_out.log ]' 2>/dev/null; then
-            echo "  scp /tmp/e2e_atomic_out.log"
-            scp $E2E_SSH \
-              "ros2@${E2E_HOST}:/tmp/e2e_atomic_out.log" "$ART_DIR/e2e_atomic_out.log" 2>&1 \
-              | tail -5 || true
-          fi
-
-          # 4) Recording wav — ТОЛЬКО текущий прогон (RID).
-          #    Симлинк /tmp/dialog_e2e_${RID}.wav создаёт харнесс (stop_recording,
-          #    e2e_voice_test.sh → RECORDING_LINK). Раньше здесь был fallback на
-          #    «самый свежий /tmp/dialog_e2e_*.wav» и glob ВСЕХ
-          #    /tmp/e2e_v2_*/recording.wav — в звуковой артефакт попадали записи
-          #    ДРУГИХ прогонов («робот спой песенку про енотика», ретро 22.08
-          #    issue #1506). Теперь берём только RID-каталог этого run'а.
-          for src in "/tmp/dialog_e2e_${RID}.wav"; do
-            echo "  try scp $src"
-            scp $E2E_SSH \
-              "ros2@${E2E_HOST}:$src" "$ART_DIR/$(basename $src)" 2>&1 | tail -3 || true
-          done
-          # Запись этого прогона уже rsync'нута в $ART_DIR/e2e_v2_${RID}/recording.wav
-          # (шаг 2). НЕ тянем /tmp/dialog_e2e_*.wav и НЕ глобим
-          # /tmp/e2e_v2_*/recording.wav — это записи других прогонов.
-
-          # model.json с runner'а (шаг Write model.json) кладём ВНУТРЬ ART_DIR.
-          # Иначе upload-artifact получает два пути с разными корнями
-          # (workspace + /tmp) и сохраняет файл по полному пути раннера —
-          # в артефакте это выглядело как runner/_work/rob_box_project/...
-          if [ -f model.json ]; then cp -f model.json "$ART_DIR/model.json"; fi
-
-          # timing.json — сюда, а не в шаге «E2E timing metrics» выше: этот шаг
-          # начинается с `rm -rf "$ART_DIR"`, поэтому копия, положенная до него,
-          # всегда удалялась и в единый артефакт timing.json не попадал НИ РАЗУ
-          # (разбор прогона 35658231116). Шаг timing идёт раньше и тоже
-          # if: always(), так что файл к этому моменту уже есть.
-          if [ -f /tmp/e2e_timing.json ]; then
-            cp -f /tmp/e2e_timing.json "$ART_DIR/timing.json"
-          fi
-          # turn_failures.json (#4512): счётчики вердиктов детекторов хода, без текстов.
-          if [ -f /tmp/e2e_turn_failures.json ]; then
-            cp -f /tmp/e2e_turn_failures.json "$ART_DIR/turn_failures.json"
-          fi
-
-          echo "ART_DIR=$ART_DIR" >> "$GITHUB_ENV"
-          echo "=== collected e2e_artifacts_${RID}/ contents ==="
-          find "$ART_DIR" -type f -printf "%s\t%p\n" | sort -k2 || echo "ART_DIR empty"
-
+      # Артефактов три, файлы в них не повторяются: запись, журнал робота, всё остальное от прогона. Сбой загрузки
+      # прошедший акт не красит (#4136): судит шаг «Verdict», а не доставка.
       - name: Upload recording
         if: ${{ always() }}
         uses: actions/upload-artifact@v7
-        # Сетевой сбой загрузки артефакта (28.10, run 40646896010: `Failed to CreateArtifact: Unable to make request:
-        # ECONNRESET`) красил акт при `E2E_VERDICT PASS` (#4136): вердикт акта решает шаг «Verdict from atomic harness»,
-        # а не доставка артефактов.
         continue-on-error: true
         with:
           name: e2e-voice-recording-${{ github.run_id }}
-          # Берём любой .wav из собранных артефактов. Если .wav файлов нет
-          # (FAIL до того как recording успел записаться) — warn, не error,
-          # чтобы артефакт-pipeline не заклинивал.
+          # Записи может не быть: прогон упал раньше, чем она началась.
           path: /tmp/e2e_artifacts_${{ github.run_id }}/**/*.wav
           retention-days: 7
           if-no-files-found: warn
@@ -1064,37 +554,8 @@ jobs:
         continue-on-error: true
         with:
           name: e2e-voice-logs-${{ github.run_id }}
-          # Лог docker voice-assistant (runner-side) + логи харнесса только
-          # из RID-каталога. Issue #1506: upload-artifact@v7 падает на
-          # файлах с '?' в имени (NTFS-ограничения). Collect теперь тащит
-          # только /tmp/e2e_v2_<RID> (или 2 самых свежих по mtime) и
-          # sanitize-ит '?' → '_', так что .log в /tmp/e2e_artifacts_<RID>/
-          # ** безопасен. Явное исключение 'e2e_atomic_out.log' нужно потому
-          # что он лежит в ART_DIR root (не в подкаталоге e2e_v2_*).
-          path: |
-            /tmp/voice_e2e_${{ github.run_id }}.log
-            /tmp/e2e_verdict.log
-            /tmp/e2e_timing.txt
-            /tmp/e2e_collect.log
-            /tmp/e2e_artifacts_${{ github.run_id }}/e2e_atomic_out.log
-            /tmp/e2e_artifacts_${{ github.run_id }}/e2e_v2_${{ github.run_id }}/*.log
-            /tmp/e2e_artifacts_${{ github.run_id }}/e2e_v2_${{ github.run_id }}/*/*.log
+          path: /tmp/voice_e2e_${{ github.run_id }}.log
           retention-days: 7
-          if-no-files-found: warn
-
-      - name: Upload model.json
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v7
-        continue-on-error: true
-        with:
-          name: e2e-voice-model-${{ github.run_id }}
-          # model.json пишется двумя местами:
-          # 1) runner-side: $GITHUB_WORKSPACE/model.json (от шага Write model.json,
-          #    который skip'ается при FAIL).
-          # 2) build machine: /tmp/e2e_v2_*/model.json (всегда пишется atomic harness).
-          # Берём оба — найдётся хотя бы один.
-          path: /tmp/e2e_artifacts_${{ github.run_id }}/**/model.json
-          retention-days: 30
           if-no-files-found: warn
 
       - name: Upload e2e artifacts archive (full debug bundle)
@@ -1103,21 +564,7 @@ jobs:
         continue-on-error: true
         with:
           name: e2e-voice-artifacts-${{ github.run_id }}
-          # Полный архив всего что собрали: verdict.txt, scenario, step_N.log,
-          # model.json, *.json артефакты (#1396) и т.п.
-          # Удобно открыть одной папкой и не собирать по кусочкам из разных
-          # artifacts. Этот шаг — последний рубеж: если тут тоже нет файлов —
-          # значит Collect вообще ничего не нашёл (sсh не доступен / 249
-          # мёртвая) и это уже error-сигнал.
-          #
-          # Issue #1506 (ретро upload-artifact '?' в имени файла):
-          # upload-artifact@v7 НЕ поддерживает параметр `exclude` (warning
-          # "Unexpected input(s) 'exclude', valid inputs are [..., 'include-hidden-files', 'archive']"),
-          # плюс '?' в имени легаси-файлов отвергается NTFS-ограничениями
-          # (Double quote ": ? < > | * : \r \n). Перечисляем include-паттерны
-          # явно: логи, тексты, json-конфиги, verdict/scenario. WAV'ы идут
-          # отдельно в e2e-voice-recording-<RID> (issue #1429: дубликаты убраны).
-          # Покрываем все файлы харнесса + sanitized имена legacy.
+          # Расширения названы явно: `exclude` upload-artifact не знает, а каталог целиком унёс бы и записи (#1429).
           path: |
             /tmp/e2e_artifacts_${{ github.run_id }}/**/*.log
             /tmp/e2e_artifacts_${{ github.run_id }}/**/*.txt
@@ -1128,64 +575,22 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-      - name: Upload acceptance evidence (issue #1077)
-        if: ${{ always() && inputs.acceptance_feature == 'speaker_profile' }}
-        uses: actions/upload-artifact@v7
-        continue-on-error: true
-        with:
-          name: e2e-acceptance-${{ github.run_id }}
-          path: /tmp/e2e_acceptance_${{ github.run_id }}.txt
-          retention-days: 7
-
-      # Issue #1396: расширенный набор артефактов e2e. Отдельными
-      # артефактами остались только те, что НЕ дублируют
-      # e2e-voice-artifacts-<rid> (timing живёт на runner'е, diff —
-      # на PR-контексте). transcript/audio_metrics/baseline_diff/
-      # acceptance лежат внутри общего архива — см. ретро по дублям.
-      - name: Upload timing breakdown (JSON — issue #1396)
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v7
-        continue-on-error: true
-        with:
-          name: e2e-voice-timing-${{ github.run_id }}
-          path: |
-            /tmp/e2e_timing.json
-            /tmp/e2e_turn_failures.json
-          retention-days: 7
-          if-no-files-found: ignore
-
-      - name: Upload PR diff (issue #1396)
-        # Ретро t_d5c9d012: без `if: always()` — оригинал, и в нём DIFF_FILE
-        # определяется в $GITHUB_ENV. Step 28 (ниже) — fallback с `if: always()`
-        # но всё равно зависит от env.DIFF_FILE, который мог не быть выставлен
-        # если step 12 (Upload PR diff) был skipped. Делаем явный fallback:
-        #   - если DIFF_FILE пустой — пусть upload-artifact получит явный
-        #     несуществующий путь с if-no-files-found=ignore (не валим job).
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v7
-        continue-on-error: true
-        with:
-          name: e2e-voice-diff-${{ github.run_id }}
-          path: ${{ env.DIFF_FILE || format('/tmp/e2e_pr_diff_{0}.patch', github.run_id) }}
-          retention-days: 7
-          if-no-files-found: ignore
-
       - name: E2E quality summary (Step Summary)
         # Цифры, которые до этого существовали только внутри скачиваемых
         # zip-артефактов: сколько шагов прошло, что сказал GATE-1, какой RMS у
-        # записи, сошлась ли она с golden, сколько миллисекунд занял цикл.
+        # записи, сошлась ли она с golden.
         # `if: always()` обязателен: на FAIL это единственный способ увидеть,
         # ЧТО именно не прошло, не скачивая архив.
         if: ${{ always() }}
         run: |
           RID="${{ github.run_id }}"
-          SUMMARY_JSON="/tmp/e2e_artifacts_${RID}/e2e_v2_${RID}/summary.json"
+          SUMMARY_JSON="$ART_DIR/e2e_v2_${RID}/summary.json"
           if [ ! -f "$SUMMARY_JSON" ]; then
             echo "## E2E: сводка недоступна" >> "$GITHUB_STEP_SUMMARY"
             echo "Харнесс не оставил \`summary.json\` (упал до конца прогона или на 249 старая версия)." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          python3 - "$SUMMARY_JSON" /tmp/e2e_timing.json >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          python3 - "$SUMMARY_JSON" >> "$GITHUB_STEP_SUMMARY" <<'PY'
           import json, sys
 
 
@@ -1198,7 +603,6 @@ jobs:
 
 
           summary = load(sys.argv[1])
-          timing = load(sys.argv[2]).get("metrics_ms") or {}
           steps = summary.get("steps") or {}
           gate1 = summary.get("gate1") or {}
           audio = summary.get("audio") or {}
@@ -1239,11 +643,6 @@ jobs:
                   "OK" if baseline.get("pass") else "расхождение",
                   baseline.get("keyword_match_pct"),
               ))
-          if timing:
-              print("| Задержка ответа | %s ms (STT→LLM %s, LLM→TTS %s) |" % (
-                  timing.get("total_latency_ms"), timing.get("stt_to_llm_ms"),
-                  timing.get("llm_to_tts_start_ms"),
-              ))
 
           failed = steps.get("failed_labels") or []
           if failed:
@@ -1267,10 +666,6 @@ jobs:
           SCENARIO_FILE: ${{ inputs.scenario_file }}
           ACCEPTANCE_FILE: ${{ inputs.acceptance_file }}
           PATTERNS: ${{ inputs.patterns }}
-          VOLUME: ${{ inputs.volume }}
-          LLM: ${{ inputs.llm }}
-          TTS: ${{ inputs.tts }}
-          STT: ${{ inputs.stt }}
         run: |
           # Single-line inputs — отрезаем \r и \n (для environment/voice/etc).
           # voice_text — multi-line, режем ТОЛЬКО \r.
@@ -1280,10 +675,6 @@ jobs:
           SCENARIO_FILE_CLEAN=$(printf '%s' "$SCENARIO_FILE" | tr -d '\r\n')
           ACCEPTANCE_FILE_CLEAN=$(printf '%s' "$ACCEPTANCE_FILE" | tr -d '\r\n')
           PATTERNS_CLEAN=$(printf '%s' "$PATTERNS" | tr -d '\r')
-          VOLUME_CLEAN=$(printf '%s' "$VOLUME" | tr -d '\r\n')
-          LLM_CLEAN=$(printf '%s' "$LLM" | tr -d '\r\n')
-          TTS_CLEAN=$(printf '%s' "$TTS" | tr -d '\r\n')
-          STT_CLEAN=$(printf '%s' "$STT" | tr -d '\r\n')
           echo "## E2E Voice Test Complete" >> $GITHUB_STEP_SUMMARY
           echo "- Environment: \`$ENVIRONMENT_CLEAN\`" >> $GITHUB_STEP_SUMMARY
           echo "- Voice text: \`$VOICE_TEXT_CLEAN\`" >> $GITHUB_STEP_SUMMARY
@@ -1291,10 +682,6 @@ jobs:
           echo "- Scenario: \`$SCENARIO_FILE_CLEAN\`" >> $GITHUB_STEP_SUMMARY
           echo "- Acceptance (ADR-0022 GATE-1): \`$ACCEPTANCE_FILE_CLEAN\`" >> $GITHUB_STEP_SUMMARY
           echo "- Patterns: \`$PATTERNS_CLEAN\`" >> $GITHUB_STEP_SUMMARY
-          echo "- Volume: $VOLUME_CLEAN%" >> $GITHUB_STEP_SUMMARY
-          echo "- LLM: \`$LLM_CLEAN\`" >> $GITHUB_STEP_SUMMARY
-          echo "- TTS: \`$TTS_CLEAN\`" >> $GITHUB_STEP_SUMMARY
-          echo "- STT: \`$STT_CLEAN\`" >> $GITHUB_STEP_SUMMARY
 
       # Ключи не остаются на сборочной машине между прогонами (#5400). Шаг последний: ssh идёт до конца работы.
       - name: Remove the keys (#5400)

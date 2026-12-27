@@ -206,7 +206,6 @@ def draft_state() -> dict:
     """Состояние студии с черновиком, которому ролик уже отправлен."""
     return {
         "offset": 0,
-        "ideas": [],
         "posts": {
             "p20261114-559": {
                 "id": "p20261114-559",
@@ -232,8 +231,7 @@ def test_reply_prompt_contains_facts_and_delivered_media(monkeypatch):
     """Промпт ответчика: числа факта и run_id/message_id уже отправленного ролика."""
     monkeypatch.setattr(reply, "session_facts", lambda: [run_fact()])
     state = draft_state()
-    idea = reply.discussed_idea(state, "p20261114-559")
-    prompt = reply.build_prompt("Так и где?", idea, state)
+    prompt = reply.build_prompt("Так и где?", reply.draft_of(state, "p20261114-559"), state)
 
     assert "10 целей" in prompt, "в промпте нет чисел факта"
     assert RUN in prompt, "в промпте нет прогона отправленного ролика"
@@ -241,9 +239,10 @@ def test_reply_prompt_contains_facts_and_delivered_media(monkeypatch):
 
 
 def test_reply_finds_draft_post_by_id():
-    """Черновик лежит в posts, а не в ideas: ответчик должен найти его по id."""
+    """Ответчик находит черновик по id, который назвал channel_studio; незнакомый id — пусто."""
     state = draft_state()
-    idea = reply.discussed_idea(state, "p20261114-559")
-    assert idea.get("id") == "p20261114-559"
-    assert idea.get("body_html"), "черновик не найден по id"
-    assert idea.get("last_motion"), "ответчик не видит, что ролик уже отправлен"
+    draft = reply.draft_of(state, "p20261114-559")
+    assert draft.get("id") == "p20261114-559"
+    assert draft.get("body_html"), "черновик не найден по id"
+    assert draft.get("last_motion"), "ответчик не видит, что ролик уже отправлен"
+    assert reply.draft_of(state, "") == {} and reply.draft_of(state, "p1") == {}

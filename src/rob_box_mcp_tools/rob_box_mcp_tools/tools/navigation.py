@@ -65,7 +65,7 @@ from ..core.action_outcome import (
 )
 from rob_box_dialog import knowledge as kn
 from rob_box_nav_common.follow_path_halt import FOLLOW_PATH_CANCEL_SRV, ZERO_TWIST_REPEATS, HaltTwist
-from .. import hil_pace, waypoint_names
+from .. import hil_pace, trip_left_topic, waypoint_names
 from ..core.localization_check import stall_fields
 from ..localization_watch import LocalizationWatch
 from ..motion_calls import CALLS, PREEMPTED_BY_TOOL
@@ -821,12 +821,16 @@ def _send_nav_goal(
     return _confirm_localization(result, track)
 
 
-def _wait_trip(result_future, distances: List[float], started: float, timeout: float, ceiling: Optional[float]):
+def _wait_trip(
+    result_future, distances: List[float], started: float, timeout: float, ceiling: Optional[float],
+    on_slice: Optional[Callable[[], None]] = None,
+):
     """Ждать исход цели: ``(дождались, срок в секундах, который действовал)``.
 
     Без ``ceiling`` срок — ``timeout``, как до #5632. С ним срок считается по длине пути
     (``action_outcome.trip_deadline_s``) и пересчитывается, пока едем: путь становится известен с первой обратной
-    связью Nav2 и растёт, если Nav2 перестроил его длиннее; ``ceiling`` — потолок.
+    связью Nav2 и растёт, если Nav2 перестроил его длиннее; ``ceiling`` — потолок. ``on_slice`` — раз в секунду такого
+    ожидания.
     """
     done = threading.Event()
     result_future.add_done_callback(lambda _: done.set())
@@ -838,6 +842,20 @@ def _wait_trip(result_future, distances: List[float], started: float, timeout: f
             return False, deadline
         if done.wait(timeout=remaining if ceiling is None else min(remaining, _TRIP_WAIT_SLICE_SEC)):
             return True, deadline
+        if on_slice is not None:
+            on_slice()
+
+
+def _tell_left(tell: Callable[[Optional[float]], None], latest: List[float], started: float) -> None:
+    """Остаток пути по последней обратной связи Nav2 — диалогу («далеко ещё?», ADR-0165 §9.5).
+
+    Начало поездки молчим: там остаток посчитан по пути прежней цели (``_START_SETTLE_SEC``, #5760). Молчит и Nav2 —
+    старое число за новое не выдаём.
+    """
+    now = time.monotonic()
+    remaining, age = _last_feedback(latest, now)
+    if age is not None and age <= _TRIP_WAIT_SLICE_SEC and now - started > _START_SETTLE_SEC:
+        tell(remaining)
 
 
 def _trip_fields(deadline: float, distances: List[float]) -> dict:
@@ -935,9 +953,16 @@ def _await_goal(
 
     started = time.monotonic()
     result_future = goal_handle.get_result_async()
-    # #7025: «стой», пока цель летела к Nav2, застал бы её непринятой - снимаем сразу после приёма.
-    with CALLS.cancel_on_end(lambda: goal_handle.cancel_goal_async(), nav2_replaces=True):
-        finished, deadline = _wait_trip(result_future, distances, started, timeout, ceiling)
+    # Шаг на метр и поворот (срока по длине пути у них нет) - не дорога: остаток пути о них не говорит.
+    tell_left = trip_left_topic.teller(node) if ceiling is not None else (lambda left_m: None)
+    try:
+        # #7025: «стой», пока цель летела к Nav2, застал бы её непринятой - снимаем сразу после приёма.
+        with CALLS.cancel_on_end(lambda: goal_handle.cancel_goal_async(), nav2_replaces=True):
+            finished, deadline = _wait_trip(
+                result_future, distances, started, timeout, ceiling, lambda: _tell_left(tell_left, latest, started)
+            )
+    finally:
+        tell_left(None)
     if not finished or result_future.result() is None:
         _cancel_goal_best_effort(goal_handle, node.get_logger())
         result = _halt_after(_nav_failure(NAV_TIMEOUT), halt, NAV_TIMEOUT)

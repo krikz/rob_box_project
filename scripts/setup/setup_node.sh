@@ -774,8 +774,8 @@ setup_node_specific() {
 # ═══════════════════════════════════════════════════════════════════════════
 # HailoRT 4.24.0. Драйвер ставится DKMS-пакетом `hailort-pcie-driver`
 # (firmware теперь внутри него — отдельного hailofw в 4.24 больше нет),
-# runtime — `hailort`. Оба .deb доступны только в Hailo Developer Zone
-# (нужен аккаунт), поэтому ожидаем их предзаложенными в /opt/rob_box/vendor/.
+# runtime — `hailort`. Оба .deb лежат в паке на katana (/opt/rob_box/vendor), публично их нет;
+# ожидаем их предзаложенными в /opt/rob_box/vendor/ платы (docs/deployment/hailo-vendor-artifacts.md §4.2).
 # Python-биндинг (hailo_platform) на хост НЕ ставится — он нужен только
 # внутри контейнера vision-hailo (см. docker/vision/vision-hailo/Dockerfile,
 # ADR-0099 §2.2).
@@ -807,14 +807,12 @@ setup_hailo_ai_hat() {
     log_success "Hailo AI HAT обнаружен:"
     lspci 2>/dev/null | grep -i "Hailo" | sed 's/^/  /'
 
-    # .deb HailoRT 4.24.0 — только в Developer Zone (аккаунт), публично их нет.
-    # Ожидаем предзаложенными в /opt/rob_box/vendor/.
     if [ ! -f "$hailo_driver_deb" ] || [ ! -f "$hailo_rt_deb" ]; then
         log_warning "Отсутствуют .deb HailoRT ${hailo_version} в ${vendor}/"
-        log_warning "Скачайте с Hailo Developer Zone (раздел Hailo-8/8L, версия ${hailo_version}):"
+        log_warning "Скопируйте их с katana (там тот же каталог) и перезапустите setup:"
         log_warning "  - hailort-pcie-driver_${hailo_version}_all.deb"
         log_warning "  - hailort_${hailo_version}_arm64.deb"
-        log_warning "и положите их в ${vendor}/, затем перезапустите setup."
+        log_warning "Команды и что делать, если их нет и там, — docs/deployment/hailo-vendor-artifacts.md, §3а и §4.2."
         return 0
     fi
 

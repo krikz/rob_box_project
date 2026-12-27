@@ -1,30 +1,9 @@
-// TARS 2 metrics panel — Captain Bridge (issue #2113, #2184; quest #2112).
+// TARS 2 — графики и журнал по просьбе оператора (ADR-0085).
 //
-// Side panel по бокам от FRONT CAM, симметрично TARS 1, лицом к оператору.
-// На нём оператор видит телеметрию робота: график Prometheus или хвост логов
-// Loki. Источник — топик `/avatar/tars/panel_data`, который супервизор
-// публикует после LLM tool call `show_metrics(query)` (см. `tars_panel.py`
-// и `metrics_source.py` в rob_box_supervisor).
-//
-// Почему график рисуется здесь, а не приходит картинкой из Grafana
-// (issue #2184):
-//
-//   * настоящий `<iframe>` внутри immersive-WebXR не рендерится вообще —
-//     Three.js не владеет DOM-3D-контекстом iframe, а в immersive-режиме
-//     браузер не проецирует DOM/overlay на плоскость в мире. «TARS 2
-//     показывает iframe с Grafana» недостижимо в принципе, не только сейчас;
-//   * PNG-путь (`/render/d-solo/...`) требует image-renderer plugin, которого
-//     на Grafana (katana) нет, и авторизации — анонимный доступ выключен
-//     (`/api/search` → 401, проверено 08.09.2026).
-//
-// Зато Prometheus и Loki отдают JSON по HTTP без авторизации, супервизор их
-// уже спросил, а нарисовать ряд точек на canvas-текстуре — ровно то, что этот
-// модуль и делает. Никакого DOM здесь по-прежнему нет.
-//
-// До #2184 панель показывала только host/path пришедшего URL с подписью
-// «preview only · рендер Grafana не подключён» — оператор не видел ни одной
-// цифры. `setPanelUrl` остался (старые сборки сервера шлют только
-// `tars_panel_url`), но теперь это деградированный режим, а не основной.
+// Экран на крыле, симметрично TARS 1, лицом к оператору. Ряды точек Prometheus или хвост журнала Loki приходят от
+// супервизора (`/avatar/tars/panel_data`, `tars_panel.py` и `metrics_source.py`) в ответ на тул `show_metrics`, а рисует
+// их этот модуль на canvas-текстуре. Страницу Grafana сюда не поставить: в immersive-WebXR браузер не проецирует DOM на
+// плоскость в сцене.
 
 import * as THREE from "three";
 import { markTextureDirty } from "./texture_uploads";
@@ -38,7 +17,7 @@ export interface Tars2MetricsPanelOptions {
   fontSize?: number;
 }
 
-export type Tars2PanelState = "idle" | "loading" | "ok" | "empty" | "error";
+export type Tars2PanelState = "idle" | "ok" | "empty" | "error";
 
 /** Ряд Prometheus: точки `[unix_seconds, value]` по возрастанию времени. */
 export interface Tars2Series {
@@ -59,52 +38,32 @@ export interface Tars2PanelData {
   status: "ok" | "empty" | "error" | string;
   datasource?: string;
   query?: string;
-  /** Заметка о подмене запроса («cpu» → `rate(...)`) — показываем честно. */
+  /** Что на графике, словами: «загрузка процессоров плат, проценты». Пусто, если модель прислала свой PromQL. */
+  title?: string;
+  /** Показано не то, что просили: метрики с таким именем нет — говорим честно. */
   note?: string;
   /** Одна строка, которую ТАРС произносит вслух; дублируем на экране. */
   summary?: string;
   series?: Tars2Series[];
   lines?: Tars2LogLine[];
-  /** Что вообще есть в Prometheus — подсказка на пустом результате. */
+  /** Что можно спросить — подсказка на пустом результате. */
   available?: string[];
+  /** Тот же запрос в Grafana, открыть на компьютере. */
   url?: string;
   error?: string;
 }
 
-/**
- * Колбэк смены URL. Оставлен как точка расширения (desktop-overlay,
- * будущий PNG-тракт); основной путь отрисовки — `setPanelData`.
- */
-export interface Tars2UrlListener {
-  (event: { kind: "url"; url: string } | { kind: "clear" }): void;
-}
-
 export interface Tars2MetricsPanelHandle {
   readonly mesh: THREE.Mesh;
-  /** Текущий URL (или null). */
-  readonly currentUrl: string | null;
   /** Последние пришедшие данные (или null). */
   readonly currentData: Tars2PanelData | null;
-  /** Состояние («нет данных» / «грузим» / «ок» / «пусто» / «ошибка»). */
+  /** Состояние: ждём просьбы, есть данные, данных нет, ошибка. */
   readonly state: Tars2PanelState;
-  /**
-   * Отрисовать реальные данные из `/avatar/tars/panel_data`. Это основной
-   * вход панели: график Prometheus, хвост Loki либо честное «данных нет».
-   */
+  /** Нарисовать ответ супервизора: график, хвост журнала либо честное «данных нет». */
   setPanelData(data: Tars2PanelData): void;
-  /**
-   * Деградированный вход: пришёл только URL (старый сервер без
-   * `/avatar/tars/panel_data`). Рисует ссылку текстом — как до #2184.
-   */
-  setPanelUrl(url: string): void;
-  /** Очистить panel (данные и URL → null, состояние → idle). */
+  /** Убрать данные и снова ждать просьбы. */
   clear(): void;
-  /** Пометить состояние (например, при ошибке запроса). */
-  setState(state: Tars2PanelState): void;
-  /** Колбэк, который вызывается при смене URL. Устанавливается извне. */
-  setOnUrlChanged(listener: Tars2UrlListener | null): void;
   getStats(): {
-    url: string | null;
     state: Tars2PanelState;
     seriesCount: number;
     pointCount: number;
@@ -144,7 +103,7 @@ export function createTars2MetricsPanel(
   texture.magFilter = THREE.LinearFilter;
   texture.colorSpace = THREE.SRGBColorSpace;
 
-  // 16:9 — по ADR-0074 §4.0 (вариант E: все три экрана Captain Bridge
+  // 16:9 (решение Шифу 2026-09-08: все три экрана Captain Bridge
   // одного aspect ratio, как основной 4.8 × 2.7). Геометрия — ЕДИНИЧНЫЙ
   // план (1×1): реальный размер в метрах задаётся снаружи через
   // mesh.scale.set(width, height, 1) (см. captain_bridge.ts:
@@ -159,14 +118,11 @@ export function createTars2MetricsPanel(
   });
   const mesh = new THREE.Mesh(geometry, material);
 
-  let currentUrl: string | null = null;
   let currentData: Tars2PanelData | null = null;
   let state: Tars2PanelState = "idle";
-  let onUrlChanged: Tars2UrlListener | null = null;
 
   const stateColor: Record<Tars2PanelState, string> = {
     idle: "#444a52",
-    loading: "#8fd4ff",
     ok: "#2ec27e",
     empty: "#f6c177",
     error: "#e64568"
@@ -200,17 +156,15 @@ export function createTars2MetricsPanel(
     ctx!.fillText(state.toUpperCase(), labelX, 18);
   }
 
-  /** Строка запроса под заголовком; возвращает Y, с которого свободно. */
+  /** Что на графике (словами, иначе сам запрос) и заметка; возвращает Y, с которого свободно. */
   function drawQueryLine(data: Tars2PanelData): number {
     const line = fontSize * 1.25;
     let y = 16 + line;
     ctx!.fillStyle = "#e6edf3";
     ctx!.font = `${Math.round(fontSize * 0.8)}px monospace`;
-    ctx!.fillText(truncate(data.query ?? "", 78), 12, y);
+    ctx!.fillText(truncate(data.title || data.query || "", 78), 12, y);
     y += line * 0.85;
     if (data.note) {
-      // Оператор просил «cpu», а ушло `rate(process_cpu_seconds_total[5m])` —
-      // об этом надо сказать, иначе он решит, что смотрит на своё выражение.
       ctx!.fillStyle = "#f6c177";
       ctx!.font = `${Math.round(fontSize * 0.65)}px monospace`;
       ctx!.fillText(truncate(data.note, 92), 12, y);
@@ -373,7 +327,7 @@ export function createTars2MetricsPanel(
     renderBody();
     drawScanlines();
     // CanvasTexture сам помечает себя только при создании — без этого
-    // setPanelData/setState после первого кадра не доезжали до GPU.
+    // setPanelData после первого кадра не доезжал до GPU.
     markTextureDirty(texture);
   }
 
@@ -415,42 +369,11 @@ export function createTars2MetricsPanel(
       return;
     }
 
-    const top = 16 + Math.round(fontSize * 1.25);
-
-    if (currentUrl !== null) {
-      // Деградированный режим: сервер прислал только ссылку (сборка без
-      // /avatar/tars/panel_data). Рисуем её честно — как до #2184.
-      ctx!.fillStyle = "#e6edf3";
-      ctx!.font = `${Math.round(fontSize * 0.8)}px monospace`;
-      ctx!.fillText(parseUrlHost(currentUrl), 12, top);
-      ctx!.fillStyle = "#8b98a5";
-      ctx!.font = `${Math.round(fontSize * 0.68)}px monospace`;
-      ctx!.fillText(truncate(parseUrlPath(currentUrl), 84), 12, top + Math.round(fontSize * 1.1));
-      ctx!.fillStyle = "#444a52";
-      ctx!.font = `${Math.round(fontSize * 0.6)}px monospace`;
-      ctx!.fillText(
-        "ссылка без данных · сервер не прислал panel_data",
-        12,
-        canvasHeight - 28
-      );
-      return;
-    }
-
-    if (state === "error") {
-      drawMessage(
-        "Нет доступа к метрикам.",
-        ["Спроси ТАРС ещё раз."],
-        "#e64568",
-        top
-      );
-      return;
-    }
-
     drawMessage(
       "Жду запроса.",
-      ['Скажи: "ТАРС, покажи дрейф CPU".'],
+      ['Скажи: "ТАРС, покажи загрузку плат".'],
       "#8b98a5",
-      top
+      16 + Math.round(fontSize * 1.25)
     );
   }
 
@@ -463,58 +386,25 @@ export function createTars2MetricsPanel(
       return;
     }
     currentData = data;
-    currentUrl = typeof data.url === "string" && data.url ? data.url : currentUrl;
     state =
       data.status === "ok" ? "ok" : data.status === "empty" ? "empty" : "error";
     render();
   }
 
-  function setPanelUrl(url: string): void {
-    if (typeof url !== "string" || url.length === 0) {
-      // eslint-disable-next-line no-console
-      console.warn("[tars2_metrics_panel] setPanelUrl: empty/non-string url, ignored");
-      return;
-    }
-    if (url === currentUrl && currentData === null) return;
-    currentUrl = url;
-    // URL сам по себе данных не несёт — сбрасываем их, иначе панель покажет
-    // старый график рядом с новой ссылкой и соврёт оператору.
-    currentData = null;
-    state = "loading";
-    render();
-    const listener = onUrlChanged;
-    if (listener) listener({ kind: "url", url });
-  }
-
   function clear(): void {
-    if (currentUrl === null && currentData === null && state === "idle") return;
-    currentUrl = null;
+    if (currentData === null) return;
     currentData = null;
     state = "idle";
     render();
-    const listener = onUrlChanged;
-    if (listener) listener({ kind: "clear" });
-  }
-
-  function setState(next: Tars2PanelState): void {
-    if (state === next) return;
-    state = next;
-    render();
-  }
-
-  function setOnUrlChanged(listener: Tars2UrlListener | null): void {
-    onUrlChanged = listener;
   }
 
   function getStats(): {
-    url: string | null;
     state: Tars2PanelState;
     seriesCount: number;
     pointCount: number;
   } {
     const series = currentData?.series ?? [];
     return {
-      url: currentUrl,
       state,
       seriesCount: series.length,
       pointCount: series.reduce((acc, s) => acc + (s.points?.length ?? 0), 0)
@@ -531,9 +421,6 @@ export function createTars2MetricsPanel(
 
   return {
     mesh,
-    get currentUrl(): string | null {
-      return currentUrl;
-    },
     get currentData(): Tars2PanelData | null {
       return currentData;
     },
@@ -541,32 +428,13 @@ export function createTars2MetricsPanel(
       return state;
     },
     setPanelData,
-    setPanelUrl,
     clear,
-    setState,
-    setOnUrlChanged,
     getStats,
     dispose
   };
 }
 
 // ───────────────────────── helpers ─────────────────────────
-
-function parseUrlHost(url: string): string {
-  try {
-    return new URL(url).host;
-  } catch {
-    return url.slice(0, 32);
-  }
-}
-
-function parseUrlPath(url: string): string {
-  try {
-    return new URL(url).pathname;
-  } catch {
-    return "";
-  }
-}
 
 function truncate(s: string, max: number): string {
   if (s.length <= max) return s;

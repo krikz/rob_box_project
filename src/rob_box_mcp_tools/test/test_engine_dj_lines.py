@@ -296,19 +296,14 @@ def _ask_on_last_track():
     return on_first, on_first_queued, lines.now()
 
 
-def test_when_questions_on_first_and_last_track_of_two_track_set():
+def test_facts_of_the_first_and_the_last_track_of_a_two_track_set():
+    """«Когда будет марио?» модель отвечает по этим фактам (``when_text`` кода снят с ядром 0.7.305)."""
     on_first, on_first_queued, on_last = _ask_on_last_track()
-    fold = latin_fold
     # трек 1: Тетрис играет, Марио — следующий, но «следующим» только когда трек 2 уже скомпонован с ним
-    assert dl.when_text(on_first, "тетрис", fold).startswith("«Тетрис» играет прямо сейчас — трек 1 из 2")
-    assert dl.when_text(on_first, "марио", fold) == "«Super Mario Bros» по плану через 1 трек — трек 2."
-    assert dl.when_text(on_first_queued, "марио", fold) == "«Super Mario Bros» будет следующим — трек 2."
+    assert dl.now_playing_text(on_first) == "Сейчас играет «Тетрис». Дальше по плану: «Super Mario Bros»."
+    assert (on_first["next_known"], on_first_queued["next_known"]) == (False, True)
     # трек 2 из 2: Марио играет, Тетрис уже был, дальше ничего
     assert on_last["played"] == [[1, "Тетрис"]] and on_last["next_melodies"] == []
-    assert dl.when_text(on_last, "марио", fold).startswith("«Super Mario Bros» играет прямо сейчас — трек 2 из 2")
-    expected = "«Тетрис» уже был — трек 1. «Тетрис» в этом сете больше не будет по плану — это последний трек сета."
-    assert dl.when_text(on_last, "тетрис", fold) == expected
-    assert "следующ" not in dl.when_text(on_last, "тетрис", fold)
     assert dl.now_playing_text(on_last) == "Сейчас играет «Super Mario Bros». Это последний трек сета."
 
 

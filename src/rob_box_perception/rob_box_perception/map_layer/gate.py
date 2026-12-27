@@ -9,8 +9,8 @@ rtabmap работает по готовой карте и привязывае�
 стороны.
 
 Верна ли поза кадра, говорит привязка после него: робота могли унести, и пока он стоит, узнать об этом не по чему. Кадр
-её ждёт и пропадает, если до неё позе перестали верить или её не было ``hold_sec``. Ответ облачной модели о кадре ждёт
-того же, но без срока: ответ один, и второй раз о том же кадре не спросят.
+её ждёт и пропадает, если до неё позе перестали верить или её не было ``hold_sec``. Ответ облачной модели о кадре и
+прочитанные с него надписи ждут того же, но без срока: второй раз о том же кадре не спросят.
 """
 
 from __future__ import annotations
@@ -18,12 +18,13 @@ from __future__ import annotations
 import math
 from collections import deque
 from dataclasses import replace
-from typing import Deque, List, Optional, Tuple
+from typing import Any, Deque, List, Optional, Tuple
 
 from rob_box_perception.map_layer.layer import MapLayer
 from rob_box_perception.map_layer.model import LayerEvent, MapFrame, Pose
 from rob_box_perception.map_layer.params import GateParams
 from rob_box_perception.map_layer.portraits import Answer
+from rob_box_perception.map_layer.signs import Reading
 from rob_box_perception.map_layer.visibility import GridView
 from rob_box_perception.rtabmap_mode import LOCALIZATION, MAPPING, UNKNOWN
 
@@ -179,6 +180,7 @@ class LayerFeed:
         #: То же о последних взятых кадрах — по штампу — и ответы модели о них.
         self._taken: Deque[Tuple[float, int]] = deque(maxlen=_REMEMBER_FRAMES)
         self._answers: List[Tuple[Answer, Optional[int]]] = []
+        self._readings: List[Tuple[Reading, Optional[int]]] = []
 
     def put(self, frame: MapFrame, now: float) -> None:
         """Кадр от детектора; при закрытых воротах пропадает."""
@@ -190,19 +192,35 @@ class LayerFeed:
         """Ответ модели о кадре."""
         self._answers.append((answer, dict(self._taken).get(answer.stamp)))
 
+    def put_reading(self, reading: Reading) -> None:
+        """Надписи, прочитанные с кадра."""
+        self._readings.append((reading, dict(self._taken).get(reading.stamp)))
+
     def answers(self) -> List[Answer]:
         """Ответы, о чьих кадрах уже ясно, верна ли поза. Неверна — на снимке мог быть не тот предмет: ``trouble``."""
-        ready: List[Answer] = []
-        waiting = []
-        for answer, doubts in self._answers:
-            if doubts != self._gate.doubts:
-                ready.append(replace(answer, trouble="поза кадра не подтвердилась"))
-            elif self._gate.linked_since(answer.stamp):
-                ready.append(answer)
-            else:
-                waiting.append((answer, doubts))
-        self._answers = waiting
+        ready, self._answers = self._settled(self._answers)
         return ready
+
+    def readings(self) -> List[Reading]:
+        """Надписи, о чьих кадрах уже ясно, верна ли поза. Неверна — места у них нет: ``trouble``."""
+        ready, self._readings = self._settled(self._readings)
+        return ready
+
+    def unproven(self) -> List[Reading]:
+        """Надписи, которые ещё ждут привязки. Повода не верить позе их кадра пока нет."""
+        return [reading for reading, doubts in self._readings if doubts == self._gate.doubts]
+
+    def _settled(self, waiting: List[Tuple[Any, Optional[int]]]) -> Tuple[List[Any], List[Tuple[Any, Optional[int]]]]:
+        """Кто дождался привязки или потерял позу — и кто ждёт дальше."""
+        ready, still = [], []
+        for one, doubts in waiting:
+            if doubts != self._gate.doubts:
+                ready.append(replace(one, trouble="поза кадра не подтвердилась"))
+            elif self._gate.linked_since(one.stamp):
+                ready.append(one)
+            else:
+                still.append((one, doubts))
+        return ready, still
 
     def feed(self, layer: MapLayer, grid: Optional[GridView], now: float) -> List[LayerEvent]:
         """Отдать слою кадры, которые дождались."""

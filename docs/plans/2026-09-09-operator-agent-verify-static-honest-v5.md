@@ -315,11 +315,11 @@ ADR-0051.
 
 **Доказательство (raw, статика `origin/develop` @ `546e20e6`):**
 
-`docs/adr/0113-supervisor-multithreaded-executor-for-tool-results.md`
+`docs/adr/removed.md#0113-supervisor-multithreaded-executor-for-tool-results`
 (107 строк) — new ADR accepted.
 
 Файлы:
-- `docs/adr/0113-supervisor-multithreaded-executor-for-tool-results.md` (new, 107 LOC, accepted)
+- `docs/adr/removed.md#0113-supervisor-multithreaded-executor-for-tool-results` (new, 107 LOC, accepted)
 - `src/rob_box_supervisor/rob_box_supervisor/supervisor_node.py` (+16/-2)
 - `src/rob_box_mcp_tools/test/test_llm_adapter.py` (+572 — обширные тесты)
 

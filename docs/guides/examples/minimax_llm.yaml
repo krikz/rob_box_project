@@ -13,7 +13,7 @@
 # Подробнее:
 #   - docs/guides/MINIMAX.md              — пользовательский гайд
 #   - architecture/minimax-provider.md     — реализационный контракт
-#   - docs/adr/0002-minimax-provider.md    — ADR с trade-off
+#   - docs/adr/removed.md#0002-minimax-provider    — ADR с trade-off
 #
 # Поведение:
 #   - provider_order задаёт порядок попыток; первый с api_key в ENV —

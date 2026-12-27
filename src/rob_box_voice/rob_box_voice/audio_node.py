@@ -366,7 +366,7 @@ class AudioNode(Node):
             else:
                 self.get_logger().info(
                     '  HPFONOFF: не записан — запись параметров ReSpeaker выключена (#6403), '
-                    'работает дефолт прошивки (3 = 180 Гц).'
+                    'действует значение прошивки.'
                 )
         except Exception as e:  # noqa: BLE001 — фича не критична
             self.get_logger().warning(

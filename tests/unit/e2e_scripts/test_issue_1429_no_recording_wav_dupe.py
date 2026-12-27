@@ -141,6 +141,9 @@ class TestNoDuplicateArtifacts:
         "e2e-voice-baseline-diff",
         "e2e-voice-acceptance",
         "e2e-voice-harness-artifacts",
+        "e2e-voice-timing",
+        "e2e-voice-model",
+        "e2e-voice-diff",
     }
 
     def test_retired_duplicate_artifacts_are_gone(self):
@@ -150,7 +153,7 @@ class TestNoDuplicateArtifacts:
         }
         clash = names & self.RETIRED
         assert not clash, (
-            f"эти артефакты дублировали содержимое e2e-voice-artifacts: {clash}"
+            f"эти артефакты повторяли e2e-voice-artifacts или ничего не говорили: {clash}"
         )
 
     def test_artifact_names_are_unique(self):

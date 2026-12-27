@@ -2,12 +2,9 @@
 
 Цель — pure-логика и wire-контракт:
 
-* ``build_panel_url`` собирает правильный URL для Prometheus и Loki;
-* ``_on_panel_request`` парсит вход, публикует ``/avatar/tars/panel_url``;
+* ``_on_panel_request`` парсит вход, публикует ответ в ``/avatar/tars/panel_data``;
 * невалидный JSON / пустой query / неизвестный datasource → ``status="error"``
-  с понятной причиной;
-* ``register_tool`` добавляет ``show_metrics`` в registry и handler
-  публикует запрос + возвращает dict-статус.
+  с понятной причиной.
 
 ROS-моки: тот же ``FakeNode``/``FakePublisher`` что и в
 ``test_supervisor_node.py`` (см. conftest.py: ``_install_ros_mocks``).
@@ -24,9 +21,7 @@ from __future__ import annotations
 import json
 import sys
 import types
-import urllib.parse
-from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -65,36 +60,6 @@ def _install_ros_stubs() -> None:
 
 
 _install_ros_stubs()
-
-# Подсовываем минимальный модуль ``rob_box_harness.tools`` через sys.modules
-# ДО импорта rob_box_supervisor.tars_panel — внутри register_tool()
-# делается ``from rob_box_harness.tools import ToolSpec``. Полная цепочка
-# ``rob_box_harness → health.py → rob_box_llm`` тянет зависимости, которых
-# на CI без ROS нет; минимальный stub покрывает только то, что dispatcher
-# реально использует (ToolSpec dataclass + ToolHandler typing).
-_rob_box_harness = types.ModuleType("rob_box_harness")
-_rob_box_harness_tools = types.ModuleType("rob_box_harness.tools")
-
-
-@dataclass(frozen=True)
-class _StubToolSpec:
-    """Упрощённая копия rob_box_harness.tools.ToolSpec."""
-
-    name: str
-    description: str
-    parameters: dict[str, Any]
-
-
-_rob_box_harness_tools.ToolSpec = _StubToolSpec  # type: ignore[attr-defined]
-_rob_box_harness_tools.ToolHandler = Callable[[Any], Any]  # type: ignore[attr-defined]
-_rob_box_harness.tools = _rob_box_harness_tools  # type: ignore[attr-defined]
-# Настоящий пакет есть — заглушка не ставится: иначе она перекроет rob_box_harness для тестов каталога, что
-# импортируются позже (supervisor_node больше не тянет rob_box_harness при импорте, #4354 A3).
-try:
-    import rob_box_harness.tools  # noqa: F401, E402
-except ImportError:
-    sys.modules.setdefault("rob_box_harness", _rob_box_harness)
-    sys.modules.setdefault("rob_box_harness.tools", _rob_box_harness_tools)
 
 # Импорт dispatcher'а — после подмены.
 from rob_box_supervisor.tars_panel import TarsPanelDispatcher  # noqa: E402
@@ -209,6 +174,7 @@ def _dispatcher(
 _SERIES_OK = {
     "status": "ok",
     "query": "rate(process_cpu_seconds_total[5m])",
+    "title": "загрузка процессоров плат, проценты",
     "note": "",
     "series": [
         {
@@ -222,42 +188,6 @@ _SERIES_OK = {
 
 
 # ── тесты ──────────────────────────────────────────────────────────
-
-
-def test_build_panel_url_points_at_explore_not_a_dashboard() -> None:
-    """URL ведёт в Grafana Explore — единственную страницу с произвольным query.
-
-    Регрессия issue #2184: раньше собирался ``/d/prometheus-overview?query=…``
-    — дашборда с таким UID в Grafana нет, а ``?query=`` дашборд игнорирует.
-    """
-    node = _FakeNode()
-    d = _dispatcher(node)
-    url = d.build_panel_url("prometheus", "rate(process_cpu_seconds_total[5m])")
-    assert "/explore?" in url
-    assert "prometheus-overview" not in url
-    # Запрос уезжает внутри JSON-параметра left, а не отдельным ?query=.
-    assert "left=" in url
-    assert "process_cpu_seconds_total" in urllib.parse.unquote(url)
-
-
-def test_build_panel_url_loki_uses_loki_datasource() -> None:
-    """Для loki в Explore подставляется datasource Loki, а не Prometheus."""
-    node = _FakeNode()
-    d = _dispatcher(node)
-    url = urllib.parse.unquote(d.build_panel_url("loki", '{job="voice"}'))
-    assert '"datasource":"Loki"' in url
-    # LogQL едет внутри JSON — кавычки в нём экранированы.
-    assert r'{job=\"voice\"}' in url
-
-
-def test_build_panel_url_custom_base() -> None:
-    """base_url с трейлинг-слэшем нормализуется (без дублирования слэшей)."""
-    node = _FakeNode()
-    d = TarsPanelDispatcher(
-        node, base_url="http://example.com:3000/", spawn=lambda fn: fn()
-    )
-    url = d.build_panel_url("prometheus", "up")
-    assert url.startswith("http://example.com:3000/explore?")
 
 
 def test_on_panel_request_publishes_series_to_panel_data() -> None:
@@ -281,34 +211,12 @@ def test_on_panel_request_publishes_series_to_panel_data() -> None:
     out = _last_published(node, "/avatar/tars/panel_data")
     assert out["request_id"] == "req-1"
     assert out["status"] == "ok"
+    assert out["title"] == "загрузка процессоров плат, проценты"
     assert out["series"][0]["points"] == [[1788893900.0, 0.03], [1788893960.0, 0.04]]
     # summary — то, что ТАРС произносит; в нём должно быть значение, а не
     # «панель открыта».
     assert "voice-assistant" in out["summary"]
     assert "0.04" in out["summary"]
-
-
-def test_on_panel_request_publishes_url_before_data() -> None:
-    """Legacy panel_url публикуется ПЕРВЫМ, иначе он затирает график.
-
-    Клиент обрабатывает события в порядке прихода, а ``setPanelUrl``
-    сбрасывает нарисованные данные (ссылка их не несёт).
-    """
-    node = _FakeNode()
-    order: list[str] = []
-    _dispatcher(node, result=_SERIES_OK)
-    for topic in ("/avatar/tars/panel_url", "/avatar/tars/panel_data"):
-        pub = node._publishers[topic]
-        original = pub.publish
-
-        def _track(msg: Any, _t: str = topic, _o: Any = original) -> None:
-            order.append(_t)
-            _o(msg)
-
-        pub.publish = _track  # type: ignore[method-assign]
-    sub = _subscription(node, "/avatar/tars/panel_request")
-    sub.callback(_make_msg({"request_id": "r", "query": "up"}))
-    assert order == ["/avatar/tars/panel_url", "/avatar/tars/panel_data"]
 
 
 def test_on_panel_request_empty_result_is_not_an_error() -> None:
@@ -352,17 +260,16 @@ def test_on_panel_request_prometheus_down_reports_honestly() -> None:
     out = _last_published(node, "/avatar/tars/panel_data")
     assert out["status"] == "error"
     assert "timed out" in out["error"]
-    url_out = _last_published(node, "/avatar/tars/panel_url")
-    assert url_out["url"] == ""  # ссылки, за которой ничего нет, не даём
+    assert out["url"] == ""  # ссылки, за которой ничего нет, не даём
 
 
 def test_on_panel_request_empty_query_publishes_error() -> None:
     """Пустой query → status=error без URL."""
     node = _FakeNode()
-    d = TarsPanelDispatcher(node)
+    TarsPanelDispatcher(node)
     sub = _subscription(node, "/avatar/tars/panel_request")
     sub.callback(_make_msg({"request_id": "req-2", "query": "", "datasource": "prometheus"}))
-    out = _last_published(node, "/avatar/tars/panel_url")
+    out = _last_published(node, "/avatar/tars/panel_data")
     assert out["status"] == "error"
     assert out["url"] == ""
     assert "empty" in out["error"]
@@ -371,18 +278,10 @@ def test_on_panel_request_empty_query_publishes_error() -> None:
 def test_on_panel_request_unknown_datasource_publishes_error() -> None:
     """Неизвестный datasource → status=error без URL."""
     node = _FakeNode()
-    d = TarsPanelDispatcher(node)
+    TarsPanelDispatcher(node)
     sub = _subscription(node, "/avatar/tars/panel_request")
-    sub.callback(
-        _make_msg(
-            {
-                "request_id": "req-3",
-                "query": "up",
-                "datasource": "victoria",  # не в _DATASOURCE_PATH
-            }
-        )
-    )
-    out = _last_published(node, "/avatar/tars/panel_url")
+    sub.callback(_make_msg({"request_id": "req-3", "query": "up", "datasource": "victoria"}))
+    out = _last_published(node, "/avatar/tars/panel_data")
     assert out["status"] == "error"
     assert "victoria" in out["error"]
 
@@ -390,121 +289,28 @@ def test_on_panel_request_unknown_datasource_publishes_error() -> None:
 def test_on_panel_request_bad_json_silently_drops() -> None:
     """Битый JSON — WARN, ничего не публикуем (graceful no-op)."""
     node = _FakeNode()
-    d = TarsPanelDispatcher(node)
+    TarsPanelDispatcher(node)
     sub = _subscription(node, "/avatar/tars/panel_request")
     sub.callback(_make_msg("{not valid json"))
-    assert "/avatar/tars/panel_url" not in node._publishers or not node._publishers[
-        "/avatar/tars/panel_url"
-    ].published
+    assert not node._publishers["/avatar/tars/panel_data"].published
 
 
 def test_on_panel_request_non_object_silently_drops() -> None:
     """Не-dict payload — WARN, ничего не публикуем."""
     node = _FakeNode()
-    d = TarsPanelDispatcher(node)
+    TarsPanelDispatcher(node)
     sub = _subscription(node, "/avatar/tars/panel_request")
     sub.callback(_make_msg([1, 2, 3]))
-    pub = node._publishers.get("/avatar/tars/panel_url")
-    assert pub is None or not pub.published
+    assert not node._publishers["/avatar/tars/panel_data"].published
 
 
-def test_register_tool_adds_show_metrics_to_registry() -> None:
-    """register_tool добавляет спецификацию ``show_metrics`` в registry."""
-    node = _FakeNode()
-    d = TarsPanelDispatcher(node)
-    registry = MagicMock()
-    registry.register = MagicMock()
-    d.register_tool(registry)
-    assert registry.register.call_count == 1
-    spec, handler = registry.register.call_args.args
-    assert spec.name == "show_metrics"
-    assert "query" in spec.parameters.get("properties", {})
-
-
-@pytest.mark.asyncio
-async def test_show_metrics_handler_returns_values_not_a_promise() -> None:
-    """handler ``show_metrics`` отдаёт LLM реальные значения, а не обещание.
-
-    Регрессия issue #2184: раньше handler возвращал «Опубликовал запрос…
-    Quest откроет панель», и ТАРС уверенно рапортовал об открытии панели,
-    которая оставалась пустой.
-    """
-    node = _FakeNode()
-    d = _dispatcher(node, result=_SERIES_OK)
-    registry = MagicMock()
-
-    # Ловим реальную register'нутую пару (spec, handler).
-    captured: dict[str, Any] = {}
-
-    def _capture(spec: Any, handler: Any, **kw: Any) -> None:
-        captured["spec"] = spec
-        captured["handler"] = handler
-
-    registry.register.side_effect = _capture
-    d.register_tool(registry)
-
-    handler = captured["handler"]
-    result = await handler({"query": "cpu", "datasource": "prometheus"})
-    assert result["status"] == "ok"
-    assert result["series_count"] == 1
-    assert "0.04" in result["message"]
-    assert result["query"] == "rate(process_cpu_seconds_total[5m])"
-
-    # Handler сам публикует результат на панель — Quest получает данные без
-    # второго round-trip'а через /avatar/tars/panel_request.
-    out = _last_published(node, "/avatar/tars/panel_data")
-    assert out["request_id"] == result["request_id"]
-    assert out["status"] == "ok"
-    assert out["series"][0]["name"] == "voice-assistant"
-
-
-@pytest.mark.asyncio
-async def test_show_metrics_handler_empty_query_returns_error() -> None:
-    """handler ``show_metrics`` без query → status=error без публикации."""
-    node = _FakeNode()
-    d = TarsPanelDispatcher(node)
-    registry = MagicMock()
-    captured: dict[str, Any] = {}
-
-    def _capture(spec: Any, handler: Any, **kw: Any) -> None:
-        captured["spec"] = spec
-        captured["handler"] = handler
-
-    registry.register.side_effect = _capture
-    d.register_tool(registry)
-
-    result = await captured["handler"]({"query": ""})
-    assert result["status"] == "error"
-    assert "required" in result["error"]
-
-
-@pytest.mark.asyncio
-async def test_show_metrics_handler_unknown_datasource_returns_error() -> None:
-    """handler ``show_metrics`` с неизвестным datasource → status=error."""
-    node = _FakeNode()
-    d = TarsPanelDispatcher(node)
-    registry = MagicMock()
-    captured: dict[str, Any] = {}
-
-    def _capture(spec: Any, handler: Any, **kw: Any) -> None:
-        captured["spec"] = spec
-        captured["handler"] = handler
-
-    registry.register.side_effect = _capture
-    d.register_tool(registry)
-
-    result = await captured["handler"]({"query": "up", "datasource": "elastic"})
-    assert result["status"] == "error"
-    assert "elastic" in result["error"]
-
-
-def test_panel_url_topic_default() -> None:
+def test_panel_topics_default() -> None:
     """topic'и создаются с дефолтами из сигнатуры."""
     node = _FakeNode()
     _dispatcher(node)
     assert "/avatar/tars/panel_request" in [s.topic for s in node._subscriptions]
-    assert "/avatar/tars/panel_url" in node._publishers
-    assert "/avatar/tars/panel_data" in node._publishers
+    # Запросы пишет только тул: свой издатель у супервизора был лишним писателем той же темы.
+    assert set(node._publishers) == {"/avatar/tars/panel_data"}
 
 
 def test_panel_topics_override() -> None:
@@ -513,24 +319,11 @@ def test_panel_topics_override() -> None:
     _dispatcher(
         node,
         panel_request_topic="/test/req",
-        panel_url_topic="/test/url",
         panel_data_topic="/test/data",
     )
     assert "/test/req" in [s.topic for s in node._subscriptions]
-    assert "/test/url" in node._publishers
     assert "/test/data" in node._publishers
 
-
-def test_default_grafana_base_url_is_reachable_host() -> None:
-    """Дефолт больше не указывает на несуществующий ``prometheus.lan``.
-
-    Регрессия issue #2184: этот хост не резолвился ни с робота, ни с katana,
-    поэтому ссылка на панель была заведомо мёртвой.
-    """
-    from rob_box_supervisor.tars_panel import DEFAULT_GRAFANA_BASE_URL
-
-    assert "prometheus.lan" not in DEFAULT_GRAFANA_BASE_URL
-    assert DEFAULT_GRAFANA_BASE_URL.startswith("http")
 
 # ── Регресс: panel_request не должен жить в дефолтной callback group ──
 

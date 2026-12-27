@@ -270,6 +270,8 @@ case "$1" in
     run) case "$*" in
             *"grep -q CEILING_RELOCALIZATION_ENABLED"*) [ -z "${FAKE_CANDIDATE_NO_RELOC:-}" ] || exit 1 ;;
             *"SIM_CEILING_CAMERA=true"*"xacro"*) [ -n "${FAKE_SIM_NO_CEILING:-}" ] || printf '    <sensor name="ceiling_camera_sensor" type="camera">\n' ;;
+            # Глубина сима (#7302): так же, FAKE_SIM_NO_DEPTH — образ собран до неё.
+            *"SIM_DEPTH=true"*"xacro"*) [ -n "${FAKE_SIM_NO_DEPTH:-}" ] || printf '    <sensor name="oak_depth_sensor" type="depth_camera">\n' ;;
             *"xacro"*) cam_joint "${FAKE_CAM_SIM-$CAM_DEFAULT}"; lidar_joint "${FAKE_LIDAR_SIM-$LIDAR_SIM_DEFAULT}" ;;
             *) : ;;
          esac ;;
@@ -846,7 +848,7 @@ echo '{"name": "Денчик"}' > "$WORK/vision/data/faces/p1/meta.json"
 run_hil on HIL_SIM_CAMERA=true HIL_SIM_VISION=true HIL_SIM_VISION_HZ=4 HIL_FACE_STORE=/data/faces_stand; rc=$?
 check "on со зрением: выход 0 (rc=$rc)" '[ "$rc" -eq 0 ]' || cat "$WORK/out.log"
 VISION_FILES="-f docker-compose.yaml -f '$WORK/remote/vision.images.yaml' -f '$WORK/remote/vision.hil.yaml'"
-VISION_ENV="HIL_VISION_IMAGE='ghcr.io/krikz/rob_box:vision-hailo-humble-dev-abc' HIL_FACE_STORE='/data/faces_stand' HIL_DECODER_SCRIPT='$WORK/remote/camera_decoder.py' HIL_SIM_VISION_HZ='4'"
+VISION_ENV="HIL_VISION_IMAGE='ghcr.io/krikz/rob_box:vision-hailo-humble-dev-abc' HIL_FACE_STORE='/data/faces_stand' HIL_DECODER_SCRIPT='$WORK/remote/camera_decoder.py' HIL_SIM_VISION_HZ='4' HIL_SIM_DEPTH='false'"
 L_VISION_STOP=$(line_of "vision|.*remote_pi.sh 'stop' 'oak-d' 'ceiling-camera' 'vision-hailo' 'vision-face'" "$WORK/ssh.log")
 L_VISION_PIN=$(line_of "vision|.*remote_pi.sh 'pin' '$WORK/vision' '$WORK/remote/vision.images.yaml' 'HIL on since" "$WORK/ssh.log")
 L_FACES_BEFORE=$(line_of "vision|.*remote_pi.sh tree-print '$WORK/vision/data/faces'" "$WORK/ssh.log")
@@ -882,6 +884,32 @@ check "off после зрения: образы Vision взяты из закр
     'grep -q "образы — из закрепления on ($WORK/remote/vision.images.yaml)" "$WORK/out.log" && ! grep -q "vision|.*remote_pi.sh '"'"'pin'"'"'" "$WORK/ssh.log"'
 check "off после зрения: галерея лиц не изменилась — сказано, отпечаток убран, узел лиц снова на боевой галерее, декодера нет" \
     'grep -q "боевая галерея лиц за HIL не изменилась (файлов 1 sha256 " "$WORK/out.log" && [ ! -e "$WORK/remote/vision.faces.before" ] && [ ! -e "$WORK/state/vision-face.facestore" ] && [ ! -e "$WORK/state/hil-camera-decoder" ] && grep -q "HIL выключен, робот в боевом режиме" "$WORK/out.log"'
+# Глубина сима (#7302): без зрения и негодное значение — отказ до ssh; старый образ сима — отказ до замка; включена —
+# сенсор песочнице и флаг узлам зрения уходят одним и тем же решением.
+for bad in "HIL_SIM_DEPTH=true" "HIL_SIM_VISION=true HIL_SIM_DEPTH=yes"; do
+    reset_state
+    # shellcheck disable=SC2086
+    run_hil on HIL_SIM_CAMERA=true $bad; rc=$?
+    check "on отказывает при $bad (rc=$rc), ssh не вызывался" \
+        '[ "$rc" -ne 0 ] && grep -q "HIL_SIM_DEPTH=" "$WORK/out.log" && [ ! -s "$WORK/ssh.log" ]'
+done
+reset_state
+printf '%s\n' '# чекаут песочницы до #7302' > "$WORK/sbx/docker/sim/compose.yaml"
+run_hil on HIL_SIM_CAMERA=true HIL_SIM_VISION=true HIL_SIM_DEPTH=true; rc=$?
+check "on с глубиной: compose песочницы её не передаёт — отказ (rc=$rc) до замка и остановки моторов" \
+    '[ "$rc" -ne 0 ] && grep -q "не передаёт SIM_DEPTH" "$WORK/out.log" && ! grep -q "lock-take" "$WORK/ssh.log" && ! grep -q "remote_pi.sh .stop." "$WORK/ssh.log"'
+cp "$REPO_ROOT/docker/sim/compose.yaml" "$WORK/sbx/docker/sim/compose.yaml"
+reset_state
+run_hil on HIL_SIM_CAMERA=true HIL_SIM_VISION=true HIL_SIM_DEPTH=true FAKE_SIM_NO_DEPTH=1; rc=$?
+check "on с глубиной: образ сима её не знает — отказ (rc=$rc) до замка и остановки моторов" \
+    '[ "$rc" -ne 0 ] && grep -q "нет сенсора oak_depth_sensor" "$WORK/out.log" && ! grep -q "lock-take" "$WORK/ssh.log" && ! grep -q "remote_pi.sh .stop." "$WORK/ssh.log"'
+reset_state
+run_hil on HIL_SIM_CAMERA=true HIL_SIM_VISION=true HIL_SIM_VISION_HZ=4 HIL_SIM_DEPTH=true; rc=$?
+N_DEPTH_SBX=$(grep "docker compose .*docker/sim/compose.hil.yaml" "$WORK/ssh.log" | grep -c " SIM_DEPTH='true' SIM_DEPTH_HZ='4'")
+N_DEPTH_NODES=$(grep -c "HIL_SIM_DEPTH='true' docker compose .*vision.hil.yaml' up -d --no-deps --pull never vision-hailo vision-face" "$WORK/ssh.log")
+check "on с глубиной: сенсор песочнице ($N_DEPTH_SBX), флаг узлам зрения ($N_DEPTH_NODES), rc=$rc" \
+    '[ "$rc" -eq 0 ] && [ "$N_DEPTH_SBX" -ge 1 ] && [ "$N_DEPTH_NODES" -eq 1 ] && grep -q "глубина сима: true, галерея лиц стенда" "$WORK/out.log"'
+run_hil off >/dev/null 2>&1
 # Боевая галерея изменилась за HIL — off возвращает робота, говорит об этом и выходит с кодом 3; отпечаток остаётся.
 reset_state
 rm -rf "$WORK/vision/data"; mkdir -p "$WORK/vision/data/faces/p1"
@@ -1327,12 +1355,13 @@ check "off: voice-assistant остался с WAYPOINT_DB_PATH — отказ (r
 
 # rob_box_core.tools_db - ядро диалога, пакет пина (#4932): копии src/rob_box_core в монорепо нет. Файл - из
 # поставленного пакета, а без него (задание shellcheck без python-ядра) - тот же файл тега пина с GitHub, как
-# speech_segmentation.yaml в G-Bridge-Protocol-Drift. Не скачался - пустой файл, проверки ниже краснеют.
+# speech_segmentation.yaml в G-Bridge-Protocol-Drift. Не скачался - пустой файл, проверки ниже краснеют; GitHub
+# отвечает 503 минутами (27.12.2026, #7353), поэтому повторы - с паузами до минуты.
 TOOLS_DB_PY=$(python3 -c 'import importlib.util as u, os; s = u.find_spec("rob_box_core"); print(os.path.join(list(s.submodule_search_locations)[0], "tools_db.py") if s else "")' 2>/dev/null || true)
 if [ -z "$TOOLS_DB_PY" ] || [ ! -f "$TOOLS_DB_PY" ]; then
     CORE_PIN=$(grep -oE 'rob_box_dialog_core@v[0-9.]+' "$REPO_ROOT/docker/sound/voice_assistant/Dockerfile" | head -1 | cut -d@ -f2)
     TOOLS_DB_PY="$WORK/tools_db.py"
-    curl -fsSL --retry 3 "https://raw.githubusercontent.com/krikz/rob_box_dialog_core/${CORE_PIN}/src/rob_box_core/rob_box_core/tools_db.py" \
+    curl -fsSL --retry 6 --retry-all-errors "https://raw.githubusercontent.com/krikz/rob_box_dialog_core/${CORE_PIN}/src/rob_box_core/rob_box_core/tools_db.py" \
         -o "$TOOLS_DB_PY" || : > "$TOOLS_DB_PY"
 fi
 TOOLS_DEFAULT=$(sed -n 's/^TOOLS_DB_DEFAULT = "\(.*\)"$/\1/p' "$TOOLS_DB_PY" | tr -d '\r')

@@ -12,35 +12,38 @@ spec = importlib.util.spec_from_file_location("unit_shard_balance", ROOT / "scri
 balance = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(balance)
 
-#: Журнал доли, как его отдаёт GitHub: метка времени, затем строка pytest -v. Перед шагом доли - чужой шаг.
+#: Журнал доли, как его отдаёт GitHub: метка времени, затем строка pytest-xdist с ключом -v. Поток печатает имя теста,
+#: когда берёт его, и итог, когда кончил. Перед шагом доли - чужой шаг.
 LOG = """\
-2026-12-13T06:43:40.0000000Z tests/unit/other/test_before.py::test_from_an_earlier_step PASSED [100%]
-2026-12-13T06:43:56.4658168Z plugins: anyio-4.16.0, asyncio-1.5.0
-2026-12-13T06:44:09.7458436Z collecting ... collected 5637 items / 4572 deselected / 1065 selected
-2026-12-13T06:44:09.7459028Z
-2026-12-13T06:44:10.2458436Z tests/unit/dialog/test_a.py::test_one PASSED [  0%]
-2026-12-13T06:44:12.2458436Z tests/unit/dialog/test_a.py::TestGroup::test_two[case 1] PASSED [  0%]
-2026-12-13T06:44:12.7458436Z tests/unit/docker/test_b.py::test_three SKIPPED (нет пакета) [  1%]
-2026-12-13T06:44:22.7458436Z tests/unit/docker/test_b.py::test_four FAILED [  1%]
-2026-12-13T06:44:22.9000000Z ============================= slowest 20 durations =============================
-2026-12-13T06:44:22.9100000Z 10.00s call     tests/unit/docker/test_b.py::test_four
-2026-12-13T06:44:23.0000000Z FAILED tests/unit/docker/test_b.py::test_four - assert 1 == 2
+2026-12-27T01:03:40.0000000Z [gw0] [100%] PASSED tests/unit/other/test_before.py::test_from_an_earlier_step
+2026-12-27T01:04:04.4658168Z created: 4/4 workers
+2026-12-27T01:04:09.7458436Z 4 workers [4652 items]
+2026-12-27T01:04:09.7459028Z
+2026-12-27T01:04:09.8000000Z tests/unit/dialog/test_a.py::test_one
+2026-12-27T01:04:09.8000001Z tests/unit/docker/test_b.py::test_three
+2026-12-27T01:04:10.2458436Z [gw0] [  0%] PASSED tests/unit/dialog/test_a.py::test_one
+2026-12-27T01:04:10.7458436Z [gw1] [  0%] SKIPPED tests/unit/docker/test_b.py::test_three
+2026-12-27T01:04:12.2458436Z [gw0] [  1%] PASSED tests/unit/dialog/test_a.py::TestGroup::test_two[case 1]
+2026-12-27T01:04:20.7458436Z [gw1] [ 10%] FAILED tests/unit/docker/test_b.py::test_four
+2026-12-27T01:04:22.9000000Z ============================= slowest 20 durations =============================
+2026-12-27T01:04:22.9100000Z 10.00s call     tests/unit/docker/test_b.py::test_four
+2026-12-27T01:04:23.0000000Z FAILED tests/unit/docker/test_b.py::test_four - assert 1 == 2
 """
 
 
-def test_seconds_of_a_file_are_the_gaps_between_the_lines_of_its_tests() -> None:
+def test_seconds_of_a_file_are_the_gaps_between_the_results_of_its_thread() -> None:
     seconds = balance.file_seconds(LOG)
     assert set(seconds) == {"tests/unit/dialog/test_a.py", "tests/unit/docker/test_b.py"}
-    # Первый тест считается от строки collected: 0,5 с; второй - от первого: 2,0 с.
+    # Поток 0: первый тест - от строки «4 workers» 0,5 с, второй - от первого 2,0 с. Поток 1 считает своё: 1,0 и 10,0 с.
     assert seconds["tests/unit/dialog/test_a.py"] == pytest.approx(2.5)
-    assert seconds["tests/unit/docker/test_b.py"] == pytest.approx(10.5)
+    assert seconds["tests/unit/docker/test_b.py"] == pytest.approx(11.0)
 
 
-def test_lines_before_the_collection_and_the_summary_are_not_counted() -> None:
-    """Строка чужого шага до сбора и строки итога (durations, FAILED …) временем теста не считаются."""
+def test_lines_before_the_threads_and_the_summary_are_not_counted() -> None:
+    """Строка чужого шага до готовности потоков и строки итога (durations, FAILED …) временем теста не считаются."""
     assert "tests/unit/other/test_before.py" not in balance.file_seconds(LOG)
-    assert sum(balance.file_seconds(LOG).values()) == pytest.approx(13.0)
-    assert balance.file_seconds("2026-12-13T06:44:10.2Z tests/unit/x/test_a.py::test_one PASSED [  0%]\n") == {}
+    assert sum(balance.file_seconds(LOG).values()) == pytest.approx(13.5)
+    assert balance.file_seconds("2026-12-27T01:04:10.2Z [gw0] [  0%] PASSED tests/unit/x/test_a.py::test_one\n") == {}
 
 
 def test_shard_number_comes_from_the_conftest_of_the_directory() -> None:
@@ -85,7 +88,7 @@ def test_report_from_saved_logs_names_the_current_split_and_the_candidates(tmp_p
     log.write_text(LOG, encoding="utf-8")
     assert balance.main(["--logs", str(log), "--total", "2", "--tries", "8"]) == 0
     out = capsys.readouterr().out
-    assert "файлов 2, тестов на 13 с, поровну на 2 долей: 6 с" in out
+    assert "файлов 2, тестов на 14 с, поровну на 2 долей: 7 с" in out
     assert f"сейчас, добавка {balance.load_conftest().SHARD_SALT!r}" in out
     assert out.count("самая долгая") == 6, "строка текущей раскладки и пять лучших добавок"
 

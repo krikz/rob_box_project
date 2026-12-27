@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import threading
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from rob_box_dialog.about_only import about_only
 
@@ -86,6 +86,32 @@ class ResultBox:
             return self._results.pop(request_id, None)
 
 
+def listener(box: ResultBox) -> Callable[[Any], None]:
+    """Колбэк темы итога узла зрения: JSON - в ``box``, чужое - мимо."""
+
+    def on_result(message: Any) -> None:
+        try:
+            payload = json.loads(message.data)
+        except (TypeError, ValueError):
+            return
+        if isinstance(payload, dict):
+            box.deliver(payload)
+
+    return on_result
+
+
+def sender(publisher: Any) -> Callable[[Dict[str, Any]], None]:
+    """Запрос узлу зрения - строкой JSON."""
+    from std_msgs.msg import String  # noqa: PLC0415 - ROS-типы только в рантайме ноды
+
+    def publish(request: Dict[str, Any]) -> None:
+        message = String()
+        message.data = json.dumps(request, ensure_ascii=False)
+        publisher.publish(message)
+
+    return publish
+
+
 class ObserveTool(MCPTool):
     """Понаблюдать за человеком или местом перед роботом и ответить на вопрос по серии кадров."""
 
@@ -98,28 +124,12 @@ class ObserveTool(MCPTool):
         self._box = ResultBox()
         self._publish = publish if publish is not None else self._ros_channel(node)
 
-    def _ros_channel(self, node: Any):
+    def _ros_channel(self, node: Any) -> Callable[[Dict[str, Any]], None]:
         """Издатель запроса и подписка на итог - постоянные: тема редкая, а первый запрос не ждёт discovery."""
         from std_msgs.msg import String  # noqa: PLC0415 - ROS-типы только в рантайме ноды
 
-        publisher = node.create_publisher(String, REQUEST_TOPIC, 10)
-
-        def on_result(message: Any) -> None:
-            try:
-                payload = json.loads(message.data)
-            except (TypeError, ValueError):
-                return
-            if isinstance(payload, dict):
-                self._box.deliver(payload)
-
-        node.create_subscription(String, RESULT_TOPIC, on_result, 10)
-
-        def publish(request: Dict[str, Any]) -> None:
-            message = String()
-            message.data = json.dumps(request, ensure_ascii=False)
-            publisher.publish(message)
-
-        return publish
+        node.create_subscription(String, RESULT_TOPIC, listener(self._box), 10)
+        return sender(node.create_publisher(String, REQUEST_TOPIC, 10))
 
     @property
     def name(self) -> str:

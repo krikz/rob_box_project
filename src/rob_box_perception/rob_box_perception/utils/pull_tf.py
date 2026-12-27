@@ -54,6 +54,11 @@ class PullTfBuffer(tf2_ros.Buffer):
         # Вопрос забирает её тоже: из обратного вызова таймера он сам занимает исполнитель.
         self._static = PullQueue(node, node.create_subscription(TFMessage, "/tf_static", self._on_static, static_qos))
 
+    def close(self) -> None:
+        """Снять подписки: буфер, который нужен на один вопрос, не должен держать ``/tf`` дальше."""
+        self._dynamic.close()
+        self._static.close()
+
     def _on_static(self, message: Any) -> None:
         with self._drain_lock:
             self._store(message, self.set_transform_static)

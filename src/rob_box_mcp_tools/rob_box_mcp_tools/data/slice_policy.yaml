@@ -117,6 +117,8 @@ slices:
     - find_person
     # #6158: «понаблюдай» - вопрос по серии кадров
     - observe
+    # «что тут написано?» - надписи перед роботом
+    - read_text
     # #6036: ехать за человеком
     - follow_person
     # #6074: ехать за предметом (мяч, мишка, собака…)
@@ -161,13 +163,7 @@ slices:
     - read_logs
     - ros2_node_status
     - container_status
-    # Issue #2113 (TARS 2 metrics panel): ``show_metrics`` публикует
-    # запрос в ``/avatar/tars/panel_request`` — там его подхватывает
-    # существующий ``rob_box_supervisor.tars_panel.TarsPanelDispatcher``
-    # и публикует собранный URL Grafana-панели в ``/avatar/tars/panel_url``.
-    # Тул «общий» с LLM-инструментом show_metrics в avatar_supervisor
-    # (тот же ToolSpec, но handler иной), поэтому добавление сюда
-    # открывает операторский send'ер на MCP-путь ``/mcp/execute``.
+    # панель метрик TARS 2 (ADR-0085): данные достаёт супервизор (rob_box_supervisor.tars_panel)
     - show_metrics
     # #4516 (шаг 1, только чтение): граф ROS и VESC из ROS; общий набор для пульта TG и ТАРС
     - ros_list

@@ -4,9 +4,8 @@
 # shell script). Flags phantom env-variables that get written to .image-versions
 # but never consumed by anyone — silent tech debt (issue #2425 #2377).
 #
-# ADR-0094 §3.2 acceptance criterion: this script exits non-zero if any
-# *_TAG is unused. To be wired into CI once the phantom tags are removed
-# (ADR-0094 §6, issues #2425/#2377); running it now exits 1 on develop.
+# ADR-0094 §3.2: exits non-zero if any *_TAG is unused. Hard gate in
+# G-Lint Code.yml.
 #
 # Usage:
 #   check_image_versions_usage.sh            # checks all components

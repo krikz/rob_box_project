@@ -10,7 +10,8 @@ import pytest
 from rob_box_perception.active_map import MapId
 from rob_box_perception.map_layer import GONE, MapItem
 from rob_box_perception.map_layer.model import HUMAN, Portrait
-from rob_box_perception.map_layer.store import layer_path, load, save
+from rob_box_perception.map_layer.signs import Sign
+from rob_box_perception.map_layer.store import Stored, layer_path, load, save
 
 from .scene import pose
 
@@ -44,8 +45,15 @@ def log(journal):
 def test_layer_survives_a_restart(tmp_path, log, journal):
     path = tmp_path / "place-a.1.json"
     save(path, [SOFA])
-    assert load(path, log) == (SOFA,)
+    assert load(path, log) == Stored((SOFA,))
     assert journal == []
+
+
+def test_signs_survive_a_restart(tmp_path, log):
+    path = tmp_path / "place-a.1.json"
+    sign = Sign("s1", "Осторожно, ступенька", "табличка на стене", 1.5, 2.0, 0.3, 0.4, 0.1, 1.0, 2.0, reads=3)
+    save(path, [SOFA], [sign])
+    assert load(path, log) == Stored((SOFA,), (sign,))
 
 
 def test_nickname_survives_a_restart(tmp_path, log):
@@ -61,7 +69,7 @@ def test_nickname_survives_a_restart(tmp_path, log):
     )
     named = replace(SOFA, portrait=portrait)
     save(path, [named])
-    assert load(path, log) == (named,)
+    assert load(path, log) == Stored((named,))
 
 
 @pytest.mark.parametrize(
@@ -70,18 +78,20 @@ def test_nickname_survives_a_restart(tmp_path, log):
     ids=["до кличек", "до прежних кличек"],
 )
 def test_file_of_an_older_node_is_read(tmp_path, log, journal, forget):
+    """До кличек, до прежних кличек, до надписей (#7302): чего не было, того нет."""
     path = tmp_path / "place-a.1.json"
     save(path, [SOFA])
     body = json.loads(path.read_text(encoding="utf-8"))
+    del body["signs"]
     for item in body["items"]:
         forget(item)
     path.write_text(json.dumps(body), encoding="utf-8")
-    assert load(path, log) == (SOFA,)
+    assert load(path, log) == Stored((SOFA,))
     assert journal == []
 
 
 def test_no_file_is_an_empty_layer(tmp_path, log, journal):
-    assert load(tmp_path / "place-a.1.json", log) == ()
+    assert load(tmp_path / "place-a.1.json", log) == Stored()
     assert journal == []
 
 
@@ -93,7 +103,7 @@ def test_no_file_is_an_empty_layer(tmp_path, log, journal):
 def test_unreadable_file_is_put_aside(tmp_path, log, journal, text):
     path = tmp_path / "place-a.1.json"
     path.write_text(text, encoding="utf-8")
-    assert load(path, log) == ()
+    assert load(path, log) == Stored()
     assert [level for level, _line in journal] == ["error"]
     assert not path.exists()
     assert (tmp_path / "place-a.1.broken").read_text(encoding="utf-8") == text

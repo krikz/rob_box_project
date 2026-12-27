@@ -86,7 +86,7 @@ def test_offset_is_saved_even_if_handling_fails(tmp_path):
 
     class _BoomBot:
         def get_updates(self, offset, timeout=0):
-            return [{"update_id": 7, "callback_query": {"id": "cb", "data": "studio:idea:i1:take"}}]
+            return [{"update_id": 7, "callback_query": {"id": "cb", "data": "studio:post:p1:reject"}}]
 
         def answer_callback(self, *a, **k):
             raise RuntimeError("Telegram недоступен")
@@ -106,7 +106,7 @@ def test_offset_is_saved_right_after_fetch(tmp_path):
 
     class _Bot:
         def get_updates(self, offset, timeout=0):
-            return [{"update_id": 42, "callback_query": {"id": "cb", "data": "studio:idea:i1:skip"}}]
+            return [{"update_id": 42, "callback_query": {"id": "cb", "data": "studio:post:p1:reject"}}]
 
         def answer_callback(self, *a, **k):
             return {"ok": True}

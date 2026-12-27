@@ -31,6 +31,7 @@ from .memory import *
 from .navigation import *
 from .people import *  # #4469: пульт Telegram по лицам (people_list, person_photo, name_person)
 from .perception import *
+from .read_text import ReadTextTool  # «что тут написано?» - надписи перед роботом
 from .ros_admin import *  # #4516: чтение ROS-графа и VESC для пульта TG и ТАРС (operator.admin)
 from .say import *  # AV-21: operator-agent minimal TTS (no emotion/animation)
 from .personality_task import PersonalityTaskTool  # #5917: задание личности от ТАРС
@@ -62,6 +63,7 @@ __all__ = [
     "ApproachPersonTool",  # #6035
     "FindPersonTool",  # журнал встреч (#6146)
     "ObserveTool",  # #6158
+    "ReadTextTool",  # «что тут написано?»
     "FollowPersonTool",  # #6036
     "FollowObjectTool",  # #6074
     "FaceGroupTool",  # #6270
@@ -123,9 +125,7 @@ __all__ = [
     "Ros2NodeStatusTool",
     "ReadLogsTool",
     "ContainerStatusTool",
-    # Issue #2113 — TARS 2 metrics panel (operator.admin). Публикует
-    # запрос в /avatar/tars/panel_request; URL собирает TarsPanelDispatcher
-    # в rob_box_supervisor и публикует в /avatar/tars/panel_url.
+    # панель метрик TARS 2 (operator.admin, ADR-0085): данные достаёт супервизор
     "ShowMetricsTool",
     # #4516: чтение ROS-графа (ros_list, topic_echo, topic_stats) и VESC из ROS
     "RosListTool",

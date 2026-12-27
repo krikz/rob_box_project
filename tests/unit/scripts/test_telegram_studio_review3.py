@@ -41,12 +41,8 @@ FACTS = [
 
 
 def make_state():
-    """Состояние с идеей, взятой в работу, и постом."""
-    return {
-        "ideas": [{"id": "i1", "title": "Идея", "status": "proposed", "fact_keys": ["k1"]}],
-        "posts": {},
-        "offset": 0,
-    }
+    """Пустое состояние студии: пост кладёт сам тест."""
+    return {"posts": {}, "offset": 0}
 
 
 # ------------------------------------------------------------------ 1. Идемпотентность поста
@@ -79,15 +75,6 @@ def test_publish_with_missing_queue_file_creates_no_second_file(tmp_path, monkey
     answer = studio.apply_post_action(state, "001", studio.ACTION_PUBLISH)
     assert not list(tmp_path.glob("*.md")), "файл не должен появляться"
     assert "ручную проверку" in answer or "не создаю" in answer
-
-
-def test_rejected_post_is_not_resurrected_by_take():
-    """«Отклонить» → «Берём» не возвращает пост в публикацию."""
-    state = make_state()
-    state["posts"]["i1-post"] = {"id": "i1-post", "status": "rejected"}
-    answer = studio.apply_idea_action(state, "i1", studio.ACTION_TAKE)
-    assert "отклонён" in answer
-    assert state["ideas"][0]["status"] != "agreed"
 
 
 def test_queue_number_beyond_999(tmp_path, monkeypatch):
@@ -134,7 +121,7 @@ def test_secret_patterns_cover_minimax_key():
 
 
 def test_number_from_other_fact_is_not_allowed():
-    """Число из чужого факта той же идеи — нельзя."""
+    """Число из чужого факта того же черновика — нельзя."""
     own = [FACTS[0]]
     body = "Робот проехал 12 м и 15 м по коридору"
     problems = text.check_against_facts(body, FACTS, own_facts=own)
@@ -147,12 +134,6 @@ def test_empty_own_facts_does_not_fall_back_to_all():
     body = "Робот проехал 12 м по коридору"
     problems = text.check_against_facts(body, FACTS, own_facts=own)
     assert problems, "при пустых own_facts сверяться не с чем — число не должно проходить"
-
-
-def test_claim_with_appended_name_is_rejected():
-    """Приписка «12 м, Саша рад» к факту «12 м» — не совпадение."""
-    assert text._claim_matches_fact("12 м, Саша рад", "12 м") is False
-    assert text._claim_matches_fact("12 м", "12 м") is True
 
 
 @pytest.mark.parametrize("name", ["Данила", "Мила", "Людмила", "Саша"])

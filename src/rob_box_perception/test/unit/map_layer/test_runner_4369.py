@@ -310,7 +310,7 @@ def test_unreadable_map_changes_nothing(node):
 
 
 def test_full_disk_is_told_and_tried_again(node, tmp_path, monkeypatch):
-    def no_space(path, items):
+    def no_space(path, items, signs):
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(store, "save", no_space)

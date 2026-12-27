@@ -237,7 +237,6 @@ rm -rf cache/tts/*
 
 ## Дополнительная информация
 
-- **Architecture:** docs/development/VOICE_ASSISTANT_ARCHITECTURE.md
+- **Architecture:** docs/architecture/dialog-v2-overview.md
 - **Hardware:** docs/architecture/HARDWARE.md (Sound Pi, ReSpeaker)
 - **Package README:** src/rob_box_voice/README.md
-- **Installation:** src/rob_box_voice/INSTALL.md

@@ -9,7 +9,8 @@
 #   * hil-camera-decoder - JPEG камеры сима -> сырой кадр и camera_info (scripts/hil/vision/camera_decoder.py,
 #     hil.sh кладёт его на плату). Образ - тот же, что у узлов зрения: в нём есть rclpy, numpy и cv2. По сети идёт
 #     JPEG, сырой кадр 2,8 МБ остаётся внутри платы - как у настоящей OAK-D;
-#   * vision-hailo и vision-face - без глубины: в симе её нет, наблюдения идут со статусом no_depth_stream;
+#   * vision-hailo и vision-face - с глубиной сима, если её включили (HIL_SIM_DEPTH=true, раскрывает тот же декодер);
+#     иначе без глубины: наблюдения идут со статусом no_depth_stream;
 #   * vision-face - галерея лиц стенда в отдельном каталоге: люди сима в боевую /data/faces не попадают. Боевой
 #     каталог остаётся примонтированным, как в docker-compose.yaml, но узел его не читает и не пишет.
 # Узлы зрения поднимаются уже внутри HIL, после камеры сима: первого кадра они ждут 10 с, а узлы, пережившие
@@ -24,15 +25,16 @@
 # Необязательные:
 #   HIL_SIM_VISION_HZ     сырых кадров в секунду узлам зрения (5 - как у цветного потока настоящей камеры)
 #   HIL_SIM_VISION_HFOV   угол камеры сима по горизонтали, рад (1.2165 - сенсор oak_rgb_sensor в rob_box.xacro)
+#   HIL_SIM_DEPTH         true - узлы зрения ждут глубину сима (false)
 
 services:
   vision-hailo:
     environment:
-      - DEPTH_ENABLED=false
+      - DEPTH_ENABLED=${HIL_SIM_DEPTH:-false}
 
   vision-face:
     environment:
-      - DEPTH_ENABLED=false
+      - DEPTH_ENABLED=${HIL_SIM_DEPTH:-false}
       - FACE_STORE_ROOT=${HIL_FACE_STORE:?HIL_FACE_STORE не задан - галерея лиц стенда (scripts/hil/hil.sh)}
     volumes:
       - ./data/faces_hil:${HIL_FACE_STORE:?HIL_FACE_STORE не задан - галерея лиц стенда (scripts/hil/hil.sh)}

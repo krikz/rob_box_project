@@ -593,14 +593,8 @@ export interface CaptainBridgeHandle {
    */
   frontPerson: FrontPersonCardHandle;
   /**
-   * TARS 2 — дашборд метрик (issue #2113, quest #2112). Справа от
-   * FRONT CAM, симметрично TARS 1. URL Grafana-панели (Prometheus /
-   * Loki) приходит через `/avatar/tars/panel_url` и рисуется ТЕКСТОМ на
-   * canvas-preview (host/path) — реального рендера Grafana-контента в
-   * immersive-WebXR нет и в этой карточке не появился (DOM/iframe не
-   * проецируется в VR-сцену; см. tars2_metrics_panel.ts, шапка файла, и
-   * PR #2114 "TARS2 — честное инженерное решение"). API: setPanelUrl /
-   * clear / setState (см. tars2_metrics_panel.ts).
+   * TARS 2 — графики и журнал по просьбе оператора (ADR-0085), справа от FRONT CAM, симметрично TARS 1.
+   * API: setPanelData / clear (см. tars2_metrics_panel.ts).
    */
   tars2Panel: Tars2MetricsPanelHandle;
   /**
@@ -1010,8 +1004,8 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   }
 
   // Большой экран-стена перед оператором: на него выводим фронтальную
-  // камеру. Стена мостика стоит на z = -4.56 (ROOM_D/2, ADR-0076 R1,
-  // ROOM_D = 9.12); экран висит чуть ближе (z = -3.9), лицом к
+  // камеру. Стена мостика стоит на z = -4.56 (ROOM_D/2, ROOM_D = 9.12 —
+  // build_bridge_assets.mjs); экран висит чуть ближе (z = -3.9), лицом к
   // пользователю (facing +Z).
   const mainScreen = new VideoPanel(
     {
@@ -1117,7 +1111,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   scene.add(ceilingScreen.mesh);
 
   // TARS 1 + TARS 2 (issue #2113, quest #2112) — «кокпит из трёх одинаковых
-  // экранов-стен» (решение Шифу 2026-09-08, поверх ADR-0074/0076).
+  // экранов-стен» (решение Шифу 2026-09-08).
   //
   // Главный экран (FRONT CAM) не трогаем: 4.8 × 2.7, центр (0, 1.5, -3.9).
   // TARS1/TARS2 — две КОПИИ главного экрана того же размера 4.8 × 2.7,
@@ -1540,7 +1534,7 @@ export function createCaptainBridge(opts: CaptainBridgeOptions): CaptainBridgeHa
   // сих пор восстанавливал их без всякой проверки. Раскопки git log
   // показали: 2026-09-03 (b0c338a9) панель стала перетаскиваемой и её
   // позиция начала сохраняться; 2026-09-03..09-08 в PointerSystem.radiusOf
-  // жил баг (issue #2143 / ADR-0072), тянувший панель к лицу оператора с
+  // жил баг (issue #2143), тянувший панель к лицу оператора с
   // каждым повторным захватом ("после 3-4 захватов — 0.3 м от лица").
   // Баг в pointer.ts пофиксили (setCenter + честный 3D radiusOf), но САМ
   // ключ в localStorage — нет: если у оператора уже была захвачена

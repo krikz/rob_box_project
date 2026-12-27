@@ -149,7 +149,8 @@ def test_db_inside_robot_data_is_refused(tmp_path):
 
 
 def time_reply(tmp_path, *argv):
-    """Что тул ``get_current_time`` отдал модели в стенде консоли с данными флагами: данные тула из ответа ``tool``."""
+    """Что тул ``get_current_time`` отдал модели в стенде консоли с данными флагами: данные тула из ответа ``tool``.
+    Спрашиваем о Токио: на просто «который час?» отвечает код, модель данных не видит."""
     seen = []
 
     def ask_time(msgs, tools):
@@ -162,7 +163,7 @@ def time_reply(tmp_path, *argv):
     stand = umeasure.fake_stand(ask_time, tmp_path, "A", None, clock=chat.console_clock(args))
     try:
         before = datetime.now().astimezone()
-        asyncio.run(chat.Console(stand, args, lambda line: None).send("Который час?"))
+        asyncio.run(chat.Console(stand, args, lambda line: None).send("Который час в Токио?"))
         after = datetime.now().astimezone()
     finally:
         stand.close()
@@ -204,7 +205,7 @@ def test_marathon_stand_keeps_the_night_clock_and_the_real_time_format(tmp_path)
     finally:
         stand.close()
     assert ok and data["iso"].startswith("2026-10-24T01:4") and data["period"] == "ночь"
-    assert data["formatted_time"].startswith("один сорок") or data["formatted_time"].startswith("один ")
+    assert data["formatted_time"].split()[0] in ("час", "один")  # «один сорок» говорило ядро до 0.7.298
 
 
 def test_flags():
@@ -223,27 +224,3 @@ def test_the_old_core_is_gone():
     assert not [m for m in imported if "agent_core" in m or "dialogue_state_machine" in m or "local_tools" in m]
     assert not hasattr(chat, "ChatSession")
     assert chat.dm.__name__ == "dry_marathon"
-
-
-def test_plain_speech_text_replaces_only_the_speech_section():
-    """``--speech-text plain`` меняет в промпте робота только раздел «# 2. SPEECH TEXT»; ``robot`` - без правки."""
-    import dry_stand  # noqa: PLC0415
-    import speech_text as st  # noqa: PLC0415
-
-    system = dry_stand.robot_prompt()
-    plain = st.patch(st.PLAIN)(system)
-    assert "<break" not in plain and "No quotation marks" in plain
-    assert plain.split("# 2. SPEECH TEXT")[0] == system.split("# 2. SPEECH TEXT")[0]
-    assert plain.split("# 3.")[1] == system.split("# 3.")[1]
-    assert st.patch(st.ROBOT) is None
-    assert args_of("--speech-text", "plain").speech_text == "plain" and args_of().speech_text == "robot"
-    with pytest.raises(ValueError):
-        st.patch(st.PLAIN)("нет раздела")
-
-
-def test_voice_preview_flags():
-    args = args_of("--voice-preview", "minimax,silero", "--normalizer", "rutextnorm", "--bar-s", "2.0")
-    assert (args.voice_preview, args.normalizer, args.bar_s) == ("minimax,silero", "rutextnorm", 2.0)
-    assert (args_of().voice_preview, args_of().normalizer, args_of().bar_s) == ("", "none", 0.0)
-    with pytest.raises(SystemExit):
-        args_of("--normalizer", "num2words")

@@ -280,6 +280,7 @@ map ──(rtabmap)──► icp_odom ──(odom_tf_ahead)──► odom ──
 | `/perception/frames` | Кадр целиком: где камера на карте, какая мебель и люди в нём | `vision-hailo` | `perception` |
 | `/map_layer/items` | Где на карте стоит мебель и где стены; копит ли узел мебель и почему нет | `perception` | `mcp_server` и `dialog_node` в `voice-assistant`, `vision-hailo`, консоль |
 | `/map_layer/portraits` | Как выглядит предмет карты и какая у него кличка — ответ облачной модели — и сам снимок | `vision-hailo` | `perception` |
+| `/navigation/trip_left` | Сколько метров пути осталось идущей поездке | `mcp_server` в `voice-assistant` | `dialog_node` в `voice-assistant` |
 | `/perception/context_update` | Сводка обстановки для диалога | `perception` | `mcp_server` в `voice-assistant` |
 | `/sensors/data` | Показания платы датчиков, JSON раз в секунду | `sensor-bridge` | — |
 | `/tof/points` | Низкие препятствия от дальномеров у пола; пока выключены | `sensor-bridge` | `nav2`, `proximity-guard` |

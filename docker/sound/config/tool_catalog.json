@@ -93,83 +93,40 @@
       "destructive": true,
       "idempotent": false,
       "starts_music": false,
-      "execution_type": "long",
-      "event_source": "inproc:chimera-host",
+      "execution_type": "fast",
+      "event_source": "/voice/sound/event",
       "name": "chimera_perform",
-      "description": "Разовое выступление Химерой. action берётся из поставки: сейчас это call — короткий вызов существа, creature и call из того же списка. Речь, пение, игра по названию эта поставка не обещает и в список действий не входит. «Сказал» — только после конца проигрывания, не после старта. Произвольный русский текст не поддержан.",
+      "description": "Крик зверя вместо слов: «изобрази слона», «порычи аллигатором», «как кричит тюлень». Слов рядом с криком не нужно. Мелодию голосом зверя поёт request_music.",
       "parameters": {
         "type": "object",
         "properties": {
-          "action": {
-            "type": "string",
-            "description": "Что сделать Химерой",
-            "enum": [
-              "call"
-            ]
-          },
           "creature": {
             "type": "string",
-            "description": "Существо для action=call",
+            "description": "Кто кричит",
             "enum": [
               "птица",
               "тюлень",
               "слон",
-              "аллигатор",
-              "битбокс"
+              "аллигатор"
             ]
           },
-          "call": {
+          "text": {
             "type": "string",
-            "description": "Вызов существа для action=call. Пары существо — вызовы: птица — щебет, жужжание; тюлень — писк; слон — писк; аллигатор — рык; битбокс — бутсы и кошки, качающий, быстрый",
-            "enum": [
-              "щебет",
-              "писк",
-              "рык",
-              "жужжание",
-              "бутсы и кошки",
-              "качающий",
-              "быстрый"
-            ]
-          },
-          "phrase_id": {
-            "type": "string",
-            "description": "Id подготовленной фразы для action=speak"
-          },
-          "timbre": {
-            "type": "string",
-            "description": "Человеческий тембр речи или пения",
-            "enum": [
-              "male",
-              "female",
-              "child"
-            ]
-          },
-          "title": {
-            "type": "string",
-            "description": "Название пьесы для sing или play"
-          },
-          "syllables": {
-            "type": "string",
-            "description": "Слоги пения; без них sing поёт вокализ"
+            "description": "Слова человека дословно: «порычи», «посвисти» - по ним выбирается крик"
           }
         },
         "required": [
-          "action"
+          "creature"
         ],
         "additionalProperties": false
       },
       "signature": {
         "params": [
-          "action",
           "creature",
-          "call",
-          "phrase_id",
-          "timbre",
-          "title",
-          "syllables"
+          "text"
         ],
         "required": [
-          "action"
+          "creature"
         ],
         "accepts_kwargs": false
       },
@@ -1123,13 +1080,13 @@
       "execution_type": "long",
       "event_source": "action:/navigate_to_pose",
       "name": "go_to_map_item",
-      "description": "Подъехать к предмету, отмеченному на карте, и встать к нему лицом: диван, стол, холодильник, телевизор, раковина. Для «подъедь к дивану», «съезди к холодильнику», а знаешь кличку предмета - «поезжай к Барсику». Что вообще отмечено - map_items; к точке по имени едет navigate_to_waypoint, к человеку - approach_person. Подходят несколько предметов - не едет и возвращает их список: спроси, к какому.",
+      "description": "Подъехать к предмету, отмеченному на карте, и встать к нему лицом: диван, стол, холодильник, телевизор, раковина. Для «подъедь к дивану», «съезди к холодильнику», а знаешь кличку предмета - «поезжай к Барсику». И к табличке, которую робот раньше прочёл: «подъедь к табличке «Склад»». Что вообще отмечено - map_items; к точке по имени едет navigate_to_waypoint, к человеку - approach_person. Подходят несколько - не едет и возвращает их список: спроси, к какому.",
       "parameters": {
         "type": "object",
         "properties": {
           "target": {
             "type": "string",
-            "description": "К какому предмету: слово человека или кличка, «диван», «Барсик»."
+            "description": "К чему: слово человека или кличка, «диван», «Барсик», «табличка Склад»."
           },
           "near": {
             "type": "string",
@@ -1422,13 +1379,13 @@
       "execution_type": "fast",
       "event_source": "",
       "name": "map_items",
-      "description": "Что стоит на карте и где: мебель и техника, которые робот раньше видел и отметил (диван, стол, холодильник, телевизор, раковина), их приметы и клички. Для вопросов «где диван?», «что у тебя на карте?», «что рядом с кухней?», «как там Барсик?» - если так зовут предмет. Места - от ближайшей точки карты и от робота. Это память, а не камера: что видно сейчас, говорит get_perception_context, точки для поездок - list_waypoints.",
+      "description": "Что стоит на карте и где: мебель и техника, которые робот раньше видел и отметил (диван, стол, холодильник, телевизор, раковина), их приметы и клички, и таблички, которые он прочёл. Для вопросов «где диван?», «что у тебя на карте?», «что рядом с кухней?», «где было написано про огнетушитель?», «как там Барсик?» - если так зовут предмет. Места - от ближайшей точки карты и от робота. Это память, а не камера: что видно сейчас, говорит get_perception_context, что написано - read_text, точки для поездок - list_waypoints.",
       "parameters": {
         "type": "object",
         "properties": {
           "target": {
             "type": "string",
-            "description": "Какой предмет нужен: слово человека или кличка, «диван», «Барсик». Пусто - все.",
+            "description": "Что нужно: слово человека или кличка, «диван», «Барсик»; о надписи - слова с неё, «огнетушитель», или «табличка». Пусто - всё.",
             "default": ""
           },
           "near": {
@@ -2568,6 +2525,40 @@
     {
       "llm_visible": true,
       "operator_visible": false,
+      "read_only": true,
+      "destructive": false,
+      "idempotent": false,
+      "starts_music": false,
+      "execution_type": "long",
+      "event_source": "topic:/perception/read/result",
+      "name": "read_text",
+      "description": "Прочитать надписи перед роботом: табличку на двери, вывеску, ценник, лист бумаги, подпись на коробке, экран. Для «что тут написано?», «прочитай табличку», «какой это кабинет?». Возвращает texts - дословный текст каждой надписи и на чём она: повторяй его слово в слово, без догадок. Список пуст - надписей не видно: попроси поднести поближе или повернуть робота. Буквы в три сантиметра видны метров с двух-трёх. Не для стихов, сказок и рэпа - их ты сочиняешь сам.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "what": {
+            "type": "string",
+            "description": "Что прочитать, словами человека: «табличка на двери», «синяя коробка»; пусто - всё.",
+            "default": ""
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "signature": {
+        "params": [
+          "what"
+        ],
+        "required": [],
+        "accepts_kwargs": false
+      },
+      "skill": [
+        "navigation"
+      ]
+    },
+    {
+      "llm_visible": true,
+      "operator_visible": false,
       "read_only": false,
       "destructive": false,
       "idempotent": false,
@@ -3305,14 +3296,14 @@
       "execution_type": "medium",
       "event_source": "",
       "name": "show_metrics",
-      "description": "Показать телеметрию робота на боковом экране TARS 2 (Captain Bridge) и получить её значения. Тул выполняет запрос в Prometheus (метрики) или Loki (логи) и возвращает последние значения — отвечай оператору ИМИ, а не фразой «открыл панель». Используй когда просят показать графики, метрики, логи, CPU, память, latency, ошибки ('покажи дрейф CPU', 'открой ошибки stt_node'). Рабочие запросы: 'rate(process_cpu_seconds_total[5m])' — CPU, 'process_resident_memory_bytes' — RAM, 'up' — живость экспортеров, 'rate(voice_llm_request_duration_seconds_sum[5m]) / rate(voice_llm_request_duration_seconds_count[5m])' — задержка LLM. Простые слова ('cpu', 'память', 'latency') тоже принимаются — они резолвятся по живому каталогу метрик.",
+      "description": "Показать телеметрию робота на боковом экране TARS 2 (Captain Bridge) и получить её значения. Отвечай оператору самими значениями, а не фразой «открыл панель». Звать на просьбы о графиках, метриках, загрузке процессора, памяти, задержках. Метрику называй словом: 'cpu' — загрузка процессоров плат, 'memory' — занятая память плат, 'container_cpu' и 'container_memory' — какие контейнеры грузят процессор и занимают память, 'llm_latency', 'stt_latency', 'tts_latency' — задержки модели, распознавания и синтеза речи, 'barge_in' — перебивания, 'voice_confidence' — уверенность опознания голоса, 'services_up' — отвечают ли цели метрик. PromQL пиши, только если нужного слова нет. Ошибки и журнал — datasource='loki' и LogQL: '{container=\"voice-assistant\"} |= \"ERROR\"'.",
       "telegram_visible": true,
       "parameters": {
         "type": "object",
         "properties": {
           "query": {
             "type": "string",
-            "description": "PromQL-выражение (напр. 'rate(process_cpu_seconds_total[5m])'), LogQL-запрос (напр. '{job=\"voice\"}') или простое слово-метрика ('cpu', 'память', 'latency'). Обязательный."
+            "description": "Слово-метрика ('cpu', 'memory', 'container_cpu', 'llm_latency'), своё выражение PromQL или, для 'loki', LogQL ('{container=\"voice-assistant\"} |= \"ERROR\"'). Обязательный."
           },
           "datasource": {
             "type": "string",

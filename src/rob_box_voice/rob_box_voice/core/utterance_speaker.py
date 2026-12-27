@@ -24,10 +24,7 @@ order:
   (treated as "unknown"), never a stale different utterance's result.
 
 This is the ONLY module allowed to answer "who said utterance X" from
-biometry. Other historical signals (``speaker_context``/``speaker_tag``
-from ``/voice/stt/speaker``, ``_speaker_by_text``, ``_speaker_tracker``)
-are diagnostic-only after this change -- see ADR-0131 §"Источники: было →
-стало" for the per-source disposition table.
+biometry. Who asks it and how long each of them waits -- ADR-0131 §3.
 """
 
 from __future__ import annotations

@@ -2,7 +2,7 @@
 //
 // Version: 1.0.0
 // Date:    2026-08-04
-// ADR:     docs/adr/0011-action-protocol.md
+// ADR:     docs/adr/removed.md#0011-action-protocol
 // Kanban:  t_6d0e1dfe (definition), t_21f11e76 (implementation)
 //
 // This is the protobuf reference schema. The HTTP+JSON binding is the primary

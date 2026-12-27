@@ -1,145 +1,48 @@
-# ADR-0017: Zenoh Router SPOF — решение для лабораторной среды (SL-2, issue #835)
+# ADR-0017: Запасного роутера Zenoh нет — упавший поднимается сам, о долгом сбое пишет сторож
 
-Status: accepted (infrastructure, milestone M2)
-Date: 2026-08-15
-Deciders: devops (kanban t_b7bdcb3b)
+> **Статус:** действует. **Тема:** Платы и связь.
+> **Суть:** На плате один роутер Zenoh без запасного: упавший поднимается сам, а не поднялся — сторож пишет в Telegram.
 
-## Context
+Решено 15.08.2026 (#835). Сжато 27.12.2026: варианты с резервом и порядок восстановления в подробностях — в [прежнем
+тексте][old], 9 КБ.
 
-В текущей архитектуре Rob Box (см. `docs/architecture/ZENOH_CLOUD_NAMESPACES.md`)
-используются два Zenoh-роутера (`eclipse/zenoh:1.6.2`):
+## Зачем
 
-- **Main Pi** (`docker/main/`): контейнер `zenoh-router`, слушает
-  `tcp/10.1.1.10:7447`, подключается к облачному роутеру
-  `zenoh.robbox.online:7447`. Все ROS-ноды Main Pi подключаются к нему
-  через session config (`ZENOH_SESSION_CONFIG_URI`), всё межнодовое
-  взаимодействие Main Pi и весь трафик Vision Pi → облако идёт через него.
-- **Vision Pi** (`docker/vision/`): контейнер `zenoh-router-vision`, слушает
-  `tcp/10.1.1.11:7447`, подключается к роутеру Main Pi
-  (`tcp/10.1.1.10:7447#iface=eth0`). ROS-ноды Vision Pi подключены к нему.
+На каждой из трёх плат — свой роутер, и все узлы платы говорят через него. Роутер Main Pi ещё и связывает платы между
+собой и с площадкой. Упал он — узлы живы, но друг друга не слышат.
 
-Таким образом, роутер Main Pi является **единой точкой отказа (SPOF)**:
+## Решение
 
-- если контейнер `zenoh-router` падает, все ROS-ноды Main Pi теряют роутер
-  (`connect.timeout_ms: { peer: -1 }`, `exit_on_failure: { peer: false }` —
-  ноды остаются живы, но без обмена данными);
-- Vision Pi теряет uplink к Main Pi и облаку (retry с backoff 1–4 c);
-- облако теряет робота целиком.
+Второго роутера не ставим.
 
-Это зафиксировано в TECH_DEBT.md как **SL-2** («Один Zenoh router = SPOF»,
-medium, defer:M2): «Redundancy возможна; low priority для lab env».
+- **Поднимается сам:** `restart: unless-stopped` и проверка здоровья в compose. Узлы переподключаются без перезапуска,
+  за 1–4 секунды.
+- **Молчать не будет:** сторож на Sound Pi спрашивает платы в обход Zenoh и, если роутер красный пять минут, пишет Шифу
+  в Telegram (`docker/common/scripts/health/container_alert.py`).
 
-## Варианты
+Сначала тревогу поднимал Prometheus, правилами `ZenohRouter…Down`. Рассылки у него нет, и её не слышал никто; правила
+сняты 27.12.2026.
 
-### A. Полная redundancy: второй активный роутер на Main Pi
-Поднять второй экземпляр `zenohd` на другом порту (например 7448) и настроить
-ноды на несколько endpoints (`connect.endpoints: ["tcp/10.1.1.10:7447",
-"tcp/10.1.1.10:7448"]`).
+Образ роутера свой, с заплатой от утечки памяти ([ADR-0179][0179]).
 
-- ✅ Полное устранение SPOF на уровне процесса
-- ❌ Два роутера на одном хосте не защищают от отказа Pi/сети
-- ❌ Дублирование трафика discovery, лишняя сложность для lab
-- ❌ Требует пересборки/переконфигурации всех нод (session config)
+## Что отвергли
 
-### B. Failover-роутер на Vision Pi (второй хост)
-Поднять ещё один роутер на Vision Pi и включить его в `connect.endpoints`
-нод Main Pi как fallback.
+- **Второй роутер на той же плате.** От поломки платы и сети не спасёт, а возни с настройкой всех узлов добавит.
+- **Запасной на соседней плате.** Перейдут ли на него узлы сами, никто не проверял, а питание и сеть у плат общие.
 
-- ✅ Защита от отказа роутера Main Pi
-- ❌ Vision Pi сам зависит от Main Pi (питание/сеть общие в lab)
-- ❌ Существенная переделка session config'ов и проверка failover-поведения
-  rmw_zenoh_cpp (не гарантировано, что ноды переключатся прозрачно)
-- ❌ Сложность несоразмерна пользе для лабораторной среды
+Роботов станет несколько или он уедет из мастерской — вернуться ко второму варианту и сначала проверить переход на
+стенде.
 
-### C. Status quo + observability (выбрано)
-Оставить одиночный роутер Main Pi (и Vision Pi) как есть, но закрыть
-главную «слепую зону» — **отсутствие алертов** при падении роутера:
+## Если пришло сообщение
 
-- healthcheck и `restart: unless-stopped` уже настроены в обоих compose
-  (контейнер сам перезапустится при падении процесса);
-- **добавить Prometheus alert rules** на недоступность роутера
-  (`container_last_seen` из cAdvisor) — оператор узнает о проблеме в
-  течение пары минут, даже если auto-restart не сработал;
-- зафиксировать решение и процедуру восстановления в runbook/ADR.
-
-- ✅ Нулевой риск для работающей системы
-- ✅ Дёшево: только конфиг мониторинга
-- ✅ Покрывает реальный сценарий lab: роутер упал → алерт → руками
-  `docker compose up -d zenoh-router` (или авто-restart уже поднял)
-- ❌ SPOF остаётся — приемлемо для lab (см. Trade-offs)
-
-## Decision
-
-Принять вариант **C**: одиночный Zenoh router остаётся для лабораторной
-среды (M2), полная redundancy откладывается. Для снижения риска:
-
-1. Добавить Prometheus alert rules (`ZenohRouterMainDown`,
-   `ZenohRouterVisionDown`) в `docker/monitoring/config/prometheus_rules.yml`
-   и подключить их через `rule_files` в `docker/monitoring/config/prometheus.yml`.
-2. Смонтировать файл правил в `docker/monitoring/docker-compose.yaml`.
-3. Зафиксировать процедуру диагностики/восстановления (см. раздел
-   «Runbook» ниже) и обновить `TECH_DEBT.md` (SL-2 → addressed/observed).
-4. Если в будущем потребуется настоящая redundancy (несколько роботов,
-   продакшн-эксплуатация) — пересмотреть вариант B с тестом failover на
-   стенде; до этого момента single-router остаётся осознанным решением.
-
-## Runbook (падение zenoh-router)
-
-Диагностика:
+На плате, где упал роутер, — Main, Vision или Sound:
 
 ```bash
-# На Main Pi
 docker ps -a --filter name=zenoh-router
-docker logs zenoh-router --tail 50
-curl -sf http://10.1.1.10:8000/@/local/router && echo OK
-
-# На Vision Pi
-docker ps -a --filter name=zenoh-router-vision
-curl -sf http://10.1.1.11:8000/@/local/router && echo OK
+docker logs --tail 50 zenoh-router            # на Vision — zenoh-router-vision, на Sound — zenoh-router-sound
+curl -sf http://127.0.0.1:8000/@/local/router && echo жив
+cd ~/rob_box_project/docker/<плата> && docker compose up -d zenoh-router
 ```
 
-Восстановление (auto-restart обычно уже поднял контейнер — проверьте):
-
-```bash
-# Main Pi
-docker compose -f docker/main/docker-compose.yaml up -d zenoh-router
-# Vision Pi (если его роутер потерял uplink)
-docker compose -f docker/vision/docker-compose.yaml up -d zenoh-router
-```
-
-Проверка после восстановления:
-
-```bash
-curl -sf http://10.1.1.10:8000/@/local/router
-curl -sf http://10.1.1.10:8000/@/router/local/status
-# ROS-ноды переподключатся автоматически (retry 1–4 c)
-```
-
-## Trade-offs
-
-- Для лабораторной среды (1 робот, 2 Pi, контролируемая сеть) отказ
-  роутера — редкое событие, и его последствия ограничены: ноды живы,
-  контейнер перезапускается автоматически. Полная redundancy добавила бы
-  сложность конфигурации и риск непрозрачного failover rmw_zenoh_cpp без
-  заметной пользы.
-- Главный недостаток status quo — «тихий» отказ: без алерта можно не
-  заметить, что робот «оглох». Именно это закрывает данное изменение.
-
-## Consequences
-
-- При падении `zenoh-router` оператор получит Prometheus-алерт
-  (severity: critical) в течение ~2 минут.
-- Инфраструктура мониторинга получает первую группу alert rules
-  (файл `prometheus_rules.yml`), куда в будущем добавляются остальные.
-- Конфигурация роутеров и session config'ов НЕ меняется — деплой на робота
-  не требуется, изменения только на monitoring-хосте.
-
-## Verification
-
-- `python3 scripts/testing/test_monitoring_config.py` (расширен: проверяет
-  новый prometheus.yml + prometheus_rules.yml).
-- `docker compose -f docker/monitoring/docker-compose.yaml config` — валидность
-  compose после добавления volume.
-- e2e (после merge): `curl http://<monitoring>:9090/api/v1/rules` показывает
-  `ZenohRouterMainDown`/`ZenohRouterVisionDown` (state=inactive) при живом
-  роботе; smoke-голосовая команда через Zenoh проходит (робот отвечает).
+[0179]: 0179-zenoh-router-expr-id-fix-own-image.md
+[old]: https://github.com/krikz/rob_box_project/blob/2c509803c146fd63fec2be1ad02d6b3ac953cce2/docs/adr/0017-zenoh-router-spof-redundancy.md

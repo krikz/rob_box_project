@@ -44,6 +44,7 @@ from .gen import beasts
 from .gen.choir import KIND, ChoirPiece, ChoirTrack
 from .gen.choir_words import song_piece
 from .gen.song_post import SONG_FILE, song_message
+from .own_song import own_song
 
 _LOG = logging.getLogger(__name__)
 WHAT = "хор не запел"
@@ -161,6 +162,15 @@ class ChoirOrder:
         if given or asked.how in (NEW, TOPIC):
             return self._compose(tool, asked, turn, to, given=given)
         return self._order(tool, asked, names, turn, to)
+
+    def knows(self, said: str) -> bool:
+        """Песню, которую просят спеть или включить по имени, хор уже пел (:mod:`.own_song`)."""
+        return own_song(self._maker, said) is not None
+
+    def sing_own(self, said: str, chat: Optional[str] = None) -> Any:
+        """«Спой весну» без слова «хором»: песня с этим названием уже спета — играет она. Нет её — ``None``."""
+        row = own_song(self._maker, said)
+        return self._sing(row, Listener(chat or "")) if row is not None else None
 
     def _cannot(self) -> str:
         """Фраза, почему новую песню сейчас не спеть; пусто — можно."""

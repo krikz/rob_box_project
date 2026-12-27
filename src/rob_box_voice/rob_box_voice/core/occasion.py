@@ -1,7 +1,7 @@
 """Occasion Gate — единая точка решения «можно ли заговорить без слова пользователя».
 
-Issue #2536, ADR-0101 §3.1, ADR-0102 §5. PR-A: каркас + регрессионные тесты.
-Полная миграция wake-gate / startup / dj_tick / meeting — PR-B…F (не здесь).
+Issue #2536. Спрашивает его один ``stt_node`` — перед «не расслышал». Остальные поводы сюда не переехали:
+приветствие решает ``MeetingGreeter`` ядра диалога (``rob_box_dialog/meeting.py``).
 
 Консолидирует:
 - стаб-фильтр (vision event_type='person' + source_camera='unknown'/'stub' → REFUSE)
@@ -14,7 +14,7 @@ Issue #2536, ADR-0101 §3.1, ADR-0102 §5. PR-A: каркас + регресси
 
 Зависимости: НИЧЕГО из ``rob_box_perception``. perception — отдельный сервис
 (Main Pi / vision-hailo), которого НЕТ в voice-assistant образе; cross-service
-связь voice↔perception — только по топикам, не по Python-импорту (ADR-0103 §3.1 п.6).
+связь voice↔perception — только по топикам, не по Python-импорту.
 Первый черновик PR-A импортировал ``rob_box_perception.core.event_detector``
 на уровне модуля → dialog_node падал на старте voice-образа
 (ModuleNotFoundError). Гейт ведёт собственный ``_last_any_at`` (см. __init__).
@@ -81,7 +81,7 @@ class Verdict:
 class OccasionGate:
     """Единая точка решения «можно ли заговорить без слова пользователя».
 
-    Алгоритм (см. ADR-0101 §3.1):
+    Алгоритм:
 
     1. **Стаб-фильтр** — для ``kind == "meeting"`` + ``event_type ==
        "person"`` + ``source_camera in {"unknown", "stub"}`` →

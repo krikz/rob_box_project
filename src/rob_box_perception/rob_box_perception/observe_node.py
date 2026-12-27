@@ -8,8 +8,12 @@
 Типов сообщений между Pi не добавляет (как ``/mcp/execute``).
 
 Модель - та же облачная vision-LLM, что у кличек лиц (``vision_llm``, ключи ``FACE_PERSONA_VLM_*``), свой потолок
-вызовов в час - ``OBSERVE_VLM_MAX_PER_HOUR`` (по умолчанию 60: наблюдение - до 4 вызовов). Режим приватности
+вызовов в час - ``OBSERVE_VLM_MAX_PER_HOUR`` (60: наблюдение - до 4 вызовов, чтение - 2). Режим приватности
 ``exhibition`` - наблюдение не идёт (кадры с лицами не уходят в облако и не пишутся в архив).
+
+Чтение надписей («что тут написано?», :mod:`read_text`) - тем же порядком: запрос ``/perception/read/request``
+``{"request_id", "what"}``, итог ``/perception/read/result`` ``{"request_id", "ok", "reason", "texts", ...}``. Камера и
+модель общие, поэтому наблюдение и чтение разом не идут: второму - ``busy``.
 """
 
 from __future__ import annotations
@@ -20,7 +24,7 @@ import json
 import os
 import threading
 import time
-from typing import Any, Deque, Dict, List, Optional, Tuple
+from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
 import rclpy
 from rclpy.executors import ExternalShutdownException
@@ -28,7 +32,8 @@ from rclpy.node import Node
 from std_msgs.msg import String
 
 from . import observe_runner as orun
-from . import vision_llm
+from . import read_text, vision_llm
+from .observation_frames import BASE_FRAME, NoTransform, RigidTransform, Tf2Lookup, TransformStale
 from .ros_exit import shutdown_rclpy
 
 REQUEST_TOPIC = "/perception/observe/request"
@@ -41,6 +46,8 @@ MOSAIC_MAX_BYTES = 150 * 1024
 CLIP_SERVICE = "/perception/observe/clip"
 #: Сколько ждать первый кадр камеры, с.
 FIRST_FRAME_WAIT_S = 5.0
+#: Сколько ждать ``/tf_static``, с: тема защёлкнута, приходит вместе с подпиской.
+CAMERA_TF_WAIT_S = 2.0
 #: Наблюдения детектора к кадру: не дальше по времени, с.
 NEAR_STAMP_S = 0.6
 #: Потолок вызовов модели в час для наблюдений.
@@ -48,6 +55,18 @@ ENV_MAX_PER_HOUR = "OBSERVE_VLM_MAX_PER_HOUR"
 DEFAULT_MAX_PER_HOUR = 60
 #: Только переднюю камеру: потолочная видит сверху, рамки её - в другом кадре.
 FRONT_SOURCE = "oak_d"
+
+
+#: Работа по запросу и отправка её итога: наблюдение и чтение отличаются только ими.
+Work = Callable[[Dict[str, Any]], Dict[str, Any]]
+Publish = Callable[[str, Dict[str, Any]], None]
+
+
+def result_message(request_id: str, result: Dict[str, Any]) -> String:
+    """Итог с номером запроса - строкой JSON."""
+    message = String()
+    message.data = json.dumps({"request_id": request_id, **result}, ensure_ascii=False)
+    return message
 
 
 def observation_dict(message: Any) -> Dict[str, Any]:
@@ -75,17 +94,20 @@ class ObserveNode(Node):
         super().__init__("observe_node")
         env = dict(os.environ)
         self._describe, why = vision_llm.describer_from_env(env, on_usage=self.get_logger().info)
+        self._read_frame, reader = vision_llm.describer_from_env(env, reading=True, on_usage=self.get_logger().info)
         self._budget = vision_llm.budget_from_env(env, ENV_MAX_PER_HOUR, DEFAULT_MAX_PER_HOUR)
         self._privacy = (env.get("FACE_PRIVACY_MODE") or "").strip().lower()
         self._root = orun.observations_root(env)
         self._busy = threading.Lock()
         self._results = self.create_publisher(String, RESULT_TOPIC, 10)
+        self._readings = self.create_publisher(String, read_text.RESULT_TOPIC, 10)
         self._mosaics = self._mosaic_publisher()
         self._clip_srv = self._serve_clips()
         self.create_subscription(String, REQUEST_TOPIC, self._on_request, 10)
+        self.create_subscription(String, read_text.REQUEST_TOPIC, self._on_read_request, 10)
         self.get_logger().info(
-            f"#6158 наблюдение: {REQUEST_TOPIC} → {RESULT_TOPIC}; {why}; потолок {self._budget.per_window}/ч; "
-            f"архив {self._root} (неделя, ≤500 МБ)"
+            f"#6158 наблюдение: {REQUEST_TOPIC} → {RESULT_TOPIC}; {why}; чтение: {reader}; "
+            f"потолок {self._budget.per_window}/ч; архив {self._root} (неделя, ≤500 МБ)"
         )
 
     def _mosaic_publisher(self) -> Any:
@@ -115,10 +137,11 @@ class ObserveNode(Node):
         return response
 
     def _publish(self, request_id: str, result: Dict[str, Any]) -> None:
-        message = String()
-        message.data = json.dumps({"request_id": request_id, **result}, ensure_ascii=False)
-        self._results.publish(message)
+        self._results.publish(result_message(request_id, result))
         self._publish_mosaic(result)
+
+    def _publish_reading(self, request_id: str, result: Dict[str, Any]) -> None:
+        self._readings.publish(result_message(request_id, result))
 
     def _publish_mosaic(self, result: Dict[str, Any]) -> None:
         """Решающая мозаика - картинкой (≤150 КБ), ``frame_id`` - id наблюдения; нет мозаики - ничего."""
@@ -141,6 +164,13 @@ class ObserveNode(Node):
         self._mosaics.publish(message)
 
     def _on_request(self, message: Any) -> None:
+        self._take(message, self._observe, self._publish)
+
+    def _on_read_request(self, message: Any) -> None:
+        self._take(message, self._read, self._publish_reading)
+
+    def _take(self, message: Any, work: Work, publish: Publish) -> None:
+        """Запрос - в свой поток; приватность и занятая камера - отказ сразу."""
         try:
             request = json.loads(message.data)
         except (TypeError, ValueError):
@@ -149,23 +179,24 @@ class ObserveNode(Node):
         if not request_id:
             return
         if self._privacy == "exhibition":
-            self._publish(request_id, {"ok": False, "reason": orun.REASON_PRIVACY})
+            publish(request_id, {"ok": False, "reason": orun.REASON_PRIVACY})
             return
         if not self._busy.acquire(blocking=False):
-            self._publish(request_id, {"ok": False, "reason": orun.REASON_BUSY})
+            publish(request_id, {"ok": False, "reason": orun.REASON_BUSY})
             return
-        threading.Thread(target=self._serve, args=(request_id, request), daemon=True).start()
+        threading.Thread(target=self._serve, args=(request_id, request, work, publish), daemon=True).start()
 
-    def _serve(self, request_id: str, request: Dict[str, Any]) -> None:
+    def _serve(self, request_id: str, request: Dict[str, Any], work: Work, publish: Publish) -> None:
         try:
-            result = self._observe(request)
+            result = work(request)
         except Exception as exc:  # noqa: BLE001 - любой сбой - честный итог, а не тишина до таймаута тула
-            self.get_logger().error(f"#6158 наблюдение упало: {exc!r}")
+            self.get_logger().error(f"#6158 {request_id} упало: {exc!r}")
             result = {"ok": False, "reason": "error", "error": str(exc)[:200]}
         finally:
             self._busy.release()
-        self.get_logger().info(f"#6158 итог {request_id}: {result.get('answer')} ({result.get('reason') or 'ok'})")
-        self._publish(request_id, result)
+        outcome = f"надписей {len(result['texts'])}" if "texts" in result else result.get("answer")
+        self.get_logger().info(f"#6158 итог {request_id}: {outcome} ({result.get('reason') or 'ok'})")
+        publish(request_id, result)
 
     def _observe(self, request: Dict[str, Any]) -> Dict[str, Any]:
         from .gaze import OakDSource  # noqa: PLC0415 - камера только на время наблюдения
@@ -191,11 +222,48 @@ class ObserveNode(Node):
             camera.stop()
             self.destroy_subscription(subscription)
 
+    def _read(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        from .gaze import OakDSource  # noqa: PLC0415 - камера только на время чтения
+        from .utils.pull_tf import PullTfBuffer  # noqa: PLC0415
+
+        camera = OakDSource(self)  # с глубиной: по ней видно, где надпись висит
+        frames = PullTfBuffer(self)
+        try:
+            self._wait_first_frame(camera)
+            reader = read_text.TextReader(
+                view=lambda: self._view(camera),
+                describe=self._read_frame,
+                budget=self._budget,
+                camera=lambda frame_id: self._camera_on_robot(frames, frame_id),
+                log=self.get_logger().info,
+            )
+            return reader.run(request, orun.Archive(self._root, "read", time.time()))
+        finally:
+            camera.stop()
+            frames.close()
+
+    def _camera_on_robot(self, frames: Any, frame_id: str) -> Optional[RigidTransform]:
+        """Как камера стоит на роботе. TF молчит - текст всё равно прочитан, места у надписей не будет."""
+        try:
+            return Tf2Lookup(frames).latest(BASE_FRAME, frame_id, CAMERA_TF_WAIT_S)
+        except (NoTransform, TransformStale) as error:
+            self.get_logger().warning(f"чтение: как стоит камера, неизвестно: {error}")
+            return None
+
     @staticmethod
     def _wait_first_frame(camera: Any) -> None:
         deadline = time.monotonic() + FIRST_FRAME_WAIT_S
         while camera.poll_latest() is None and time.monotonic() < deadline:
             time.sleep(0.1)
+
+    @staticmethod
+    def _view(camera: Any) -> Optional[read_text.View]:
+        frame = camera.poll_latest()
+        if frame is None:
+            return None
+        return read_text.View(
+            frame.rgb, float(frame.stamp), frame.frame_id, frame.depth_mm, frame.intrinsics, frame.depth_status
+        )
 
     @staticmethod
     def _frame(camera: Any) -> Optional[Tuple[Any, Tuple[int, int], float]]:

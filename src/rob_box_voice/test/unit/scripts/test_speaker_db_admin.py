@@ -6,8 +6,7 @@
 репозитория), а не внутри пакета ``rob_box_voice`` — как и его сосед для
 лиц, ``face_store_admin.py``. Для тестов ИМЕННО таких repo-root-скриптов,
 принадлежащих голосовому пакету, в этом репозитории уже есть устоявшееся
-место: ``test/unit/scripts/`` (см. ``test_chunk_latency_bench_stats.py`` —
-тестирует ``scripts/tts_bench/chunk_latency_bench.py`` тем же приёмом:
+место: ``test/unit/scripts/`` (корень репозитория —
 ``REPO_ROOT = Path(__file__).resolve().parents[5]``). ``test/unit/utils/``
 — для внутренних модулей самого пакета (``rob_box_voice/utils/*.py``,
 там же тесты ``speaker_embeddings.py``/``identity_seam.py``/

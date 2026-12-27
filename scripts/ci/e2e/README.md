@@ -123,18 +123,19 @@ DNS на билд-машине мигает (`NameResolutionError` → `MINIMAX_
    кавычек. Его читает `e2e_baseline_diff.py` под `except: pass`, поэтому
    `keyword_match_pct` молча не считался. Сборка JSON ушла в `json.dumps`.
 3. **На FAIL сводка скипалась.** У шага без `if:` действует неявное
-   `if: success()`, а `Verdict from atomic harness` падает без
-   `continue-on-error` — всё, что ниже, отменялось ровно на тех прогонах, где
-   отчёт и нужен. Шаги отчётности теперь под `if: always()`.
+   `if: success()`, а шаг вердикта на FAIL краснеет — всё, что ниже, отменялось
+   ровно на тех прогонах, где отчёт и нужен. Шаги отчётности теперь под
+   `if: always()`.
 
-Артефактов workflow'а — семь, и они не пересекаются: `e2e-voice-recording`
-(все wav), `e2e-voice-artifacts` (полный бандл логов и json), `e2e-voice-logs`,
-`e2e-voice-model`, `e2e-voice-timing`, `e2e-voice-diff` и условный
-`e2e-acceptance`. Раньше их было одиннадцать: `transcript`/`audio-metrics`/
-`baseline-diff`/`acceptance` дублировали файлы из общего бандла побайтово, а
-`harness-artifacts` тянул каталог целиком и уносил вторую копию всех wav
-(+26 МБ на прогон). Guard на это — `tests/unit/e2e_scripts/
-test_issue_1429_no_recording_wav_dupe.py`.
+Вердикт workflow сам не считает: шаг «Verdict (ADR-0015)» читает `verdict.txt` и
+причину из `summary.json` этого прогона и говорит её словами.
+
+Артефактов workflow'а — три, и файлы в них не повторяются: `e2e-voice-recording`
+(все wav), `e2e-voice-logs` (журнал робота с начала прогона) и `e2e-voice-artifacts`
+(всё остальное: вывод харнесса, шаги, json). Раньше их было одиннадцать, и они
+повторяли друг друга; `e2e-voice-model` писал модель и голос робота из умолчаний
+workflow, а не с робота, `e2e-voice-diff` нёс 220 байт «PR нет». Guard —
+`tests/unit/e2e_scripts/test_issue_1429_no_recording_wav_dupe.py`.
 
 ### `e2e_remote.sh` — удалён 26.12.2026 (#5400)
 
@@ -147,17 +148,11 @@ test_issue_1429_no_recording_wav_dupe.py`.
 Ни один workflow его не звал: `e2e_voice_test.sh` синтезирует команду на лету сам. Скрипт ходил по ssh
 на прежний адрес сборочной машины в сети робота, которого после переезда (#4375) нет.
 
-### `e2e_timing.py` — 🟢 активный, телеметрия
+### `e2e_timing.py` — удалён 27.12.2026 (#7297)
 
-Извлекает метрики скорости ответа из лога voice-assistant:
-
-- `T_accept` — STT latency (Получена фраза → ПРИНЯТО)
-- `T_llm` — LLM вызов (LLM INPUT → первый Синтез)
-- `T_tts` — синтез (Синтез → TTS finished)
-- `T_total` — акцепт → ответ
-
-Запуск: `python3 e2e_timing.py /tmp/voice_e2e_<run_id>.log`. Зовётся из
-шага "E2E timing metrics" в `L: E2E Voice Test.yml`.
+Мерил ответ по меткам движка диалога, снятого в октябре: две строки из шести были пусты всегда, а «T_total» кончался
+вместе с речью робота, а не с первым звуком. Скорость ответа считает `scripts/dialog/turn_metrics.py`, тот же, что у
+приёмки: шаг «Turn metrics» кладёт его таблицу в сводку прогона.
 
 ### `yts.py` — 🟢 активный, переиспользуемый
 

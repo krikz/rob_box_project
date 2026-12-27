@@ -22,6 +22,7 @@ TOOL_WORDS: Mapping[str, str] = {
     "follow_person": "следом за человеком",
     "follow_object": "следом за предметом",
     "observe": "наблюдение",
+    "read_text": "чтение надписей",
     "stop_navigation": "стоп поездки",
     "list_waypoints": "список точек",
     "save_waypoint": "сохранить точку",

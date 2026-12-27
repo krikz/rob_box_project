@@ -67,7 +67,7 @@ def _install_fake_hailo(monkeypatch: pytest.MonkeyPatch, *, modern: bool = True)
 
 
 def test_service_socket_present_goes_through_service(
-    monkeypatch: pytest.MonkeyPatch, tmp_path
+    monkeypatch: pytest.MonkeyPatch, tmp_path, caplog
 ) -> None:
     _install_fake_hailo(monkeypatch)
     sock = tmp_path / 'hailort_uds.sock'
@@ -85,12 +85,13 @@ def test_service_socket_present_goes_through_service(
     assert assigned['multi_process_service'] is True
     assert assigned['group_id'] == 'rob_box_test'
     assert assigned['scheduling_algorithm'] == 'round-robin'
+    assert not caplog.records
     # device_id несовместим с групповым владением — не выставляем.
     assert 'device_id' not in assigned
 
 
 def test_no_socket_falls_back_to_exclusive_ownership(
-    monkeypatch: pytest.MonkeyPatch, tmp_path
+    monkeypatch: pytest.MonkeyPatch, tmp_path, caplog
 ) -> None:
     _install_fake_hailo(monkeypatch)
     monkeypatch.setenv(
@@ -106,6 +107,8 @@ def test_no_socket_falls_back_to_exclusive_ownership(
     assigned = device.vdevice.params.assigned
     assert assigned['device_id'] == '0'
     assert 'multi_process_service' not in assigned
+    # Режим не молчит: без службы второй узел зрения останется без ускорителя.
+    assert 'absent.sock' in caplog.text
 
 
 def test_legacy_hailort_without_scheduler_api(

@@ -110,12 +110,6 @@ def _focus_groups(facts: list, focus_keys: list) -> tuple:
     return own, near, [f for f in facts if f not in own and f not in near]
 
 
-def _focus_order(facts: list, focus_keys: list) -> list:
-    """Сначала факты поста, потом PR той же темы, потом остальные."""
-    own, near, rest = _focus_groups(facts, focus_keys)
-    return own + near + rest
-
-
 def reader_title(claim: str, limit: int = 90) -> str:
     """Заголовок для читателя из факта: без «PR #N влит в develop:» и типа коммита.
 

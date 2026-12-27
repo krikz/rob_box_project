@@ -35,16 +35,10 @@
 # Env (опциональные): E2E_MAX_ATTEMPTS=3, E2E_REACTION_WINDOW=40,
 #                     E2E_RETRY_PAUSE=10, E2E_RECORD_EXTRA=20,
 #                     E2E_ACCEPT_WINDOW=15 (v2: нет ПРИНЯТО за столько секунд -- переиграть фразу, #3954),
-#                     GITHUB_RUN_ID (для OUT_DIR и симлинка
-#                                    /tmp/dialog_e2e_<run_id>.wav —
-#                                    workflow передаёт ${{ github.run_id }})
+#                     GITHUB_RUN_ID (для OUT_DIR; workflow передаёт ${{ github.run_id }})
 #
 # Output (на запускающем хосте 249):
-#   /tmp/e2e_v2_<run_id>/{model.json, scenario.json, step_N.log,
-#                          recording.wav, verdict.txt}
-#   Симлинк: /tmp/dialog_e2e_${RUN_ID}.wav -> recording.wav
-#            (контракт для workflow L-E2E Voice Test.yml артефакта
-#             e2e-voice-recording-<run_id>)
+#   /tmp/e2e_v2_<run_id>/{scenario.json, step_N.log, recording.wav, summary.json, verdict.txt}
 #   stdout: "E2E_STEP <N> OK|FAIL|SKIP" + "E2E_VERDICT PASS|FAIL"
 # ============================================================================
 set -u
@@ -66,7 +60,7 @@ else
 fi
 ROBOT_USER="${ROBOT_USER:-ros2}"
 # GITHUB_RUN_ID — передаётся из workflow L-E2E Voice Test.yml (${{ github.run_id }}),
-# используется как RUN_ID (→ OUT_DIR и симлинк /tmp/dialog_e2e_<run_id>.wav).
+# используется как RUN_ID (→ OUT_DIR).
 # Если не задан (локальный запуск) — RUN_ID будет локальный timestamp. См. issue #1353.
 GITHUB_RUN_ID="${GITHUB_RUN_ID:-}"
 # NOTE (retro t_0a5d65af, round-50): НЕЛЬЗЯ ставить "LC_ALL=C " префиксом в
@@ -155,7 +149,7 @@ MINIMAX_TTS_BASE_URL="${MINIMAX_TTS_BASE_URL:-https://api.minimax.io}"
 # плюс кеши билд-машины; последний шанс — скачать через torch.hub.
 E2E_SILERO_MODEL="${E2E_SILERO_MODEL:-}"
 E2E_SILERO_SAMPLE_RATE="${E2E_SILERO_SAMPLE_RATE:-48000}"
-# Причина FAIL (для пост-валидатора и e2e-process::detect_fail_kind).
+# Причина FAIL: уходит в summary.json (её читает шаг «Verdict» workflow) и маркером в вывод (его читает марафон).
 # feature > llm_error > synth > no_reaction. feature всегда побеждает:
 # если фича-ассерт (patterns/acceptance/GATE-1) зафейлился — это баг кода,
 # а НЕ «робот не ответил» (иначе e2e-process классифицирует как infra).
@@ -202,13 +196,8 @@ ensure_outdir() {
 }
 
 # --- запись микрофона (issue #1353) ------------------------------------------
-# Старый e2e_remote.sh писал parec в /tmp/e2e_raw.pcm → /tmp/dialog_e2e_<id>.wav
-# (контракт артефакта e2e-voice-recording-<run_id>). Atomic v2 (10.08) запись
-# убрал → workflow L-E2E Voice Test.yml:381-387 пытается загрузить файл,
-# которого нет, и молча пропускает артефакт (if-no-files-found: ignore).
-# Фикс: пишем ВЕСЬ retry-цикл (все попытки всех шагов) в $RECORDING_RAW, в
-# конце конвертируем в $RECORDING_WAV и делаем симлинк на путь, который
-# ждёт workflow.
+# Пишем ВЕСЬ retry-цикл (все попытки всех шагов) в $RECORDING_RAW, в конце
+# конвертируем в $RECORDING_WAV; workflow забирает его вместе с каталогом прогона.
 #
 # Best-effort: если parec/ffmpeg отсутствуют — e2e НЕ падает (запись — это
 # артефакт для пост-анализа, не критерий приёма). Если запись короткая
@@ -265,8 +254,8 @@ stop_recording() {
     # делал РАННИЙ ВЫХОД, когда parec уже умер от timeout (всегда так для
     # длинного scenario — max_steps был хардкодом 5 < 11 шагов). В итоге
     # сырой /tmp/e2e_raw_<RID>.pcm (25MB) НИКОГДА не конвертировался в
-    # recording.wav, симлинк не создавался, а workflow collect падал на
-    # stale-аудио другого прогона. Теперь: если parec ещё жив — гасим его,
+    # recording.wav, а в артефакт попадала запись другого прогона.
+    # Теперь: если parec ещё жив — гасим его,
     # если уже умер — просто конвертируем записанный RAW (он валиден).
     if kill -0 "$REC_PID" 2>/dev/null; then
         log "RECORDING: stop (SIGTERM pid=${REC_PID})"
@@ -298,13 +287,6 @@ stop_recording() {
         size=$(stat -c %s "$RECORDING_WAV" 2>/dev/null || echo 0)
         log "RECORDING_DONE: ${RECORDING_WAV} (${size} bytes)"
         rm -f "$RECORDING_RAW"
-        # Симлинк для совместимости со старым контрактом workflow.
-        # /tmp/dialog_e2e_${RUN_ID}.wav — путь, который ждёт
-        # actions/upload-artifact (L-E2E Voice Test.yml:385). RUN_ID берётся
-        # из GITHUB_RUN_ID если передан, иначе timestamp (issue #1353).
-        local compat_path="/tmp/dialog_e2e_${RUN_ID}.wav"
-        ln -sfn "$RECORDING_WAV" "$compat_path"
-        log "RECORDING_LINK: ${compat_path} -> ${RECORDING_WAV}"
     else
         log "WARN RECORDING: ffmpeg-конвертация не удалась — оставляю raw PCM"
     fi
@@ -1062,7 +1044,7 @@ log() { echo ">>> $*"; }
 # Приоритет: feature > infra > llm_error > synth > no_reaction
 # (feature не понижается).
 # emit_step() — единственная точка публикации результата шага.
-# Кроме stdout-маркера (контракт пост-валидатора, ADR-0015) дописывает строку
+# Кроме строки E2E_STEP в выводе (её читает марафон, scripts/e2e/marathon_markers.sh) дописывает строку
 # в steps.jsonl. Раньше счёта шагов не существовало вообще: любой FAIL ронял
 # весь прогон через `PASS=0; break`, а сколько шагов реально прошло — нигде не
 # сохранялось. Человек видел только PASS/FAIL и не мог отличить «робот умер на
@@ -1233,7 +1215,7 @@ if [ -n "$SCENARIO_FILE" ] && [ -z "$ACCEPTANCE_FILE" ] && [ "$ACCEPTANCE_SKIP" 
     log "     3) <scenario_prefix>_acceptance.json  (prefix = strip _v<N>/_suite)"
     log "     4) <scenario_prefix>_acceptance_v<N>.json"
     log "   Обход (НЕ рекомендуется): --acceptance-skip"
-    log "   Подробнее: docs/adr/0022-process-e2e-done-gates.md §4.1"
+    log "   Подробнее: docs/adr/removed.md#0022-process-e2e-done-gates §4.1"
     mkdir -p "$OUT_DIR"
     cat > "$OUT_DIR/acceptance.json" <<EOF
 {
@@ -2467,8 +2449,7 @@ check_eq_vad_budget() {  # $1=label $2=eq.wav $3=log_prefix $4=voice
     return 0
 }
 
-# play_eq_wav WAV — громкость динамика 100% (по умолчанию; явный >100% доступен через inputs.volume в workflow,
-# e.g. -f volume=120) и реплика в колонку.
+# play_eq_wav WAV — громкость динамика 100% и реплика в колонку.
 #
 # #4608: результат paplay проверяется (код возврата + `pa_context_connect() failed` в выводе). Провал -- до
 # E2E_PLAY_RETRIES повторов (по умолчанию 2) с паузой E2E_PLAY_RETRY_PAUSE; не вышло -- E2E_PLAY_FAILED=1,
@@ -3743,8 +3724,6 @@ PY
 #                                     сравнение идёт подстрокой по каждому
 #                                     варианту, знаки ? . ( ) значат себя.
 #   voice_changed:        bool       — set_voice сменил голос с дефолта
-#   response_max_ms:      int        — T_total не должен превышать (если
-#                                     найден e2e_timing.json)
 #   discovery_tools:      list[str]  — issue #2406: каждый tool должен быть
 #                                     вызван ДО первого голосового ответа
 #                                     (verbal-only LLM answer regression guard)
@@ -3818,8 +3797,7 @@ from e2e_tool_match import step_verdict
 acc = json.loads(os.environ["ACC_JSON"])
 with open(os.environ["LOGS_FILE"], encoding="utf-8", errors="replace") as _f:
     logs = _f.read()
-result = step_verdict(acc, logs, label=os.environ.get("STEP_LABEL", ""),
-                      timing_path=os.environ.get("OUT_DIR", "") + "/timing.json")
+result = step_verdict(acc, logs, label=os.environ.get("STEP_LABEL", ""))
 print(json.dumps(result, ensure_ascii=False, indent=2))
 PY
     # Итоговый rc — из acceptance.json (pass → 0)
@@ -3961,8 +3939,7 @@ elif [ -n "$SCENARIO_FILE" ]; then
     #                         "must_not_call":["request_music"],
     #                         "expected_keywords":["песня"],
     #                         # issue #2406: тул ДО голосового ответа
-    #                         "discovery_tools":["register_speaker"],
-    #                         "response_max_ms":60000},
+    #                         "discovery_tools":["register_speaker"]},
     #           # issue #2809 — условный ответ на переспрос личности:
     #           "when_robot_asked":"Саш.*это ты|это ты.*Саш",
     #           "required_question":true,
@@ -4388,7 +4365,7 @@ sys.stdout.write(robot_speech(sys.stdin.read()))
     # Если все wake-gated steps были SKIP (cold-start не cleared), aggregate
     # GATE-1 не должен фейлить — это by-design поведение backlog-аккумулятора
     # (см. retro t_be491fba). Фиксируем это в $OUT_DIR/gate1_skip_reason.json
-    # и выводим явный маркер E2E_GATE1_SKIP_WAKE_GATE для пост-валидатора.
+    # и выводим явный маркер E2E_GATE1_SKIP_WAKE_GATE.
     # bug(живой прогон 35665111906, 22.09.2026 — регресс, внесённый этой же
     # серией правок). Условие было `WAKE_GATE_CLEARED != 1`. Пока preflight
     # был мёртвым кодом, он ВСЕГДА уходил в else-ветку и форсил
@@ -4495,7 +4472,6 @@ write_summary
 
 if [ "$PASS" = "1" ]; then
     echo "E2E_VERDICT PASS"
-    echo "E2E_REACTION_OK"    # маркер для пост-валидатора (в stdout → e2e_atomic_out.log)
     ensure_outdir
     echo "PASS" > "$OUT_DIR/verdict.txt"
     # Issue #1196 L2: после голосового e2e проверяем эхо в Telegram
@@ -4515,20 +4491,9 @@ if [ "$PASS" = "1" ]; then
             echo "E2E_TG_ECHO NO_ECHO"
         fi
     fi
-    # Issue #1135/#1138: маркер для пост-валидатора в L-E2E Voice Test.yml.
-    # ВАЖНО (ретро 12.08 t_4e592534): ``docker exec bash -c 'echo ...'`` БЕЗ
-    # перенаправления НЕ попадает в ``docker logs`` (json-file драйвер пишет
-    # только stdout PID 1 контейнера; вывод docker exec идёт в exec-сессию,
-    # не в лог). Эмпирически: 0 вхождений. Рабочий способ — писать в
-    # ``/proc/1/fd/1`` (stdout PID 1): ``docker logs`` его видит (проверено).
-    # Сам маркер дублируется в stdout харнесса (E2E_REACTION_OK выше) — это
-    # основной канал для валидатора (e2e_atomic_out.log).
-    ${ROBOT_SSH} \
-        "docker exec voice-assistant bash -c 'echo E2E_REACTION_OK > /proc/1/fd/1'" \
-        >/dev/null 2>&1 || true
 else
     echo "E2E_VERDICT FAIL"
-    # Маркер ПРИЧИНЫ отказа (для пост-валидатора и detect_fail_kind):
+    # Причина отказа словом в выводе -- по ней марафон решает, продолжать ли (scripts/e2e/marathon_markers.sh):
     #   E2E_FEATURE_FAIL — робот ответил, но фича-ассерт (patterns/
     #                      acceptance/GATE-1) не выполнен → баг кода
     #   E2E_LLM_ERROR    — LLM/TTS вернул ошибку (не квота/fallback)
@@ -4547,9 +4512,6 @@ else
     echo "$fail_marker"
     ensure_outdir
     echo "FAIL" > "$OUT_DIR/verdict.txt"
-    ${ROBOT_SSH} \
-        "docker exec voice-assistant bash -c 'echo ${fail_marker} > /proc/1/fd/1'" \
-        >/dev/null 2>&1 || true
 fi
 echo "E2E_ARTIFACTS $OUT_DIR"
 exit $([ "$PASS" = "1" ] && echo 0 || echo 1)

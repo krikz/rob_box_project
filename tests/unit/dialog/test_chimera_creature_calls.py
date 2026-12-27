@@ -1,4 +1,4 @@
-"""Существа Химеры и их вызовы (``knowledge.CREATURE_CALLS``, rob_box_project#5542) сверены с поставкой
+"""Звери, чей голос просят у Химеры (``knowledge.CREATURE_FORMS``, rob_box_project#5542), есть в поставке
 ``sound_pack/chimera/profile.json``.
 
 Лежит здесь, как сверка названий звуков (``test_sound_aliases.py``): в сборке пакета корня репозитория и поставки нет.
@@ -14,14 +14,9 @@ REPO = Path(__file__).resolve().parents[3]
 PROFILE = REPO / "sound_pack" / "chimera" / "profile.json"
 
 
-def test_creature_calls_match_the_chimera_delivery():
-    """Форма хода ``creature`` оставляет в перечнях тула существо и его вызовы из таблицы: существо или вызов,
-    которых в поставке нет, тул отвергнет; новое существо поставки без строки в таблице — красный тест."""
-    delivered = {}
-    for call in json.loads(PROFILE.read_text(encoding="utf-8"))["calls"]:
-        delivered.setdefault(call["creature"], set()).add(call["call"])
+def test_every_animal_people_ask_for_is_in_the_delivery():
+    """Зверя узнаёт ядро, а крики лежат в поставке: зверь без крика — отказ на ровном месте, крик без имени в ядре —
+    никто его не услышит."""
+    delivered = {call["creature"] for call in json.loads(PROFILE.read_text(encoding="utf-8"))["calls"]}
     assert delivered, "поставка пуста - тест ничего не проверяет"
-    assert kn.BEATBOX_CREATURE in delivered  # у битбокса своя форма хода, в таблице существ его нет
-    del delivered[kn.BEATBOX_CREATURE]
-    assert {creature: set(calls) for creature, calls in kn.CREATURE_CALLS.items()} == delivered
-    assert set(kn.CREATURE_FORMS) == set(delivered)
+    assert set(kn.CREATURE_FORMS) == delivered

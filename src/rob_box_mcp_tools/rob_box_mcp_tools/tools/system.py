@@ -518,7 +518,8 @@ def format_time_ru(dt: "_datetime.datetime", tz: "Optional[_datetime.tzinfo]" = 
             вызывающий уже знает «локальное время = робот-зона»).
 
     Returns:
-        Строка вида «двадцать два тридцать семь» (HH прописью + MM прописью).
+        Строка вида «двадцать два тридцать семь» (HH прописью + MM прописью), как время называют вслух: в 01:26 —
+        «час двадцать шесть», в 07:05 — «семь ноль пять» («семь пять» на слух — не время).
         НЕ содержит «вечера/утра/дня» — этот «period суток» живёт в LLM.
 
     Examples:
@@ -539,19 +540,21 @@ def format_time_ru(dt: "_datetime.datetime", tz: "Optional[_datetime.tzinfo]" = 
     if not (0 <= hour < 24 and 0 <= minute < 60):
         raise ValueError(f"hour/minute out of range: {hour}:{minute}")
 
-    h_word = HOURS_RU[hour]
+    h_word = HOURS_RU[hour] if hour != 1 else "час"
     if minute == 0:
         # Целый час. По-русски род часа зависит от последней цифры:
         # 1 → «час», 2..4 → «часа», 0/5..20 → «часов», 21 → «час»,
         # 22..23 → «часа». «ровно» как маркер неопределённого рода нам не
         # подходит: «два часа ровно» звучит коряво, поэтому говорим род.
-        if hour in (1, 21):
+        if hour == 1:
+            return f"{h_word} ровно"
+        if hour == 21:
             return f"{h_word} час ровно"
         if hour in (2, 3, 4, 22, 23):
             return f"{h_word} часа ровно"
         # 0, 5..12, 13..20
         return f"{h_word} часов ровно"
-    return f"{h_word} {MINUTES_RU[minute]}"
+    return f"{h_word} {'ноль ' if minute < 10 else ''}{MINUTES_RU[minute]}"
 
 
 class GetCurrentTimeTool(MCPTool):
@@ -644,11 +647,10 @@ class GetCurrentTimeTool(MCPTool):
             "formatted_time": formatted_time,
         }
 
-        message = (
-            f"Сейчас {data['time']}, {data['weekday']}, {data['date']}, {data['period']}. "
-            f"По-русски: {formatted_time}."
-        )
-        self.log_info(f"Текущее время: {message} (tz={data['timezone']})")
+        # Эту фразу говорит код, когда модель прочла время и ответила без слов (``turn.query_answer``): она для слуха, без
+        # цифр и служебных слов. Живой робот 26.12.2026 17:41Z сказал: «Сейчас 20:41, … По-русски: двадцать сорок один.»
+        message = f"Сейчас {formatted_time}, {data['weekday']}, {now.day} {MONTHS_RU[now.month - 1]}."
+        self.log_info(f"Текущее время: {data['time']} — {message} (tz={data['timezone']})")
         return MCPToolResult(success=True, data=data, message=message)
 
 

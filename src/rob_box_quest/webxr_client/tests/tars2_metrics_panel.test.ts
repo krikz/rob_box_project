@@ -1,5 +1,4 @@
-// Тесты для TARS 2 metrics panel — API: setPanelUrl / clear / setState,
-// колбэк onUrlChanged, getter'ы (currentUrl, state).
+// Тесты экрана графиков TARS 2 — API: setPanelData / clear, состояние (ADR-0085).
 //
 // Three.js Mesh мы не проверяем — он покрыт другими тестами, jsdom не
 // даёт WebGL. Здесь — контракт handle'а и триггеры колбэков.
@@ -11,8 +10,7 @@ import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import {
   createTars2MetricsPanel,
   formatValue,
-  type Tars2MetricsPanelHandle,
-  type Tars2UrlListener
+  type Tars2MetricsPanelHandle
 } from "../src/scene/tars2_metrics_panel";
 
 beforeAll(() => {
@@ -53,100 +51,8 @@ describe("tars2_metrics_panel", () => {
   });
 
   it("idle-состояние по умолчанию", () => {
-    expect(panel.currentUrl).toBe(null);
+    expect(panel.currentData).toBe(null);
     expect(panel.state).toBe("idle");
-  });
-
-  it("setPanelUrl → state=loading, currentUrl задан", () => {
-    panel.setPanelUrl("http://prometheus.lan/grafana/d/panel?query=foo");
-    expect(panel.currentUrl).toBe(
-      "http://prometheus.lan/grafana/d/panel?query=foo"
-    );
-    expect(panel.state).toBe("loading");
-  });
-
-  it("повторный setPanelUrl с тем же URL — игнор (нет двойного loading)", () => {
-    const url = "http://prometheus.lan/grafana/d/panel?query=foo";
-    panel.setPanelUrl(url);
-    panel.setPanelUrl(url);
-    // currentUrl остался, state — loading (один раз)
-    expect(panel.currentUrl).toBe(url);
-    expect(panel.state).toBe("loading");
-  });
-
-  it("setPanelUrl с разными URL — state снова loading", () => {
-    panel.setPanelUrl("http://prometheus.lan/grafana/d/panel?query=foo");
-    panel.setPanelUrl("http://prometheus.lan/grafana/d/panel?query=bar");
-    expect(panel.state).toBe("loading");
-    expect(panel.currentUrl).toContain("bar");
-  });
-
-  it("setPanelUrl с пустой строкой — игнор", () => {
-    const before = panel.currentUrl;
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    panel.setPanelUrl("");
-    warn.mockRestore();
-    expect(panel.currentUrl).toBe(before);
-  });
-
-  it("clear() сбрасывает URL и state в idle", () => {
-    panel.setPanelUrl("http://prometheus.lan/grafana/d/panel?query=foo");
-    panel.clear();
-    expect(panel.currentUrl).toBe(null);
-    expect(panel.state).toBe("idle");
-  });
-
-  it("setState меняет состояние (ok/error)", () => {
-    panel.setPanelUrl("http://prometheus.lan/grafana/d/panel?query=foo");
-    panel.setState("ok");
-    expect(panel.state).toBe("ok");
-    panel.setState("error");
-    expect(panel.state).toBe("error");
-  });
-
-  it("колбэк onUrlChanged вызывается при setPanelUrl", () => {
-    const listener = vi.fn<Tars2UrlListener>();
-    panel.setOnUrlChanged(listener);
-    panel.setPanelUrl("http://prometheus.lan/grafana/d/panel?query=foo");
-    expect(listener).toHaveBeenCalledWith({
-      kind: "url",
-      url: "http://prometheus.lan/grafana/d/panel?query=foo",
-    });
-  });
-
-  it("колбэк onUrlChanged вызывается при clear", () => {
-    const listener = vi.fn<Tars2UrlListener>();
-    panel.setOnUrlChanged(listener);
-    panel.setPanelUrl("http://prometheus.lan/grafana/d/panel?query=foo");
-    listener.mockClear();
-    panel.clear();
-    expect(listener).toHaveBeenCalledWith({ kind: "clear" });
-  });
-
-  it("setOnUrlChanged(null) снимает колбэк", () => {
-    const listener = vi.fn<Tars2UrlListener>();
-    panel.setOnUrlChanged(listener);
-    panel.setOnUrlChanged(null);
-    panel.setPanelUrl("http://prometheus.lan/grafana/d/panel?query=foo");
-    expect(listener).not.toHaveBeenCalled();
-  });
-
-  it("повторный setPanelUrl с тем же URL — колбэк НЕ вызывается (дедуп)", () => {
-    const url = "http://prometheus.lan/grafana/d/panel?query=foo";
-    const listener = vi.fn<Tars2UrlListener>();
-    panel.setOnUrlChanged(listener);
-    panel.setPanelUrl(url);
-    listener.mockClear();
-    panel.setPanelUrl(url);
-    expect(listener).not.toHaveBeenCalled();
-  });
-
-  it("getStats возвращает текущее состояние", () => {
-    panel.setPanelUrl("http://prometheus.lan/grafana/d/panel?query=foo");
-    panel.setState("ok");
-    const stats = panel.getStats();
-    expect(stats.url).toContain("foo");
-    expect(stats.state).toBe("ok");
   });
 
   it("dispose() не падает", () => {
@@ -189,6 +95,19 @@ describe("tars2_metrics_panel · setPanelData", () => {
     const stats = panel.getStats();
     expect(stats.seriesCount).toBe(1);
     expect(stats.pointCount).toBe(2);
+  });
+
+  it("что на графике, сказано словами; PromQL — только когда слов нет", () => {
+    const ctx = document.createElement("canvas").getContext("2d")!;
+    const fillText = vi.spyOn(ctx, "fillText");
+    const written = () => fillText.mock.calls.map(([text]) => text);
+    panel.setPanelData({ ...seriesPayload, title: "загрузка процессоров плат, проценты", note: "" });
+    expect(written()).toContain("загрузка процессоров плат, проценты");
+    expect(written().join(" ")).not.toContain("rate(");
+    fillText.mockClear();
+    panel.setPanelData({ ...seriesPayload, title: "", note: "" });
+    expect(written()).toContain("rate(process_cpu_seconds_total[5m])");
+    fillText.mockRestore();
   });
 
   it("плоский ряд (все значения равны) не делит на ноль", () => {
@@ -258,25 +177,12 @@ describe("tars2_metrics_panel · setPanelData", () => {
     expect(panel.state).toBe("ok");
   });
 
-  it("setPanelUrl после данных сбрасывает график (ссылка данных не несёт)", () => {
-    panel.setPanelData(seriesPayload);
-    panel.setPanelUrl("http://10.1.1.249:3000/explore?orgId=1&left=%7B%22a%22%3A1%7D");
-    expect(panel.currentData).toBe(null);
-    expect(panel.getStats().seriesCount).toBe(0);
-    expect(panel.state).toBe("loading");
-  });
-
-  it("clear() убирает и данные, и URL", () => {
+  it("clear() убирает данные и снова ждёт просьбы", () => {
     panel.setPanelData(seriesPayload);
     panel.clear();
     expect(panel.currentData).toBe(null);
-    expect(panel.currentUrl).toBe(null);
+    expect(panel.getStats().seriesCount).toBe(0);
     expect(panel.state).toBe("idle");
-  });
-
-  it("setPanelData подхватывает url из payload", () => {
-    panel.setPanelData(seriesPayload);
-    expect(panel.currentUrl).toContain("/explore?");
   });
 });
 

@@ -1,98 +1,40 @@
-# Vision Pi Docker Stack
+# Vision Pi: контейнеры
 
-Docker compose инфраструктура для Vision Pi (Raspberry Pi 5) - камеры (OAK-D, потолочная), лидар, Hailo (детекция и лица), LED-матрица.
+Камеры, ускоритель Hailo и лицо робота. Голос, ТАРС, бот Telegram и лента датчиков — на Sound Pi
+([docker/sound](../sound/README.md), [ADR-0159](../../docs/adr/0159-sound-pi-third-node-voice-stack-and-sensor-hub.md)),
+лидар, моторы, карта и навигация — на Main Pi.
 
-> **ADR-0159:** голосовой стек (`voice-assistant`, `supercollider`, `voice-action-server`), ТАРС (`supervisor`),
-> а с PR-7 (волна 2, В9, решение Шифу 20.10) и `avatar-arbiter`, `quest`, `telegram-bot` живут на Sound Pi — см.
-> [`docker/sound/README.md`](../sound/README.md). Здесь остаётся тяжёлое: камеры, Hailo, распознавание лиц, LED-матрица.
+| Сервис | Что делает |
+|---|---|
+| `zenoh-router` | связывает контейнеры платы между собой и с другими платами |
+| `oak-d` | камера OAK-D: цвет, глубина и метки AprilTag перед роботом (`/detections`) |
+| `ceiling-camera` | USB-камера в потолок и метки на нём (`/ceiling_tags/seen`) |
+| `vision-hailo` | люди и предметы на ускорителе — `/vision/hailo/events` ([ADR-0089](../../docs/adr/0089-ai-hat-plus-deployment.md)) |
+| `vision-face` | лица: находит и узнаёт, база — `data/faces` ([ADR-0123](../../docs/adr/0123-face-privacy-modes.md)) |
+| `led-matrix` | лицо робота на матрице светодиодов |
+| `health-agent` | отдаёт сторожу на Sound Pi, какие контейнеры живы |
+| `cadvisor`, `promtail` | загрузка плат и журналы (профиль `monitoring`) |
+| `ollama` | местная модель для векторов памяти, сама не запускается (профиль `ai`) |
 
-## Архитектура
+## Настройки
 
-### Сервисы
-
-1. **zenoh-router** - Локальный Zenoh роутер для коммуникации между контейнерами
-2. **oak-d** - OAK-D камера с интегрированной детекцией AprilTag (RGB stream + AprilTag detection)
-3. **lslidar** - LSLIDAR N10 лидар (2D сканы)
-4. **led-matrix** - Драйвер NeoPixel LED матрицы
-5. **vision-hailo** - AI inference на Raspberry Pi AI HAT+ (Hailo-8, 26 TOPS); запускает `vision_hailo_node` (см. [ADR-0089](../../docs/adr/0089-ai-hat-plus-deployment.md), Phase 1 PoC, stub-режим `HAILO_ENABLED=false`); публикует события в топик `/vision/hailo/events` (`VisionEvent[]`). Hardware: `/dev/hailo0` (обязателен для Phase 1.5 real inference). Стартует декларативно через launch-файл `src/rob_box_perception/launch/vision_hailo.launch.py` (ADR-0110) — SSoT параметров `hailo_enabled`, `hef_path`, `confidence_threshold` и др. через `LaunchConfiguration`.
-
-> ADR-0089 §3 touchpoint #6 (запуск через launch) — выполнен ADR-0110 (`vision_hailo.launch.py`). Downstream consumer `context_aggregator_node` → `/perception/context_update.vision_events_json` остаётся в scope отдельной задачи.
-
-6. **ceiling-camera** - USB-потолочная MJPEG-камера (720p, ceiling context для LLM)
-7. **vision-face** - распознавание лиц на Hailo, FaceStore в `data/faces` (ADR-0123)
-8. **ollama** (profile `ai`) - локальный LLM inference (embeddings для VoiceMemory; голосовой стек на Sound Pi ходит сюда через `OLLAMA_HOST_URL`)
-9. **cadvisor** + **promtail** (profile `monitoring`) - мониторинг Vision Pi
-
-### AI HAT+ Vision (ADR-0089, ADR-0110)
-
-Сервис **vision-hailo** живёт в отдельном контейнере (Vision Pi 10.1.1.21,
-доступ к `/dev/hailo0` через `devices:` bind-mount). Стартует декларативно
-через launch-файл `src/rob_box_perception/launch/vision_hailo.launch.py`
-(ADR-0110) — SSoT параметров `hailo_enabled`, `hef_path`,
-`confidence_threshold` и др. через `LaunchConfiguration`.
-
-**Capability-honest режим** (ADR-0018): если `hailo_enabled=true`, но
-`/dev/hailo0` или HEF отсутствуют — pre-flight check (OpaqueFunction)
-логирует WARN, нода деградирует в stub-режим (события
-`event_type="stub"`). Phase 1.5 stub-filter (mcp_server) блокирует
-попадание stub-событий в LLM-контекст.
-
-Конфигурация SSoT: `docker/vision/config/hailo_models.yaml`.
-
-Контракт ADR-0089 §3 touchpoint #6 (запуск через launch) — выполнен
-ADR-0110 (vision_hailo.launch.py).
-
-### Схема коммуникации
-
-```
-Vision Pi (Raspberry Pi 5)
-├── zenoh-router (порт 7447)
-│   ├─ oak-d → /camera/color/image_raw, /camera/color/camera_info, /apriltag_detections
-│   ├─ lslidar → /scan
-│   ├─ led-matrix → face_node: лицо рисуется процедурно (#3732)
-│   ├─ vision-hailo → /vision/hailo/events (VisionEvent[])
-│   │       └─▶ (downstream) context_aggregator_node → /perception/context_update.vision_events_json
-│
-└── Zenoh Bridge → Main Pi (WiFi/Ethernet)
-    └─ Main Pi zenoh-router → Navigation stack
-```
+- Модели зрения и пороги — `config/hailo_models.yaml`; какие модели включены — `.env`
+  ([ADR-0120](../../docs/adr/0120-vision-face-env-namespace-alignment.md) §8).
+- Ключи — `.env.secrets`, в репозитории его нет.
+- Модели `.hef` кладёт на плату ресурсный пак при выкатке
+  ([ADR-0125](../../docs/adr/0125-resource-pack-host-delivery-seam.md)).
 
 ## Запуск
 
-### Полный стек (все сервисы)
+Стек ставит выкатка, `L-Deploy and Verify.yml`. Руками, на плате, в `~/rob_box_project/docker/vision`:
 
 ```bash
-cd docker/vision
-docker-compose up -d
+docker compose ps                       # что запущено
+docker compose logs -f vision-hailo     # журнал сервиса
+docker compose up -d                    # поднять то, что стоит; сеть не нужна
 ```
 
-### Логи
-
-```bash
-# Все сервисы
-docker-compose logs -f
-```
-
-### Остановка
-
-```bash
-docker-compose down
-```
-
-## Troubleshooting
-
-### Zenoh не подключается
-
-```bash
-# Проверить router
-curl http://localhost:8000/@/local/router
-
-# Проверить Zenoh сессию
-ros2 daemon stop
-ros2 daemon start
-ros2 topic list
-```
-
-## Дополнительная информация
-
-- **Голосовой стек, ReSpeaker, отладка звука:** [docker/sound/README.md](../sound/README.md)
+Команд `ros2` на самой плате нет, только в контейнере и только через `ros_tool.sh`
+([ADR-0179](../../docs/adr/0179-zenoh-router-expr-id-fix-own-image.md) §2):
+`docker exec oak-d /ros_scripts/ros_tool.sh ros2 topic list`.
+Если стек поднялся не весь — [разбор холодного старта](../../docs/runbooks/vision-pi-cold-start.md).

@@ -210,8 +210,7 @@ async def _flush_buffer(chat_id: int, context: ContextTypes.DEFAULT_TYPE) -> Non
     # Forward to the unified dialogue pipeline with the source marker
     # (issue #1195): source=telegram + chat_id lets dialog_node skip the wake-word
     # gate (chat messages are explicit address) and route the LLM reply
-    # back into this chat. The chat_id is also recorded as "active chat"
-    # so voice-initiated replies echo here too.
+    # back into this chat.
     message_ids = buf.get("message_ids") or [None]
     node.forward_to_stt(combined_text, chat_id=chat_id, message_id=message_ids[0])
 
@@ -307,13 +306,7 @@ async def voice_message_handler(update: Update, context: ContextTypes.DEFAULT_TY
 
     if playvoice_mode:
         # Mode B: Robot speaks the transcribed text.
-        # AV-10 (ADR-0028 §4.4): TTS идёт через supervisor voice_floor.
-        node.set_active_chat(chat_id)
-        result = node.publish_tts_with_floor(text)
-        if not result.granted:
-            held = result.held_by or "другим оператором"
-            await update.message.reply_text(f"🚫 Голос удерживает {held}. " "Дождитесь окончания текущего ответа.")
-            return
+        node.say_aloud(text)
         await update.message.reply_text(
             f"🎤 Распознано: _{text}_\n\n🗣 Робот произносит текст.",
             parse_mode="Markdown",
@@ -345,13 +338,8 @@ async def _reply_radio_result(update: Update, chat_id: int, result) -> None:
         text = f"📻 Слишком большой файл ({result.bytes_ // 1024} КБ)."
     elif reason == RadioResult.REASON_TOO_LONG:
         text = f"📻 Слишком длинное сообщение ({result.duration_ms / 1000:.1f} с). " "Укоротите запись."
-    elif reason == RadioResult.REASON_FLOOR_BUSY:
-        held = result.held_by or "другим оператором"
-        text = f"🚫 Голос удерживает {held}. Рация сейчас недоступна."
     elif reason == RadioResult.REASON_TRANSCODE:
         text = "⚠️ Не удалось декодировать голосовое (битый файл?)."
-    elif reason == RadioResult.REASON_NO_SUPERVISOR:
-        text = "⚠️ Внутренняя ошибка: нет клиента супервизора."
     else:
         text = f"⚠️ Рация не сработала: {reason}"
     await update.message.reply_text(text)

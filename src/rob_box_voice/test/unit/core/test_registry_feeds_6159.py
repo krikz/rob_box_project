@@ -18,9 +18,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from rob_box_dialog_host import map_item_registry, people_registry, waypoint_registry
+from rob_box_dialog_host import map_item_registry, people_registry, trip_left, waypoint_registry
 from rob_box_dialog_host.map_item_registry import MapItemRegistry
 from rob_box_dialog_host.people_registry import PeopleRegistry
+from rob_box_dialog_host.trip_left import TripLeft
 from rob_box_dialog_host.waypoint_registry import WaypointRegistry
 from rob_box_nav_common import map_layer_status
 from rob_box_voice.core import registry_feeds
@@ -40,6 +41,7 @@ def test_the_topics_are_the_ones_the_owners_publish_and_the_core_reads():
     assert registry_feeds.WAYPOINTS_TOPIC == waypoint_registry.TOPIC == "/navigation/waypoints"
     assert registry_feeds.PEOPLE_TOPIC == people_registry.TOPIC == "/perception/people/names"
     assert registry_feeds.MAP_ITEMS_TOPIC == map_item_registry.TOPIC == map_layer_status.TOPIC == "/map_layer/items"
+    assert registry_feeds.TRIP_LEFT_TOPIC == trip_left.TOPIC == "/navigation/trip_left"
 
 
 def test_messages_of_the_topics_reach_the_registries_of_the_turn():
@@ -62,6 +64,14 @@ def test_nicknames_are_read_from_the_item_as_the_layer_writes_it():
     assert items.names() == ("Барсик", "Рыжик")
 
 
+def test_way_left_of_the_trip_reaches_the_turn():
+    left = TripLeft()
+    registry_feeds.feeder(left)(SimpleNamespace(data=trip_left.payload(12.5)))
+    assert left.meters() == 12.5
+    registry_feeds.feeder(left)(SimpleNamespace(data=trip_left.payload(None)))
+    assert left.meters() is None, "поездка кончилась"
+
+
 def ports_of(tree, marker):
     """Аргументы того ``V2Ports(...)``, у которого есть ``marker``: портов в узле двое, Личности и чата."""
     found = [node for node in ast.walk(tree) if isinstance(node, ast.Call) and ast.unparse(node.func) == "V2Ports"
@@ -77,7 +87,10 @@ def test_the_node_subscribes_and_gives_the_names_to_the_ports_of_the_personality
                             ("MAP_ITEMS_TOPIC", "_map_items")):
         assert (f"self.create_subscription(String, registry_feeds.{topic}, registry_feeds.feeder(self.{registry}), "
                 "registry_feeds.latched_qos())") in calls
+    assert ("self.create_subscription(String, registry_feeds.TRIP_LEFT_TOPIC, "
+            "registry_feeds.feeder(self._trip_left), 1)") in calls
     ports = ports_of(tree, "performer")  # исполнитель выступлений есть только у Личности
+    assert ports["trip_left"] == "self._trip_left.meters"
     assert ports["waypoints"] == "self._waypoints.names" and ports["people"] == "self._people.names"
     assert ports["map_items"] == "self._map_items.names"
 
@@ -86,3 +99,10 @@ def test_chat_knows_the_same_nicknames():
     """«Покажи Барсика» в чате: без клички ядро не дало бы ходу тулы предметов - слова «диван» в просьбе нет."""
     ports = ports_of(ast.parse(NODE.read_text(encoding="utf-8")), "agent")
     assert (ports["agent"], ports["map_items"]) == ("kn.TEXT_CHANNEL_AGENT", "node._map_items.names")
+
+
+def test_voice_and_chat_ask_before_a_trip_by_one_mode():
+    """«Не переспрашивай», сказанное голосом, - и для чата (ADR-0165 §9.3): режим у портов один."""
+    tree = ast.parse(NODE.read_text(encoding="utf-8"))
+    assert ports_of(tree, "performer")["trip_confirm"] == "self._trip_confirm"
+    assert ports_of(tree, "agent")["trip_confirm"] == "node._trip_confirm"

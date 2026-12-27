@@ -1,7 +1,7 @@
 {
-  "version": "stub-0",
+  "version": "chimera-1",
   "sha256": "d5fc6beecb28c9bc1f70112be17e46e2cfbd5f27e55b69627d736351232f3c12",
-  "note": "Заглушка до пакета §0.1 (ADR-0175). Пять идентификаторов, путей к чужим файлам нет: sound_answer_clip_dir пуст, пока пакет не подложен конфигом. sha256 — канона clips.",
+  "note": "Крики режима «отвечай звуками» (ADR-0175 §1.2): файлы — sound_pack/sound_answer, каталог задаёт sound_answer_clip_dir. sha256 — канона clips, не файлов.",
   "clips": [
     {"id": "bird", "file": "bird.wav", "role": "greeting"},
     {"id": "seal", "file": "seal.wav", "role": "surprise"},

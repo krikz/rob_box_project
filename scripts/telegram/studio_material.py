@@ -40,10 +40,9 @@ NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 CACHE_MAX_AGE_S = 6 * 3600
 
 # Порог «прогон — материал», а не отладочный заход: у отладочных одна цель и
-# почти нулевое покрытие (ADR-0171 §2a — незавершённая работа и отладочные прогоны
+# почти нулевое покрытие (ADR-0171 §2а — незавершённая работа и отладочные прогоны
 # не материал).
 MIN_GOALS = 2
-MIN_COVER = 1.0  # м² размаха траектории
 
 # Подписи прогонов, которые уже обсуждали (#4495, дрейф локализации). Код, а не модель, знает, что есть «до».
 KNOWN_RUNS = {
@@ -270,68 +269,6 @@ def longest_run(facts: list) -> str:
         if best_key is None or key > best_key:
             best_key = key
             best_id = str(fact.get("run_id") or "")
-    return best_id
-
-
-def route_goals(route_text: str) -> int:
-    """Сколько целей маршрута прошёл робот: все строки с меткой GOAL_START.
-
-    Считаются ВСЕ цели (M* и R*): факт о прогоне и окно монтажа должны говорить
-    одно и то же число (issue #4711). Раньше факт считал все, а окно — только M*:
-    читатель видел «10 целей», в ролике было пять.
-    """
-    goals = 0
-    for line in (route_text or "").splitlines():
-        parts = line.split()
-        if len(parts) >= 2 and parts[1] == "GOAL_START":
-            goals += 1
-    return goals
-
-
-def measure_run(rows: list) -> Optional[dict]:
-    """Измерение прогона по строкам позы: {"goals", "cover", "length", "points"}.
-
-    cover — размах траектории по осям (span_x, span_y): чем больше, тем шире
-    прошёл робот. length — длина пути в метрах. None — измерять нечего.
-    """
-    xs, ys = [], []
-    for row in rows or []:
-        try:
-            xs.append(float(row["tx"]))
-            ys.append(float(row["ty"]))
-        except (KeyError, TypeError, ValueError):
-            continue
-    if len(xs) < 2:
-        return None
-    length = 0.0
-    for i in range(len(xs) - 1):
-        length += ((xs[i + 1] - xs[i]) ** 2 + (ys[i + 1] - ys[i]) ** 2) ** 0.5
-    return {
-        "goals": 0,  # цели считаются по route.log, позы о них не знают
-        "cover": (max(xs) - min(xs), max(ys) - min(ys)),
-        "length": length,
-        "points": len(xs),
-    }
-
-
-def best_run(runs: list) -> str:
-    """Прогон с самым длинным заездом и максимальным покрытием. "" — если ни один не годится.
-
-    Правило кода, а не выбор модели: «найди самый длинный заезд» (Шифу, 14.11)
-    должно находиться по данным. Отладочные прогоны (одна цель, ничтожное
-    покрытие) в выдачу не попадают — см. MIN_GOALS и MIN_COVER.
-    """
-    best_id, best_key = "", None
-    for item in runs or []:
-        cover = item.get("cover") or (0.0, 0.0)
-        goals = int(item.get("goals") or 0)
-        area = float(cover[0]) * float(cover[1])
-        if goals < MIN_GOALS or area < MIN_COVER:
-            continue
-        # Сначала покрытие (максимальное), потом длина пути, потом число целей.
-        key = (area, float(item.get("length") or 0.0), goals)
-        if best_key is None or key > best_key:
-            best_key, best_id = key, str(item.get("id") or "")
     return best_id
 
 

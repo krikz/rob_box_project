@@ -6,6 +6,8 @@
 Приметы и кличка (ADR-0169 §3): тема говорит, о каких Предметах пора спросить, Vision Pi спрашивает облачную модель,
 ответ приходит в ``on_portrait`` и ждёт в воротах, пока подтвердится поза того кадра. Снимок из ответа ложится рядом
 со слоем (``photos``): по нему Предмет показывают человеку — ``photo``. Называет Предмет человек сам — ``rename``.
+
+Надписи (#7302): прочитанное с кадра приходит в ``on_reading`` и ждёт у тех же ворот (``signs``).
 """
 
 from __future__ import annotations
@@ -15,14 +17,14 @@ import sqlite3
 from collections import deque
 from dataclasses import asdict
 from pathlib import Path
-from typing import Callable, Deque, List, NamedTuple, Optional, Tuple
+from typing import Callable, Deque, List, NamedTuple, Optional, Sequence, Tuple, Union
 
 from rob_box_nav_common import localization_guard_status, map_layer_status
 from rob_box_nav_common.map_item_words import item_word
 from rob_box_nav_common.rtabmap_stats import MapUpdate, Planar
 from rob_box_perception import camera_frame, people_names_topic
 from rob_box_perception.active_map import MapId, map_name_for
-from rob_box_perception.map_layer import photos, pointing, portraits, store
+from rob_box_perception.map_layer import photos, pointing, portraits, signs, store
 from rob_box_perception.map_layer.gate import LayerFeed, LocalizationGate
 from rob_box_perception.map_layer.layer import MapLayer
 from rob_box_perception.map_layer.model import (
@@ -87,6 +89,7 @@ class _Shown(NamedTuple):
     #: О ком просим спросить облачную модель.
     wanted: Tuple[str, ...] = ()
     walls: Tuple[Wall, ...] = ()
+    signs: Tuple[signs.Sign, ...] = ()
 
 
 class Renamed(NamedTuple):
@@ -118,6 +121,7 @@ class MapLayerRunner:
         self._gate = LocalizationGate()
         self._feed = LayerFeed(self._gate)
         self._layer = MapLayer()
+        self._signs = signs.SignDesk(self._feed, log)
         #: Снимки Предметов этой карты.
         self._album = photos.Album(None, log)
         self._grid: Optional[GridView] = None
@@ -136,7 +140,7 @@ class MapLayerRunner:
         self._people: Tuple[str, ...] = ()
         self._shown = _Shown()
         self._shown_at = -math.inf
-        self._saved: Tuple[MapItem, ...] = ()
+        self._saved = store.Stored()
 
     def on_mode(self, mode: str, now: float) -> None:
         """Режим узла rtabmap — слово из ``rtabmap_mode``."""
@@ -172,6 +176,7 @@ class MapLayerRunner:
             self._camera_at = now
             seen = map_frame(frame, self._view)
             self._seen.appendleft(seen)
+            self._signs.on_frame(seen)
             self._feed.put(seen, now)
 
     def on_portrait(self, text: str) -> None:
@@ -181,6 +186,10 @@ class MapLayerRunner:
             self._log("warning", "ответ модели о предмете чужого формата")
         else:
             self._feed.put_answer(answer)
+
+    def on_reading(self, text: str) -> None:
+        """Сообщение ``/perception/read/result``: что робот прочёл перед собой."""
+        self._signs.on_reading(text)
 
     def on_people(self, text: str) -> None:
         """Сообщение ``/perception/people/names``."""
@@ -213,7 +222,8 @@ class MapLayerRunner:
             self._log("info", _event_line(event))
             if event.kind == MERGED:
                 self._album.merge(event.item.item_id, event.other_id)
-        self._show(events, now)
+        # Пока позе робота не верим, прочитанное ждёт: место у него было бы чужое.
+        self._show(events if self._layer.suspected else [*events, *self._signs.take()], now)
 
     def stop(self) -> None:
         """Нода останавливается: дописать слой."""
@@ -260,8 +270,9 @@ class MapLayerRunner:
         self._map = active
         self._walls = ()
         path = self._file()
-        self._saved = store.load(path, self._log) if path is not None else ()
-        self._layer = MapLayer(items=self._saved)
+        self._saved = store.load(path, self._log) if path is not None else store.Stored()
+        self._layer = MapLayer(items=self._saved.items)
+        self._signs.use(self._saved.signs)
         self._album = photos.Album(path, self._log)
         self._gate.on_map(str(path or ""), now)
 
@@ -297,34 +308,35 @@ class MapLayerRunner:
             return ""
         return self._frame_trouble if now < self._frame_at + _NO_CAMERA_SEC else "кадры камеры не приходят"
 
-    def _show(self, events: List[LayerEvent], now: float) -> None:
+    def _show(self, events: Sequence[Union[LayerEvent, signs.SignEvent]], now: float) -> None:
         """Опубликовать и записать слой: перемены — сразу, уточнённые места — раз в минуту."""
         status = self._status(now)
         if status != self._shown.status:
             self._log("info", _status_line(status))
-        news = events or (status, self._walls) != (self._shown.status, self._shown.walls)
+        written = self._signs.shown(self._layer.suspected)
+        news = events or (status, self._walls, written) != (self._shown.status, self._shown.walls, self._shown.signs)
         if not news and now < self._shown_at + _REFINED_SEC:
             return
         self._shown_at = now
         wanted = self._layer.wanted(now) if status.collecting else ()
-        shown = _Shown(status, self._items(), wanted, self._walls)
+        shown = _Shown(status, self._items(), wanted, self._walls, written)
         if shown != self._shown:
             self._shown = shown
             items, walls = map(asdict, shown.items), (wall._asdict() for wall in shown.walls)
-            self._publish(map_layer_status.payload(now, *status, items, shown.wanted, walls))
+            self._publish(map_layer_status.payload(now, *status, items, shown.wanted, walls, map(asdict, shown.signs)))
         self._save()
 
     def _save(self) -> None:
         """Записать слой, если он не тот, что в файле. Не вышло — следующая попытка через минуту."""
-        path, items = self._file(), self._items()
-        if path is None or items == self._saved:
+        path, layer = self._file(), store.Stored(self._items(), self._signs.signs())
+        if path is None or layer == self._saved:
             return
         try:
-            store.save(path, items)
+            store.save(path, *layer)
         except OSError as error:
             self._log("error", f"слой карты не записан: {error}")
         else:
-            self._saved = items
+            self._saved = layer
 
 
 def _trouble_with(frame: Optional[camera_frame.CameraFrame], now: float) -> str:

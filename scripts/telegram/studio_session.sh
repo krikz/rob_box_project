@@ -1,8 +1,8 @@
 #!/bin/bash
-# Сессия анализа студии: собрать факты → написать идеи → прислать Шифу кнопками.
+# Сессия анализа студии: собрать факты → написать пост → прислать Шифу черновик с кнопками.
 #
 # Cron (no-agent): агента в контуре нет. Факты собирает код, текст пишет MiniMax (studio_text.py),
-# проверяет код, и только проверенные идеи уходят Шифу с кнопками «Берём/Обсудить/Мимо».
+# проверяет код, и только проверенный черновик уходит Шифу с кнопками «Опубликовать» и «Отклонить».
 # Нечего показать — сессия молчит: лишних сообщений у Шифу не бывает.
 #
 # Секреты — из docker/studio/.env.secrets (в git не попадает).
@@ -77,7 +77,7 @@ PY
 FACTS="$WORK/facts.json"
 
 echo "[studio-session] 1/3 собираю факты"
-"$STUDIO_PYTHON" scripts/telegram/studio_facts.py --no-save --state "$STUDIO_REPO/docker/studio/state.json" > "$FACTS"
+"$STUDIO_PYTHON" scripts/telegram/studio_facts.py --state "$STUDIO_REPO/docker/studio/state.json" > "$FACTS"
 
 VISIBLE=$("$STUDIO_PYTHON" - "$FACTS" <<'PY'
 import json

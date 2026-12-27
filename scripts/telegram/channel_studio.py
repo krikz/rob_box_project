@@ -1,19 +1,19 @@
 """Студия канала @robbox_project: кнопки, long-poll апдейтов, состояние.
 
 Студия живёт на отдельной машине и ведёт канал своим ботом (@robboxcontentbot, токен TG_STUDIO_BOT_TOKEN).
-Наружу она общается с Шифу в его личке (TG_SHIFU_CHAT_ID): присылает идеи и черновики с кнопками
+Наружу она общается с Шифу в его личке (TG_SHIFU_CHAT_ID): присылает черновики с кнопками
 и ждёт решения. Решения — callback_query от Telegram, их разбирает long-poll getUpdates.
 
-Правила ведения канала — docs/process/telegram-channel.md, бриф студии — docs/process/channel-studio-brief.md.
+Правила ведения канала — docs/process/telegram-channel.md, как устроена студия — docs/runbooks/channel-studio.md.
 
 Токен бота не печатается: в сообщениях об ошибках URL вырезается, как в channel_exec.py.
 
 Команды:
-  channel_studio.py poll            — разобрать накопленные апдейты (один проход getUpdates)
-  channel_studio.py watch           — долгий long-poll в цикле (для контейнера студии)
-  channel_studio.py state           — показать состояние (идеи, offset)
-  channel_studio.py ideas <файл>    — прислать Шифу список идей с кнопками (файл — JSON, как в state.json)
+  channel_studio.py watch           — долгий long-poll в цикле (сервис studio-watch); --once — один проход и выход
+  channel_studio.py state           — показать состояние (черновики, offset)
+  channel_studio.py draft --facts F — собрать черновик из фактов сессии и прислать Шифу
   channel_studio.py post <файл>     — прислать Шифу черновик поста с кнопками «Опубликовать/Отклонить»
+  channel_studio.py say <текст>     — короткое служебное сообщение Шифу
 """
 
 from __future__ import annotations
@@ -38,14 +38,10 @@ import studio_media as smedia
 import studio_state as st
 
 REPO = Path(__file__).resolve().parents[2]
-# Состояние студии — локальное (смещение getUpdates, идеи, статусы), в git не попадает:
+# Состояние студии — локальное (смещение getUpdates, черновики, статусы), в git не попадает:
 # путь по умолчанию внутри docker/studio/, который закрыт .gitignore.
 STATE_PATH = Path(os.environ.get("STUDIO_STATE", REPO / "docker" / "studio" / "state.json"))
 
-# Действия кнопок. Ключ попадает в callback_data (максимум 64 байта у Telegram).
-ACTION_TAKE = "take"  # «Берём»
-ACTION_DISCUSS = "discuss"  # «Обсудить»
-ACTION_SKIP = "skip"  # «Мимо»
 ACTION_PUBLISH = "publish"  # «Опубликовать»
 ACTION_REJECT = "reject"  # «Отклонить»
 ACTION_SHORTER = "shorter"  # «Короче»
@@ -67,7 +63,6 @@ REFINE_INSTRUCTIONS = {
     ACTION_ANGLE: "Смени угол подачи: начни с другого факта и покажи другую сторону.",
 }
 
-IDEA_ACTIONS = (ACTION_TAKE, ACTION_DISCUSS, ACTION_SKIP)
 REFINE_ACTIONS = (
     ACTION_POST,
     ACTION_SHORTER,
@@ -82,11 +77,11 @@ REFINE_ACTIONS = (
 )
 POST_ACTIONS = (ACTION_PUBLISH, ACTION_REJECT) + REFINE_ACTIONS
 
-# Личка Шифу: сюда студия шлёт идеи и черновики, отсюда приходят кнопки и ответы.
+# Личка Шифу: сюда студия шлёт черновики, отсюда приходят кнопки и ответы.
 SHIFU_CHAT_ID = int(os.environ.get("TG_SHIFU_CHAT_ID", "495039871"))
 
 # callback_data: studio:<что>:<id>:<действие>
-CALLBACK_RE = re.compile(r"^studio:(idea|post|clip|issue|queue):([A-Za-z0-9_-]{1,32}):([a-z]{2,10})$")
+CALLBACK_RE = re.compile(r"^studio:(post|clip|issue|queue):([A-Za-z0-9_-]{1,32}):([a-z]{2,10})$")
 # Кнопки, у которых своя работа вне черновиков: вид → действия. Жмёт их Шифу и только в личке студии.
 SIDE_BUTTONS = {
     "clip": ("view", "ok", "no", "blur"),  # отрезок медиатеки (studio_library)
@@ -96,13 +91,6 @@ SIDE_BUTTONS = {
 
 
 # --------------------------------------------------------------------------- состояние
-
-
-def find_idea(state: dict, idea_id: str) -> Optional[dict]:
-    for idea in state.get("ideas", []):
-        if idea.get("id") == idea_id:
-            return idea
-    return None
 
 
 # --------------------------------------------------------------------------- Bot API
@@ -361,18 +349,6 @@ def keyboard(rows: list) -> dict:
 # --------------------------------------------------------------------------- кнопки
 
 
-def idea_keyboard(idea_id: str) -> dict:
-    return keyboard(
-        [
-            [
-                {"text": "Берём", "callback_data": f"studio:idea:{idea_id}:{ACTION_TAKE}"},
-                {"text": "Обсудить", "callback_data": f"studio:idea:{idea_id}:{ACTION_DISCUSS}"},
-                {"text": "Мимо", "callback_data": f"studio:idea:{idea_id}:{ACTION_SKIP}"},
-            ]
-        ]
-    )
-
-
 def post_keyboard(post_id: str) -> dict:
     """Кнопки черновика: итерация текста, медиа и решение.
 
@@ -403,52 +379,6 @@ def post_keyboard(post_id: str) -> dict:
 def _now() -> str:
     """Метка времени для журнала покрытия."""
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def apply_idea_action(state: dict, idea_id: str, action: str) -> str:
-    """Применить решение по идее к состоянию. Возвращает текст ответа Шифу."""
-    idea = find_idea(state, idea_id)
-    if idea is None:
-        # Идеи нет в состоянии: список обновился, пока Шифу смотрел на старое сообщение.
-        # Служебный текст в чате выглядит как поломка — говорим по-человечески.
-        return (
-            "Этой идеи уже нет в списке — список обновился, пока ты смотрел на сообщение. "
-            "Напиши одной строкой, о какой речь, и я подниму её заново."
-        )
-    if action == ACTION_TAKE:
-        # Отклонённый пост не воскрешается: «Отклонить» → «Берём» → «Опубликовать»
-        # не должен вернуть его в очередь.
-        rejected = state.get("posts", {}).get(f"{idea_id}-post", {}).get("status") == "rejected"
-        if rejected:
-            return f"Пост идеи {idea_id} был отклонён — вернуть его в публикацию нельзя."
-        idea["status"] = "agreed"
-        idea["agreed_at"] = _now()
-        # Что именно согласовано: без этой записи через месяц не вспомнить,
-        # о чём договорились, когда идея бралась в работу.
-        idea["agreement"] = (
-            f"взято кнопкой «Берём» (Шифу подтвердил идею, текст ещё не согласован): "
-            f"согласовано: {idea.get('title', '')}; "
-            f"показать: {idea.get('show') or 'не сказано'}; "
-            f"срок: {idea.get('deadline') or 'не назван'}"
-        )
-        # Идея взята в работу, но событие ещё не показано: факт остаётся в ожидании
-        # и закроется только после публикации поста. Иначе неудавшийся пост съел бы
-        # событие навсегда — это и есть «пропуск».
-        return f"Идея {idea_id} взята в работу: «{idea.get('title', '')}». Собираю материал и пришлю черновик."
-    if action == ACTION_DISCUSS:
-        idea["status"] = "discuss"
-        # Кнопка «Обсудить» должна дать живой ответ, а не только сменить статус:
-        # иначе Шифу жмёт кнопку и видит пустоту, пока сам не напишет вопрос.
-        return (
-            f"Обсуждаем идею {idea_id}: «{idea.get('title', '')}». Сейчас разберу её по фактам "
-            f"и спрошу, что показать — пишите, что поправить в подаче."
-        )
-    if action == ACTION_SKIP:
-        idea["status"] = "rejected"
-        # Отклонённое событие больше не предлагаем.
-        st.mark_rejected(state, set(idea.get("fact_keys") or []), _now())
-        return f"Идея {idea_id} отложена."
-    return f"Неизвестное действие {action}."
 
 
 def next_slot(now: Optional[datetime] = None) -> datetime:
@@ -619,7 +549,7 @@ def apply_post_action(state: dict, post_id: str, action: str) -> str:
         )
     if action == ACTION_PUBLISH:
         if record.get("status") == "rejected":
-            return f"Пост {post_id} уже отклонён — вернуть его в публикацию можно только новой идеей."
+            return f"Пост {post_id} уже отклонён — вернуть его в публикацию нельзя: студия соберёт новый черновик."
         record["status"] = "approved"
         # Одобрение без действия — обещание в пустоту: кладём пост в очередь канала,
         # откуда его заберёт публикатор (studio_publish.sh).
@@ -664,7 +594,7 @@ def handle_callback(state: dict, callback: dict) -> str:
     """Разобрать callback_query: обновить состояние и вернуть текст ответа Шифу.
 
     Нажатие обрабатывается только от Шифу: бот доступен по ссылке, и чужие нажатия
-    не должны ни менять статус идеи, ни получать ответ от студии.
+    не должны ни менять статус поста, ни получать ответ от студии.
     """
     data = callback.get("data") or ""
     match = CALLBACK_RE.match(data)
@@ -672,16 +602,12 @@ def handle_callback(state: dict, callback: dict) -> str:
         return "Непонятная кнопка."
     sender = (callback.get("from") or {}).get("id")
     # Нажатие без from — не от Шифу: пропускать нельзя, иначе анонимный вызов
-    # менял бы статус идеи.
+    # менял бы статус поста.
     if sender is None:
         return "Эта кнопка не для тебя."
     if int(sender) != SHIFU_CHAT_ID:
         return "Эта кнопка не для тебя."
     kind, item_id, action = match.groups()
-    if kind == "idea":
-        if action not in IDEA_ACTIONS:
-            return "Непонятное действие."
-        return apply_idea_action(state, item_id, action)
     if kind == "clip":
         # клип медиатеки сюжетов: «показывать» / «нет» (studio_library, эпик #6310)
         import studio_library
@@ -872,10 +798,6 @@ def _on_callback(bot, state_path, state, update_id, callback, runner, out) -> in
     if chat_id and from_shifu:
         bot.send_message(chat_id, answer, keyboard=buttons, parse_mode=None)
     out(f"обработано: {callback.get('data')} → {answer}")
-    if kind == "idea" and from_shifu and action == ACTION_TAKE:
-        runner.submit(f"idea:{item_id}", produce_post_for_idea, bot, state_path, item_id, out)
-    elif kind == "idea" and from_shifu and action == ACTION_DISCUSS:
-        runner.submit(f"idea:{item_id}", discuss_idea, bot, state_path, item_id, out)
     return 1
 
 
@@ -985,55 +907,6 @@ def _say(bot, text: str) -> None:
     bot.send_message(SHIFU_CHAT_ID, text, parse_mode=None)
 
 
-def discuss_idea(bot: StudioBot, state_path: Path, idea_id: str, out=print) -> bool:
-    """Разобрать идею с Шифу прямо по кнопке «Обсудить».
-
-    Шифу жмёт кнопку и ждёт ответа — значит ответ должен быть сразу: сначала
-    «Думаю…», потом в этом же сообщении разбор идеи от агента. Без этого кнопка
-    выглядит как «ничего не произошло», и Шифу жмёт её ещё раз.
-
-    Агент думает вне блокировки состояния; в файл пишем уже готовый ответ.
-    """
-    state = st.load_state(state_path)
-    idea = find_idea(state, idea_id)
-    if idea is None:
-        out(f"идея {idea_id} не найдена — разбор пропущен")
-        return False
-    title = idea.get("title", "")
-    facts = idea.get("facts") or []
-    show = idea.get("show") or ""
-    placeholder = bot.send_message(SHIFU_CHAT_ID, "Думаю над идеей…")
-    message_id = (placeholder.get("result") or {}).get("message_id") if placeholder.get("ok") else None
-    question = (
-        f"Шифу нажал «Обсудить» на идее {idea_id}: «{title}». "
-        f"Факты идеи: {facts}. Что показать: {show or 'не сказано'}. "
-        f"Разбери идею по фактам и задай Шифу два уточняющих вопроса: "
-        f"что важно подчеркнуть и какой материал нужен. Ответ — коротко, в Telegram."
-    )
-    answer = run_reply_agent(question, idea)
-    if not answer:
-        answer = (
-            f"Идея {idea_id} — «{title}». Что показать в посте и какую мысль "
-            f"подчеркнуть? Напишите в двух словах, соберу черновик."
-        )
-    # Ответ агента — обычный текст: parse_mode=None. С HTML-разметкой текст с «<» или «&»
-    # Telegram не отправил бы вовсе (ошибка парсинга), и Шифу увидел бы пустоту.
-    if message_id:
-        edited = bot.edit_message_text(SHIFU_CHAT_ID, message_id, answer, parse_mode=None)
-        if not edited.get("ok"):
-            bot.send_message(SHIFU_CHAT_ID, answer, parse_mode=None)
-    else:
-        bot.send_message(SHIFU_CHAT_ID, answer, parse_mode=None)
-
-    def _apply(current: dict) -> None:
-        current.setdefault("messages", []).append({"at": None, "role": "studio", "text": answer[:2000]})
-
-    with st.state_transaction(state_path) as current:
-        _apply(current)
-    out(f"идея {idea_id}: разбор отправлен")
-    return True
-
-
 def capture_message(state: dict, message: dict) -> str:
     """Сохранить сообщение Шифу в состояние (фаза обсуждения): текст или подпись медиа.
 
@@ -1065,25 +938,13 @@ def reply_to_shifu(bot: StudioBot, state_path: Path, text: str, out=print, reply
     state = st.load_state(state_path)
     placeholder = bot.send_message(SHIFU_CHAT_ID, "Думаю над твоим вопросом…")
     message_id = (placeholder.get("result") or {}).get("message_id") if placeholder.get("ok") else None
-    idea = discussed_idea(state)
-    # Если есть пост на обсуждении — говорим о нём: он и есть «текущий
-    # черновик». Раньше бот показывал текст отдельной идеи, а в канал уходил
-    # другой объект — Шифу думал, что текст «подменили» (07.11).
+    # Говорим о том черновике, который на обсуждении: текст в ответе и пост, который уйдёт в канал, — одно (07.11).
     #
     # Разбор 27.11 (#5251): reply_to и слова Шифу до выбора черновика не доходили, а при нескольких
     # черновиках кнопка не строилась вовсе — модель обещала «нажми post», а нажимать было нечего.
     post, candidates = studio_intent.target(state, text, reply_to)
-    if post:
-        record = (state.get("posts") or {}).get(post) or {}
-        if record.get("body_html"):
-            idea = dict(
-                idea,
-                id=post,
-                title=record.get("title") or idea.get("title"),
-                body_html=record.get("body_html"),
-                facts=record.get("fact_keys") or idea.get("facts") or [],
-            )
-    answer, offer = split_reply(run_reply_agent(text, idea))
+    record = (state.get("posts") or {}).get(post) or {}
+    answer, offer = split_reply(run_reply_agent(text, post if record.get("body_html") else ""))
     if not answer:
         answer = "Модель сейчас не ответила — это сбой студии, а не отказ: причина записана в журнал."
     if not post and not candidates:
@@ -1202,15 +1063,7 @@ def split_reply(raw: str) -> tuple:
     return raw, ""
 
 
-def discussed_idea(state: dict) -> dict:
-    """Идея, которая сейчас на обсуждении: последняя со статусом discuss."""
-    for idea in reversed(state.get("ideas") or []):
-        if idea.get("status") == "discuss":
-            return idea
-    return {}
-
-
-def run_reply_agent(text: str, idea: dict) -> str:
+def run_reply_agent(text: str, draft_id: str = "") -> str:
     """Ответ модели без инструментов (studio_reply.py: MiniMax по схеме {"answer"}, проверка кодом).
 
     Модель иногда молчит или отвечает не по схеме: одна повторная попытка. Причина пустого ответа — в журнал
@@ -1218,8 +1071,8 @@ def run_reply_agent(text: str, idea: dict) -> str:
     """
     script = Path(__file__).with_name("studio_reply.py")
     cmd = ["python3", str(script), "--message", text, "--json"]
-    if idea.get("id"):
-        cmd += ["--idea-id", idea["id"]]
+    if draft_id:
+        cmd += ["--draft-id", draft_id]
     for attempt in (1, 2):
         try:
             done = subprocess.run(cmd, capture_output=True, text=True, timeout=400)
@@ -1240,8 +1093,7 @@ WATCH_LOCK = Path(os.environ.get("STUDIO_WATCH_LOCK", "/tmp/studio-poll.lock"))
 def _single_instance(lock_path: Path):
     """Один получатель апдейтов на бота: второй getUpdates даёт 409 и теряет нажатия.
 
-    Тот же файл замка, что у старого крона опроса (studio_poll.sh): пока жив сервис,
-    случайно оставленный крон просто пропускает свой тик.
+    Второй запуск — руками при живом сервисе — честно отказывается, а не отбирает у него нажатия.
     """
     import fcntl
 
@@ -1306,137 +1158,7 @@ def watch(
         lock.close()
 
 
-# --------------------------------------------------------------------------- отправка идей и постов
-
-
-def send_ideas(bot: StudioBot, ideas: list, chat_id: int, out=print) -> int:
-    """Прислать Шифу список идей: по кнопке на каждую. Только идеи, не готовые посты.
-
-    По брифу по каждой идее: о чём пост; факты и источники; что показать; примерный срок.
-    """
-    if not ideas:
-        out("идей нет — Шифу ничего не шлю")
-        return 0
-    sent = 0
-    for idea in ideas:
-        idea_id = str(idea.get("id") or "")
-        if not idea_id:
-            continue
-        title = idea.get("title", "")
-        facts = idea.get("facts") or []
-        show = idea.get("show") or ""
-        deadline = idea.get("deadline") or ""
-        lines = [f"<b>Идея {idea_id}</b>: {title}", ""]
-        if facts:
-            lines.append("Факты и источники:")
-            lines.extend(f"— {f}" for f in facts)
-            lines.append("")
-        if show:
-            lines.append(f"Что показать: {show}")
-        if deadline:
-            lines.append(f"Когда: {deadline}")
-        lines.append("")
-        lines.append("Берём, обсудить или мимо?")
-        result = bot.send_message(chat_id, "\n".join(lines), keyboard=idea_keyboard(idea_id))
-        if result.get("ok"):
-            sent += 1
-        else:
-            out(f"идея {idea_id} не отправлена: {result.get('description')}")
-    out(f"идей отправлено: {sent}")
-    return sent
-
-
-def produce_post_for_idea(bot: StudioBot, state_path: Path, idea_id: str, out=print) -> bool:
-    """Произвести пост по взятой идее и прислать черновик с кнопками.
-
-    Порядок брифа: идея согласована → и только теперь пишется текст.
-    """
-    state = st.load_state(state_path)
-    idea = find_idea(state, idea_id)
-    if idea is None:
-        out(f"идея {idea_id} не найдена — производство пропущено")
-        return False
-    # Текст пишется только по согласованной идее.
-    if idea.get("status") != "agreed":
-        out(f"идея {idea_id} не согласована (статус {idea.get('status')!r}) — производство пропущено")
-        return False
-    script = Path(__file__).with_name("studio_text.py")
-    facts_path = Path(os.environ.get("STUDIO_FACTS", REPO / "docker" / "studio" / "run" / "facts.json"))
-    idea_path = Path(os.environ.get("STUDIO_TMP", REPO / "docker" / "studio" / "run")) / f"idea-{idea_id}.json"
-    try:
-        idea_path.parent.mkdir(parents=True, exist_ok=True)
-        idea_path.write_text(json.dumps(idea, ensure_ascii=False), encoding="utf-8")
-        done = subprocess.run(
-            ["python3", str(script), "--facts", str(facts_path), "--produce", str(idea_path)],
-            capture_output=True,
-            text=True,
-            timeout=400,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        out(f"идея {idea_id}: производство не запустилось")
-        return False
-    try:
-        post = json.loads(done.stdout or "{}")
-    except ValueError:
-        out(f"идея {idea_id}: производство вернуло не JSON")
-        return False
-    if post.get("error") or not post.get("body_html"):
-        out(f"идея {idea_id}: пост не получился: {post.get('error') or 'пустой текст'}")
-        return False
-    if not post.get("ok"):
-        out(f"идея {idea_id}: пост не прошёл проверку: {post.get('problems')}")
-        return False
-    post_id = f"{idea_id}-post"
-    # Пост уже мог быть одобрен и стоять в очереди. Перезаписывать запись
-    # нельзя: теряется queue_file, и «Опубликовать» создаст второй файл.
-    existing = state.get("posts", {}).get(post_id) or {}
-    if existing.get("queue_file"):
-        out(f"идея {idea_id}: пост уже в очереди ({existing['queue_file']}) — второй не делаю")
-        return False
-    if existing.get("status") == "rejected":
-        out(f"идея {idea_id}: пост отклонён — заново не собираю")
-        return False
-    record = {
-        "id": post_id,
-        "status": "proposed",
-        "title": idea.get("title", ""),
-        "body_html": post["body_html"],
-        "tags": post.get("tags") or [],
-        "media_ref": idea.get("media_ref", ""),
-        "fact_keys": idea.get("fact_keys") or [],
-        # Метка появления черновика: по ней считается TTL (студия не должна
-        # висеть с непроверенным постом вечно — товарищ Шифу мог просто не
-        # ответить, и это не отказ).
-        "created_at": _now(),
-    }
-    for key in ("queue_file", "message_id"):
-        if existing.get(key):
-            record[key] = existing[key]
-
-    def _apply(current: dict) -> None:
-        current.setdefault("posts", {})[post_id] = record
-        target = find_idea(current, idea_id)
-        if target is not None:
-            target["post_body"] = post["body_html"]
-
-    with st.state_transaction(state_path) as current:
-        _apply(current)
-    sent = send_post(bot, record, SHIFU_CHAT_ID)
-    if not sent:
-        # Честный отчёт: черновик не ушёл — Шифу об этом должен знать.
-        out(f"идея {idea_id}: пост собран, но черновик НЕ отправлен — Telegram не принял")
-        return False
-    # message_id появился только после отправки — без него правка на месте не найдёт сообщение.
-    _save_post_fields(state_path, post_id, {k: record.get(k) for k in ("message_id", "message_kind")})
-    out(f"идея {idea_id}: пост готов и отправлен с кнопками")
-    return True
-
-
-def _save_post_fields(state_path: Path, post_id: str, fields: dict) -> None:
-    """Дописать поля поста под замком, не затирая остальное (короткая транзакция)."""
-    with st.state_transaction(state_path) as current:
-        record = current.setdefault("posts", {}).setdefault(post_id, {"id": post_id})
-        record.update({k: v for k, v in fields.items() if v is not None})
+# --------------------------------------------------------------------------- отправка постов
 
 
 def escape_html(text: str) -> str:
@@ -1505,73 +1227,6 @@ def send_post(bot: StudioBot, post: dict, chat_id: int, out=print) -> int:
         if receipt:
             out(receipt)
     return message_id or 1
-
-
-def filming_requests(idea: dict) -> str:
-    """Идея требует съёмки — по ней нужна заявка, а не только пост.
-
-    По брифу: если показать нечего, студия просит съёмку. Тут — тот случай, когда
-    модель прямо пишет, что материала нет.
-    """
-    show = (idea.get("show") or "").lower()
-    media = (idea.get("media_ref") or "").strip()
-    if media:
-        return ""
-    for marker in ("съёмк", "снимк", "запис", "видео нужно", "нужен ролик", "нужен гиф"):
-        if marker in show:
-            return idea.get("title", "")
-    return ""
-
-
-def register_ideas(state_path: Path, ideas: list) -> int:
-    """Записать отправленные идеи в состояние.
-
-    Без этого кнопка «Берём» не находит идею: она присылалась Шифу, но в state.json её не было.
-    Повторная отправка той же идеи статус не затирает — идея уже может быть взята в работу.
-
-    Факты идеи встают в ожидание: событие считается закрытым только после публикации
-    поста, иначе неудавшийся пост съел бы событие навсегда.
-    """
-    added = 0
-    with st.state_transaction(state_path) as state:
-        known = state.setdefault("ideas", [])
-        for idea in ideas:
-            idea_id = str(idea.get("id") or "")
-            if not idea_id:
-                continue
-            existing = find_idea(state, idea_id)
-            if existing is None:
-                known.append(
-                    {
-                        "id": idea_id,
-                        "title": idea.get("title", ""),
-                        "status": "proposed",
-                        "facts": idea.get("facts") or [],
-                        "fact_keys": idea.get("fact_keys") or [],
-                        "show": idea.get("show", ""),
-                        "deadline": idea.get("deadline", ""),
-                        "media_ref": idea.get("media_ref", ""),
-                    }
-                )
-                added += 1
-            else:
-                existing.setdefault("title", idea.get("title", ""))
-                existing.setdefault("show", idea.get("show", ""))
-                existing.setdefault("deadline", idea.get("deadline", ""))
-                existing.setdefault("media_ref", idea.get("media_ref", ""))
-                if not existing.get("facts"):
-                    existing["facts"] = idea.get("facts") or []
-                if not existing.get("fact_keys"):
-                    existing["fact_keys"] = idea.get("fact_keys") or []
-            st.save_pending(state, idea.get("fact_dicts") or [])
-            # Заявки на съёмку копятся отдельным списком: их видно и в runbook,
-            # и в отчёте сессии — иначе про «нужна съёмка» забывают.
-            request = filming_requests(idea)
-            if request:
-                requests = state.setdefault("filming_requests", [])
-                if request not in requests:
-                    requests.append(request)
-    return added
 
 
 def register_post(state_path: Path, post: dict) -> None:
@@ -1645,10 +1300,6 @@ def main() -> int:
     ap.add_argument("--state", type=Path, default=STATE_PATH, help="файл состояния студии (state.json)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p_poll = sub.add_parser("poll", help="один проход getUpdates (для cron)")
-    p_poll.add_argument("--timeout", type=int, default=30, help="таймаут long-poll, с")
-    p_poll.add_argument("--token", help="токен бота студии (по умолчанию TG_STUDIO_BOT_TOKEN)")
-
     p_watch = sub.add_parser("watch", help="постоянный long-poll (systemd-сервис студии, не крон)")
     p_watch.add_argument("--timeout", type=int, default=50, help="таймаут long-poll, с")
     p_watch.add_argument("--once", action="store_true", help="один проход и выход")
@@ -1659,11 +1310,6 @@ def main() -> int:
     p_say = sub.add_parser("say", help="короткое сообщение Шифу без кнопок: сбой слота и другое служебное")
     p_say.add_argument("text")
     p_say.add_argument("--token", help="токен бота студии (по умолчанию TG_STUDIO_BOT_TOKEN)")
-
-    p_ideas = sub.add_parser("ideas", help="прислать Шифу список идей с кнопками")
-    p_ideas.add_argument("file", type=Path, help="JSON со списком идей")
-    p_ideas.add_argument("--chat-id", type=int, default=int(os.environ.get("TG_SHIFU_CHAT_ID", "495039871")))
-    p_ideas.add_argument("--token", help="токен бота студии (по умолчанию TG_STUDIO_BOT_TOKEN)")
 
     p_post = sub.add_parser("post", help="прислать Шифу черновик поста с кнопками")
     p_post.add_argument("file", type=Path, help="JSON с черновиком")
@@ -1687,9 +1333,6 @@ def main() -> int:
 
     if args.cmd == "say":
         return 0 if say(bot, args.text) else 1
-    if args.cmd == "poll":
-        # Разовый проход (ручная проверка). Постоянный опрос — `watch` под systemd.
-        return 0 if poll_once(bot, state_path, timeout=args.timeout) >= 0 else 1
     if args.cmd == "watch":
         watch(bot, state_path, timeout=args.timeout, once=args.once)
         return 0
@@ -1698,16 +1341,6 @@ def main() -> int:
 
         ok = jobs.draft_job(bot, state_path, args.facts, chat_id=args.chat_id, note=args.note)
         return 0 if ok else 1
-    if args.cmd == "ideas":
-        data = json.loads(args.file.read_text(encoding="utf-8"))
-        ideas = data.get("ideas", data) if isinstance(data, dict) else data
-        # Регистрируем ДО отправки: иначе Шифу может нажать кнопку в первые миллисекунды,
-        # а апдейт придёт раньше, чем идея появится в состоянии, — и кнопка скажет
-        # «идея не найдена». Лишняя запись при неудачной отправке безвредна.
-        added = register_ideas(state_path, ideas)
-        print(f"идей записано в состояние: {added}")
-        sent = send_ideas(bot, ideas, args.chat_id)
-        return 0 if sent else 1
     if args.cmd == "post":
         data = json.loads(args.file.read_text(encoding="utf-8"))
         post = data.get("post", data) if isinstance(data, dict) else data

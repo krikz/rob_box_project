@@ -16,6 +16,8 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -46,7 +48,7 @@ def _step(name: str) -> str:
 def _launch() -> str:
     """Команда, которой раннер запускает харнесс на katana."""
     step = _step("E2E voice test (atomic harness)")
-    end = '| tee /tmp/e2e_atomic_out.log"'
+    end = '| tee /tmp/e2e_atomic_out_${RID}.log"'
     return step[step.index("{ printf"): step.index(end) + len(end)]
 
 
@@ -54,6 +56,13 @@ def _new_key(file: Path) -> str:
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "deploy-runner", "-f", str(file)],
                    stdin=subprocess.DEVNULL, timeout=30, check=True)
     return file.with_name(file.name + ".pub").read_text(encoding="utf-8").strip()
+
+
+@pytest.fixture
+def agent_home():
+    """Домашний каталог с коротким путём: сокет ssh-агента лежит в нём, а путь сокета - не длиннее 107 знаков."""
+    with tempfile.TemporaryDirectory(prefix="e2e") as folder:
+        yield folder
 
 
 def test_no_password_is_left():
@@ -113,7 +122,7 @@ def test_key_step_checks_both_machines_against_the_checkout(tmp_path):
 @needs_ssh
 @pytest.mark.parametrize(("yandex", "minimax"), [("ya-secret", "mm-secret"), ("", "")], ids=["tts-keys", "no-tts-keys"])
 @pytest.mark.parametrize("key_is_good", [True, False], ids=["key", "broken-key"])
-def test_the_harness_gets_the_keys_by_stdin(tmp_path, key_is_good, yandex, minimax):
+def test_the_harness_gets_the_keys_by_stdin(tmp_path, agent_home, key_is_good, yandex, minimax):
     """Харнесс видит ключ ssh в агенте, и в уборке тоже; после прогона агента нет. Ключей TTS может не быть вовсе."""
     key = tmp_path / "robbox_deploy_key"
     public = _new_key(key)
@@ -134,12 +143,12 @@ def test_the_harness_gets_the_keys_by_stdin(tmp_path, key_is_good, yandex, minim
     for script in (binaries / "ssh", harness):
         script.chmod(0o755)
     environment = {
-        "PATH": f"{binaries}:{os.environ['PATH']}", "HOME": str(tmp_path), "TMPDIR": str(tmp_path),
+        "PATH": f"{binaries}:{os.environ['PATH']}", "HOME": agent_home, "TMPDIR": agent_home,
         "E2E_SSH": "-i key", "E2E_SSH_KEY": str(key), "E2E_HOST": "katana.lan", "E2E_ROBOT_HOST": "192.168.2.121",
         "E2E_ROBOT_SSH_PORT": "2222", "RID": "77", "YKEY": yandex, "MMKEY": minimax, "SERIES_CLEAN": "",
         "CMD": f"{harness} --text 'Робот, привет'",
     }
-    launch = _launch().replace("/tmp/e2e_atomic_out.log", str(tmp_path / "out.log"))
+    launch = _launch().replace("/tmp/e2e_atomic_out_${RID}.log", str(tmp_path / "out.log"))
 
     result = subprocess.run(["bash", "-e", "-c", launch], env=environment, capture_output=True, text=True, timeout=60)
 
@@ -153,5 +162,9 @@ def test_the_harness_gets_the_keys_by_stdin(tmp_path, key_is_good, yandex, minim
         f"robot 192.168.2.121:2222 run 77 args --text Робот, привет\ntts {yandex}|{minimax}\n")
     for moment in ("in_harness", "in_cleanup"):
         assert (tmp_path / moment).read_text(encoding="utf-8").strip() == public
-    agent = int((tmp_path / "agent_pid").read_text(encoding="utf-8"))
-    assert not Path(f"/proc/{agent}").exists(), "агент с ключом остался после прогона"
+    agent = Path("/proc") / (tmp_path / "agent_pid").read_text(encoding="utf-8").strip()
+    # ``ssh-agent -k`` шлёт SIGTERM и конца не ждёт: на занятом раннере агент умирает чуть позже самой команды.
+    deadline = time.monotonic() + 5.0
+    while agent.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert not agent.exists(), "агент с ключом остался после прогона"

@@ -222,8 +222,8 @@ make audit                             # G-Architecture Audit (статичес�
 make ci WF="G-Run Tests" JOB=unit-tests
 make lint CI_FLAGS="-j python-lint --step 'CC-budget'"
 make lint CI_FLAGS="--with-install"    # выполнить и шаги Install … (по умолчанию SKIP)
-make lint CI_FLAGS="-j unit-tree-tests"                        # каталог tests/unit: четыре доли подряд
-make lint CI_FLAGS="-j unit-tree-tests --step 'доля 2 из 4'"   # одна доля каталога
+make lint CI_FLAGS="-j unit-tree-tests"                        # каталог tests/unit: обе доли подряд
+make lint CI_FLAGS="-j unit-tree-tests --step 'доля 2 из 2'"   # одна доля каталога
 ```
 
 Раннер печатает по каждому шагу PASS / FAIL / WARN (continue-on-error) / SKIP.
@@ -236,8 +236,8 @@ Job со `strategy.matrix` раннер исполняет по разу на к
 (`unit-tree-tests[shard=2]`). В CI такие job'ы идут разом, локально — подряд. Матрицу с `include`,
 `exclude` или из выражения раннер не разворачивает: её шаги остаются SKIP.
 
-Каталог `tests/unit` в CI идёт четырьмя долями (`pytest tests/unit --shard K/4`, ключ даёт
-`tests/unit/conftest.py`). Целиком, без долей: `python -m pytest tests/unit -o addopts=""`.
+Каталог `tests/unit` в CI идёт двумя долями, каждая в четыре потока (`pytest tests/unit --shard K/2
+-n 4 --dist loadfile`, ключ `--shard` даёт `tests/unit/conftest.py`). Целиком, без долей: `python -m pytest tests/unit -o addopts=""`.
 Доля файла считается от его пути; по времени доли выравнивает добавка `SHARD_SALT` в том же файле.
 Подобрать её заново по журналам заданий долей: `python scripts/ci/unit_shard_balance.py <id заданий>`.
 

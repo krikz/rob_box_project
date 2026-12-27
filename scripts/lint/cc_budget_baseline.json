@@ -37,9 +37,6 @@
     "src/rob_box_mcp_tools/rob_box_mcp_tools/tools/sound.py": {
       "GetSoundInfoTool.execute": 19
     },
-    "src/rob_box_supervisor/rob_box_supervisor/metrics_source.py": {
-      "MetricsSource.query_logs": 16
-    },
     "src/rob_box_mcp_tools/rob_box_mcp_tools/tools/operator_admin.py": {
       "ShowMetricsTool.execute": 18
     },
@@ -57,10 +54,6 @@
     },
     "src/rob_box_telegram/rob_box_telegram/handlers/callbacks.py": {
       "_handle_quick": 16
-    },
-    "src/rob_box_telegram/rob_box_telegram/supervisor_client.py": {
-      "SupervisorClient._on_state_msg": 16,
-      "SupervisorClient._parse_execute_response": 22
     }
   },
   "_refactor_cards": {},
@@ -139,12 +132,6 @@
       "since": "cc_budget_baseline.json created 2026-09-08; legacy grandfather — parent gate #1984 / #2077 covers decomp backlog"
     },
     {
-      "path": "src/rob_box_supervisor/rob_box_supervisor/metrics_source.py",
-      "method": "MetricsSource.query_logs",
-      "cc": 16,
-      "since": "cc_budget_baseline.json created 2026-09-08; legacy grandfather — parent gate #1984 / #2077 covers decomp backlog"
-    },
-    {
       "path": "src/rob_box_mcp_tools/rob_box_mcp_tools/tools/operator_admin.py",
       "method": "ShowMetricsTool.execute",
       "cc": 18,
@@ -178,18 +165,6 @@
       "path": "src/rob_box_telegram/rob_box_telegram/handlers/callbacks.py",
       "method": "_handle_quick",
       "cc": 16,
-      "since": "scope extension 2026-09-29 (architecture audit, G run 36577898577); legacy grandfather"
-    },
-    {
-      "path": "src/rob_box_telegram/rob_box_telegram/supervisor_client.py",
-      "method": "SupervisorClient._on_state_msg",
-      "cc": 16,
-      "since": "scope extension 2026-09-29 (architecture audit, G run 36577898577); legacy grandfather"
-    },
-    {
-      "path": "src/rob_box_telegram/rob_box_telegram/supervisor_client.py",
-      "method": "SupervisorClient._parse_execute_response",
-      "cc": 22,
       "since": "scope extension 2026-09-29 (architecture audit, G run 36577898577); legacy grandfather"
     }
   ]

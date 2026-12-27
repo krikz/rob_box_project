@@ -458,8 +458,7 @@ class Bridge(Protocol):
     вызывать прямо из aiohttp event-loop без await.
 
     AV-19 (issue #1911, ADR-0028 §4.4 S10): добавлены методы для
-    relay-логики teleop-heartbeat и обработки потери teleop_floor.
-    Это симметрично ``SupervisorClient`` из ``rob_box_telegram`` —
+    relay-логики teleop-heartbeat и обработки потери teleop_floor:
     единая точка живости клиента для супервизора.
     """
 
@@ -572,7 +571,6 @@ class Bridge(Protocol):
     #   /voice/tts/provider_state (republish tts_node на смену параметра).
     # - preview_voice: публикуем в /avatar/preview_voice — supervisor гонит синтез
     #   и публикует результат в /avatar/preview_voice/result + /avatar/preview_voice/audio.
-    # См. docs/architecture/tts-picker-ros-path.md.
     def list_voices_snapshot(self) -> dict[str, Any]:
         """Sync-снимок кэша: {voices:[VoiceInfo], active_provider, active_voice[, error]}.
 

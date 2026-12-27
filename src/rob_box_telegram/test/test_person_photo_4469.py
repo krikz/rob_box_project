@@ -7,12 +7,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
+import types
 from types import SimpleNamespace
 
 import pytest
 
 from rob_box_telegram import person_photo
 from rob_box_telegram.chat_sender import ChatSender
+from rob_box_telegram.face_roster_view import ros_people_list
 
 PID = "fff371fe"
 
@@ -129,14 +132,42 @@ def test_bad_payload_never_reaches_the_owner():
     assert owner.asked == [] and bot.photos == [] and len(bot.messages) == 1
 
 
-def test_ros_fetch_without_a_ready_service_is_owner_unavailable(monkeypatch):
-    import sys
-    import types
-
+@pytest.fixture()
+def people_srv(monkeypatch):
+    """Типы сервиса ``People`` без ROS."""
     srv = types.ModuleType("rob_box_perception_msgs.srv")
     srv.People = SimpleNamespace(Request=lambda: SimpleNamespace())
     monkeypatch.setitem(sys.modules, "rob_box_perception_msgs", types.ModuleType("rob_box_perception_msgs"))
     monkeypatch.setitem(sys.modules, "rob_box_perception_msgs.srv", srv)
+
+
+def _owner_node(response):
+    """Узел с клиентом, который отвечает сразу; ``node.asked`` - что спросили."""
+    node = SimpleNamespace(asked=[])
+
+    def call_async(request):
+        node.asked.append(request)
+        return SimpleNamespace(add_done_callback=lambda done: done(None), result=lambda: response)
+
+    node.create_client = lambda *a: SimpleNamespace(service_is_ready=lambda: True, call_async=call_async)
+    return node
+
+
+def test_ros_fetch_without_a_ready_service_is_owner_unavailable(people_srv):
     node = SimpleNamespace(create_client=lambda *a: SimpleNamespace(service_is_ready=lambda: False))
 
     assert person_photo.ros_fetch(node)(PID) == (False, "owner_unavailable", b"")
+    assert ros_people_list(node)() == (False, "owner_unavailable", {})
+
+
+def test_the_list_is_asked_from_the_same_owner(people_srv):
+    node = _owner_node(SimpleNamespace(ok=True, reason="", data_json='{"people": [], "total": 0}', jpeg=[]))
+
+    assert ros_people_list(node)() == (True, "", {"people": [], "total": 0})
+    assert (node.asked[0].op, node.asked[0].filter, node.asked[0].person_id) == (0, "all", "")
+
+
+def test_a_broken_answer_of_the_owner_is_no_answer(people_srv):
+    node = _owner_node(SimpleNamespace(ok=True, reason="", data_json="не json", jpeg=[]))
+
+    assert person_photo.ros_card_fetch(node)(PID) == (False, "owner_unavailable", {}, b"")

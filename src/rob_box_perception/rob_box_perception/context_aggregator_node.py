@@ -194,14 +194,6 @@ class ContextAggregatorNode(Node):
             10
         )
 
-        # Sensors (ESP32)
-        # self.sensor_hub_sub = self.create_subscription(
-        #     DeviceSnapshot,
-        #     '/device/snapshot',
-        #     self.on_device_snapshot,
-        #     10
-        # )
-
         # Батарея - из /battery_state (2 Гц), а не из потока ros2_control
         # /dynamic_joint_states: там 50 сообщений в секунду, и их разбор в Python
         # стоил узлу около 9 % ядра Main Pi ради одного числа (#5301).
@@ -388,13 +380,6 @@ class ContextAggregatorNode(Node):
         self.motion.add(
             time.time(), twist.linear.x, twist.linear.y, twist.angular.z
         )
-
-    def on_device_snapshot(self, msg):
-        """Обновление сенсоров ESP32."""
-        self.current_sensors = {
-            'battery': msg.battery_voltage,
-            'temperature': msg.temperature
-        }
 
     def on_apriltags(self, msg):
         """Кадр детектора AprilTag; в память - только при смене набора видимых меток."""

@@ -28,9 +28,10 @@ from telegram.ext import ContextTypes
 
 from ..auth import authorized
 from ..chat_refs import NEW_SESSION_WORDS, STOP_ALL_WORDS, STOP_MUSIC_WORDS
-from ..face_roster_view import format_owner_listing, listing_from_owner, unavailable_listing
-from ..keyboard_layouts import MAIN_MENU_KEYBOARD, MOVEMENT_KEYBOARD
+from ..face_roster_view import faces_text, ros_people_list
+from ..keyboard_layouts import AVATAR_KEYBOARD, MAIN_MENU_KEYBOARD, MOVEMENT_KEYBOARD
 from ..radio import get_radio_mode, set_radio_mode
+from ..wheel import look_at_wheel
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +117,7 @@ async def help_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         "/control — пульт движения\n"
         "/menu — быстрое меню\n"
         "/volume <0-100> — громкость\n"
-        "/avatar — состояние аватара, кто за рулём/голосом, кнопки floor\n\n"
+        "/avatar — кто сейчас рулит роботом\n\n"
         "*Эффекты:*\n"
         "/animation <имя> — LED анимация\n"
         "/sound <имя> — звуковой эффект\n\n"
@@ -142,86 +143,9 @@ async def help_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 @authorized
 async def avatar_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle /avatar — карточка состояния аватара.
-
-    AV-24 (issue #1916): оператор в Telegram хочет видеть, кто сейчас рулит
-    (Quest-оператор в очках или сам Telegram), как долго держится floor, и
-    почему получает отказ на команду движения/TTS. Эта команда показывает
-    inline-карточку с состоянием и кнопками floor. Дальнейшие обновления
-    карточки приходят через ``AvatarCardStore.on_state_update`` — listener
-    подписан на ``/avatar/state`` (один на процесс, не на каждый ``/avatar``).
-    """
-    from ..avatar_card import (
-        AvatarCardStore,
-        build_floor_keyboard,
-        format_avatar_card,
-    )
-
-    node = _node(context)
-    chat_id = update.effective_chat.id
-
-    # AV-24: ленивая инициализация store + единый state-listener. Каждый
-    # вызов /avatar НЕ создаёт новый listener — иначе через 100 нажатий
-    # в чате жили бы 100 callback'ов на каждый state-update (это и есть
-    # «утячка listener'ов» из acceptance criteria).
-    bot_data = context.application.bot_data if hasattr(context, "application") else context.bot_data
-    store: AvatarCardStore = bot_data.setdefault(
-        "avatar_card_store",
-        AvatarCardStore(),
-    )
-
-    # Первый store в процессе → подписываемся на /avatar/state один раз.
-    if not bot_data.get("avatar_state_listener_installed"):
-        _install_state_listener(node, store, bot_data)
-
-    state = node.supervisor.state
-    text = format_avatar_card(state, now_s=store.now(), last_seen_s=store.now())
-    keyboard_rows = build_floor_keyboard(
-        state.teleop_floor,
-        state.voice_floor,
-        client_id=node.supervisor.client_id,
-    )["rows"]
-    reply_markup = _build_inline_markup(keyboard_rows)
-
-    sent = await update.message.reply_text(text, reply_markup=reply_markup)
-    store.register(chat_id, sent.message_id, text, state)
-
-
-def _install_state_listener(node, store: "AvatarCardStore", bot_data: dict) -> None:
-    """Подписаться на ``/avatar/state`` (один раз на процесс).
-
-    Listener живёт в ``bot_data["avatar_state_listener_unsubscribe"]`` —
-    handler'ы могут его дёрнуть (например, при shutdown). Listener-функция
-    **сама** не делает Telegram-вызовов: она делегирует это
-    ``AvatarCardDispatcher`` (см. ``avatar_card_dispatcher.py``), который
-    вызывается из ROS-потока через ``call_soon_threadsafe``.
-
-    AV-24 / ADR-0028 §4.4: ``supervisor.subscribe_state`` уже имеет
-    механизм отписки — используем его, а не пишем свой.
-    """
-    from .avatar_card_dispatcher import make_dispatcher
-
-    loop = bot_data.get("telegram_loop")
-    dispatcher = make_dispatcher(loop=loop, store=store, bot_data=bot_data)
-    unsubscribe = node.supervisor.subscribe_state(dispatcher)
-    bot_data["avatar_state_listener_unsubscribe"] = unsubscribe
-    bot_data["avatar_state_listener_installed"] = True
-    bot_data["avatar_state_dispatcher"] = dispatcher
-
-
-def _build_inline_markup(rows: list) -> "InlineKeyboardMarkup":
-    """Собрать ``InlineKeyboardMarkup`` из словарного описания.
-
-    ``rows`` — список списков ``{"text": "...", "callback_data": "..."}``.
-    Тестируем без ``python-telegram-bot`` (словарный формат), а в handler'е
-    разворачиваем в настоящую разметку.
-    """
-    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
-
-    markup_rows = []
-    for row in rows:
-        markup_rows.append([InlineKeyboardButton(text=btn["text"], callback_data=btn["callback_data"]) for btn in row])
-    return InlineKeyboardMarkup(markup_rows)
+    """Handle /avatar — кто сейчас рулит роботом и подействуют ли кнопки движения."""
+    wheel = await look_at_wheel(_node(context))
+    await update.message.reply_text(wheel.text(), reply_markup=AVATAR_KEYBOARD)
 
 
 # ─── /menu ───────────────────────────────────────────────────────────────
@@ -417,11 +341,6 @@ async def photo_map_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 async def say_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle /say <text> — make the robot speak.
 
-    AV-10 (ADR-0028 §4.4): TTS публикуется только после успешного
-    AcquireFloor(voice). Если супервизор отказывает (другой клиент
-    держит voice) — пользователь видит уведомление, а не молчаливый
-    «произношу».
-
     Правило Шифу (#3727): вслух звучит ТОЛЬКО введённый текст - ровно один SpeechRequest, без LLM, префиксов и
     подтверждений голосом. Итог («Озвучил» / «Не озвучил: причина» / «не знаю, прозвучало ли») приходит в чат
     ТЕКСТОМ по ``SpeechEvent`` той же реплики (``telegram_node`` -> ``SpeechReceipts``), а не «Озвучиваю» до итога.
@@ -432,15 +351,7 @@ async def say_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
 
     node = _node(context)
-    # Issue #1195 — echo path: remember the chat so the TTS output of
-    # /say is also echoed into the right chat.
-    node.set_active_chat(update.effective_chat.id)
-    result = node.publish_tts_with_floor(text, receipt_chat_id=update.effective_chat.id)
-    if not result.granted:
-        held = result.held_by or "другим оператором"
-        await update.message.reply_text(
-            f"🚫 Голос удерживает {held}. " "Дождитесь окончания текущего ответа или используйте текст."
-        )
+    node.say_aloud(text, receipt_chat_id=update.effective_chat.id)
 
 
 # ─── /playvoice ──────────────────────────────────────────────────────────
@@ -462,10 +373,6 @@ async def playvoice_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     Плодить второй механизм для одной задачи запрещено (ADR-0021),
     но это РАЗНЫЕ задачи: playvoice = STT→TTS echo, radio = raw passthrough.
     """
-    # Issue #1195 — echo path: remember the chat so the played voice
-    # text is echoed into the right chat.
-    node = _node(context)
-    node.set_active_chat(update.effective_chat.id)
     context.user_data["playvoice_mode"] = True
     await update.message.reply_text(
         "🎤 Режим озвучки активирован.\n"
@@ -796,21 +703,17 @@ async def operator_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 async def faces_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle ``/faces`` — список лиц у владельца галереи (issue #3655).
 
-    Тот же путь, что у тула ТАРС ``list_faces``: сервис ``/perception/people``
-    ``OP_LIST`` на Vision Pi (:func:`ros_people_list`). Диск ``/data/faces``
-    на Sound Pi не читается — это копия-снимок, не источник (ADR-0159 В8).
-    Владелец не ответил — честный отказ, не «лиц нет» (ADR-0148).
+    Спрашивает владельца (``/perception/people``) на Vision Pi; копия ``/data/faces`` на Sound Pi не источник
+    (ADR-0159 В8). Владелец не ответил — честный отказ, не «лиц нет» (ADR-0148).
     """
     node = _node(context)
     people_call = getattr(node, "people_list", None)
     if people_call is None:
-        from rob_box_supervisor.face_roster_tool import ros_people_list
-
         people_call = ros_people_list(node)
         node.people_list = people_call
-    ok, reason, data = people_call()
-    listing = listing_from_owner(data) if ok else unavailable_listing(reason)
-    await update.message.reply_text(format_owner_listing(listing), parse_mode="Markdown")
+    # ответ ждём в потоке: Vision молчит до 8 с, а цикл бота один на всех, кто пишет
+    ok, _reason, data = await asyncio.to_thread(people_call)
+    await update.message.reply_text(faces_text(ok, data), parse_mode="Markdown")
 
 
 @authorized
@@ -843,17 +746,9 @@ async def face_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     from .. import face_card_view
     from ..person_photo import OP_CARD
 
-    ok, reason, data, jpeg = await _await_card(fetch, raw, OP_CARD)
+    ok, reason, data, jpeg = await asyncio.to_thread(fetch, raw, OP_CARD)
     if not ok:
         await update.message.reply_text(face_card_view.refusal_text(reason, data))
         return
     caption = face_card_view.caption_from_owner(data)
     await update.message.reply_photo(photo=io.BytesIO(jpeg), caption=caption, parse_mode="Markdown")
-
-
-async def _await_card(fetch, query: str, op: int):
-    """``fetch`` блокирует (ROS). Из корутины — в потоке; подставной fetch теста зовётся как есть."""
-    result = fetch(query, op)
-    if asyncio.isfuture(result) or asyncio.iscoroutine(result):
-        result = await result
-    return result

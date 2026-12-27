@@ -5,8 +5,7 @@
 > teleop + voice + error/help/loading UX.
 >
 > Документ — high-level overview. Детали реализации смотрите в коде и в
-> смежных документах (`meta-quest-api.md`, `minimax-tts-architecture.md`,
-> ADR-0027, ADR-0028, ADR-0032).
+> смежных документах (`meta-quest-api.md`, ADR-0027, ADR-0028, ADR-0032).
 
 ---
 

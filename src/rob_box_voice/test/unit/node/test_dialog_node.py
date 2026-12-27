@@ -6,6 +6,7 @@ import asyncio
 import concurrent.futures
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -157,8 +158,9 @@ def _chat_utterance(text, chat_id=42):
 
 def test_telegram_utterance_is_a_chat_agent_turn_answered_as_dialog_output(node):
     """PR-12a (#3706): реплика чата — ход телеграм-агента своего чата (своя LLM), ответ — ``DialogOutput`` в
-    ``/dialog/output``; Личность её не слышит и в динамики ничего не идёт."""
-    node._on_utterance(_chat_utterance("который час"))
+    ``/dialog/output``; Личность её не слышит и в динамики ничего не идёт. О времени в Токио: на просто «который час»
+    отвечает код, модель не зовётся."""
+    node._on_utterance(_chat_utterance("который час в Токио"))
     node.last_chat_turn.result(timeout=10)
     out = _published(node, "/dialog/output")
     replies = [(o.agent, o.channel_ref, o.text) for o in out if not o.kind]
@@ -521,6 +523,12 @@ def test_clear_stop_interrupt_cancels_speech_of_epoch(node):
     assert _published(node, "/voice/speech/cancel")
 
 
+def _hear_sound(node, msg):
+    """Событие владельца звука — через подписку, которую нода завела сама."""
+    (callback,) = [fake.callback for topic, fake in node._subscribers if topic == "/voice/sound/event"]
+    callback(msg)
+
+
 def _sound_answer_lines(node):
     """Строки режима, которые нода реально отдала логгеру. Префикс один — приёмка грепает его.
 
@@ -539,7 +547,7 @@ def test_turn_logs_mode_enable_and_disable(node):
     """Включение и снятие пишутся из хода, до ответа модели. Режима нет — строки нет."""
     snap = node._session.snapshot
     node._sound_answer.gate.observe("привет", snap.session_id, snap.session_generation)
-    dn.sound_answer_line(node)
+    node._sound_answer.report()
     assert _sound_answer_lines(node) == []
 
     node._on_utterance(_utterance("Робот, отвечай звуками"))
@@ -557,7 +565,7 @@ def test_speech_port_logs_the_chosen_clip_and_an_empty_catalog(node, tmp_path):
     gate.clip_dir = str(tmp_path)
     snap = node._session.snapshot
     gate.observe("отвечай звуками", snap.session_id, snap.session_generation)
-    dn.sound_answer_line(node)
+    node._sound_answer.report()
 
     assert node._ports.say("t", 0, "привет") == ""
     assert "🔇 [sound-answer] клип 'bird'" in _sound_answer_lines(node)
@@ -570,54 +578,52 @@ def test_speech_port_logs_the_chosen_clip_and_an_empty_catalog(node, tmp_path):
     assert "🔇 [sound-answer] клипа нет (каталог пуст)" in _sound_answer_lines(node)
 
 
-def test_voice_stop_logs_that_stop_aborted_the_clip(node):
-    """«Стоп» дошёл до владельца клипа — одна строка обрыва, не текст ответа."""
+def test_voice_stop_reaches_the_owner_of_the_sound(node):
+    """«Стоп» уходит владельцу звука и сам ничего не заявляет: оборвал ли он крик, пишет владелец."""
     node._interrupt("стоп", "u-stop", "utterance")
-    assert "🔇 [sound-answer] 'стоп' оборвал клип" in _sound_answer_lines(node)
+    assert [msg.data for msg in _published(node, "/voice/sound/stop")] == ["STOP"]
+    assert _sound_answer_lines(node) == []
 
 
-def test_voice_stop_reaches_the_clip_owner_and_late_finished_stays_silent(node, tmp_path):
-    """Голосовой «стоп» снимает ожидание и поднимает флаг, по которому клип — ``stopped``, не ``finished``.
-
-    Раньше диалог публиковал только отмену речи: клип доигрывал, и код говорил «Сказал.» про звук,
-    который останавливали. Исход клипа считает ``clip_outcome`` — та же функция, что ветка потока
-    ``SoundNode.play_sound_thread``. Ноду звука сюда не импортируем: она требует аудио-бэкенды.
-    """
+def test_the_cry_is_the_whole_answer(node, tmp_path):
+    """Крик доиграл — робот молчит. До 27.12 он после каждого крика говорил голосом «Сказал.»."""
     from rob_box_dialog_msgs.msg import SoundEvent
-    from rob_box_voice.core.sound_answer import arm, clip_outcome
 
-    node._sound_answer.gate.clip_dir = str(tmp_path)
     (tmp_path / "bird.wav").write_bytes(b"")
-    node._sound_answer.gate.observe(
-        "отвечай звуками", node._session.snapshot.session_id, node._session.snapshot.session_generation
-    )
-    assert (
-        node._sound_answer.gate.instead_of_speech(
-            "привет", node._session.snapshot.session_id, node._session.snapshot.session_generation, "clip-1"
-        )
-        == "bird"
-    )
+    node._sound_answer.gate.clip_dir = str(tmp_path)
+    snap = node._session.snapshot
+    node._sound_answer.gate.observe("отвечай звуками", snap.session_id, snap.session_generation)
+    assert node._ports.say("t", 0, "привет") == ""
+    (trigger,) = _triggers(node)
+    assert trigger["sound"] == "bird"
 
-    generation = arm(node._sound_answer.stopped)
-    node._interrupt("стоп", "u-stop", "utterance")
-    published = _published(node, "/voice/sound/stop")
-    assert published and published[-1].data == "STOP"
-    assert clip_outcome(node._sound_answer.stopped, generation, True) == "stopped"
+    finished = SoundEvent()
+    finished.request_id, finished.kind, finished.reason = trigger["request_id"], SoundEvent.KIND_FINISHED, ""
+    _hear_sound(node, finished)
+    assert _published(node, "/voice/speech/request") == []
 
-    late = SoundEvent()
-    late.request_id, late.kind, late.reason = "clip-1", SoundEvent.KIND_FINISHED, ""
-    node._on_sound_event(late)
-    assert "Сказал." not in node._sound_answer.spoken
+
+def test_count_keeps_its_sentence_boundary_through_the_mode_wrapper_4207(node):
+    """«Хватит» дочитывает звучащее число. Ядро шлёт границу, только если видит параметр ``boundary`` у ``ports.say``:
+    обёртка режима (22.11.2026) его прятала, и счёт обрывался посередине числа."""
+    from rob_box_dialog.turn import send_speech
+    from rob_box_dialog_msgs.msg import SpeechRequest
+
+    send_speech(node._ports, "t-count", 0, "Один. Два. Три.", None, None)
+    send_speech(node._ports, "t-words", 0, "Всё хорошо.", None, None)
+    count, words = _published(node, "/voice/speech/request")
+    assert (count.text, count.boundary) == ("Один. Два. Три.", SpeechRequest.BOUNDARY_SENTENCE)
+    assert (words.text, words.boundary) == ("Всё хорошо.", SpeechRequest.BOUNDARY_NONE)
 
 
 def _clip_going(log, request_id):
-    """Запись хода о клипе Химеры, что зазвучал: исход тула ``pending`` с id запроса звука в данных."""
+    """Запись хода о крике зверя, что зазвучал: исход тула ``pending`` с id запроса звука в данных."""
     from rob_box_dialog import knowledge as kn
     from rob_box_dialog.respond import ActionResult
 
-    data = {"action": "call", "creature": "битбокс", "call": "качающий", "status": "pending", "reason": "started",
+    data = {"creature": "слон", "call": "труба", "status": "pending", "reason": "started",
             kn.OWNER_REQUEST_FIELD: request_id}
-    log.begin("t-clip", 0, "битбокс")
+    log.begin("t-clip", 0, "изобрази слона")
     log.result("t-clip", ActionResult("t-clip/0", 0, "personality", kn.CHIMERA_TOOL,
                                       kn.TOOL_CLASSES[kn.CHIMERA_TOOL], "pending", "started", data))
 
@@ -626,7 +632,7 @@ def _clip_said(log):
     return [e.text() for e in log.window() if e.role == "assistant"]
 
 
-CLIP_HEAD_5748 = "[ответ действием: chimera_perform call (creature: битбокс; call: качающий)"
+CLIP_HEAD_5748 = "[ответ действием: chimera_perform слон (call: труба)"
 
 
 def test_sound_event_of_the_finished_clip_closes_its_record_in_the_turn_window_5748(node):
@@ -638,13 +644,40 @@ def test_sound_event_of_the_finished_clip_closes_its_record_in_the_turn_window_5
     assert _clip_said(node._engine.log) == [f"{CLIP_HEAD_5748} — идёт (started)]"]
     started = SoundEvent()
     started.request_id, started.kind = "clip-5748", SoundEvent.KIND_STARTED
-    node._on_sound_event(started)
+    _hear_sound(node, started)
     assert _clip_said(node._engine.log) == [f"{CLIP_HEAD_5748} — идёт (started)]"]
     finished = SoundEvent()
     finished.request_id, finished.kind = "clip-5748", SoundEvent.KIND_FINISHED
-    node._on_sound_event(finished)
+    _hear_sound(node, finished)
     assert _clip_said(node._engine.log) == [f"{CLIP_HEAD_5748} — сделано]"]
     assert _published(node, "/voice/speech/request") == [], "слов об итоге клипа нет"
+
+
+def test_a_joke_asked_beside_a_cry_is_told_when_the_cry_is_over_5542(node, monkeypatch):
+    """«Изобрази слона и расскажи анекдот»: крик зовёт код, анекдот - модель, и пока крик звучит, она уже думает. Слова
+    уходят владельцу речи по ``SoundEvent finished``: клип играет мимо его очереди, и они легли бы поверх слона."""
+    from rob_box_dialog import knowledge as kn
+    from rob_box_dialog_msgs.msg import SoundEvent
+
+    async def execute(call):
+        node.test_tools.calls.append(call.name)
+        data = {"status": "pending", "reason": "started", "call": "труба", kn.OWNER_REQUEST_FIELD: "cry-5542"}
+        return ToolResult(tool_call_id=call.id, content="ok", data=data)
+
+    monkeypatch.setattr(node.test_tools, "execute", execute)
+    node.test_llm.responses[:] = [_reply({"speech": "Заходит слон в бар."})]
+    node._on_utterance(_utterance("Робот, изобрази слона и расскажи анекдот"))
+    until = time.monotonic() + 5
+    while not node.test_llm.calls and time.monotonic() < until:
+        time.sleep(0.01)
+    time.sleep(0.2)
+    assert node.test_tools.calls == [kn.CHIMERA_TOOL]
+    assert _speech_texts(node) == [] and not node.last_turn.done(), "слон ещё трубит"
+    over = SoundEvent()
+    over.request_id, over.kind = "cry-5542", SoundEvent.KIND_FINISHED
+    _hear_sound(node, over)
+    node.last_turn.result(timeout=10)
+    assert _speech_texts(node) == ["Заходит слон в бар."] and node.test_llm.calls == 1
 
 
 def test_sound_event_of_the_cut_clip_closes_its_record_in_the_chat_that_asked_5748(node):
@@ -655,7 +688,7 @@ def test_sound_event_of_the_cut_clip_closes_its_record_in_the_chat_that_asked_57
     _clip_going(chat, "clip-chat-5748")
     cut = SoundEvent()
     cut.request_id, cut.kind, cut.reason = "clip-chat-5748", SoundEvent.KIND_SKIPPED, "cancelled"
-    node._on_sound_event(cut)
+    _hear_sound(node, cut)
     assert _clip_said(chat) == [f"{CLIP_HEAD_5748} — отменено (cancelled)]"]
     assert _clip_said(node._engine.log) == []
 
@@ -669,10 +702,7 @@ def test_known_name_from_the_session_is_not_replaced_by_a_clip(node, tmp_path):
     node._session.set_speaker(SpeakerRef(name="Маша", name_state="confirmed"))
     snap = node._session.snapshot
     node._sound_answer.gate.observe("отвечай звуками", snap.session_id, snap.session_generation)
-    assert (
-        node._sound_answer.gate.instead_of_speech("это Маша", snap.session_id, snap.session_generation, "name-1")
-        is None
-    )
+    assert node._sound_answer.gate.instead_of_speech("это Маша", snap.session_id, snap.session_generation) is None
 
 
 def _ready_clip_dir(tmp_path):
@@ -1581,5 +1611,12 @@ def test_4328_clear_stop_counts_barge_in_and_non_stop_does_not(node):
 
 def test_snapshot_sections_carry_tts_context_4370(node):
     """#4370: окно модели получает ``tts_context`` с именем звучащего голоса - подсказка ссылается на него (М10 n402)."""
-    section = node._sections(node._session.snapshot, "какой у тебя голос?")["tts_context"]
+    sections = node._sections(node._session.snapshot, "какой у тебя голос?")
+    section = sections["tts_context"]
     assert section["provider"] and section["current_voice"] and section["current_voice_name"]
+    assert re.fullmatch(r"[а-я]+, \d+ [а-я]+ 20\d\d, \d\d:\d\d", sections["now"])  # день и час - первым делом
+
+
+def test_the_chat_agent_knows_what_day_it_is(node):
+    engine = node._chats.engine(495)
+    assert set(engine._sections(engine.session.snapshot, "какой сегодня праздник")) == {"now"}

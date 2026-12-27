@@ -4,12 +4,10 @@ mcp_server.py - MCP Server для предоставления инструме�
 
 Эта нода:
 1. Регистрирует все доступные MCP инструменты
-2. Публикует список инструментов в OpenAI Tool Calls формате (совместимо с DeepSeek, Qwen, и др.)
-3. Принимает запросы на выполнение инструментов
-4. Возвращает результаты выполнения
+2. Принимает запросы на выполнение инструментов
+3. Возвращает результаты выполнения
 
 ROS 2 интерфейс:
-- Публикует: /mcp/tools (String) - JSON список доступных инструментов
 - Подписывается на: /mcp/execute (String) - JSON запросы на выполнение
 - Подписывается на: /dialog/intent (Intent) - «стой» (stop_motion) кончает идущие тулы движения (motion_calls, #7025)
 - Публикует: /mcp/result (String) - JSON результаты выполнения
@@ -34,23 +32,15 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy, DurabilityPolicy
 from std_msgs.msg import String
 from rob_box_dialog import knowledge as _dialog_kn
-from rob_box_dialog_msgs.msg import SpeakerResult
 from rob_box_core.e2e_mode import E2EModeFollower
-from rob_box_core.speaker_wire import NAME_CONFIRMED, name_state, speaker_result_to_payload
 from rob_box_core.tools_db import TOOLS_E2E_DB_DEFAULT, tools_db_path, waypoint_db_path
-import asyncio
 import json
 import os
 import threading
 import time
 from functools import partial
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional
 
-# Issue #2442 — единый шов «Встреча» вместо самостоятельного
-# ``current_speaker_id``. См. ``_on_speaker_result`` ниже и ADR-0105 §3.
-from rob_box_harness.encounter import EncounterSeam, EncounterChannel
-from rob_box_harness.identity import Acquaintance, MemoryIdentitySeam
-from rob_box_harness.memory import InMemoryStore
 from rob_box_music import knowledge as music_kn
 from rob_box_music.diversity import MusicHistory
 
@@ -83,6 +73,7 @@ from .tools import (
     ApproachPersonTool,
     FindPersonTool,
     ObserveTool,
+    ReadTextTool,
     FollowObjectTool,
     FaceGroupTool,
     GoToMapItemTool,
@@ -137,9 +128,7 @@ from .tools import (
     AddMusicMaterialTool,
     FaqSearchTool,
     SearchWebTool,
-    # Issue #2113 — TARS 2 metrics panel (operator.admin). Публикует
-    # запрос в /avatar/tars/panel_request; URL собирает TarsPanelDispatcher
-    # в rob_box_supervisor и публикует в /avatar/tars/panel_url.
+    # панель метрик TARS 2 (operator.admin, ADR-0085): данные достаёт супервизор
     ShowMetricsTool,
     # PR-13b #3708 (решение Шифу 23.10 «регаем, чтобы из ТАРС было доступно»): диагностика operator.admin.
     ContainerStatusTool,
@@ -537,36 +526,6 @@ def _attach_speech_duck(node: Any, runtime: Any) -> Optional[SpeechDuck]:
     return duck
 
 
-def _speaker_signal(data: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
-    """``/voice/speaker/result`` → ``(меняет ли «кто сейчас», новый speaker_id)``.
-
-    Issue #2863 — «не знаю» ≠ «это другой человек». Отказ регистрации
-    (``event=register_error``, поля is_known в нём нет вовсе) и фраза,
-    которую биометрия не смогла оценить (``inconclusive``: нет эмбеддинга /
-    мало речи), раньше читались как is_known=false и сбрасывали узнанного
-    диктора в ∅. Теперь они ``(False, None)`` — не сигнал. Сбрасывает
-    только оценённая фраза (``{"is_known": false}`` без пометки, #2829).
-
-    Issue #4023 — «кто сейчас» становится профилем ТОЛЬКО при опубликованном
-    имени (``speaker_wire.name_state == confirmed``) или по ack регистрации.
-    Узнанный голос без подтверждённого имени (``contested``: похож на двоих с
-    разными именами; гипотеза ``tentative``; профиль без имени) сбрасывает
-    «кто сейчас» в ∅, как незнакомец: иначе memory-тулы без ``speaker_id``
-    читали и писали факты ЧУЖОГО профиля (марафон 23.10, 2b n709).
-    Модульная функция — чтобы держать CC ``_on_speaker_result`` в бюджете
-    ADR-0021 и чтобы её можно было звать со стаба ноды в тестах.
-    """
-    event = data.get("event")
-    if (event and event != "registered") or data.get("inconclusive"):
-        return False, None
-    raw_sid = data.get("speaker_id")
-    # ``registered`` событие несёт speaker_id даже без is_known; ``and``
-    # отфильтровывает пустые строки и None.
-    if raw_sid and (event == "registered" or name_state(data) == NAME_CONFIRMED):
-        return True, str(raw_sid)
-    return True, None
-
-
 def robot_voice_in(payload: Dict[str, Any]) -> Optional[str]:
     """Голос робота (личности) из ``/voice/tts/provider_state``: выбор владельца голоса - ``robot_voice`` (#5819).
 
@@ -697,25 +656,6 @@ class MCPServer(Node):
         )
         self._qos_profile = qos_profile
 
-        # Publisher для списка инструментов.
-        #
-        # TRANSIENT_LOCAL (latched): каталог инструментов — это статическое
-        # объявление, а не поток данных. Раньше здесь висел таймер на 10с,
-        # который каждые десять секунд сериализовал ~50 схем с indent=2 и
-        # публиковал их в топик, у которого в проде не было ни одного
-        # подписчика. У этой ноды уже была история CPU-петли
-        # (mcp-server-cpu-loop-2026-08-22), так что периодическая рассылка
-        # мегабайтного JSON в никуда — не мелочь. Теперь публикуем один раз
-        # при старте, а late joiner'ы (dialog_node, `ros2 topic echo`)
-        # получают последнее сообщение из durability-кэша.
-        tools_qos = QoSProfile(
-            reliability=ReliabilityPolicy.RELIABLE,
-            durability=DurabilityPolicy.TRANSIENT_LOCAL,
-            history=HistoryPolicy.KEEP_LAST,
-            depth=1,
-        )
-        self.tools_pub = self.create_publisher(String, "/mcp/tools", tools_qos)
-
         # Publisher для результатов
         self.result_pub = self.create_publisher(String, "/mcp/result", qos_profile)
 
@@ -726,7 +666,13 @@ class MCPServer(Node):
         # KEEP_LAST 1): перезапущенный audio_node/dialog_node сразу
         # получает последний снимок, а не «ничего не играет» до тика.
         # Подписчики обязаны подписываться тоже TRANSIENT_LOCAL.
-        self.music_state_pub = self.create_publisher(String, MUSIC_STATE_TOPIC, tools_qos)
+        latched = QoSProfile(
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            history=HistoryPolicy.KEEP_LAST,
+            depth=1,
+        )
+        self.music_state_pub = self.create_publisher(String, MUSIC_STATE_TOPIC, latched)
         self._player_owner = _attach_player_owner(self, getattr(self, "_renardo_runtime", None))
         self._speech_duck = _attach_speech_duck(self, getattr(self, "_renardo_runtime", None))
         # Точки активной карты темой /navigation/waypoints: их рисует карта мостика (#5694).
@@ -798,38 +744,6 @@ class MCPServer(Node):
         except ImportError:
             self.get_logger().warning("⚠️ PerceptionEvent не найден, мониторинг контекста отключен")
 
-        # Issue #1770 — подписка на /voice/speaker/result, чтобы memory
-        # tools могли фильтровать facts/turns по speaker_id без явной передачи
-        # от LLM (fallback: см. ``tools/memory.py:_current_encounter_speaker_id``).
-        # speaker_id_node публикует ``{"is_known": true, "speaker_id": "...",
-        # "name": "...", "confidence": 0.93}`` после каждой распознанной
-        # реплики; нам нужен только ``speaker_id`` (UUID), всё остальное —
-        # для логов.
-        #
-        # Issue #2442 — раньше это был отдельный ``self.current_speaker_id:
-        # Optional[str]``, продублированный с ``dialogue_node._current_speaker``
-        # и тремя фоллбэками в ``tools/memory.py``. Теперь сигнал кормит
-        # ``EncounterSeam`` (``rob_box_harness.encounter``, тот же шов, что
-        # использует голосовой адаптер) — единственный источник «кто сейчас»
-        # для этого процесса. Идентичность здесь намеренно эфемерна
-        # (``InMemoryStore`` — ничего не пишет на диск): mcp_server и раньше
-        # не считал ``since_last_seen`` для локального кэша спикера, так что
-        # это не регрессия, а явное сохранение прежнего поведения при
-        # переходе на общий контракт шва (ADR-0105 §3.1, §2.4).
-        self._encounter_seam = EncounterSeam(MemoryIdentitySeam(InMemoryStore()))
-        try:
-            self._speaker_result_sub = self.create_subscription(
-                SpeakerResult,
-                "/voice/speaker/result",
-                self._on_speaker_result,
-                10,
-            )
-            self.get_logger().info("🎙️ Подписан на /voice/speaker/result (issue #1770)")
-        except Exception as exc:  # noqa: BLE001
-            self.get_logger().warning(
-                f"⚠️ Не удалось подписаться на /voice/speaker/result: {exc}"
-            )
-
         # Issue #1229 — фактический провайдер TTS (после фолбека) от tts_node.
         # tts_node публикует JSON {"provider": str, "voice": str, ...} после
         # старта/фолбека/синтеза. SpeakTextTool/SetVoiceTool валидируют голоса
@@ -849,9 +763,6 @@ class MCPServer(Node):
             self.get_logger().warning(
                 f"⚠️ Не удалось подписаться на /voice/tts/provider_state: {exc}"
             )
-
-        # Публикуем каталог инструментов один раз — он latched (см. tools_qos).
-        self.publish_tools()
 
         self.get_logger().info(f"🛠️ MCP Server запущен с {len(self.registry)} инструментами")
         self.get_logger().info(f"   Инструменты: {', '.join(self.registry.list_tools())}")
@@ -880,79 +791,6 @@ class MCPServer(Node):
             f"🎙️ [issue 1229] actual TTS provider → '{self.actual_tts_provider}' "
             f"(reason: {payload.get('reason')})"
         )
-
-    def _on_speaker_result(self, msg: "SpeakerResult") -> None:
-        """Issue #1770 / #2442 — учесть сигнал голосовой биометрии в ``EncounterSeam``.
-
-        Формат: ``{"is_known": true, "speaker_id": "<uuid>",
-        "name": "Денчик", "confidence": 0.93}`` или
-        ``{"is_known": false}``. ``speaker_id`` есть только при
-        ``is_known=True``; в этом случае мы кормим сигнал в
-        ``EncounterSeam.observe()`` — тот же шов, что используют
-        ``tools/memory.py`` (fallback ``speaker_id``) через
-        ``_current_encounter_speaker_id``.
-
-        На событие ``{"event": "registered", "speaker_id": "..."}`` мы
-        тоже обновляем шов — это значит, что прямо сейчас
-        зарегистрировали нового юзера и следующая реплика отнесётся к
-        нему. Это осознанное расхождение с
-        ``rob_box_harness.encounter.voice_adapter.VoiceEncounterAdapter``
-        (тот трактует ``registered`` как no-op) — поведение mcp_server
-        здесь старше и продиктовано issue #1770 («следующая реплика
-        должна найти профиль немедленно после регистрации»), сохраняем
-        его 1:1, а не подменяем общим адаптером.
-
-        ``EncounterSeam.observe`` — асинхронный метод (может дойти до
-        ``IdentitySeam.since_last_seen``). Мостик sync ROS callback →
-        async вызов — ``asyncio.run`` за один вызов (частота — реплики
-        человека, не горячий цикл). Идентичность шва здесь —
-        ``InMemoryStore`` (без диска), поэтому вызов не блокируется на
-        реальном I/O и безопасен внутри ROS executor'а.
-        """
-        data = speaker_result_to_payload(msg)
-        # Issue #2863 — служебные ack и неоценённые фразы не сигнал.
-        relevant, new_speaker_id = _speaker_signal(data)
-        if not relevant:
-            return
-
-        old = self._current_encounter_speaker_id()
-        if new_speaker_id == old:
-            return  # без изменений — тихий return, не спамим лог
-
-        who = Acquaintance(id=new_speaker_id, name=data.get("name")) if new_speaker_id else None
-        try:
-            confidence = float(data.get("confidence") or 0.0)
-        except (TypeError, ValueError):
-            confidence = 0.0
-        asyncio.run(
-            self._encounter_seam.observe(EncounterChannel.VOICE, who, confidence)
-        )
-        if new_speaker_id:
-            self.get_logger().info(
-                f"👤 [issue 1770] current_speaker_id: {old or '∅'} → "
-                f"{new_speaker_id[:12]}… (name={data.get('name')!r})"
-            )
-        else:
-            # #4023: почему ∅ — голос не узнан (unknown) или узнан без подтверждённого имени (contested/…)
-            self.get_logger().info(
-                f"👤 [issue 1770] current_speaker_id: {old or '∅'} → ∅ "
-                f"(name_state={name_state(data)})"
-            )
-
-    def _current_encounter_speaker_id(self) -> Optional[str]:
-        """Issue #2442 — ``speaker_id`` текущей Встречи, или ``None``.
-
-        Единственная точка чтения ``EncounterSeam.current()`` внутри
-        mcp_server. ``tools/memory.py`` не импортирует этот метод напрямую
-        (``mcp_server`` зависит от ``tools`` — обратный импорт дал бы
-        цикл), поэтому там та же логика продублирована как модульная
-        функция ``_current_encounter_speaker_id(node)`` — оба места читают
-        ровно один и тот же атрибут узла, ``node._encounter_seam``.
-        """
-        current = self._encounter_seam.current()
-        if current is None or current.who is None:
-            return None
-        return current.who.id
 
     def _stop_deck(self, reason: str) -> None:
         """Жёсткий cleanup: закрыть сет и снять деку через их владельцев.
@@ -1036,6 +874,8 @@ class MCPServer(Node):
         self.registry.register(FindPersonTool(self, self.map_pose_source, waypoint_store=self.waypoint_store))
         # #6158: «понаблюдай» - вопрос по серии кадров (узел observe_node на Vision); ядро знает тул с 0.7.133
         self.registry.register(ObserveTool(self))
+        # «что тут написано?» - надписи перед роботом, тот же узел на Vision (#7302); ядро знает тул с 0.7.295
+        self.registry.register(ReadTextTool(self))
         # #6036: ехать за человеком, пока не скажут «стой» или он не пропадёт; ядро знает тул с 0.7.105
         self.registry.register(FollowPersonTool(self, self.map_pose_source))
         # #6074: ехать за предметом (мяч, мишка, собака…); ядро знает тул с 0.7.114
@@ -1108,13 +948,7 @@ class MCPServer(Node):
         self.registry.register(RegisterSpeakerTool(self))
         self._search_web_tool = SearchWebTool(self)
         self.registry.register(self._search_web_tool)
-        # Issue #2113 — TARS 2 metrics panel. ``show_metrics`` публикует
-        # запрос в /avatar/tars/panel_request; TarsPanelDispatcher
-        # (rob_box_supervisor.tars_panel) подписан на этот топик, парсит
-        # запрос и публикует собранный URL Grafana-панели в
-        # /avatar/tars/panel_url (на этот топик уже подписан Quest-клиент).
-        # Без этой регистрации mcp_server отвечал бы «unknown tool» на
-        # show_metrics — даже если срез-гард пропускал avatar_supervisor.
+        # Панель метрик TARS 2 (ADR-0085): запрос - супервизору, он же достаёт данные и отдаёт их шлему.
         self.registry.register(ShowMetricsTool(self))
         # PR-13b #3708 — диагностика ТАРС (срез operator.admin): статус нод по rclpy, логи контейнеров из Loki,
         # метрики контейнеров из Prometheus. Без регистрации тулы были в политике, но вызов давал «unknown tool».
@@ -1456,15 +1290,6 @@ class MCPServer(Node):
         except Exception as exc:
             self.get_logger().error(f"❌ Ошибка инициализации FAQStore: {exc}")
             self.faq_store = None
-
-    def publish_tools(self):
-        """Публикация списка доступных инструментов в OpenAI Tool Calls формате."""
-        tools = self.registry.get_openai_tools()
-        msg = String()
-        # Без indent: сообщение читает машина, а отступы удваивали payload.
-        msg.data = json.dumps(tools, ensure_ascii=False)
-        self.tools_pub.publish(msg)
-        self.get_logger().info(f"📤 Опубликован каталог из {len(tools)} инструментов (latched)")
 
     def on_execute_request(self, msg: String):
         """

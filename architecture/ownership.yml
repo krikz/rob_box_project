@@ -204,11 +204,11 @@ topics:
     type: rob_box_dialog_msgs/SpeakerResult
     status: live
     writers_allowed: [speaker_id_node]
-    # ADR-0150 §2.3 называет единственным читателем dialog_node; в коде 20.10 читают ещё четверо
-    # (память, лицо, шлем): они берут тот же типизированный снимок, а не свой парсер JSON.
+    # ADR-0150 §2.3 называет единственным читателем dialog_node; в коде читают ещё трое (лицо, шлем, распознавание):
+    # они берут тот же типизированный снимок, а не свой парсер JSON. Память берёт собеседника из вызова тула.
     # stt_node (#4509): голос фразы, узнанный по имени, — признак «человек, не эхо» в окне ответа (echo_window)
-    readers: [dialog_node, mcp_server, vision_face_node, quest_node, stt_node]
-    debt: "лишние читатели оставляем: идентичность для памяти/лица/ТАРС до ADR-0130 этапа 3 (реестр Знакомых); PR-5b (#3695) переводит диалог на SpeakerRef"
+    readers: [dialog_node, vision_face_node, quest_node, stt_node]
+    debt: "лишние читатели оставляем: идентичность для лица/ТАРС до ADR-0130 этапа 3 (реестр Знакомых); PR-5b (#3695) переводит диалог на SpeakerRef"
   /voice/speaker/register:
     owner: mcp_server
     type: std_msgs/String

@@ -112,9 +112,9 @@ echo "[start_vision_hailo] depth: enabled=${DEPTH_ENABLED} sync_tolerance=${DEPT
 echo "[start_vision_hailo] confidence_threshold=${CONFIDENCE_THRESHOLD} stub_period=${STUB_PERIOD_SEC}"
 
 # ---------- capability-honest mode check (ADR-0018) ----------
-# Если HAILO_ENABLED=true но HEF_PATH пуст / numpy / cv2 / hailo_platform
-# отсутствуют — узел ВСЁ РАВНО стартует, но переходит в stub-режим.
-# Это не silent degradation: логируем причину degraded mode.
+# HAILO_ENABLED=true, но HEF_PATH пуст / нет numpy, cv2, hailo_platform — узел
+# ВСЁ РАВНО стартует, но настоящих событий не даст: без HEF_PATH это заглушка,
+# без библиотек — пропущенные кадры (ADR-0099 §2.1). Причину пишем здесь.
 if [ "${HAILO_ENABLED}" = "true" ]; then
     DEGRADE_REASON=""
     if [ -z "${HEF_PATH}" ]; then
@@ -131,7 +131,7 @@ if [ "${HAILO_ENABLED}" = "true" ]; then
     fi
     if [ -n "${DEGRADE_REASON}" ]; then
         echo "[start_vision_hailo] WARN: HAILO_ENABLED=true, но degraded mode: ${DEGRADE_REASON}" >&2
-        echo "[start_vision_hailo] WARN: нода продолжит работу в stub-режиме (ADR-0018 capability-honest)" >&2
+        echo "[start_vision_hailo] WARN: настоящих событий зрения не будет (ADR-0099 §2.1)" >&2
     fi
 fi
 

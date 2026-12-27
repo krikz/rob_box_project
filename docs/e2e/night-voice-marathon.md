@@ -51,8 +51,8 @@ GATE-1 зелёный, а проверено — ничего.
 - Реплики Гриши и Валеры от первого лица — в **женском роде** (`n210`: «Робот, я мимо шла…»), в третьем лице —
   «тётя Гриша», «курьерша». Голоса разведены (`speaker_id_node` на 28 фразах завёл ровно 4 профиля), поэтому шаги
   атрибуции (`n210`, `n304`–`n311`, `n306`) **не** помечаются «предел голосов»: их красный — находка по роботу.
-- Марафон гонять **только с `TTS_PROVIDER=minimax`** (раннер по умолчанию отдаёт `auto`, а Yandex-роли одного
-  регистра склеиваются, 0.84–0.92). В `*_acceptance_v1.json` это записано в `voice_provenance.tts = "minimax"`.
+- Марафон играет **только MiniMax**: раннер ставит `TTS_PROVIDER=minimax` сам (ADR-0134 §2.2). Yandex-роли одного
+  регистра склеиваются, 0.84–0.92. В `*_acceptance_v1.json` это записано в `voice_provenance.tts = "minimax"`.
 
 Голоса каста с #4086 есть и в **каталоге голосов робота** (`tts_voice_registry`): `Весельчак` (`English_Jovialman`),
 `Мудрый учёный` (`English_WiseScholar`), `Добрая бабушка` (`Chinese (Mandarin)_Gentle_Senior`), `Шёпот`
@@ -435,7 +435,7 @@ n711, n809).
 ```bash
 py -3 scripts/e2e/gen_night_marathon.py           # если правил сюжет
 py -3 scripts/e2e/gen_night_marathon.py --check   # JSON на диске == генератор и каждая реплика влезает в окно VAD (CI держит то же тестом)
-TTS_PROVIDER=minimax bash scripts/e2e/run_night_marathon.sh   # каст ролей — только MiniMax (§2)
+bash scripts/e2e/run_night_marathon.sh   # каст ролей — только MiniMax, раннер ставит его сам (§2)
 ```
 
 Раннер диспатчит акты **строго по порядку**, ждёт завершения каждого и
@@ -694,7 +694,7 @@ tools(56): clear_waypoints, compose_music, ..., stop_music, ...
 
 ### Архив артефактов прогонов (#4512)
 
-Артефакты GitHub Actions живут недолго: logs и timing — 7 дней, artifacts — 14, model — 30. После каждого марафона сохраняй их:
+Артефакты GitHub Actions живут недолго: logs — 7 дней, artifacts — 14. После каждого марафона сохраняй их:
 `python -X utf8 scripts/e2e/archive_e2e_artifacts.py --root <каталог вне репо> --since YYYY-MM-DD` (`--dry-run` — только список и сумма МБ).
 Скачанное пропускается, код возврата ненулевой при любой ошибке. Архив **не кладётся в репо**: в логах реплики живых людей (поэтому `recording` скрипт не берёт).
 
@@ -731,7 +731,7 @@ tools(56): clear_waypoints, compose_music, ..., stop_music, ...
 ### Офлайн-вердикты сбоя хода (#4512)
 
 Шаг workflow «Turn-failure verdicts» гонит лог `voice-assistant` акта (`/tmp/voice_e2e_<run>.log`, шаг «Collect robot logs»,
-окно 15 мин) через `scripts/dialog/turn_failures.py` (`scripts/ci/e2e/turn_failures_summary.py`): «робот глух» (`deaf`) и
+с начала прогона) через `scripts/dialog/turn_failures.py` (`scripts/ci/e2e/turn_failures_summary.py`): «робот глух» (`deaf`) и
 «ход без речи» (`no_speech`). В артефакт акта идёт `turn_failures.json` — только счётчики и коды причин, **без текстов реплик**
 (репо публичное); в лог — строка `E2E_SUMMARY turn_failures=deaf:N,no_speech:M` (`0` — сбоев нет, `unknown` — событий в логе
 нет, «0» было бы враньём). Раннер марафона читает её `marathon_summary_value` и пишет в `turn_failures.tsv` отчёта

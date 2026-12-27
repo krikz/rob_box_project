@@ -43,6 +43,7 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
@@ -521,6 +522,47 @@ def smoke(image: str) -> str:
     )
 
 
+# ── уборка диска ──────────────────────────────────────────────────────────────────────────────
+
+# Сколько дней образ консоли лежит на диске сборочной машины. Выкатка набора и откат на прежний берут консоль отсюда
+# (#6743), поэтому неделю они лежат; без уборки за неделю набралось 85 образов, 7,5 ГБ, при диске, занятом на 91 %.
+KEEP_LOCAL_DAYS = 7
+
+
+def stale_images(listing: str, used: set[str], now: datetime) -> list[str]:
+    """Образы консоли старше KEEP_LOCAL_DAYS, из которых не создан ни один контейнер.
+
+    `listing` — строки «имя, ID, время создания» через табуляцию; `used` — имена и ID образов контейнеров.
+    """
+    stale = []
+    for line in listing.splitlines():
+        name, image_id, created = line.split("\t")
+        # Время docker: «2026-12-20 06:33:00 +0300 MSK» — имя пояса лишнее.
+        age = now - datetime.strptime(created[:25], "%Y-%m-%d %H:%M:%S %z")
+        if age > timedelta(days=KEEP_LOCAL_DAYS) and not used & {name, image_id}:
+            stale.append(name)
+    return stale
+
+
+def drop_stale_images() -> None:
+    """Старые образы консоли — с диска. Сбой уборки сборку не красит: останется следующей."""
+    names = f"*/{REPOSITORY}:{SERVICE}-*-{arch_of(PLATFORM)}"
+    row = "{{.Repository}}:{{.Tag}}\t{{.ID}}\t{{.CreatedAt}}"
+    try:
+        listing = run(
+            ["docker", "image", "ls", "--no-trunc", "--filter", f"reference={names}", "--format", row], capture=True
+        )
+        containers = run(["docker", "ps", "--all", "--quiet"], capture=True).split()
+        used = ""
+        if containers:
+            used = run(["docker", "inspect", "--format", "{{.Image}} {{.Config.Image}}", *containers], capture=True)
+        stale = stale_images(listing, set(used.split()), datetime.now().astimezone())
+        if stale:
+            run(["docker", "image", "rm", *stale])
+    except SiteImageError as error:
+        print(f"::warning::старые образы консоли остались на диске: {error}", flush=True)
+
+
 # ── порядок работы ────────────────────────────────────────────────────────────────────────────
 
 
@@ -650,6 +692,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"::error::{error}", flush=True)
         return 1
 
+    drop_stale_images()
     text = summary_text(
         tag,
         name,

@@ -30,7 +30,7 @@ info:
     name: internal
   x-adr:
     id: "ADR-0011"
-    url: "docs/adr/0011-action-protocol.md"
+    url: "docs/adr/removed.md#0011-action-protocol"
   x-kanban:
     root: "t_6d0e1dfe"
     implementation: "t_21f11e76"

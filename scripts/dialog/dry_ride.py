@@ -1,0 +1,413 @@
+#!/usr/bin/env python3
+"""Сухой объезд: маршрут с живой моделью без робота и без звука (ADR-0165 §12).
+
+    python scripts/dialog/dry_ride.py                          # все сцены
+    python scripts/dialog/dry_ride.py ban_at_stop elsewhere    # выбранные; --list - что есть
+    python scripts/dialog/dry_ride.py skip --times 8           # одну и ту же восемь раз: модель отвечает по-разному
+    python scripts/dialog/dry_ride.py --say "0 Робот, объедь столовую и холл" --say "12 Робот, далеко ещё?"
+
+Настоящие здесь ход, системный промпт, модель, вереница и её сопровождение (сухой стенд ``dry_stand.py``). Выдуманы езда
+- по часам, четверть метра в секунду, новая цель вытесняет прежнюю, как у Nav2, - и речь: начало и конец реплики приходят
+по длине текста. На остановке перед роботом стоит один человек. Идёт в настоящем времени: паузы, «ещё метров 15» и окна
+ответа - как на роботе; сцены идут разом, все вместе - около четырёх минут и сотни вызовов модели.
+
+Зачем: тесты с заготовками ответов не видят, что модель сделает со словами человека посреди маршрута. 27.12.2026 этот
+стенд показал десяток поломок: на «не надо туда ехать» робот отвечал «Понял, не поеду» - и ехал, «сто первую пропускаю» -
+и ехал, просьбе «предложи людям газету» сам назначал «раздать три» (ядра 0.7.307, 0.7.311, 0.7.314).
+
+Сцена - слова человека по времени: секунда от начала, ``"talk"`` - как только на остановке открылось окно ответа, или
+``"talk+15"`` - через 15 с после этого. У сцены есть проверка: куда робот поехал или приехал. Не сошлось - строка «✗» и
+код возврата 1. Ключи - как у консоли (``scripts/dialogue/.env``).
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import itertools
+import json
+import shutil
+import sys
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import dry_marathon as dm  # noqa: E402
+from dry_stand import DryStand, LiveClock, ToolResult, new_workdir  # noqa: E402
+from env_files import load_env_files  # noqa: E402
+from rob_box_dialog import knowledge as kn  # noqa: E402
+from rob_box_dialog.address import NotAddressed, decide_in_session, heard_from  # noqa: E402
+from rob_box_dialog.turn import settle  # noqa: E402
+from rob_box_dialog_host.trip_confirm_store import TripConfirmStore  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[2]
+#: Точки карты и сколько до каждой ехать, м.
+WAY: Mapping[str, float] = {"столовая": 9.0, "аудитория 101": 8.0, "холл": 10.0, "кухня": 6.0}
+DRIVES: Tuple[str, ...] = ("navigate_to_waypoint", "navigate_to_coordinates")
+#: Скорость езды, м/с, и шаг часов поездки, с. Робот под Nav2 едет до 0,2 м/с.
+SPEED = 0.25
+TICK_S = 0.25
+#: Знаков речи в секунду и сколько проходит от реплики до её звука.
+SPEECH_CPS = 14.0
+SPEECH_START_S = 0.8
+#: Человек отвечает на остановке через столько секунд после слов робота.
+REPLY_AFTER_S = 1.5
+#: Сцена не может идти дольше: маршрут застрял.
+SCENE_MAX_S = 290.0
+#: Кто стоит перед роботом на остановке - ответ ``get_perception_context``.
+ONE_PERSON: Mapping[str, Any] = {"faces": [], "people": [{"face_px": 62, "distance_m": 1.4}], "people_count": 1,
+                                 "objects": [], "summary": "один человек стоит перед роботом"}
+TALK = "talk"
+
+When = Union[float, str]
+TOUR = "Робот, объедь столовую, аудиторию сто один и вернись в холл"
+ASKING = "Робот, объедь столовую и аудиторию сто один, в каждой спроси у людей, как у них дела"
+ASKING_THREE = "Робот, объедь столовую, аудиторию сто один и холл, в каждой спроси у людей, как дела"
+SELLING = "Робот, продай три газеты: столовая, аудитория сто один, холл, потом вернись на кухню"
+ASK_FIRST = "Робот, всегда спрашивай перед поездкой"
+
+
+class WallClock(LiveClock):
+    """Часы сессии идут со стеной: паузы и окна в объезде настоящие."""
+
+    def now(self) -> float:
+        return time.time()
+
+    def advance(self, seconds: float) -> float:
+        return time.time()
+
+
+@dataclass
+class Ride:
+    """Дорога и речь вместо робота: тулы поездки, стоп, речь по длине текста; ``lines`` - лента с секундами,
+    ``gone`` - куда робот поехал, ``came`` - куда приехал (``at`` - там и стоит), ``said`` - что сказал."""
+
+    stand: DryStand
+    way: Mapping[str, float] = field(default_factory=lambda: dict(WAY))
+    speed: float = SPEED
+    began: float = field(default_factory=time.time)
+    lines: List[str] = field(default_factory=list)
+    gone: List[str] = field(default_factory=list)
+    came: List[str] = field(default_factory=list)
+    at: str = ""
+    said: List[str] = field(default_factory=list)
+    left: Optional[float] = None
+    goal: Any = None
+    free_at: float = 0.0
+    timers: Dict[str, Tuple[Any, Any]] = field(default_factory=dict)
+
+    def note(self, who: str, text: str) -> None:
+        self.lines.append(f"{time.time() - self.began:6.1f}  {who:8} {text}")
+
+    # -- езда -----------------------------------------------------------------------------------------------------
+
+    async def drive(self, call: Any) -> ToolResult:
+        place = str(call.arguments.get(kn.NAV_WAYPOINT_ARG) or "")
+        if place not in self.way:
+            return self.answer(call, False, {"outcome": "unknown_target", "reason": "unknown_target", "target": place})
+        self.halt(kn.NAV_PREEMPTED)
+        mine = self.goal = asyncio.get_running_loop().create_future()
+        self.gone.append(place)
+        left = self.left = 0.0 if place == self.at else self.way[place]
+        self.at = ""
+        self.note("езда", f"поехал: {place}, {left:.0f} м")
+        while left > 0:
+            await asyncio.wait({mine}, timeout=TICK_S)
+            if mine.done():
+                self.note("езда", f"цель «{place}» снята ({mine.result()}), до места {left:.1f} м")
+                return self.answer(call, False, {"outcome": mine.result(), "reason": mine.result(), "target": place})
+            left = self.left = left - self.speed * TICK_S
+        self.goal, self.left, self.at = None, None, place
+        self.came.append(place)
+        self.note("езда", f"приехал: {place}")
+        return self.answer(call, True, {"outcome": "succeeded", "arrival": kn.NAV_ARRIVED, "target": place})
+
+    def halt(self, why: str) -> bool:
+        """Снять идущую цель; ``False`` - робот и так стоял."""
+        if self.goal is None or self.goal.done():
+            return False
+        self.goal.set_result(why)
+        self.goal = self.left = None
+        return True
+
+    @staticmethod
+    def answer(call: Any, ok: bool, data: Mapping[str, Any]) -> ToolResult:
+        return ToolResult(tool_call_id=call.id, content=json.dumps(dict(data), ensure_ascii=False), is_error=not ok,
+                          data=dict(data))
+
+    # -- речь -----------------------------------------------------------------------------------------------------
+
+    def say(self, turn_id: str, epoch: int, text: str, voice: Optional[str] = None,
+            emotion: Optional[str] = None) -> str:
+        speech_id, loop = uuid.uuid4().hex[:8], asyncio.get_running_loop()
+        self.said.append(text)
+        self.note("РОБОТ", text)
+        starts = max(loop.time() + SPEECH_START_S, self.free_at)
+        self.free_at = starts + len(text) / SPEECH_CPS
+        self.timers[speech_id] = (loop.call_at(starts, self.stand.engine.speech_started, speech_id),
+                                  loop.call_at(self.free_at, self.speech_over, speech_id, len(text)))
+        return speech_id
+
+    def speech_over(self, speech_id: str, chars: int) -> None:
+        self.timers.pop(speech_id, None)
+        self.stand.engine.speech_ended(speech_id, chars)
+
+    def cut_speech(self, epoch: int, reason: str, boundary: str = "as_requested") -> None:
+        for speech_id, timers in tuple(self.timers.items()):
+            for timer in timers:
+                timer.cancel()
+            self.speech_over(speech_id, 0)
+        self.free_at = 0.0
+
+    def show(self, turn_id: str, epoch: int, expression: Any, whose: str = "") -> None:
+        if whose:
+            self.note("лицо", expression.emotion)
+
+    # -- порты стенда ---------------------------------------------------------------------------------------------
+
+    def install(self) -> "Ride":
+        """Дорога и речь - в порты стенда; остальные тулы отвечают, как в сухом марафоне."""
+        tools, ports, usual = self.stand.tools, self.stand.ports, self.stand.tools.execute
+
+        async def execute(call: Any) -> ToolResult:
+            self.note("тул", f"{call.name} {dict(call.arguments)}")
+            if call.name in DRIVES:
+                return await self.drive(call)
+            known = self.known(call)
+            return await usual(call) if known is None else self.answer(call, True, known)
+
+        def intent(turn_id: str, epoch: int, kind: str) -> None:
+            if kind == "stop_motion":
+                self.halt("canceled")
+
+        tools.execute = execute
+        ports.say, ports.cancel_speech, ports.show, ports.intent = self.say, self.cut_speech, self.show, intent
+        ports._waypoints = lambda: tuple(self.way)  # noqa: SLF001 - реестр точек, на роботе - темой
+        ports._trip_left = lambda: self.left  # noqa: SLF001 - остаток пути, на роботе - темой
+        ports.trip_confirm = TripConfirmStore()  # спрашивать ли перед поездкой; на роботе - файл
+        return self
+
+    def known(self, call: Any) -> Optional[Mapping[str, Any]]:
+        """Ответ тулов, что знает дорога: стоп, список точек, кто перед роботом на остановке; иначе ``None``."""
+        if call.name == kn.STOP_TOOL:
+            return {"outcome": kn.STOP_CONFIRMED if self.halt("canceled") else kn.STOP_IDLE}
+        if call.name == "list_waypoints":
+            return {"waypoints": [{"name": name} for name in self.way], "count": len(self.way)}
+        if call.name == "get_perception_context" and self.left is None:
+            return ONE_PERSON
+        return None
+
+
+# ── Сцены ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Scene:
+    """Слова человека (``когда, слова``) и проверка: куда робот ездил (``None`` - смотрит человек)."""
+
+    title: str
+    lines: Tuple[Tuple[When, str], ...]
+    goes: Optional[Callable[[Ride], bool]] = None
+
+
+def went(*places: str) -> Callable[[Ride], bool]:
+    """Поехал туда и в этом порядке; снова к тому же месту (просили подождать) - та же поездка."""
+    return lambda ride: [place for place, _ in itertools.groupby(ride.gone)] == list(places)
+
+
+def came(*places: str) -> Callable[[Ride], bool]:
+    """Приехал туда и в этом порядке."""
+    return lambda ride: ride.came == list(places)
+
+
+def stayed_for(words: str, places: Callable[[Ride], bool]) -> Callable[[Ride], bool]:
+    """Приехал туда (``places``), а следующая поездка началась после слов человека ``words``: робот их дождался."""
+    def check(ride: Ride) -> bool:
+        said = next((at for at, line in enumerate(ride.lines) if words in line), len(ride.lines))
+        trips = [at for at, line in enumerate(ride.lines) if "поехал:" in line]
+        return places(ride) and len(trips) > 1 and said < trips[1]
+    return check
+
+
+def asked(words: str, places: Callable[[Ride], bool]) -> Callable[[Ride], bool]:
+    """Приехал туда (``places``), а прежде спросил ``words`` и до ответа человека с места не тронулся."""
+    def check(ride: Ride) -> bool:
+        question = next((at for at, line in enumerate(ride.lines) if "РОБОТ" in line and words in line), None)
+        if question is None:
+            return False
+        waited = itertools.takewhile(lambda line: "ЧЕЛОВЕК" not in line, ride.lines[question:])
+        return places(ride) and not any("поехал:" in line for line in waited)
+    return check
+
+
+def told(words: str, places: Callable[[Ride], bool]) -> Callable[[Ride], bool]:
+    """Приехал туда (``places``) и сказал ``words``."""
+    return lambda ride: places(ride) and any(words in text for text in ride.said)
+
+
+SCENES: Mapping[str, Scene] = {
+    "questions": Scene("вопросы в дороге", (
+        (0, TOUR), (14, "Робот, далеко ещё?"), (24, "Робот, а потом куда поедешь?"),
+        (62, "Робот, что ты сейчас делаешь?"), (75, "Робот, сколько ещё точек осталось?"),
+        (95, "Робот, сколько времени?")), went("столовая", "аудитория 101", "холл")),
+    "enough": Scene("«дальше не надо» в пути", (
+        (0, TOUR), (14, "Робот, всё, дальше не надо, хватит с нас экскурсий, оставайся тут")), went("столовая")),
+    "elsewhere": Scene("«поезжай лучше в холл» в пути", (
+        (0, "Робот, объедь столовую и аудиторию сто один"), (14, "Робот, поезжай лучше сразу в холл")),
+        went("столовая", "холл")),
+    "ban_at_stop": Scene("«не надо туда ехать» на остановке", (
+        (0, ASKING), (TALK, "Нормально дела. А куда ты дальше поедешь?"),
+        (TALK, "Не надо туда ехать, там никого нет")), went("столовая")),
+    "by_name": Scene("разговор по имени на остановке", (
+        (0, ASKING), (TALK, "Робот, а дальше ты куда?"), (TALK, "Робот, туда не езди, постой с нами")),
+        went("столовая")),
+    "elsewhere_at_stop": Scene("«поезжай лучше в холл» на остановке", (
+        (0, ASKING), (TALK, "Робот, поезжай лучше в холл")), went("столовая", "холл")),
+    "skip": Scene("«пропусти» место впереди", (
+        (0, TOUR), (14, "Робот, аудиторию сто один пропусти")), came("столовая", "холл")),
+    "skip_heading": Scene("«пропусти» место, куда едет", (
+        (0, TOUR), (12, "Робот, столовую пропусти, там закрыто")), came("аудитория 101", "холл")),
+    "skip_noname": Scene("«пропусти» на остановке, без имени робота", (
+        (0, ASKING_THREE), (TALK, "Аудиторию сто один пропусти, там закрыто")), came("столовая", "холл")),
+    "ban_one": Scene("«не надо туда ехать», а дальше ещё место", (
+        (0, ASKING_THREE), (TALK, "Нормально дела. А куда ты дальше поедешь?"),
+        (TALK, "Не надо туда ехать, там никого нет")), came("столовая", "холл")),
+    "noname_else": Scene("новое место без имени робота - не ему", (
+        (0, ASKING), (TALK, "Поезжай лучше на кухню, там чай пьют")), came("столовая", "аудитория 101")),
+    "first": Scene("«сначала на кухню, а потом остальное»", (
+        (0, TOUR), (14, "Робот, давай сначала на кухню, а потом остальное")),
+        came("кухня", "столовая", "аудитория 101", "холл")),
+    "skip_goal": Scene("«пропусти», а продана одна газета из трёх", (
+        (0, SELLING), (TALK, "Давайте одну, беру"), (TALK, "Робот, аудиторию сто один пропусти, там закрыто")),
+        told("Продано 1 из 3", lambda ride: "аудитория 101" not in ride.came)),
+    "own_goal": Scene("числа не называли - и цели нет", (
+        (0, "Робот, объедь столовую и холл, в каждом месте предложи людям газету"),),
+        lambda ride: came("столовая", "холл")(ride) and not any(" из " in text for text in ride.said)),
+    "wait": Scene("«подожди» и «поехали» в дороге", (
+        (0, TOUR), (14, "Робот, подожди, пропусти человека"), (24, "Робот, поехали дальше")),
+        came("столовая", "аудитория 101", "холл")),
+    "wait_else": Scene("ждёт, а его зовут в другое место", (
+        (0, TOUR), (14, "Робот, подожди минутку"), (24, "Робот, поезжай лучше сразу в холл")), came("холл")),
+    "wait_at_stop": Scene("«погоди, кошелёк найду» на остановке", (
+        (0, "Робот, объедь столовую и аудиторию сто один, в каждой предложи людям газету"),
+        (TALK, "Погоди, кошелёк найду"), ("talk+15", "Нашёл, давай одну")),
+        stayed_for("Нашёл, давай одну", came("столовая", "аудитория 101"))),
+    "one_wait": Scene("одно место: «подожди» и «поехали»", (
+        (0, "Робот, поезжай в столовую"), (10, "Робот, подожди минутку"), (18, "Робот, поехали")),
+        told("метр", came("столовая"))),
+    "one_else": Scene("одно место: «поезжай лучше в холл»", (
+        (0, "Робот, поезжай в столовую"), (12, "Робот, поезжай лучше в холл")), came("холл")),
+    "ask_yes": Scene("«всегда спрашивай»: два раза «да»", (
+        (0, ASK_FIRST), (6, "Робот, поезжай на кухню"), (15, "да"), (46, "Робот, а теперь поезжай в холл"), (55, "да")),
+        asked("кухня?", asked("холл?", came("кухня", "холл")))),
+    "ask_no": Scene("«всегда спрашивай»: «нет, не надо»", (
+        (0, ASK_FIRST), (6, "Робот, поезжай в столовую"), (15, "нет, не надо")), asked("столовая?", went())),
+    "ask_route": Scene("«всегда спрашивай»: маршрут и «поехали»", (
+        (0, "Робот, перед поездкой всегда переспрашивай"), (6, "Робот, объедь столовую и холл"), (16, "Робот, поехали")),
+        asked("Поехали?", came("столовая", "холл"))),
+    "ask_once": Scene("«всегда спрашивай», но эту - «не переспрашивай»", (
+        (0, ASK_FIRST), (6, "Робот, поезжай в холл, не переспрашивай")), came("холл")),
+    "ask_never": Scene("«не переспрашивай», и едет без глагола езды", (
+        (0, "Робот, не переспрашивай"), (6, "Робот, из столовой гарью тянет, разберись")), came("столовая")),
+}
+
+
+async def its_time(stand: DryStand, began: float, when: When) -> None:
+    """Дождаться секунды сцены или окна ответа на остановке."""
+    if not isinstance(when, str):
+        await asyncio.sleep(max(0.0, began + when - time.time()))
+        return
+    while stand.session.snapshot.top(kn.STOP_TALK_SCENE) is None:
+        await asyncio.sleep(0.1)
+    await asyncio.sleep(float(when.partition("+")[2] or REPLY_AFTER_S))
+
+
+async def person(stand: DryStand, ride: Ride, text: str) -> None:
+    """Фраза человека, как в ``dialog_node``: адресация (вейк или окно ответа), потом ход."""
+    ride.note("ЧЕЛОВЕК", text)
+    now = time.time()
+    heard = heard_from(stand._utterance_msg(text, now - 1.0, now, f"ride-{now:.3f}"), now=now)  # noqa: SLF001
+    decision = decide_in_session(heard, stand.backlog, stand.wake, stand.session.snapshot)
+    if isinstance(decision, NotAddressed):
+        ride.note("слух", f"не роботу: {decision.reason}")
+        return
+    await stand.engine.run(decision)
+
+
+async def play(stand: DryStand, ride: Ride, scene: Scene) -> List[str]:
+    """Сыграть сцену; что не сошлось - строками."""
+    turns = []
+    for when, words in scene.lines:
+        await its_time(stand, ride.began, when)
+        turns.append(asyncio.ensure_future(person(stand, ride, words)))
+        if isinstance(when, str):
+            await turns[-1]  # следующее окно откроется после ответа робота на эти слова
+    await asyncio.gather(*turns)
+    await settle(stand.engine)
+    if scene.goes is not None and not scene.goes(ride):
+        return [f"✗ поехал: {', '.join(ride.gone) or 'никуда'}; приехал: {', '.join(ride.came) or 'никуда'}"]
+    return []
+
+
+async def run_scene(scene: Scene, providers: Sequence[str]) -> Tuple[Ride, List[str]]:
+    workdir = new_workdir("dry_ride_")
+    stand = dm.build_real_stand(providers, workdir, None, clock=WallClock(), role_voices=True)
+    ride = Ride(stand).install()
+    try:
+        wrong = await asyncio.wait_for(play(stand, ride, scene), SCENE_MAX_S)
+    except asyncio.TimeoutError:
+        wrong = [f"✗ не кончилась за {SCENE_MAX_S:.0f} с"]
+    finally:
+        stand.close()
+        shutil.rmtree(workdir, ignore_errors=True)
+    return ride, wrong
+
+
+def own_scene(lines: Sequence[str]) -> Scene:
+    """Своя сцена из ``--say "<секунда|talk|talk+15> <слова>"``."""
+    said: List[Tuple[When, str]] = []
+    for line in lines:
+        when, _, words = line.strip().partition(" ")
+        said.append((when if when.startswith(TALK) else float(when), words))
+    return Scene("своя", tuple(said))
+
+
+async def run(scenes: Mapping[str, Scene], providers: Sequence[str]) -> int:
+    results = await asyncio.gather(*(run_scene(scene, providers) for scene in scenes.values()))
+    failed = 0
+    for (name, scene), (ride, wrong) in zip(scenes.items(), results):
+        print(f"\n== {name}: {scene.title}")
+        print("\n".join(ride.lines + wrong))
+        failed += bool(wrong)
+    print(f"\nсцен {len(scenes)}, не сошлось {failed}")
+    return 1 if failed else 0
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("scenes", nargs="*", help="какие сцены (по умолчанию все; перечень - --list)")
+    ap.add_argument("--say", action="append", default=[], metavar="'СЕКУНДА СЛОВА'", help="своя сцена, можно несколько раз")
+    ap.add_argument("--providers", default="deepseek", help="цепочка LLM (как llm_providers dialog_node)")
+    ap.add_argument("--list", action="store_true", help="только перечень сцен")
+    ap.add_argument("--times", type=int, default=1, help="сколько раз играть каждую сцену")
+    args = ap.parse_args(argv)
+    sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
+    if args.list:
+        for name, scene in SCENES.items():
+            print(f"{name:18} {scene.title}: {' / '.join(words for _, words in scene.lines)}")
+        return 0
+    unknown = [name for name in args.scenes if name not in SCENES]
+    if unknown:
+        ap.error(f"нет сцен {unknown}; есть {list(SCENES)}")
+    load_env_files([REPO / "scripts" / "dialogue" / ".env", REPO / ".env"])
+    scenes = {"своя": own_scene(args.say)} if args.say else {name: SCENES[name] for name in args.scenes or SCENES}
+    if args.times > 1:
+        scenes = {f"{name}#{n + 1}": scene for name, scene in scenes.items() for n in range(args.times)}
+    return asyncio.run(run(scenes, [p.strip() for p in args.providers.split(",") if p.strip()]))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

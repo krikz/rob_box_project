@@ -12,18 +12,19 @@
 | Словарь терминов | [CONTEXT.md](../CONTEXT.md) |
 | Решения товарища Шифу | [shifu-decisions.md](shifu-decisions.md) — «Как завещал товарищ Шифу», по датам и тегам |
 | Как вести Telegram-канал проекта | [process/telegram-channel.md](process/telegram-channel.md) — тон, частота, очередь постов `docs/channel/queue/`, приватность |
-| Студия канала: бриф агенту на отдельной машине | [process/channel-studio-brief.md](process/channel-studio-brief.md) — сам настраивается, раз в сутки собирает материал, черновики Шифу на кнопку (#4492) |
+| Студия канала: как устроена и как чинить | [runbooks/channel-studio.md](runbooks/channel-studio.md) — раз в сутки собирает материал, черновики Шифу на кнопку (#4492) |
 | Что за робот, быстрый старт | [README.md](../README.md), [guides/QUICK_START.md](guides/QUICK_START.md) |
 | Как устроена система целиком: платы, службы, топики, потоки данных | [architecture/SYSTEM_OVERVIEW.md](architecture/SYSTEM_OVERVIEW.md) |
 | Железо, батарея, сеть, три узла (Main / Vision / Sound Pi) | [architecture/HARDWARE.md](architecture/HARDWARE.md), [architecture/NETWORK_TOPOLOGY.md](architecture/NETWORK_TOPOLOGY.md) |
 | Как устроен диалог v2 целиком: микрофон → адресация → ход → речь → динамик | [architecture/dialog-v2-overview.md](architecture/dialog-v2-overview.md) |
+| Голос и слух робота: кто распознаёт, кто говорит, как добавить голос | [src/rob_box_voice/README.md](../src/rob_box_voice/README.md) |
 | Почему сделано так | [adr/](adr/) — решения |
 
 ## Основные каталоги
 
 | Каталог | Что там | Куда класть новое |
 |---|---|---|
-| [adr/](adr/) | решения: `NNNN-*` — общая серия; `AF-NNNN-*` — процесс агентов, **серия заморожена с 05.11.2026** (ADR-0162), новые процессные ADR — в общей серии | новое решение с вариантами и последствиями |
+| [adr/](adr/README.md) | действующие решения, списком по темам; снятые — строкой в [adr/removed.md](adr/removed.md) | решение, которое дорого менять и легко сломать по незнанию ([ADR-0181](adr/0181-adr-order.md)) |
 | [architecture/](architecture/) | как система устроена **сейчас**: железо, сеть, контракты, топики. `meta-quest-api.md` читает тест | правка существующего файла; новый — только если темы нет |
 | [research/](research/) | исследования и замеры, `YYYY-MM-DD-<тема>.md`; `jev/scenarios/acceptance.yaml` читают тест и скрипт | новое исследование; сырые выводы — в корневой `evidence/` |
 | [plans/](plans/) | планы эпиков; `2026-09-15-service-manifest.md` — опора CI-гарда | план активного эпика; закрыт эпик — в архив |
@@ -48,11 +49,9 @@
 |---|---|
 | [development/](development/) | разобран 22.12.2026: остались стандарты Docker, кеш сборки и субмодули, линтеры, стиль Python; остальное удалено. Они → `guides/` |
 | [deployment/](deployment/) | → `runbooks/` |
-| [api/](api/) | → `architecture/` |
-| [analysis/](analysis/), [investigations/](investigations/), [recon/](recon/); `diagnostics/` удалён 09.11.2026 (ADR-0163) | → `research/` или архив |
+| [analysis/](analysis/), [investigations/](investigations/) | → `research/` или архив |
 | [fixes/](fixes/) | остались только заметки, на которые ссылаются живые гайды и свежие исследования (Zenoh, LiDAR, NAV2); остальное удалено (ADR-0163). Новые не заводим — пишем в PR/issue |
 | [reports/](reports/) | остались только отчёты, на которые ссылаются код, CI или живые доки (Hailo DKMS, ReSpeaker, Zenoh, одометрия, интерфейсы нод, AI HAT); остальное удалено (ADR-0163). Новые не заводим — пишем в PR/issue |
-| [voice/](voice/) | ждёт решения (ADR-0163 §4); `grant/` удалён по решению Шифу 05.11 ([запись](shifu-decisions.md#d-20261105-remove-legacy)) |
 
 ## Spec-driven попытка — удалена (ADR-0163)
 

@@ -45,6 +45,6 @@ def test_the_tasks_are_a_section_of_the_tars_snapshot_next_to_the_journal():
     assert [ast.unparse(c) for c in _calls(build_host, "watch_robot_tasks")] == ["watch_robot_tasks(node)"]
     engine = next(n for n in ast.walk(build_host) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "TurnEngine")
     sections = next(k.value for k in engine.keywords if k.arg == "sections")
-    keys = [ast.literal_eval(key) for key in sections.body.keys]
-    assert keys == ["operator_journal", "robot_tasks"]
-    assert ast.unparse(sections.body.values[1]) == "robot_tasks.section()"
+    told = {key and ast.literal_eval(key): ast.unparse(value) for key, value in zip(sections.body.keys, sections.body.values)}
+    assert list(told) == [None, "operator_journal", "robot_tasks"] and told["robot_tasks"] == "robot_tasks.section()"
+    assert told[None] == "now_section()"  # какой сегодня день, ТАРС знает как и робот
