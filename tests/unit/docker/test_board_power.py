@@ -51,7 +51,7 @@ class Board:
         self.timers.append((seconds, action))
 
     def know(self, boards: dict[str, str]) -> None:
-        """Адреса плат: серверы поднимаются по одному, и адреса известны только после старта всех."""
+        """Соседи: серверы поднимаются по одному, их адреса известны только после старта всех."""
         self.power._others = {name: url for name, url in boards.items() if name != self.name}
 
     def run_timer(self) -> float:
@@ -134,12 +134,22 @@ def test_hil_lock_on_one_board_keeps_the_whole_robot_on(robot):
     assert terms(robot) == {"main": [], "vision": [], "sound": []}
 
 
-def test_whole_robot_goes_off_only_on_request_from_its_own_board(robot):
-    """Соседняя плата может погасить только эту плату: просьбу ко всему роботу принимает своя, 127.0.0.1."""
-    status, _ = robot["main"].power.post(board_power.ROBOT_PATH, b'{"reason": "x"}', "10.1.1.12")
-    assert status == 403 and terms(robot)["main"] == []
-    status, answer = robot["main"].power.post(board_power.BOARD_PATH, b'{"reason": "x", "after_s": 5}', "10.1.1.12")
-    assert (status, answer) == (200, {"host": "main", "after_s": 5.0})
+def test_only_the_boards_of_the_robot_can_switch_it_off(tmp_path):
+    """Порт агента открыт в сети робота: чужой ноутбук или страница в его браузере плату погасить не должны."""
+    lines, timers = [], []
+    boards = {"main": "http://10.1.1.10:9108", "sound": "http://10.1.1.12:9108"}
+    power = board_power.PowerOff(
+        "main", str(tmp_path / "power-off"), boards, later=lambda *timer: timers.append(timer), log=lines.append
+    )
+    ask = b'{"reason": "x", "after_s": 5}'
+
+    assert power.post(board_power.BOARD_PATH, ask, "10.1.1.50")[0] == 403
+    assert power.post(board_power.ROBOT_PATH, ask, "10.1.1.50")[0] == 403
+    assert power.post(board_power.ROBOT_PATH, ask, "10.1.1.12")[0] == 403, "весь робот - по просьбе со своей платы"
+    assert timers == [] and "чужого адреса 10.1.1.50" in lines[0]
+
+    assert power.post(board_power.BOARD_PATH, ask, "10.1.1.12") == (200, {"host": "main", "after_s": 5.0})
+    assert len(timers) == 1
 
 
 def test_second_request_does_not_move_the_deadline(robot):
@@ -181,7 +191,8 @@ def test_broken_request_is_refused(robot, body):
 
 
 def test_term_and_reason_are_kept_within_bounds(robot):
-    robot["main"].power.post(board_power.BOARD_PATH, json.dumps({"after_s": 9e9, "reason": "а\nб " * 200}).encode(), "")
+    ask = json.dumps({"after_s": 9e9, "reason": "а\nб " * 200}).encode()
+    robot["main"].power.post(board_power.BOARD_PATH, ask, board_power.OWN_ADDRESS)
     assert terms(robot)["main"] == [board_power.MAX_AFTER_S]
     line = robot["main"].lines[-1]
     assert "\n" not in line and len(line) < board_power.REASON_MAX + 60

@@ -10,7 +10,8 @@
       200 {"off": ["main", "sound", "vision"], "silent": [], "after_s": 12.0}
       409 {"refuse": "hil"}
 
-Агент спрашивает соседей, можно ли их гасить (``GET /power_off``), и передаёт им просьбу (``POST /power_off_board``).
+Агент спрашивает соседей, можно ли их гасить (``GET /power_off``), и передаёт им просьбу (``POST /power_off_board``):
+её плата принимает только от другой платы робота, иначе погасить его мог бы любой в этой сети.
 ``silent`` - платы, которые не ответили: они останутся включёнными. Хоть одна против - не гаснет ни одна. Причина
 отказа пока одна, ``hil``: стоит замок стенда, рядом с роботом никого, а включить его можно только кнопкой.
 
@@ -29,6 +30,7 @@ import http.client
 import json
 import os
 import threading
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple
@@ -53,6 +55,8 @@ BODY_MAX = 4096
 ROBOT_PATH = "/power_off"
 BOARD_PATH = "/power_off_board"
 PATHS = (ROBOT_PATH, BOARD_PATH)
+#: Своя плата: сеть у контейнеров робота - хоста.
+OWN_ADDRESS = "127.0.0.1"
 #: Замок стенда HIL: идёт проверка, рядом с роботом никого.
 REFUSE_HIL = "hil"
 
@@ -97,6 +101,7 @@ class PowerOff:
         self._host = host
         self._file = request_file
         self._others = {name: url for name, url in boards.items() if name != host}
+        self._known = {OWN_ADDRESS, *(urllib.parse.urlsplit(url).hostname for url in boards.values())}
         self._hil_lock = hil_lock
         self._call = call
         self._later = later
@@ -116,11 +121,10 @@ class PowerOff:
             seconds = min(max(float(ask.get("after_s", DEFAULT_AFTER_S)), 0.0), MAX_AFTER_S)
         except (AttributeError, TypeError, ValueError):
             return 400, {"error": "нужен JSON: reason, after_s"}
-        if path == BOARD_PATH:
-            return self._board(reason, seconds)
-        if client != "127.0.0.1":
-            return 403, {"error": "весь робот гаснет только по просьбе со своей платы"}
-        return self._robot(reason, seconds)
+        if client not in (self._known if path == BOARD_PATH else {OWN_ADDRESS}):
+            self._log(f"просьба с чужого адреса {client} отклонена: {reason}")
+            return 403, {"error": "робота гасят только его платы"}
+        return self._board(reason, seconds) if path == BOARD_PATH else self._robot(reason, seconds)
 
     def _refusal(self) -> str:
         return REFUSE_HIL if self._hil_lock and os.path.exists(self._hil_lock) else ""
