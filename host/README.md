@@ -29,6 +29,8 @@ host/
 │   ├── docker-logs/   # robbox-docker-log-repair: перед стартом docker обрезает хвост json-журналов контейнеров,
 │   │                  #   повреждённый обрывом питания, — иначе `docker logs` молча показывает старое (#5384)
 │   ├── needrestart/   # 50-robbox.conf: needrestart только перечисляет службы, сам не перезапускает (#5364)
+│   ├── power/         # robbox-power-off: плата гаснет по просьбе робота (файл /run/robbox/power-off), а не от
+│   │                  #   пропажи питания; ставит деплой (sync_host_files.sh), docs/runbooks/power-off.md
 │   ├── ssh/           # authorized_keys: кто входит на платы по ключу, один список на три (#5400);
 │   │                  #   10-ipqos-none.conf: sshd не метит свои пакеты (#5535); ставит деплой (sync_host_files.sh)
 │   └── sysctl/        # 60-robbox-arp.conf: на ARP отвечает только адаптер, на котором адрес, — роутер шлёт

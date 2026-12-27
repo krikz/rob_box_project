@@ -233,44 +233,100 @@ DISCHARGE_LOG = (
 WENT_DOWN_S = 2051
 
 
+def _every_second(log=DISCHARGE_LOG):
+    """Тот же ряд посекундно: между минутными строками вольты идут по прямой."""
+    for (at, volts, smoothed), (next_at, next_volts, next_smoothed) in zip(log, log[1:]):
+        for second in range(at, next_at):
+            share = (second - at) / (next_at - at)
+            yield second, volts + share * (next_volts - volts), smoothed + share * (next_smoothed - smoothed)
+
+
 def _replay(watch, log=DISCHARGE_LOG):
-    """Что и на какой минуте до отключения сказал бы робот."""
-    said = []
-    for at, volts, smoothed in log:
-        words = watch.step(volts, smoothed)
-        if words is not None:
-            said.append((round((WENT_DOWN_S - at) / 60), words))
-    return said
+    """Что робот сказал бы (секунда, слова) и на какой секунде стал бы гаснуть сам."""
+    said, off = [], []
+    for at, volts, smoothed in _every_second(log):
+        advice = watch.step(volts, smoothed, at)
+        if advice.words is not None:
+            said.append((at, advice.words))
+        if advice.power_off:
+            off.append(at)
+    return said, off
 
 
-def test_the_real_discharge_gives_two_warnings_in_time():
-    said = _replay(bs.DrainWatch())
-    assert [words for _, words in said] == [words for _, words in bs.WARNINGS]
-    first, last = (minutes for minutes, _ in said)
-    assert 10 <= first <= 13 and 4 <= last <= 6
+def test_the_real_discharge_gives_two_warnings_in_time_and_a_clean_end():
+    said, off = _replay(bs.DrainWatch())
+    assert [words for _, words in said] == [*(words for _, words in bs.WARNINGS), bs.EMPTY_WORDS]
+    first, last, empty = (at for at, _ in said)
+    assert len(off) == 1, 'платы просят погасить один раз'
+    # Слова обещают «минут через десять» и «через пять минут» - до того, как робот погаснет сам.
+    assert 9 * 60 <= off[0] - first <= 12 * 60
+    assert 4 * 60 <= off[0] - last <= 6 * 60
+    assert off[0] - empty == bs.EMPTY_GRACE_S
+    # Выключение трёх плат - до 13 с, голос гаснет ещё на 4 с позже: запас до пропажи питания не меньше полуминуты.
+    assert WENT_DOWN_S - off[0] >= 30 + 13 + 4
 
 
 def test_the_charger_ends_the_story_and_the_next_discharge_starts_a_new_one():
     watch = bs.DrainWatch()
     _replay(watch)
     # Провод виден по сырым вольтам сразу: сглаженные доползли бы до сорока за минуту.
-    assert watch.step(40.7, 36.8) == bs.CHARGING_AGAIN
-    assert watch.step(40.8, 37.2) is None
-    assert len(_replay(watch)) == 2
+    assert watch.step(40.7, 36.8, 3000.0) == bs.Advice(bs.CHARGING_AGAIN)
+    assert watch.step(40.8, 37.2, 3001.0) == bs.Advice()
+    said, off = _replay(watch)
+    assert len(said) == 3 and len(off) == 1
+
+
+def test_the_wire_put_in_after_the_last_words_keeps_the_robot_on():
+    """«Через полминуты выключусь. Вставьте провод» - вставили: выключаться не надо."""
+    watch = bs.DrainWatch()
+    assert watch.step(37.0, 37.0, 0.0) == bs.Advice()
+    assert watch.step(37.0, 37.0, bs.EMPTY_HOLD_S) == bs.Advice(bs.EMPTY_WORDS)
+    assert watch.step(40.7, 37.1, 40.0) == bs.Advice(bs.CHARGING_AGAIN)
+    assert not any(watch.step(40.8, 38.0, 41.0 + second).power_off for second in range(120))
+
+
+def test_after_the_last_words_only_the_wire_keeps_the_robot_on():
+    """Робот встал, вольты отпустило: слова уже сказаны, он гаснет в обещанный срок."""
+    watch = bs.DrainWatch()
+    watch.step(37.0, 37.0, 0.0)
+    watch.step(37.0, 37.0, 15.0)
+    assert [at for at in range(16, 200) if watch.step(37.8, 37.6, float(at)).power_off] == [15 + bs.EMPTY_GRACE_S]
+
+
+def test_a_short_sag_does_not_switch_the_robot_off():
+    watch = bs.DrainWatch()
+    assert watch.step(37.8, 37.84, 0.0).words == bs.WARNINGS[0][1]
+    dip = [watch.step(36.9, 37.1, 10.0 + second) for second in range(14)]
+    assert dip == [bs.Advice()] * 14
+    assert watch.step(37.8, 37.75, 25.0) == bs.Advice()
+    assert watch.step(36.9, 37.1, 26.0) == bs.Advice(), 'отсчёт пошёл заново'
 
 
 def test_nothing_is_said_on_the_wire_or_without_data():
     watch = bs.DrainWatch()
-    assert [watch.step(volts, volts) for volts in (41.1, 40.6, None, float('nan'), 0.0)] == [None] * 5
+    quiet = [watch.step(volts, volts, 0.0) for volts in (41.1, 40.6, None, float('nan'), 0.0)]
+    assert quiet == [bs.Advice()] * 5
+
+
+def test_a_bench_without_our_battery_is_left_alone():
+    """VESC от лабораторного блока или от USB: это не севшая батарея робота."""
+    watch = bs.DrainWatch()
+    assert {watch.step(volts, volts, 100.0 * at) for at, volts in enumerate((24.0, 24.0, 5.0, 5.0))} == {bs.Advice()}
 
 
 def test_a_robot_switched_on_almost_empty_says_only_the_last_warning():
     watch = bs.DrainWatch()
-    assert watch.step(37.2, 37.2) == bs.WARNINGS[-1][1]
-    assert watch.step(37.1, 37.1) is None
+    assert watch.step(37.5, 37.5, 0.0).words == bs.WARNINGS[-1][1]
+    assert watch.step(37.4, 37.4, 1.0) == bs.Advice()
+
+
+def test_a_robot_switched_on_empty_does_not_promise_five_minutes():
+    watch = bs.DrainWatch()
+    said = [watch.step(37.1, 37.1, float(at)).words for at in range(20)]
+    assert [words for words in said if words] == [bs.EMPTY_WORDS]
 
 
 def test_a_wobble_around_the_mark_is_said_once():
     watch = bs.DrainWatch()
-    assert watch.step(37.8, 37.84) == bs.WARNINGS[0][1]
-    assert [watch.step(volts, volts) for volts in (37.95, 37.84, 38.1, 37.8)] == [None] * 4
+    assert watch.step(37.8, 37.84, 0.0).words == bs.WARNINGS[0][1]
+    assert [watch.step(volts, volts, 1.0) for volts in (37.95, 37.84, 38.1, 37.8)] == [bs.Advice()] * 4

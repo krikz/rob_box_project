@@ -3,7 +3,8 @@
 
 Сторож (``container_alert.py`` на Sound Pi) не может спросить docker соседней Pi: между Pi нет ssh, а
 ``docker.sock`` наружу не выставляют. Поэтому на каждой Pi работает этот агент: читает ``docker.sock`` и отдаёт
-JSON. Только чтение, только ``GET``.
+JSON. Контейнеры он только читает. Единственное, что он делает, - выключает робота, когда его просят:
+``/power_off``, модуль ``board_power``.
 
 ``GET /containers`` — снимок::
 
@@ -65,6 +66,8 @@ import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
+
+import board_power
 
 DOCKER_SOCKET = "/var/run/docker.sock"
 PROJECT_LABEL = "com.docker.compose.project"
@@ -406,6 +409,7 @@ def make_handler(
     hil_lock: str,
     get: Callable[[str], Any] = docker_get,
     board: Callable[[], Dict[str, Any]] = read_board,
+    power: Optional[board_power.PowerOff] = None,
 ) -> type:
     class Handler(BaseHTTPRequestHandler):
         def _send(self, status: int, payload: Any) -> None:
@@ -424,6 +428,8 @@ def make_handler(
                 elif path == "/board":
                     # Без docker: плата отвечает о себе и тогда, когда docker лежит.
                     self._send(200, {"host": host, "time": time.time(), "board": board()})
+                elif path == "/power_off" and power is not None:
+                    self._send(*power.get())
                 elif path == "/health":
                     get("/version")
                     self._send(200, {"ok": True})
@@ -431,6 +437,13 @@ def make_handler(
                     self._send(404, {"error": "not found"})
             except Exception as exc:  # noqa: BLE001 — docker недоступен: сторож увидит 503 и посчитает узел молчащим
                 self._send(503, {"error": f"{type(exc).__name__}: {exc}"})
+
+        def do_POST(self) -> None:  # noqa: N802 — имя задаёт http.server
+            if power is None or self.path not in board_power.PATHS:
+                self._send(404, {"error": "not found"})
+                return
+            length = min(int(self.headers.get("Content-Length") or 0), board_power.BODY_MAX)
+            self._send(*power.post(self.path, self.rfile.read(length), self.client_address[0]))
 
         def log_message(self, *_args: Any) -> None:  # опрос раз в 30 с не должен заполнять лог контейнера
             return None
@@ -447,8 +460,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 2
     port = int(os.environ.get("HEALTH_AGENT_PORT") or DEFAULT_PORT)
     hil_lock = os.environ.get("HEALTH_AGENT_HIL_LOCK", "")
-    server = ThreadingHTTPServer(("0.0.0.0", port), make_handler(host, project, hil_lock))
-    print(f"container_agent: host={host} project={project} port={port} hil_lock={hil_lock or '-'}", flush=True)
+    power = board_power.from_env(host, hil_lock, os.environ)
+    server = ThreadingHTTPServer(("0.0.0.0", port), make_handler(host, project, hil_lock, power=power))
+    print(
+        f"container_agent: host={host} project={project} port={port} hil_lock={hil_lock or '-'}"
+        f" power_off={'да' if power else 'нет'}",
+        flush=True,
+    )
     traffic = TrafficRate()
     threading.Thread(
         target=log_board_forever, args=(lambda: read_state(project, traffic),), name="board-log", daemon=True

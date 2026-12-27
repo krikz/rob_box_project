@@ -24,7 +24,8 @@
 устарело) -> ``present=False`` и ``NaN`` в числовых полях.
 
 Предупреждения (``DrainWatch``). 27.12.2026 робот простоял без провода 34 минуты и погас
-молча: пороги ждали 20 %, а платы гасли при 31 %. Теперь он говорит заранее, вслух и в чат.
+молча: пороги ждали 20 %, а платы гасли при 31 %. Теперь он говорит заранее, вслух и в чат,
+а за минуту до конца гасит платы сам: пропажа питания посреди записи портит карты памяти.
 """
 
 from __future__ import annotations
@@ -169,31 +170,74 @@ class VoltageLog:
         return line
 
 
-#: Предупреждения: (за сколько минут до отключения плат, какими словами). Минуты - по замеру стоящего робота
-#: (``rob_box_core.battery``), в езде выйдет раньше. За двенадцать успеть дойти с проводом, за пять - добежать.
+#: Предупреждения: (за сколько минут до пропажи питания, какими словами). Минуты - по замеру стоящего робота
+#: (``rob_box_core.battery``), в езде выйдет раньше. За двенадцать успеть дойти с проводом, за шесть - добежать.
+#: Сам робот гаснет минутой раньше, чем пропадёт питание, отсюда «через пять минут» за шесть.
 WARNINGS = (
     (12.0, 'Батарея садится: минут через десять я выключусь. Поставьте меня на зарядку.'),
-    (5.0, 'Батарея почти пустая, через пять минут выключусь. Вставьте провод зарядки.'),
+    (6.0, 'Батарея почти пустая, через пять минут выключусь. Вставьте провод зарядки.'),
 )
+#: За столько минут до пропажи питания робот выключается сам: на слова и на платы уходит около минуты.
+EMPTY_MINUTES = 2.0
+EMPTY_WORDS = ('Батарея кончилась, через полминуты выключусь. Вставьте провод зарядки. '
+               'Не успеете - потом включите меня кнопкой.')
+#: Столько батарея остаётся пустой до этих слов: просадка на трогании робота не гасит.
+EMPTY_HOLD_S = 15.0
+#: От слов до выключения: успеть вставить провод.
+EMPTY_GRACE_S = 30.0
+#: Ниже - не батарея робота, а стенд или шина без неё: платы гаснут при 36,7 В.
+NOT_OUR_BATTERY_V = 33.0
 #: Провод вставили после предупреждения: слышно, что контакт есть.
 CHARGING_AGAIN = 'Спасибо, заряжаюсь.'
 
 
+class Advice(NamedTuple):
+    """Что делать с разрядом сейчас: сказать ``words`` и погасить ли платы."""
+
+    words: Optional[str] = None
+    power_off: bool = False
+
+
 class DrainWatch:
-    """Когда сказать о батарее: каждое предупреждение - один раз, пока робот не вернётся на зарядку."""
+    """Когда сказать о батарее и когда выключиться. Каждое слово - один раз, пока робот не вернётся на зарядку."""
 
     def __init__(self):
         """Начать со знания «ничего ещё не сказано»."""
-        self._said = math.inf  # минуты последнего сказанного предупреждения
+        self._forget()
 
-    def step(self, volts, smoothed) -> Optional[str]:
-        """Что сказать сейчас (``None`` - ничего): остаток - по сглаженным вольтам, провод виден сразу по сырым."""
+    def _forget(self) -> None:
+        self._said = math.inf  # минуты последнего сказанного предупреждения
+        self._empty_since: Optional[float] = None
+        self._off_at: Optional[float] = None  # когда гасить платы; просьба уже ушла - бесконечность
+
+    def step(self, volts, smoothed, now_s: float) -> Advice:
+        """Что делать сейчас: остаток - по сглаженным вольтам, провод виден сразу по сырым."""
         if on_charger(volts):
-            warned, self._said = self._said < math.inf, math.inf
-            return CHARGING_AGAIN if warned else None
+            warned = self._said < math.inf
+            self._forget()
+            return Advice(CHARGING_AGAIN if warned else None)
+        if self._off_at is not None:  # слова сказаны: отменяет их только провод
+            due = now_s >= self._off_at
+            if due:
+                self._off_at = math.inf
+            return Advice(power_off=due)
         left = minutes_left(smoothed)
-        due = [warning for warning in WARNINGS if left is not None and left <= warning[0] < self._said]
+        if left is None or smoothed < NOT_OUR_BATTERY_V:
+            return Advice()
+        if left <= EMPTY_MINUTES:
+            return self._empty(now_s)
+        self._empty_since = None
+        due = [warning for warning in WARNINGS if left <= warning[0] < self._said]
         if not due:
-            return None
+            return Advice()
         self._said, words = min(due)  # включили уже севшим - сразу последнее, а не оба подряд
-        return words
+        return Advice(words)
+
+    def _empty(self, now_s: float) -> Advice:
+        """Батарея пуста: продержалась ``EMPTY_HOLD_S`` - сказать и назначить выключение."""
+        if self._empty_since is None:
+            self._empty_since = now_s
+        if now_s - self._empty_since < EMPTY_HOLD_S:
+            return Advice()
+        self._said, self._off_at = 0.0, now_s + EMPTY_GRACE_S
+        return Advice(EMPTY_WORDS)

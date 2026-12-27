@@ -123,7 +123,7 @@ ZENOH_SESSION_CONFIG_URI=/tmp/zenoh_session_config.json5
 | 7447 | все платы, только проводной адрес | Роутер Zenoh |
 | 8000 | все платы | Состояние роутера Zenoh по HTTP; на Main Pi через него работает `F: Update Robot` |
 | 8080 | все платы | Метрики контейнеров, cAdvisor |
-| 9108 | все платы | Здоровье контейнеров, `health-agent`: `/containers`, `/health` |
+| 9108 | все платы | Здоровье контейнеров, `health-agent`: `/containers`, `/health`. Он же [выключает робота](../runbooks/power-off.md): `/power_off` |
 | 9100, 9101, 9102 | Sound Pi | Метрики `dialog_node`, `telegram-bot`, `supercollider` |
 | 9110, 9111, 9112, 9113 | Sound Pi | Метрики `tts_node`, `stt_node`, `speaker_id_node`, `audio_node` |
 

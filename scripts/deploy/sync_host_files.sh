@@ -95,6 +95,11 @@
 #  15. sudo без пароля. host/common/sudo/robbox-ros2 → /etc/sudoers.d/ (#5400): выкатка получает на плате права root
 #      без пароля. До замены файл читает visudo: с ошибкой в /etc/sudoers.d sudo на плате может перестать работать,
 #      а поправить её без sudo нечем. Правило видит только root, поэтому и сравнение идёт через sudo.
+#  16. Чистое выключение робота. host/common/power/robbox-power-off.path и .service → /etc/systemd/system/; затем
+#      `systemctl daemon-reload`. Юнит .path ждёт файл-просьбу /run/robbox/power-off от агента здоровья, .service
+#      гасит плату (`systemctl poweroff`): робот выключается словами и сам, когда батарея на исходе (#5396). При
+#      первой установке .path включается и сразу запускается. Позже скрипт его не включает и не выключает;
+#      изменённый перезапускается, только если он работает.
 #
 # Юнит и агента, которых на плате нет, скрипт не ставит: первая установка —
 # дело scripts/setup/setup_node.sh. Файл needrestart ставится и тогда, когда его
@@ -109,7 +114,7 @@
 # обновляется, только если оно на плате уже стоит: первый раз его ставит setup_node.sh. Юнит ровной
 # отправки ставится и тогда, когда его на плате ещё нет (признак — программа /usr/sbin/tc). Файл ARP
 # ставится, если на плате есть каталог /etc/sysctl.d. Запись загрузки — если ядро платы считает давление
-# (/proc/pressure/io). Ключи ssh — если на плате есть каталог /home/ros2. Правило sudo — если есть /etc/sudoers.d;
+# (/proc/pressure/io). Юниты выключения — всегда. Ключи ssh — если на плате есть каталог /home/ros2. Правило sudo — если есть /etc/sudoers.d;
 # первый раз его ставит setup_node.sh или человек с паролем: docs/runbooks/ssh-keys.md, раздел 8.
 #
 # Параметры:
@@ -204,6 +209,8 @@ AUTHORIZED_KEYS_DST="$AUTHORIZED_KEYS_HOME/.ssh/authorized_keys"
 SUDO_RULE_SRC="$REPO/host/common/sudo/robbox-ros2"
 SUDO_RULE_DIR="$root/etc/sudoers.d"
 SUDO_RULE_DST="$SUDO_RULE_DIR/robbox-ros2"
+POWER_OFF_SRC="$REPO/host/common/power"
+POWER_OFF_UNITS=(robbox-power-off.path robbox-power-off.service)
 
 pending=0
 synced=0
@@ -1147,6 +1154,63 @@ sync_sudo_rule() {
     echo "  установлено $SUDO_RULE_DST: sudo у ros2 не спрашивает пароль"
 }
 
+# Какие юниты выключения не совпадают с чекаутом.
+power_off_differs() {
+    local differs="" unit
+    for unit in "${POWER_OFF_UNITS[@]}"; do
+        if ! cmp -s "$POWER_OFF_SRC/$unit" "$SYSTEMD_DIR/$unit"; then
+            differs="${differs:+$differs, }$unit"
+        fi
+    done
+    printf '%s' "$differs"
+}
+
+sync_power_off() {
+    local name="чистое выключение robbox-power-off" differs first_install=0 unit
+    if [ ! -f "$POWER_OFF_SRC/robbox-power-off.path" ]; then
+        echo "= $name: в чекауте нет host/common/power/robbox-power-off.path — пропуск"
+        return 0
+    fi
+    differs="$(power_off_differs)"
+    if [ -z "$differs" ]; then
+        echo "= $name: совпадает с чекаутом"
+        return 0
+    fi
+    if [ ! -f "$SYSTEMD_DIR/robbox-power-off.path" ]; then
+        first_install=1
+        echo "~ $name: на плате нет — по просьбе робота она не погаснет, только от пропажи питания"
+    else
+        echo "~ $name: отличается от чекаута ($differs)"
+    fi
+    if [ "$apply" -ne 1 ]; then
+        pending=$((pending + 1))
+        return 0
+    fi
+    for unit in "${POWER_OFF_UNITS[@]}"; do
+        if ! as_root install -m 0644 "$POWER_OFF_SRC/$unit" "$SYSTEMD_DIR/$unit"; then
+            echo "✗ $name: установка $unit не удалась" >&2
+            return 1
+        fi
+    done
+    if ! as_root systemctl daemon-reload; then
+        echo "✗ $name: файлы установлены, но systemctl daemon-reload не удался" >&2
+        return 1
+    fi
+    if [ "$first_install" -eq 1 ]; then
+        if ! as_root systemctl enable --now robbox-power-off.path; then
+            echo "✗ $name: файлы установлены, но robbox-power-off.path не запустился" >&2
+            return 1
+        fi
+        echo "  установлены ${POWER_OFF_UNITS[*]}; robbox-power-off.path включён и ждёт просьбы робота"
+    elif ! as_root systemctl try-restart robbox-power-off.path; then
+        echo "✗ $name: файлы обновлены, но systemctl try-restart не удался" >&2
+        return 1
+    else
+        echo "  обновлены ${POWER_OFF_UNITS[*]}; robbox-power-off.path не включался и не выключался"
+    fi
+    synced=$((synced + 1))
+}
+
 sync_unit || failed=$((failed + 1))
 sync_agent || failed=$((failed + 1))
 sync_needrestart || failed=$((failed + 1))
@@ -1162,9 +1226,10 @@ sync_boot_trace || failed=$((failed + 1))
 sync_masked_units || failed=$((failed + 1))
 sync_authorized_keys || failed=$((failed + 1))
 sync_sudo_rule || failed=$((failed + 1))
+sync_power_off || failed=$((failed + 1))
 
 if [ "$failed" -ne 0 ]; then
-    echo "sync_host_files: не удалось привести к чекауту: $failed из 15. Плата работает на прежних файлах" >&2
+    echo "sync_host_files: не удалось привести к чекауту: $failed из 16. Плата работает на прежних файлах" >&2
     exit 1
 fi
 if [ "$pending" -ne 0 ]; then

@@ -1,7 +1,7 @@
 """scripts/deploy/sync_host_files.sh: юнит автозапуска, агент chuangong, настройка needrestart, срок старта
 containerd, таймер часов, починка журналов контейнеров, файл sshd, настройки chrony, правило udev платы датчиков,
-юнит ровной отправки TCP, настройка ARP, список ключей ssh и правило sudo на плате следуют чекауту (#4375, #5324,
-#5349, #5364, #5384, #5400, #5535, #5611, #5711, #5952).
+юнит ровной отправки TCP, настройка ARP, список ключей ssh, правило sudo и юниты чистого выключения на плате следуют
+чекауту (#4375, #5324, #5349, #5364, #5384, #5396, #5400, #5535, #5611, #5711, #5952).
 
 Скрипт идёт по-настоящему, через bash, на «плате» в каталоге теста (``--root``). ``systemctl``, ``sshd``, ``udevadm``,
 ``sysctl``, ``ip``, ``ping`` и ``visudo`` подменены в PATH и пишут свои аргументы в журнал; повышения прав нет.
@@ -39,6 +39,8 @@ TCP_PACING_SRC = REPO / "host" / "main" / "net" / TCP_PACING_UNIT
 ARP_SYSCTL_SRC = REPO / "host" / "common" / "sysctl" / "60-robbox-arp.conf"
 AUTHORIZED_KEYS_SRC = REPO / "host" / "common" / "ssh" / "authorized_keys"
 SUDO_RULE_SRC = REPO / "host" / "common" / "sudo" / "robbox-ros2"
+POWER_OFF_SRC = REPO / "host" / "common" / "power"
+POWER_OFF_UNITS = ("robbox-power-off.path", "robbox-power-off.service")
 pytestmark = pytest.mark.skipif(os.name != "posix" or shutil.which("bash") is None, reason="нужен bash и POSIX")
 
 OLD_UNIT = "[Service]\nExecStart=/usr/bin/docker compose up -d --pull never\n"
@@ -295,6 +297,9 @@ class Board:
             (self.bin / name).chmod(0o755)
         self.log.write_text("", encoding="utf-8")
         self.env.write_text(BOARD_ENV, encoding="utf-8")
+        # Юниты выключения выкатка ставит на любую плату: они уже стоят, пока тест не уберёт.
+        for unit in POWER_OFF_UNITS:
+            shutil.copy(POWER_OFF_SRC / unit, self.systemd / unit)
 
     def install_unit(self, text: str | None = None) -> None:
         source = REPO / "host" / self.role / f"robbox-{self.role}.service"
@@ -422,6 +427,10 @@ class Board:
             self.boot_trace_script.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(BOOT_TRACE_SRC / "robbox-boot-trace.sh", self.boot_trace_script)
             shutil.copy(BOOT_TRACE_SRC / BOOT_TRACE_UNIT, self.systemd / BOOT_TRACE_UNIT)
+
+    def power_off_matches(self) -> bool:
+        files = [(POWER_OFF_SRC / unit, self.systemd / unit) for unit in POWER_OFF_UNITS]
+        return all(target.exists() and source.read_bytes() == target.read_bytes() for source, target in files)
 
     def boot_trace_matches(self) -> bool:
         files = [
@@ -628,7 +637,7 @@ def test_failed_unit_install_is_an_error_and_the_agent_is_still_synced(tmp_path)
     assert "установка не удалась" in result.stderr
     assert board.unit.read_text(encoding="utf-8") == OLD_UNIT
     assert board.agent_files() == checkout_agent(), "сбой одного файла не оставляет второй отставшим"
-    assert "не удалось привести к чекауту: 1 из 15" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 16" in result.stderr
 
 
 def test_failed_daemon_reload_is_an_error(tmp_path):
@@ -765,7 +774,7 @@ def test_failed_needrestart_install_is_an_error_and_the_rest_is_still_synced(tmp
 
     assert result.returncode == 1
     assert "needrestart 50-robbox.conf: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 15" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 16" in result.stderr
     assert not board.needrestart.exists()
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
 
@@ -865,7 +874,7 @@ def test_failed_containerd_timeout_install_is_an_error_and_the_rest_is_still_syn
 
     assert result.returncode == 1
     assert "containerd 10-robbox-start-timeout.conf: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 15" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 16" in result.stderr
     assert not board.containerd_timeout.exists()
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
 
@@ -971,7 +980,7 @@ def test_failed_clock_timer_start_is_an_error(tmp_path):
 
     assert result.returncode == 1
     assert "таймер не включился" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 15" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 16" in result.stderr
 
 
 def test_docker_log_repair_is_installed_and_enabled_on_a_board_that_has_docker(tmp_path):
@@ -1062,7 +1071,7 @@ def test_failed_docker_log_repair_enable_is_an_error(tmp_path):
 
     assert result.returncode == 1
     assert "юнит не включился" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 15" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 16" in result.stderr
 
 
 @pytest.mark.parametrize("role", ["main", "vision", "sound"])
@@ -1154,7 +1163,7 @@ def test_boot_trace_unit_that_does_not_switch_on_is_an_error(tmp_path):
 
     assert result.returncode == 1
     assert "юнит не включился" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 15" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 16" in result.stderr
 
 
 def test_sshd_file_stops_the_marking_and_sets_nothing_else() -> None:
@@ -1283,7 +1292,7 @@ def test_settings_that_sshd_rejects_do_not_stay_on_the_board(tmp_path):
 
     assert result.returncode == 1
     assert "sshd -t не принял настройки с новым файлом; на плате возвращено прежнее состояние" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 15" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 16" in result.stderr
     assert not board.sshd_ipqos.exists()
     assert "systemctl reload ssh" not in board.calls("systemctl"), "работающий sshd непринятых настроек не читает"
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
@@ -1374,7 +1383,7 @@ def test_failed_sshd_file_install_is_an_error_and_the_rest_is_still_synced(tmp_p
 
     assert result.returncode == 1
     assert "sshd 10-ipqos-none.conf: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 15" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 16" in result.stderr
     assert not board.sshd_ipqos.exists()
     assert board.calls("sshd") == [], "файл не встал: проверять и перечитывать нечего"
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
@@ -1535,7 +1544,7 @@ def test_chrony_conf_written_for_another_role_is_an_error_and_is_not_touched(tmp
 
     assert result.returncode == 1
     assert "настройки chrony: файл на плате написан для роли «main», а плата — sound; файл не тронут" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 15" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 16" in result.stderr
     assert board.chrony_conf.read_text(encoding="utf-8") == for_main
     assert board.calls() == []
 
@@ -1557,7 +1566,7 @@ def test_settings_that_chronyd_rejects_bring_the_previous_file_back_and_chrony_r
 
     assert result.returncode == 1
     assert "chrony с новыми настройками не стартовал; прежний файл возвращён, chrony стартовал с ним" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 15" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 16" in result.stderr
     assert board.chrony_conf.read_text(encoding="utf-8") == old
     # Второй запуск — `restart`, а не `try-restart`: после неудачного старта служба уже не работает.
     assert board.calls("systemctl") == [
@@ -1603,7 +1612,7 @@ def test_failed_chrony_conf_install_is_an_error_and_the_rest_is_still_synced(tmp
 
     assert result.returncode == 1
     assert "настройки chrony: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 15" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 16" in result.stderr
     assert board.chrony_conf.read_text(encoding="utf-8") == old
     assert "systemctl restart chrony" not in board.calls("systemctl"), "файл не встал: перезапускать нечего"
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
@@ -1720,7 +1729,7 @@ def test_failed_sensor_hub_rule_install_is_an_error_and_the_rest_is_still_synced
 
     assert result.returncode == 1
     assert "udev 99-robbox-sensor-hub.rules: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 15" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 16" in result.stderr
     assert board.sensor_hub_udev.read_text(encoding="utf-8") == BOARD_SENSOR_HUB_RULE
     assert board.calls("udevadm") == [], "правила не перечитываются, если файл не установлен"
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
@@ -1868,7 +1877,7 @@ def test_failed_pacing_unit_install_is_an_error_and_the_rest_is_still_synced(tmp
 
     assert result.returncode == 1
     assert f"ровная отправка {TCP_PACING_UNIT}: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 15" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 16" in result.stderr
     assert not board.tcp_pacing.exists()
     assert f"systemctl enable --now {TCP_PACING_UNIT}" not in board.calls("systemctl"), "нет файла — нечего включать"
     assert board.unit.read_bytes() == (REPO / "host/main/robbox-main.service").read_bytes()
@@ -1993,7 +2002,7 @@ def test_arp_file_the_kernel_did_not_take_is_rolled_back(tmp_path, env, reason):
     assert result.returncode == 1
     assert reason in result.stderr, result.stderr
     assert "прежний файл и прежние значения ядра возвращены" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 15" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 16" in result.stderr
     assert board.arp_sysctl.read_text(encoding="utf-8") == "# прежний файл\nnet.ipv4.conf.all.arp_ignore = 0\n"
     assert (board.kernel("arp_ignore"), board.kernel("arp_announce")) == ("0", "0")
     assert board.calls("ping") == [], "шлюз не спрашивают, если настройка не встала"
@@ -2140,7 +2149,7 @@ def test_failed_masking_is_an_error(tmp_path, env, message):
 
     assert result.returncode == 1
     assert message in result.stderr
-    assert "не удалось привести к чекауту: 1 из 15" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 16" in result.stderr
 
 
 # -- 14. ключи ssh (#5400) ----------------------------------------------------------------------------------------
@@ -2282,7 +2291,7 @@ def test_rejected_key_list_leaves_the_board_as_it_was(tmp_path, args):
 
     assert result.returncode == 1
     assert "✗ ключи ssh authorized_keys: " in result.stderr
-    assert "не удалось привести к чекауту: 1 из 15" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 16" in result.stderr
     assert board.authorized_keys.read_text(encoding="utf-8") == "прежний список\n"
     assert [path.name for path in board.authorized_keys.parent.iterdir()] == ["authorized_keys"]
 
@@ -2335,7 +2344,7 @@ def test_sudo_rule_that_visudo_rejects_does_not_reach_the_board(tmp_path):
     assert result.returncode == 1
     assert "syntax error" in result.stderr, "причину называет visudo"
     assert "правило sudo robbox-ros2: visudo не принял файл из чекаута — на плате прежнее" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 15" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 16" in result.stderr
     assert board.sudo_rule.read_text(encoding="utf-8") == before
 
 
@@ -2382,3 +2391,66 @@ def test_board_without_sudoers_directory_is_left_alone(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "правило sudo robbox-ros2: на плате нет /etc/sudoers.d — пропуск" in result.stdout
     assert board.calls() == []
+
+
+# --- шаг 16: чистое выключение робота --------------------------------------------------------------------------
+
+
+def power_off_board(tmp_path, installed: bool = False) -> Board:
+    """Плата, на которой юнит и агент стоят; юниты выключения — только с ``installed``."""
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    if not installed:
+        for unit in POWER_OFF_UNITS:
+            (board.systemd / unit).unlink()
+    return board
+
+
+def test_power_off_units_are_installed_and_start_waiting_at_once(tmp_path):
+    """Ждать просьбы плата начинает сразу, а не со следующей загрузки."""
+    board = power_off_board(tmp_path)
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert board.power_off_matches()
+    assert board.calls() == ["systemctl daemon-reload", "systemctl enable --now robbox-power-off.path"]
+    assert "robbox-power-off.path включён и ждёт просьбы робота" in result.stdout
+    assert "приведено к чекауту: 1" in result.stdout
+
+
+def test_show_names_the_missing_power_off_units_and_writes_nothing(tmp_path):
+    board = power_off_board(tmp_path)
+
+    result = board.run()
+
+    assert result.returncode == 0, result.stderr
+    assert "чистое выключение robbox-power-off: на плате нет" in result.stdout
+    assert "Расхождений: 1" in result.stdout
+    assert not any((board.systemd / unit).exists() for unit in POWER_OFF_UNITS)
+    assert board.calls() == []
+
+
+def test_changed_power_off_unit_is_updated_and_a_stopped_one_stays_stopped(tmp_path):
+    """Юнит останавливают, чтобы проверить просьбу, не гася плату: выкатка его не запускает (``try-restart``)."""
+    board = power_off_board(tmp_path, installed=True)
+    (board.systemd / "robbox-power-off.service").write_text("[Service]\nExecStart=/bin/true\n", encoding="utf-8")
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert "отличается от чекаута (robbox-power-off.service)" in result.stdout
+    assert board.power_off_matches()
+    assert board.calls() == ["systemctl daemon-reload", "systemctl try-restart robbox-power-off.path"]
+
+
+def test_power_off_unit_that_does_not_start_is_an_error(tmp_path):
+    # В имени теста нет слова «enable»: подменённый sudo отказывает по подстроке, а путь каталога берёт имя теста.
+    board = power_off_board(tmp_path)
+
+    result = board.run("--apply", SYNC_HOST_SUDO="fake-sudo", FAKE_SUDO_FAIL="enable")
+
+    assert result.returncode == 1
+    assert "robbox-power-off.path не запустился" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 16" in result.stderr

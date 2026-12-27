@@ -108,7 +108,7 @@ graph LR
 | `teleop` | `teleop` | — | Пульт: приёмник SBUS → скорость и замок пульта |
 | `proximity-guard` | `proximity-guard` | — | Останавливает перед препятствием; мигалка, писк и «Осторожно!» на подъезде |
 | `followpath-watchdog` | `followpath-watchdog` | — | Снимает осиротевший проезд и цели при потере локализации; доворот на месте у цели |
-| `health-agent` | `health-agent` | — | Отдаёт состояние контейнеров платы по HTTP, без ROS |
+| `health-agent` | `health-agent` | — | Отдаёт состояние контейнеров платы по HTTP, гасит плату по просьбе; без ROS |
 | `cadvisor` | `cadvisor` | `monitoring` | Метрики контейнеров для Prometheus |
 | `promtail` | `promtail` | `monitoring` | Логи контейнеров в Loki |
 
@@ -138,7 +138,7 @@ graph LR
 | `vision-hailo` | `vision-hailo` | — | Предметы и люди в кадре, модель на ускорителе Hailo-8 |
 | `vision-face` | `vision-face` | — | Лица: найти, узнать, запомнить |
 | `led-matrix` | `led-matrix` | — | Лицо робота на светодиодных панелях |
-| `health-agent` | `health-agent-vision` | — | Отдаёт состояние контейнеров платы по HTTP, без ROS |
+| `health-agent` | `health-agent-vision` | — | Отдаёт состояние контейнеров платы по HTTP, гасит плату по просьбе; без ROS |
 | `ollama` | `ollama` | `ai` | Локальная языковая модель |
 | `cadvisor` | `cadvisor-vision` | `monitoring` | Метрики контейнеров для Prometheus |
 | `promtail` | `promtail-vision` | `monitoring` | Логи контейнеров в Loki |
@@ -160,7 +160,7 @@ graph LR
 | `supervisor` | `avatar-supervisor` | — | ТАРС — агент оператора (раздел 5.4) |
 | `telegram-bot` | `telegram-bot` | — | Пульт оператора в Telegram |
 | `sensor-bridge` | `sensor-bridge` | `sensors` | Мост к плате датчиков по USB; нет платы — ждёт, пока её подключат |
-| `health-agent` | `health-agent-sound` | — | Отдаёт состояние контейнеров платы по HTTP, без ROS |
+| `health-agent` | `health-agent-sound` | — | Отдаёт состояние контейнеров платы по HTTP, гасит плату по просьбе; без ROS |
 | `health-alert` | `health-alert` | — | Опрашивает агентов всех плат и площадки; контейнер нездоров дольше пяти минут — пишет владельцу |
 | `cadvisor` | `cadvisor-sound` | `monitoring` | Метрики контейнеров для Prometheus |
 | `promtail` | `promtail-sound` | `monitoring` | Логи контейнеров в Loki |
