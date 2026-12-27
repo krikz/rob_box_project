@@ -29,15 +29,17 @@ MANNER: FrozenSet[str] = frozenset(("вживую", "живьем", "громч�
 
 def song_title(text: str, verbs: FrozenSet[str] = SING_VERBS | PLAY_VERBS) -> str:
     """Название песни, которую просят спеть или включить: «спой свою песню весна» - «весна», «включи под землёй» - «под
-    землей». Названа тема («про весну») или просят не о песне - пусто; хора просят словом «хором» - у него свой путь.
-    ``verbs`` - какими глаголами."""
+    землей». Названа тема («про весну»), песню описывают («весёлую песню», «с Suno песню про кабана») или просят не о
+    песне - пусто; хора просят словом «хором» - у него свой путь. ``verbs`` - какими глаголами."""
     words = name_tokens(text or "")
     verb = next((at for at, word in enumerate(words) if word in verbs), len(words))
     if verb == len(words) or not set(words[:verb]) <= ASIDE or choir_asked(text):
         return ""
     title = _bare(words[verb + 1:])
     lone = words[verb] in PLAY_VERBS and not SONG_WORDS & set(words) and len(title) < 2
-    return "" if lone or not title or title[0] in CHOIR_ABOUT_WORDS else " ".join(title)
+    if lone or not title or title[0] in CHOIR_ABOUT_WORDS or SONG_WORDS & set(title):
+        return ""
+    return " ".join(title)
 
 
 def _bare(words: List[str]) -> List[str]:
