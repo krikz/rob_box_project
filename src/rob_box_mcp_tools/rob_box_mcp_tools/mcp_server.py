@@ -1636,6 +1636,7 @@ def main(args=None):
 
     rclpy.init(args=args)
     node = MCPServer()
+    node._search_web_tool.keep_home_forecast()
 
     # Используем MultiThreadedExecutor для параллельной обработки callbacks
     # Это позволяет получать события владельцев (SpeechEvent /voice/speech/event и др.), пока execute() блокируется
