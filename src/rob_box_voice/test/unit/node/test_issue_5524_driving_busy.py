@@ -28,6 +28,8 @@ except ImportError:
 
 from rob_box_dialog import knowledge as kn  # noqa: E402
 from rob_box_dialog.command import Busy, Command, Invalid, validate  # noqa: E402
+from rob_box_dialog.session import Session  # noqa: E402
+from rob_box_dialog.turn import ChainRun  # noqa: E402
 from rob_box_voice import dialog_node as dn  # noqa: E402
 from rob_box_voice.core import plan_host  # noqa: E402
 
@@ -57,6 +59,15 @@ def _node(ports=None):
     (_node(_Ports(("поездка",))), True),
 ], ids=["ports_not_built_yet", "ports_without_the_port", "at_rest", "trip_in_flight"])
 def test_on_the_way_reads_the_trips_of_the_voice_agent(node, expected):
+    assert plan_host.on_the_way(node) is expected
+
+
+@pytest.mark.parametrize("ahead, expected", [(("аудитория 101",), True), ((), False)])
+def test_stop_of_a_route_is_still_on_the_way_while_there_are_places_ahead(ahead, expected):
+    """Робот стоит на остановке маршрута (ADR-0165 §9.2): «дальше поеду в аудиторию 101» - правда, пока есть куда."""
+    node, session = _node(_Ports(())), Session("personality")
+    turn = SimpleNamespace(epoch=session.snapshot.epoch)
+    node._engine = SimpleNamespace(session=session, chains={object(): ChainRun(turn, moves=True, ahead=ahead)})
     assert plan_host.on_the_way(node) is expected
 
 

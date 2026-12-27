@@ -20,6 +20,7 @@ from rob_box_dialog import knowledge as kn
 from rob_box_dialog.command import Busy
 from rob_box_dialog.plan.plan_events import PlanEvent
 from rob_box_dialog.plan.runner import PlanRunner
+from rob_box_dialog.turn import route_waits
 from rob_box_dialog_msgs.msg import PlanEvent as PlanEventMsg
 from rob_box_dialog_msgs.msg import SoundEvent, SpeechEvent
 
@@ -292,9 +293,11 @@ def tts_context(node: Any) -> dict:
 
 def on_the_way(node: Any) -> bool:
     """Робот в пути у голосового агента: тул поездки Личности ещё не ответил (``V2Ports.trips_in_flight`` -
-    ``Executor.trips``, #5524). Портов ещё нет (старт ноды) или у них нет такого порта - ``False``."""
-    ask = getattr(getattr(node, "_ports", None), "trips_in_flight", None)
-    return bool(ask()) if callable(ask) else False
+    ``Executor.trips``, #5524) или робот стоит на остановке маршрута, с которой поедет дальше (``turn.route_waits``,
+    ADR-0165 §9.2): «дальше поеду в аудиторию» там - правда. Портов и движка ещё нет (старт ноды) или у портов нет
+    такого порта - ``False``."""
+    ask, engine = getattr(getattr(node, "_ports", None), "trips_in_flight", None), getattr(node, "_engine", None)
+    return bool(callable(ask) and ask()) or (engine is not None and route_waits(engine))
 
 
 def perform_busy(node: Any, driving: bool = False) -> Busy:
