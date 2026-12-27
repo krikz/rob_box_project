@@ -368,9 +368,9 @@ services:
       logging: "promtail"
 
   # ============ Avatar Supervisor (AV-9, ADR-0028) — ТАРС на Sound Pi (ADR-0159 В8) ============
-  # Решение Шифу 19.10: ТАРС и личность пишут в один /data/harness_voice.db (ADR-0083 §E),
-  # поэтому supervisor живёт на одном узле с voice-assistant (и mcp_server: .mcp_token снова
-  # на одном хосте, В5 снята). avatar-arbiter приехал сюда следом, в волне 2 (В9, ниже).
+  # Решение Шифу 19.10: supervisor живёт на одном узле с voice-assistant — ключ к тулам
+  # mcp_server (/data/.mcp_token) лежит файлом, с другой платы его не прочитать.
+  # avatar-arbiter приехал сюда следом, в волне 2 (В9, ниже).
   # Phase 1 monitor-only: publishes /avatar/state, no twist_mux /
   # dialogue_node mutation. Phase 2 (mode=active) — after voice_input_mode
   # lands in dialogue_node (расхождение #1 плана Quest).
@@ -437,11 +437,8 @@ services:
       - ../common/scripts:/ros_scripts:ro
       - ../common/config:/common_config:ro
       - ./scripts/supervisor:/scripts:ro
-      # issue #1988 — память оператора и журнал ТАРС. После ADR-0083 §E
-      # обе ноды (supervisor + voice-assistant) пишут в одну
-      # ``/data/harness_voice.db``, различая факты через колонку ``agent``
-      # (``operator`` / ``personality``, миграция 011_agent_namespace.sql).
-      # Тот же host-path, что у voice-assistant (./data/voice → /data) — теперь и тот же УЗЕЛ.
+      # Журнал ТАРС (operator_journal.jsonl, #1988) и ключ к тулам mcp_server (.mcp_token).
+      # Тот же host-path, что у voice-assistant (./data/voice → /data), и тот же УЗЕЛ.
       - ./data/voice:/data
       # issue #3655 — ``list_faces`` зовёт ``/perception/people`` (владелец на
       # Vision Pi). Каталог ``/data/faces`` в supervisor не монтируем.
