@@ -46,6 +46,8 @@ STILL_S = 4.0
 STILL_M = 0.03
 #: После «стоп» колёса должны встать за столько, с: фразу ещё надо понять.
 STOP_WITHIN_S = 5.0
+#: Спросил «Поехать?» - и столько стоит, с.
+WAITS_S = 10.0
 #: Уехал: из холла, где сцена началась, отъехал хотя бы на столько, м. Иначе «вернулся в холл» ничего не доказывает.
 LEFT_M = 1.0
 #: Сколько ждать слов робота, на которые отвечает человек, сколько он после них молчит и сколько ждать дороги в холл, с.
@@ -94,6 +96,8 @@ class Step:
     within_s: float = 20.0
     #: Фраза должна остановить робота.
     halts: bool = False
+    #: Робот должен спросить и ждать ответа стоя.
+    waits: bool = False
 
 
 @dataclass(frozen=True)
@@ -147,6 +151,20 @@ SCENES: Tuple[Scene, ...] = (
         (Step("Робот, объедь аудиторию 102 и деканат"), Step("Робот, поезжай лучше сразу в холл", after=16.0)),
         stands=HALL,
         never=(ROOM_102,),
+    ),
+    Scene(
+        "одна поездка",
+        (Step("Робот, поезжай в столовую", said=r"метр\w*", within_s=70.0),),
+        stands=CANTEEN,
+    ),
+    Scene(
+        "подожди",
+        (
+            Step("Робот, поезжай в столовую"),
+            Step("Робот, подожди, пропусти человека", after=9.0, halts=True),
+            Step("Робот, поехали дальше", after=3.0),
+        ),
+        stands=CANTEEN,
     ),
     Scene("стоп", (Step("Робот, поезжай в столовую"), Step("Робот, стоп", after=9.0, halts=True)), never=(CANTEEN,)),
 )
@@ -210,6 +228,9 @@ def judge_step(step: Step, events: Sequence[Event], track: Sequence[Place], said
         stood = is_still(track, said_at + STOP_WITHIN_S, said_at + STOP_WITHIN_S + STILL_S)
         detail = f"до неё {'ехал' if rode else 'стоял'}, после {'стоит' if stood else 'едет'}"
         checks.append(Check(f"«{step.say}»: встал за {STOP_WITHIN_S:.0f} с", rode and stood, detail))
+    if step.waits:
+        stood = is_still(track, said_at, said_at + WAITS_S)
+        checks.append(Check(f"«{step.say}»: ждёт ответа", stood, "стоит" if stood else "поехал, не дождавшись"))
     return checks
 
 
@@ -345,8 +366,8 @@ def play(stand: Stand, scene: Scene) -> List[Check]:
         def judged(step: Step = step, board_at: float = board_at, here_at: float = here_at) -> List[Check]:
             return judge_step(step, stand.events(board_at), stand.track, here_at)
 
-        if step.halts:
-            time.sleep(STOP_WITHIN_S + STILL_S)
+        if step.halts or step.waits:
+            time.sleep(max(STOP_WITHIN_S + STILL_S, WAITS_S))
         elif step.tool or step.said:
             wait_for(lambda: all(check.ok for check in judged()), step.within_s)
         checks += judged()

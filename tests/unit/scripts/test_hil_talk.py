@@ -66,6 +66,12 @@ def test_stop_needs_a_robot_that_was_riding():
     assert failed(talk.judge_step(stop, [], ride((0.0, 0.0), (9.0, 0.0), 30.0), AT + 9.0)), "не встал"
 
 
+def test_a_question_before_the_trip_is_waited_out_standing():
+    ask = talk.Step("Робот, поезжай в столовую", waits=True)
+    assert failed(talk.judge_step(ask, [], path(*[talk.HALL] * 40), AT + 2.0)) == []
+    assert failed(talk.judge_step(ask, [], ride(talk.HALL, talk.CANTEEN, 20.0), AT + 2.0)), "поехал, не дождавшись"
+
+
 def test_words_and_tools_are_judged_after_the_phrase():
     step = talk.Step("Робот, что тут написано?", tool="read_text done", said="столов")
     good = [talk.Event(AT, tool="read_text", status="done"), talk.Event(AT, said="Справа «Столовая».")]
