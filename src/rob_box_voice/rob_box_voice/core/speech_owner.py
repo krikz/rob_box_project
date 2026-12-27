@@ -385,7 +385,7 @@ class SpeechOwner:
 
     def _drop_presynth(self, speech_ids: set) -> int:
         """Выбросить готовый пред-синтез отменённых реплик и закрыть их ``cancelled`` (#3834: и по эпохе)."""
-        dropped = [sid for sid in speech_ids if self.presynth.claim(sid) is not None]
+        dropped = [sid for sid in speech_ids if self.presynth.drop(sid)]
         for sid in dropped:
             rec = self.ledger.close(sid)
             if rec is not None:
@@ -487,7 +487,7 @@ class SpeechOwner:
 
     def _presynth_done(self, speech_id: str, duration_s: float, ctx: Dict[str, Any]) -> None:
         if self.ledger.is_cancelled(speech_id):  # отменили, пока синтезировали: PCM не держим (правка выступления)
-            self.presynth.claim(speech_id)
+            self.presynth.drop(speech_id)
             rec = self.ledger.close(speech_id)
             if rec is not None:
                 self._emit("cancelled", rec, spoken_chars=0, reason="cancelled")

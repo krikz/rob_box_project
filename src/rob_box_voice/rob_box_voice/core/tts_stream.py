@@ -192,6 +192,11 @@ class PcmStream:
                 self._cond.wait(left)
             return True
 
+    def wait_end(self, timeout_s: float) -> bool:
+        """Ждать конца потока или отмены; ``False`` - за ``timeout_s`` поток не кончился."""
+        with self._cond:
+            return self._cond.wait_for(lambda: self.done or self.cancelled, max(0.0, timeout_s))
+
     def read(self, frames: int) -> np.ndarray:
         """До ``frames`` следующих кадров (меньше - больше пока нет), не блокирует."""
         out: List[np.ndarray] = []
@@ -235,14 +240,15 @@ class PcmStream:
         return self._frames
 
 
-def open_for_playback(node: Any, text: str, settings: Any, deadline: Optional[float]) -> dict:
+def open_for_playback(node: Any, text: str, settings: Any, deadline: Optional[float], patient: bool = False) -> dict:
     """Запустить поток MiniMax на вечном TTS-loop и дождаться предбуфера.
 
     Возвращает результат синтеза для ``ctx`` (``audio_np`` - сам :class:`PcmStream`). Ни одного кадра к
     сроку первого звука (:func:`first_audio_wait`: не дольше остатка ``deadline`` облачного бюджета, без него -
     ``minimax_timeout``) или отказ до первого звука - исключение: цепочка провайдеров идёт дальше, как при отказе HTTP.
+    ``patient`` - ждать первый звук весь остаток: начало сказки чужим голосом хуже паузы перед ней.
     """
-    stream = _start(node, text, settings, deadline, node._publish_audio)
+    stream = _start(node, text, settings, deadline, node._publish_audio, patient)
     return {"audio_np": stream, "sample_rate": stream.sample_rate, "already_published": True, "stream": stream}
 
 
@@ -258,15 +264,15 @@ def open_for_headset(node: Any, text: str, settings: Any, deadline: Optional[flo
 
 
 def open_for_sink(node: Any, sink: str, text: str, settings: Any, deadline: Optional[float],
-                  speech_id: Optional[str] = None) -> dict:
+                  speech_id: Optional[str] = None, patient: bool = False) -> dict:
     """Поток MiniMax туда, куда идёт реплика: в шлем - куски оператору, иначе - в динамик."""
     if sink == "headset":
         return open_for_headset(node, text, settings, deadline, speech_id)
-    return open_for_playback(node, text, settings, deadline)
+    return open_for_playback(node, text, settings, deadline, patient)
 
 
 def _start(node: Any, text: str, settings: Any, deadline: Optional[float],
-           publish: Optional[Callable[[np.ndarray], None]]) -> PcmStream:
+           publish: Optional[Callable[[np.ndarray], None]], patient: bool = False) -> PcmStream:
     """Запустить поток на вечном TTS-loop и дождаться предбуфера; ни одного кадра к сроку - исключение.
 
     Срок первого звука короче облачного (:func:`first_audio_wait`, #5749): зависший поток не съедает время запасного
@@ -282,7 +288,7 @@ def _start(node: Any, text: str, settings: Any, deadline: Optional[float],
     stream.future = asyncio.run_coroutine_threadsafe(
         _produce(node, provider, text, settings, stream, publish, failure), _ensure_tts_loop())
     left_s = (deadline - time.monotonic()) if deadline is not None else float(node.minimax_timeout)
-    timeout_s = first_audio_wait(node, left_s)
+    timeout_s = left_s if patient else first_audio_wait(node, left_s)
     stream.wait_ready(timeout_s)
     if len(stream):
         return stream

@@ -545,7 +545,8 @@ def test_presynth_then_commit_true_goes_to_pipeline(setup):
 
 
 def test_presynth_in_streaming_mode_synthesizes_whole_without_stream(setup):
-    """#3930: поток MiniMax звучит сразу, поэтому пред-синтез его не просит - HTTP целиком, без отказа."""
+    """#3930: поток MiniMax звучит сразу, поэтому пред-синтез его не просит - HTTP целиком, без отказа. Поток - только у
+    первой реплики выступления (``test_opening_line_streams.py``)."""
     node, owner, _ = setup
     _presynth_node(node)
     node.minimax_streaming = True
@@ -559,7 +560,7 @@ def test_presynth_in_streaming_mode_synthesizes_whole_without_stream(setup):
     node._sap_run_provider_chain = chain_spy
     node.subs["/voice/speech/request"](_request(commit=False))
     assert _kinds(node) == ["queued", "synthesized"]
-    assert seen == [None]
+    assert seen == [False]
     assert owner.claim_presynth("sid-1")["audio_np"].size == 8000
 
 
