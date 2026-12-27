@@ -67,6 +67,7 @@ def test_the_profile_goes_with_its_embeddings(node):
     assert forget_voice.forget(node, _request(sasha_id)) == {"request_id": "r1", "speaker_id": sasha_id, "ok": True}
     assert [speaker["id"] for speaker in node._db.list_speakers()] == [boris_id]
     assert node._db.orphaned_embedding_count() == 0 and node._growth_session is None
+    assert node._db.identify(_voice(0)) is None and node._db.identify(_voice(1)).name == "Борис"
 
 
 def test_the_count_of_visits_goes_too(node):
