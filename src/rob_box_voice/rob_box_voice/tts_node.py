@@ -113,7 +113,7 @@ from .core.provider_recovery import attach_recovery_watch
 from .core import headset_audio, phrase_store, play_order, tts_cut, tts_pieces, tts_stream
 from .core.minimax_warmup import start_minimax_warmup, stop_minimax_pulse
 from .core.speech_owner import SpeechOwner, owner_of
-from .core.speech_timing import PREFETCH_PROVIDER
+from .core.speech_timing import PREFETCH_PROVIDER, held_audio
 from rob_box_dialog_host.tts_voice_registry import (
     ON_REQUEST_PROVIDERS,
     PROVIDER_VOICES,
@@ -3777,20 +3777,14 @@ class TTSNode(Node):
         """
         if not (prebaked_audio and isinstance(prebaked_audio, dict)):
             return False
-        cached_audio = prebaked_audio.get("audio_np")
-        cached_sr = prebaked_audio.get("sample_rate")
-        if not (
-            cached_audio is not None
-            and cached_sr is not None
-            and int(getattr(cached_audio, "size", 0)) > 0
-        ):
+        ready = held_audio(prebaked_audio)
+        if ready is None:
             self.get_logger().warning(
                 "⚠️ [presynth] prebaked_audio invalid shape "
                 "— falling back to canonical synthesis"
             )
             return False
-        ctx["audio_np"] = np.asarray(cached_audio, dtype=np.float32)
-        ctx["sample_rate"] = int(cached_sr)
+        ctx["audio_np"], ctx["sample_rate"], ctx["result"] = ready
         # #4024 — провайдер и голос те, что синтезировали пред-синтез: они уходят в provider_state и журнал речи.
         # Метка «prefetch» (``ctx["prefetch"]``) остаётся для SpeechEvent и метрик, но провайдером не считается.
         # Провайдер не сообщён (чужой вызов без него) - ``""``: provider_state тогда не публикуется, а не врёт.
@@ -3931,6 +3925,7 @@ class TTSNode(Node):
                     ),
                     budget_deadline,
                     ctx.get("speech_id"),
+                    patient=ctx.get("patient", False),
                 )
             else:
                 self.get_logger().info("🔊 Синтез через MiniMax T2A v2 (HTTP)...")

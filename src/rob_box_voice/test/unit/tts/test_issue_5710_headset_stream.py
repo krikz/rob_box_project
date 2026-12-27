@@ -236,4 +236,5 @@ def test_open_for_sink_sends_the_headset_reply_to_the_headset_stream(monkeypatch
     node, settings = object(), object()
     assert tts_stream.open_for_sink(node, "headset", "текст", settings, 5.0, "sid-1") == {"h": 1}
     assert tts_stream.open_for_sink(node, "speaker", "текст", settings, 5.0, "sid-2") == {"s": 1}
-    assert calls == [("headset", (node, "текст", settings, 5.0, "sid-1")), ("speaker", (node, "текст", settings, 5.0))]
+    assert calls == [("headset", (node, "текст", settings, 5.0, "sid-1")),
+                     ("speaker", (node, "текст", settings, 5.0, False))]
