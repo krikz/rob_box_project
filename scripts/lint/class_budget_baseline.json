@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created": "2026-12-27",
-  "base_sha": "93762e1f558ea3497b420c60f302a991d71e14c2",
+  "base_sha": "77515f93d24e6dabaa8355e8af6ff1d49d7680ca",
   "limits": {
     "wmc": 80,
     "methods": 40
@@ -40,7 +40,7 @@
       "methods": 37
     },
     "src/rob_box_voice/rob_box_voice/tts_node.py:TTSNode": {
-      "wmc": 486,
+      "wmc": 482,
       "methods": 88
     },
     "src/rob_box_voice/rob_box_voice/utils/speaker_embeddings.py:SpeakerDatabase": {
