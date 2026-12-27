@@ -403,10 +403,6 @@ resources:
       - "voice-assistant: rob_box_mcp_tools/engine/score_library.py (/opt/rob_box/scores:ro)"
 
   # ---------- закрытые (gated): Hailo Developer Zone 4.24.0 ----------
-  # ЭТАП 4 ВЫПОЛНЕН ЧАСТИЧНО (21.09.2026): sha256 снят у двух записей
-  # katana, у двух записей vision-pi снять НЕ С ЧЕГО — см. комментарии
-  # внутри этих записей.
-  #
   # sha256 заполняется ВРУЧНУЮ человеком: файлы
   # лежат только на katana и на Vision Pi, скрипту (и тем более CI) они
   # недоступны, скачать их автоматически нельзя — нужен аккаунт Developer
@@ -422,15 +418,10 @@ resources:
     kind: deb
     vendor_file: hailort-pcie-driver_4.24.0_all.deb
     version: "4.24.0"
-    # ЭТАП 4, ПРОВЕРЕНО 21.09.2026: sha256 снять НЕ С ЧЕГО. На Vision Pi
-    # каталога /opt/rob_box/vendor не существует вовсе (ls → No such file),
-    # а сам пакет УЖЕ УСТАНОВЛЕН: dpkg -l → "ii hailort-pcie-driver 4.24.0
-    # all". То есть .deb был применён и не сохранён — зеркала у закрытых
-    # артефактов нет ни на роботе, ни в репозитории (план §4.1/§4.3).
-    # Поле остаётся пустым не потому, что «не дошли руки», а потому, что
-    # эталон физически утрачен: его вернёт только повторная выгрузка из
-    # Developer Zone.
-    sha256: ""
+    # Файл поставщика не сохранили. 27.12.2026 пакет собран обратно из установленного на Vision Pi
+    # (hailo-vendor-artifacts.md §3а) и лежит в паке на katana. Сумма — нашей сборки; содержимое сошлось
+    # с суммами поставщика внутри пакета.
+    sha256: "2391df3aab5886989090bf5193c53f6bbf438e523a113557d7db304309edc462"
     target_host: vision-pi
     target: /opt/rob_box/vendor/hailort-pcie-driver_4.24.0_all.deb
     required: soft
@@ -444,10 +435,8 @@ resources:
     kind: deb
     vendor_file: hailort_4.24.0_arm64.deb
     version: "4.24.0"
-    # ЭТАП 4, ПРОВЕРЕНО 21.09.2026: то же, что у hailort-pcie-driver-deb —
-    # файла на Vision Pi нет, пакет установлен (dpkg -l → "ii hailort
-    # 4.24.0 arm64"). Эталон снять не с чего.
-    sha256: ""
+    # Как у hailort-pcie-driver-deb: собран 27.12.2026 из установленного, сумма нашей сборки.
+    sha256: "da6d1101ae50c140e80c610f906fdbd950dfdd3326f49490b89863c6c2a61015"
     target_host: vision-pi
     target: /opt/rob_box/vendor/hailort_4.24.0_arm64.deb
     required: soft
