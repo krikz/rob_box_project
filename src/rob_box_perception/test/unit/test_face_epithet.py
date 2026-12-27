@@ -366,7 +366,7 @@ def test_unknown_provider_is_reported():
     assert describer is None and 'foo' in note
 
 
-def _capture(env):
+def _capture(env, **how):
     seen = {}
 
     def opener(request, timeout):
@@ -375,7 +375,7 @@ def _capture(env):
         seen['body'] = json.loads(request.data.decode('utf-8'))
         return _Resp(json.dumps({'choices': [{'message': {'content': GOOD_ANSWER}}]}).encode('utf-8'))
 
-    describer, note = vl.describer_from_env(env, opener=opener)
+    describer, note = vl.describer_from_env(env, opener=opener, **how)
     assert describer is not None, note
     describer(JPEG, 'опиши', persona.PROPOSAL_SCHEMA)
     return seen, note
@@ -417,6 +417,23 @@ def test_minimax_m3_request_disables_thinking():
     seen, _ = _capture({'MINIMAX_API_KEY': 'mm', vl.ENV_MODEL: 'MiniMax-M3'})
     assert seen['body']['thinking'] == {'type': 'disabled'}
     assert seen['body']['response_format'] == {'type': 'json_object'}
+
+
+def test_signs_are_read_by_a_model_that_does_not_reason():
+    """27.12 (#7302): на кадре с десятком надписей M4 тратит на рассуждение весь лимит и не отвечает вовсе."""
+    seen, note = _capture({'MINIMAX_API_KEY': 'mm'}, reading=True)
+    assert seen['body']['model'] == 'MiniMax-M3' and 'MiniMax-M3' in note
+    assert seen['body']['thinking'] == {'type': 'disabled'}
+    assert seen['body']['max_tokens'] == vl.READING_MAX_TOKENS
+    assert seen['body']['messages'][0]['content'][1]['image_url']['detail'] == 'high'
+    usual, _ = _capture({'MINIMAX_API_KEY': 'mm'})
+    assert 'detail' not in usual['body']['messages'][0]['content'][1]['image_url']
+
+
+def test_the_model_named_by_env_reads_too():
+    """Другое облако задают целиком: модели пресета там может и не быть."""
+    seen, _ = _capture({'MINIMAX_API_KEY': 'mm', vl.ENV_MODEL: 'my-vision'}, reading=True)
+    assert seen['body']['model'] == 'my-vision'
 
 
 def _answer(payload):

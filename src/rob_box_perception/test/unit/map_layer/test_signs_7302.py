@@ -131,6 +131,22 @@ def test_the_same_words_elsewhere_are_another_sign():
     assert sorted(sign.reads for sign in board.signs()) == [1, 2]
 
 
+@pytest.mark.parametrize("partly", ["Каб. 31?", "?б. 3?2", "Кабин?"])
+def test_a_letter_not_made_out_does_not_erase_the_sign(partly):
+    """В этот раз разобрал не всё: табличка та же, и прочитанный раньше номер остаётся."""
+    board = SignBoard()
+    put(board, replace(STEP, text="Каб. 312"))
+    assert put(board, replace(STEP, text=partly), at=160.0) == [READ_AGAIN]
+    assert [(sign.text, sign.reads) for sign in board.signs()] == [("Каб. 312", 2)]
+
+
+def test_the_sign_is_read_to_the_end_next_time():
+    board = SignBoard()
+    put(board, replace(STEP, text="Каб. 31?"))
+    assert put(board, replace(STEP, text="Каб. 312"), at=160.0) == [READ_AGAIN]
+    assert [sign.text for sign in board.signs()] == ["Каб. 312"]
+
+
 def test_a_new_sheet_takes_the_place_of_the_old_one():
     board = SignBoard()
     put(board, STEP)

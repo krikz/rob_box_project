@@ -41,11 +41,13 @@ DEFAULT_PROVIDER = 'minimax'
 
 
 class ProviderPreset(NamedTuple):
-    """Пресет облака: адрес, модель с картинками и имя переменной с ключом."""
+    """Пресет облака: адрес, модель с картинками, имя переменной с ключом и модель чтения надписей."""
 
     base_url: str
     model: str
     key_env: str
+    #: Читает ``read_text``: отвечает сразу, без рассуждения.
+    reader: str
 
 
 #: Единственная таблица пресетов. MiniMax: клички - тяжёлая M4 (``rob_box_llm.providers.minimax.HEAVY_MODEL``,
@@ -54,9 +56,12 @@ class ProviderPreset(NamedTuple):
 #: DeepSeek: обычный ``deepseek-v4-flash`` на картинку отвечает 400; vision-модель —
 #: ``deepseek-v4-flash-vision-exp`` (по стороннему гайду её заменил ``deepseek-flash`` — официально не
 #: подтверждено; имя меняется через ``FACE_PERSONA_VLM_MODEL``).
+#: Читает M3: на кадре, где надписей много, M4 тратит на рассуждение и 3000 токенов, 45 с, и не отвечает вовсе
+#: (проба 27.12 на кадрах этажа), а M3 без рассуждения отвечает за 3-5 с.
 PROVIDER_PRESETS: Dict[str, ProviderPreset] = {
-    'minimax': ProviderPreset('https://api.minimax.io/v1', 'MiniMax-M4', 'MINIMAX_API_KEY'),
-    'deepseek': ProviderPreset('https://api.deepseek.com', 'deepseek-v4-flash-vision-exp', 'DEEPSEEK_API_KEY'),
+    'minimax': ProviderPreset('https://api.minimax.io/v1', 'MiniMax-M4', 'MINIMAX_API_KEY', 'MiniMax-M3'),
+    'deepseek': ProviderPreset('https://api.deepseek.com', 'deepseek-v4-flash-vision-exp', 'DEEPSEEK_API_KEY',
+                               'deepseek-v4-flash-vision-exp'),
 }
 
 #: Добавочные поля тела запроса по имени модели (единственная таблица). MiniMax-M3 по умолчанию думает и кладёт
@@ -77,12 +82,15 @@ DEFAULT_TIMEOUT_SEC = 20.0
 #: вызовов кличек 14 вернули пустой ``content`` и 12 — JSON, оборванный посреди строки (``{"appearance":"Светлые
 #: прямые волосы до плеч, … Видна тёмно-бор``), — 33 % ответов съел лимит. Платим за сказанные токены, не за потолок.
 MAX_TOKENS = 1200
+#: Потолок ответа чтения: надпись с местом и рамкой - около 40 токенов, рассуждения у читающей модели нет.
+READING_MAX_TOKENS = 2000
 
 
 #: Цена моделей за 1 млн токенов, $: (вход, выход). Платформа MiniMax, прайс на 18.12.2026
 #: (https://platform.minimax.io/docs/pricing/overview). Модели нет в таблице - строка расхода без цены.
 PRICE_PER_MTOK: Dict[str, Tuple[float, float]] = {
     'minimax-m4': (0.80, 3.10),
+    'minimax-m3': (0.30, 1.20),
 }
 
 
@@ -119,14 +127,14 @@ class TruncatedAnswer(RuntimeError):
     вместо «не JSON», с расходом токенов."""
 
 
-def _content(payload: Mapping[str, Any]) -> str:
+def _content(payload: Mapping[str, Any], max_tokens: int) -> str:
     """Текст ответа; оборванный лимитом — :class:`TruncatedAnswer` с расходом токенов (рассуждение отдельно)."""
     choice = payload['choices'][0]
     if choice.get('finish_reason') == 'length':
         usage = payload.get('usage') or {}
         reasoning = (usage.get('completion_tokens_details') or {}).get('reasoning_tokens')
         raise TruncatedAnswer(
-            f'ответ оборван лимитом {MAX_TOKENS} токенов: completion={usage.get("completion_tokens")}, '
+            f'ответ оборван лимитом {max_tokens} токенов: completion={usage.get("completion_tokens")}, '
             f'рассуждение={reasoning}, текста {len(str(choice["message"].get("content") or ""))} знаков'
         )
     return str(choice['message']['content'] or '')
@@ -140,24 +148,28 @@ def make_describer(
     timeout: float = DEFAULT_TIMEOUT_SEC,
     opener: Callable[..., Any] = urllib.request.urlopen,
     on_usage: Optional[Callable[[str], None]] = None,
+    max_tokens: int = MAX_TOKENS,
+    detail: str = '',
 ) -> Callable[[bytes, str, Dict[str, Any]], str]:
     """Вернуть ``describer(jpeg, prompt, schema) -> текст ответа модели``. Ошибки сети — исключением. ``on_usage`` —
-    строка расхода каждого ответа (:func:`usage_line`), в том числе оборванного лимитом: за него тоже платим."""
+    строка расхода каждого ответа (:func:`usage_line`), в том числе оборванного лимитом: за него тоже платим.
+    ``detail`` — насколько подробно модель смотрит картинку (``high`` — без уменьшения); пусто — как решит сама."""
     url = base_url.rstrip('/') + '/chat/completions'
+    look = {'detail': detail} if detail else {}
 
     def describe(jpeg: bytes, prompt: str, schema: Dict[str, Any]) -> str:
         image = 'data:image/jpeg;base64,' + base64.b64encode(jpeg).decode('ascii')
         body = {
             'model': model,
             'temperature': 0.3,
-            'max_tokens': MAX_TOKENS,
+            'max_tokens': max_tokens,
             'response_format': {'type': 'json_object'},
             'messages': [{
                 'role': 'user',
                 'content': [
                     {'type': 'text', 'text': prompt + '\nСхема ответа: '
                      + json.dumps(schema, ensure_ascii=False)},
-                    {'type': 'image_url', 'image_url': {'url': image}},
+                    {'type': 'image_url', 'image_url': {'url': image, **look}},
                 ],
             }],
             **MODEL_EXTRA_BODY.get(model.strip().lower(), {}),
@@ -171,7 +183,7 @@ def make_describer(
         with opener(request, timeout=timeout) as resp:
             payload = json.loads(resp.read().decode('utf-8'))
         _report_usage(on_usage, model, payload, time.monotonic() - started)
-        return _content(payload)
+        return _content(payload, max_tokens)
 
     return describe
 
@@ -179,11 +191,13 @@ def make_describer(
 def describer_from_env(
     env: Mapping[str, str],
     *,
+    reading: bool = False,
     opener: Callable[..., Any] = urllib.request.urlopen,
     on_usage: Optional[Callable[[str], None]] = None,
 ) -> Tuple[Optional[Callable[[bytes, str, Dict[str, Any]], str]], str]:
-    """``(describer, пояснение)``; без ключа, адреса или модели — ``(None, почему)`` для честного лога. ``on_usage``
-    — строка расхода каждого вызова (:func:`usage_line`)."""
+    """``(describer, пояснение)``; без ключа, адреса или модели — ``(None, почему)`` для честного лога. ``reading`` —
+    чтение надписей: своя модель пресета и подробный взгляд. ``on_usage`` — строка расхода каждого вызова
+    (:func:`usage_line`)."""
     provider = (env.get(ENV_PROVIDER) or '').strip().lower() or DEFAULT_PROVIDER
     preset = PROVIDER_PRESETS.get(provider)
     if preset is None:
@@ -191,11 +205,12 @@ def describer_from_env(
                       f'(есть: {", ".join(sorted(PROVIDER_PRESETS))})')
     key = (env.get(ENV_API_KEY) or env.get(preset.key_env) or '').strip()
     base = (env.get(ENV_BASE_URL) or '').strip() or preset.base_url
-    model = (env.get(ENV_MODEL) or '').strip() or preset.model
+    model = (env.get(ENV_MODEL) or '').strip() or (preset.reader if reading else preset.model)
     if not key:
         return None, (f'vision-LLM не настроена (провайдер {provider}: нет ключа, '
                       f'пусто {ENV_API_KEY} и {preset.key_env})')
-    describer = make_describer(base, key, model, opener=opener, on_usage=on_usage)
+    closely = {'max_tokens': READING_MAX_TOKENS, 'detail': 'high'} if reading else {}
+    describer = make_describer(base, key, model, opener=opener, on_usage=on_usage, **closely)
     return describer, f'vision-LLM: {provider} {model} @ {base}'
 
 

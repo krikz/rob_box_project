@@ -14,10 +14,11 @@ import uuid
 from collections import deque
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
-from typing import TYPE_CHECKING, Any, Callable, Deque, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Deque, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 
 from rob_box_perception.map_layer.model import MapFrame, Pose, wrap
 from rob_box_perception.map_layer.params import SignParams
+from rob_box_perception.read_agree import UNREAD
 
 if TYPE_CHECKING:
     from rob_box_perception.map_layer.gate import LayerFeed
@@ -195,21 +196,24 @@ class SignBoard:
         return events
 
     def _known(self, seen: Sighting) -> Optional[Sign]:
-        """Та же надпись, прочитанная раньше: тот же текст рядом."""
-        near = [
-            sign
-            for sign in self._signs
-            if _apart(sign, seen) <= self._params.same_sign_m
-            and same_text(sign.text, seen.text, self._params.same_text_share)
-        ]
+        """Та же надпись, прочитанная раньше."""
+        near = [sign for sign in self._signs if self._same(sign, seen)]
         return min(near, key=lambda sign: _apart(sign, seen), default=None)
 
+    def _same(self, sign: Sign, seen: Sighting) -> bool:
+        """Тот же текст рядом — или то же место, если в один из разов разобрали не всё."""
+        if _apart(sign, seen) <= self._params.same_sign_m:
+            if same_text(sign.text, seen.text, self._params.same_text_share):
+                return True
+        return UNREAD in sign.text + seen.text and self._took_place(seen, sign)
+
     def _refined(self, known: Sign, seen: Sighting, stamp: float) -> Sign:
-        """Знакомая надпись после нового чтения: место — среднее последних, текст и сторона — свежие."""
+        """Знакомая надпись после нового чтения: место — среднее последних, сторона — свежая. Текст — тоже, но
+        неразобранная буква прочитанную раньше не стирает."""
         weight = 1.0 / min(known.reads + 1, self._params.place_memory_reads)
         return replace(
             known,
-            text=seen.text,
+            text=known.text if UNREAD in seen.text and UNREAD not in known.text else seen.text,
             place=seen.place or known.place,
             x=known.x + weight * (seen.x - known.x),
             y=known.y + weight * (seen.y - known.y),
@@ -220,7 +224,7 @@ class SignBoard:
             reads=known.reads + 1,
         )
 
-    def _took_place(self, new: Sign, old: Sign) -> bool:
+    def _took_place(self, new: Union[Sighting, Sign], old: Sign) -> bool:
         """Висит ли ``new`` там, где висела ``old``: листок сменили. Таблички одна под другой друг другу не мешают."""
         same_side = abs(wrap(new.facing - old.facing)) <= self._params.same_side_rad
         same_height = abs(new.up_m - old.up_m) <= self._params.same_height_m
