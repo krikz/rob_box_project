@@ -112,11 +112,8 @@ def test_the_log_does_not_keep_what_was_forgotten(tool):
     assert tool.logged and not any("чай" in line.lower() or "орех" in line.lower() for line in tool.logged)
 
 
-def test_a_broken_memory_is_an_error_not_forgotten(module):
-    def broken(*_args, **_kwargs):
-        raise RuntimeError("база закрыта")
-
-    tool = module.MemoryForgetTool(SimpleNamespace(voice_memory=SimpleNamespace(count_facts=broken, forget_facts=broken)))
+def test_a_broken_memory_is_an_error_not_forgotten(tool, memory):
     tool.log_error = lambda _line: None
+    memory.conn.execute("DROP TABLE voice_facts")
     result = tool.execute(fact="чай", speaker_id=SASHA)
     assert not result.success and not result.data

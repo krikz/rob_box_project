@@ -27,6 +27,7 @@ import re
 from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
 from rob_box_dialog import knowledge as kn
+from rob_box_dialog_host.fact_forget import count_facts, forget_facts
 
 from ..base import MCPTool, MCPToolParameter, MCPToolResult
 from . import face_notes
@@ -234,7 +235,7 @@ class MemoryForgetTool(MCPTool):
     (``knowledge.TOOL_QUESTIONS``). Что стёрто, говорит код по ``forgot`` - списку, который вернула память.
     """
 
-    #: forgot[...] - ответ VoiceMemory.forget_facts
+    #: forgot[...] - ответ fact_forget.forget_facts
     event_source = "inproc:voice_memory"
 
     @property
@@ -298,10 +299,10 @@ class MemoryForgetTool(MCPTool):
             return MCPToolResult(success=False, data=None, message="Назови запись (fact) или поставь everything=true.")
 
         try:
-            count = memory.count_facts(speaker_id) if everything else 0
+            count = count_facts(memory, speaker_id) if everything else 0
             if count and not kwargs.get("confirm"):
                 return _forget_refused(kn.FORGET_CONFIRM_REASON, f"Стереть все записи о собеседнике ({count})?", count)
-            forgot = memory.forget_facts(speaker_id, None if everything else fact)
+            forgot = forget_facts(memory, speaker_id, None if everything else fact)
         except Exception as e:
             self.log_error(f"[memory_forget] Error: {e}")
             return MCPToolResult(success=False, data=None, message=f"Ошибка стирания: {e}")
