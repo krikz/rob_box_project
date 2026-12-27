@@ -157,8 +157,9 @@ def _chat_utterance(text, chat_id=42):
 
 def test_telegram_utterance_is_a_chat_agent_turn_answered_as_dialog_output(node):
     """PR-12a (#3706): реплика чата — ход телеграм-агента своего чата (своя LLM), ответ — ``DialogOutput`` в
-    ``/dialog/output``; Личность её не слышит и в динамики ничего не идёт."""
-    node._on_utterance(_chat_utterance("который час"))
+    ``/dialog/output``; Личность её не слышит и в динамики ничего не идёт. О времени в Токио: на просто «который час»
+    отвечает код, модель не зовётся."""
+    node._on_utterance(_chat_utterance("который час в Токио"))
     node.last_chat_turn.result(timeout=10)
     out = _published(node, "/dialog/output")
     replies = [(o.agent, o.channel_ref, o.text) for o in out if not o.kind]
@@ -649,6 +650,33 @@ def test_sound_event_of_the_finished_clip_closes_its_record_in_the_turn_window_5
     _hear_sound(node, finished)
     assert _clip_said(node._engine.log) == [f"{CLIP_HEAD_5748} — сделано]"]
     assert _published(node, "/voice/speech/request") == [], "слов об итоге клипа нет"
+
+
+def test_a_joke_asked_beside_a_cry_is_told_when_the_cry_is_over_5542(node, monkeypatch):
+    """«Изобрази слона и расскажи анекдот»: крик зовёт код, анекдот - модель, и пока крик звучит, она уже думает. Слова
+    уходят владельцу речи по ``SoundEvent finished``: клип играет мимо его очереди, и они легли бы поверх слона."""
+    from rob_box_dialog import knowledge as kn
+    from rob_box_dialog_msgs.msg import SoundEvent
+
+    async def execute(call):
+        node.test_tools.calls.append(call.name)
+        data = {"status": "pending", "reason": "started", "call": "труба", kn.OWNER_REQUEST_FIELD: "cry-5542"}
+        return ToolResult(tool_call_id=call.id, content="ok", data=data)
+
+    monkeypatch.setattr(node.test_tools, "execute", execute)
+    node.test_llm.responses[:] = [_reply({"speech": "Заходит слон в бар."})]
+    node._on_utterance(_utterance("Робот, изобрази слона и расскажи анекдот"))
+    until = time.monotonic() + 5
+    while not node.test_llm.calls and time.monotonic() < until:
+        time.sleep(0.01)
+    time.sleep(0.2)
+    assert node.test_tools.calls == [kn.CHIMERA_TOOL]
+    assert _speech_texts(node) == [] and not node.last_turn.done(), "слон ещё трубит"
+    over = SoundEvent()
+    over.request_id, over.kind = "cry-5542", SoundEvent.KIND_FINISHED
+    _hear_sound(node, over)
+    node.last_turn.result(timeout=10)
+    assert _speech_texts(node) == ["Заходит слон в бар."] and node.test_llm.calls == 1
 
 
 def test_sound_event_of_the_cut_clip_closes_its_record_in_the_chat_that_asked_5748(node):
