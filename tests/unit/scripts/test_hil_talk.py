@@ -118,6 +118,39 @@ def test_scenes_are_well_formed():
     assert re.search(asked, "Поехать: столовая? Скажи «да» — поеду.") and not re.search(asked, "Еду в столовую.")
 
 
+def test_the_scene_starts_after_the_last_words_of_the_previous_one(monkeypatch):
+    """Стенд 27.12, набор №35: «Готово. Доехал: столовая…» прошлой сцены сошло за знак сказать «не надо туда ехать»."""
+    scene = next(scene for scene in talk.SCENES if scene.name == "не надо туда")
+    told = []
+
+    class _Board:
+        track = path(*[talk.HALL] * 40)
+        busy_for = 3
+
+        def busy(self, seconds):
+            told.append("busy")
+            self.busy_for -= 1
+            return self.busy_for > 0
+
+        def say(self, phrase):
+            told.append(phrase)
+            raise RuntimeError("дальше не нужно")
+
+    monkeypatch.setattr(talk.time, "sleep", lambda seconds: None)
+    with pytest.raises(RuntimeError):
+        talk.play(_Board(), scene)
+    assert told == ["busy", "busy", "busy", scene.steps[0].say]
+
+
+def test_silence_is_counted_by_the_clock_of_the_board(monkeypatch):
+    asked = []
+    stand = talk.Stand("sound", "sandbox", "gazebo")
+    monkeypatch.setattr(stand, "_ssh", lambda host, script, timeout_s: asked.append((host, script)) or "0\n")
+    assert not stand.busy(6) and asked[0][0] == "sound" and "--since 6s" in asked[0][1]
+    monkeypatch.setattr(stand, "_ssh", lambda host, script, timeout_s: "2\n")
+    assert stand.busy(6)
+
+
 def test_the_mode_of_the_owner_is_given_back(monkeypatch):
     """Утром 27.12 проверка оставила роботу чужой голос: что сцена поменяла, она и возвращает."""
     sent = []

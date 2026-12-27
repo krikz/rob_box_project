@@ -54,6 +54,10 @@ LEFT_M = 1.0
 CUE_S = 150.0
 CUE_PAUSE_S = 4.0
 HOME_S = 150.0
+#: Сцена начинается, когда робот молчит столько, с, - но не дольше QUIET_LIMIT_S. 27.12 «Доехал: столовая…», итог прошлой
+#: сцены, пришёлся на начало следующей, и стенд принял его за знак к своей реплике.
+QUIET_S = 6
+QUIET_LIMIT_S = 40.0
 POLL_S = 1.0
 #: Номер процесса, который читает позу модели в контейнере Gazebo.
 FOLLOWER_PID = "/tmp/hil_talk.pid"
@@ -344,6 +348,11 @@ ros2 topic pub --once /voice/stt/utterance rob_box_dialog_msgs/msg/Utterance \\
             raise RuntimeError("фраза до робота не дошла: у /voice/stt/utterance нет подписчика")
         return float(answer[0]), time.time()
 
+    def busy(self, seconds: int) -> bool:
+        """Говорил ли робот или кончал тул за последние секунды - по часам платы."""
+        script = f"docker logs voice-assistant --since {seconds}s 2>&1 | grep -acE '{JOURNAL_GREP}'\n"
+        return self._ssh(self._sound, script, 40.0).strip() not in ("", "0")
+
     def events(self, since: float) -> List[Event]:
         moment = datetime.fromtimestamp(since, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         script = f"docker logs voice-assistant --timestamps --since {moment} 2>&1 | grep -aE '{JOURNAL_GREP}'\n"
@@ -373,6 +382,7 @@ def play(stand: Stand, scene: Scene) -> List[Check]:
         stand.say("Робот, поезжай в холл")
         if not wait_for(lambda: at_rest(stand.track, HALL, ARRIVED_M), HOME_S):
             return [Check("начало сцены в холле", False, "робот в холл не вернулся")]
+    wait_for(lambda: not stand.busy(QUIET_S), QUIET_LIMIT_S)
     began, checks, board_at = time.time(), [], 0.0
     for step in scene.steps:
         if isinstance(step.after, str):
