@@ -269,6 +269,30 @@ class _FakeRuntime:
 
 
 @pytest.mark.unit
+def test_deeds_for_later_live_in_a_file_and_the_clock_of_the_node_checks_them(monkeypatch):
+    """ADR-0182: без таймера узла «напомни через час» осталось бы обещанием, без файла - до первого перезапуска."""
+    module, paths, timers = _load_mcp_server_module(monkeypatch), [], []
+
+    class _Later:
+        name, tick_s = "later", 1.0
+
+        def __init__(self, _node, path):
+            paths.append(path)
+
+        def tick(self):
+            """Чей срок подошёл."""
+
+    module.LaterTool = _Later
+    node = types.SimpleNamespace(
+        registry=_FakeRegistry(),
+        get_parameter=lambda name: _FakeParameter({"later_file": "/data/later.json"}[name]),
+        create_timer=lambda period, tick: timers.append((period, tick)),
+    )
+    later = module._attach_later(node)
+    assert (node.registry.tools, paths, timers) == (["later"], ["/data/later.json"], [(1.0, later.tick)])
+
+
+@pytest.mark.unit
 def test_register_tools_registers_music_tools_without_track_library(monkeypatch):
     module = _load_mcp_server_module(monkeypatch)
     server = _FakeServer()

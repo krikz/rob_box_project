@@ -135,6 +135,7 @@ from .tools import (
     ContainerStatusTool,
     ReadLogsTool,
     Ros2NodeStatusTool,
+    LaterTool,
     PersonalityTaskTool,
     SayAloudTool,
     SayTool,
@@ -396,6 +397,15 @@ def _stage_backing(request: RequestMusicTool, mood: str) -> Dict[str, Any]:
     return request._stage_club("", mood)  # noqa: SLF001
 
 
+def _attach_later(node: Any) -> Any:
+    """ADR-0182 - ``later``: таймер, напоминание, «через пять минут поезжай в столовую». Раз в секунду тул смотрит, чей
+    срок подошёл, и отдаёт дело диалогу."""
+    later = LaterTool(node, str(node.get_parameter("later_file").value or ""))
+    node.registry.register(later)
+    node.create_timer(later.tick_s, later.tick)
+    return later
+
+
 def _attach_player_owner(node: Any, runtime: Any) -> Optional[PlayerOwner]:
     """ADR-0149 §9, PR-4b — владелец плеера v2 (с PR-13b — единственный музыкальный путь).
 
@@ -593,6 +603,8 @@ class MCPServer(Node):
         # кастом марафона ("Саша"/"Борис"). Режим — не свой параметр, а
         # владельца /speaker_id_node (#3904, см. E2EModeFollower ниже).
         self.declare_parameter("e2e_db_path", TOOLS_E2E_DB_DEFAULT)
+        # ADR-0182: список дел на потом - файл, чтобы пережить перезапуск; "" - только в памяти.
+        self.declare_parameter("later_file", "")
 
         # Реестр инструментов
         self.registry = MCPToolRegistry()
@@ -647,6 +659,7 @@ class MCPServer(Node):
 
         # Регистрация инструментов
         self._register_tools()
+        self._later = _attach_later(self)
 
         # QoS RELIABLE для гарантированной доставки результатов через Zenoh
         # BEST_EFFORT терял сообщения в сетевом окружении!

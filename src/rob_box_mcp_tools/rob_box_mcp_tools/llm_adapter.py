@@ -67,6 +67,8 @@ TURN_CONTEXT_ARGS: Mapping[str, Tuple[str, ...]] = {
     "generate_music": ("turn_id", "heard_text"),
     # #4029: виды правки играющего («потяжелее», «ускорь») решает код по словам реплики, слот LLM — запасной.
     "edit_music": ("turn_id", "heard_text"),
+    # ADR-0182: дело из чата вернётся в тот же чат; кого звать по имени и что отменить («отмени таймер») — по словам хода.
+    "later": ("chat", "heard_text", "known_speaker_name"),
 }
 
 TurnContextProvider = Callable[[], Mapping[str, Any]]

@@ -586,6 +586,8 @@ SKILL_TOOLS: dict[str, tuple[str, ...]] = {
         "get_current_time",
         "get_perception_context",
         "listen_for_response",
+        # дела на потом (ADR-0182): отложить можно любую просьбу, и поездку, и музыку
+        "later",
     ),
     "composer": (
         "request_music",

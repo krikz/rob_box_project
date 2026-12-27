@@ -40,8 +40,11 @@ from dry_stand import DryStand, LiveClock, ToolResult, new_workdir  # noqa: E402
 from env_files import load_env_files  # noqa: E402
 from rob_box_dialog import knowledge as kn  # noqa: E402
 from rob_box_dialog.address import NotAddressed, decide_in_session, heard_from  # noqa: E402
-from rob_box_dialog.turn import settle  # noqa: E402
+from rob_box_dialog.later import Later  # noqa: E402
 from rob_box_dialog.way_back import WayBack  # noqa: E402
+from rob_box_dialog_host import later_turns  # noqa: E402
+from rob_box_dialog_host.later_registry import LaterRegistry  # noqa: E402
+from rob_box_dialog_host.now_section import robot_zone  # noqa: E402
 from rob_box_dialog_host.trip_confirm_store import TripConfirmStore  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
@@ -66,6 +69,8 @@ SCENE_MAX_S = 380.0
 ONE_PERSON: Mapping[str, Any] = {"faces": [], "people": [{"face_px": 62, "distance_m": 1.4}], "people_count": 1,
                                  "objects": [], "summary": "один человек стоит перед роботом"}
 TALK = "talk"
+#: Часы дел на потом (ADR-0182) бегут быстрее: «через пять минут» в сцене - через 50 секунд.
+HURRY = 6.0
 
 When = Union[float, str]
 TOUR = "Робот, объедь столовую, аудиторию сто один и вернись в холл"
@@ -104,6 +109,9 @@ class Ride:
     goal: Any = None
     free_at: float = 0.0
     timers: Dict[str, Tuple[Any, Any]] = field(default_factory=dict)
+    book: Any = None
+    deeds: List[Any] = field(default_factory=list)
+    words: str = ""
 
     def note(self, who: str, text: str) -> None:
         self.lines.append(f"{time.time() - self.began:6.1f}  {who:8} {text}")
@@ -117,7 +125,8 @@ class Ride:
         self.halt(kn.NAV_PREEMPTED)
         mine = self.goal = asyncio.get_running_loop().create_future()
         self.gone.append(place)
-        left = self.left = 0.0 if place == self.at else self.way.get(place, 10.0)
+        there = place == self.at
+        left = self.left = 0.0 if there else self.way.get(place, 10.0)
         self.at = ""
         self.starts += left > 0
         self.note("езда", f"поехал: {place}, {left:.0f} м")
@@ -130,7 +139,8 @@ class Ride:
         self.goal, self.left, self.at = None, None, place
         self.came.append(place)
         self.note("езда", f"приехал: {place}")
-        return self.answer(call, True, {"outcome": "succeeded", "arrival": kn.NAV_ARRIVED, "target": place})
+        arrival = kn.NAV_ALREADY_THERE if there else kn.NAV_ARRIVED
+        return self.answer(call, True, {"outcome": "succeeded", "arrival": arrival, "target": place})
 
     @staticmethod
     def place_at(goal: Mapping[str, Any]) -> str:
@@ -202,10 +212,32 @@ class Ride:
         ports.trip_starts = lambda: self.starts  # «поехал», на роботе - та же тема
         ports.trip_confirm = TripConfirmStore()  # спрашивать ли перед поездкой; на роботе - файл
         ports.way_back = WayBack(lambda: SPOTS.get(self.at))  # где робот стоит; на роботе - темой
+        plan = LaterRegistry(robot_zone(), self.hurry)
+        ports._planned = plan.planned  # noqa: SLF001 - что запланировано, на роботе - темой
+        self.book = Later("", self.hurry, robot_zone(), lambda line: self.note("дело", line), self.hurry, plan.feed)
+        self.turns = later_turns.LaterTurns(lambda: self.stand.engine, self.stand.engine.run, None,
+                                            lambda line: self.note("дело", line), moving=lambda: self.left is not None)
         return self
+
+    def hurry(self) -> float:
+        """Часы дел на потом: начали со стеной и бегут в :data:`HURRY` раз быстрее."""
+        return self.began + (time.time() - self.began) * HURRY
+
+    async def watch(self) -> None:
+        """Чей срок подошёл - ходом, как ``mcp_server`` и ``dialog_node`` на роботе."""
+        while True:
+            self.deeds += [asyncio.ensure_future(self.turns.work(due)) for due in self.book.tick()]
+            await asyncio.sleep(0.2)
+
+    async def over(self) -> None:
+        """Робот доехал, и на потом ничего не осталось."""
+        while self.stand.engine.chains or self.book.items or any(not deed.done() for deed in self.deeds):
+            await asyncio.sleep(0.2)
 
     def known(self, call: Any) -> Optional[Mapping[str, Any]]:
         """Ответ тулов, что знает дорога: стоп, список точек, кто перед роботом на остановке; иначе ``None``."""
+        if call.name == kn.LATER_TOOL:
+            return self.book.call(call.arguments, heard=self.words).data()
         if call.name == kn.STOP_TOOL:
             return {"outcome": kn.STOP_CONFIRMED if self.halt("canceled") else kn.STOP_IDLE}
         if call.name == "list_waypoints":
@@ -350,6 +382,26 @@ SCENES: Mapping[str, Scene] = {
         (0, "Робот, съезди на кухню, посмотри, кто там, и доложи мне"),), came("кухня", START)),
     "way_back": Scene("приехал, а потом «вернись обратно»", (
         (0, "Робот, поезжай в холл"), (50, "Робот, вернись обратно")), came("холл", START)),
+    "later_trip": Scene("«через пять минут поезжай в столовую»", (
+        (0, "Робот, через пять минут поезжай в столовую"),), told("Через пять минут поеду", came("столовая"))),
+    "remind": Scene("«напомни через десять минут»", (
+        (0, "Робот, напомни мне через десять минут выключить чайник"),), told("Напоминаю", lambda ride: not ride.gone)),
+    "snooze": Scene("напомнил, а человек просит ещё раз", (
+        (0, "Робот, напомни мне через десять минут выключить чайник"), (112, "Робот, напомни ещё раз через пять минут")),
+        lambda ride: sum("Напоминаю" in text for text in ride.said) >= 2 and "через пять минут" in " ".join(ride.said[2:])),
+    "stay": Scene("«постой в холле десять минут и вернись»", (
+        (0, "Робот, постой в холле десять минут и вернись"),), came("холл", START)),
+    "timer_trip": Scene("таймер и поездка одной фразой", (
+        (0, "Робот, поставь таймер на пять минут и поезжай в столовую"),), told("Время вышло", came("столовая"))),
+    "every": Scene("«каждые десять минут объезжай…», а потом «хватит»", (
+        (0, "Робот, каждые десять минут объезжай столовую и холл"), (215, "Робот, хватит, больше не объезжай, отмени")),
+        told("Отменил", through("столовая", "холл"))),
+    "every_stop": Scene("«стой» посреди повтора, а потом «отмени»", (
+        (0, "Робот, каждые десять минут объезжай столовую и холл"), (115, "Робот, стой"), (125, "Робот, отмени")),
+        told("Больше не надо — скажи «робот, отмени»", told("Отменил", went("столовая")))),
+    "busy_road": Scene("срок подошёл, а робот в пути", (
+        (0, "Робот, через две минуты поезжай на кухню"), (3, "Робот, а сейчас объедь столовую и холл")),
+        through("столовая", "холл", "кухня")),
     "ask_yes": Scene("«всегда спрашивай»: два раза «да»", (
         (0, ASK_FIRST), (6, "Робот, поезжай на кухню"), (15, "да"), (46, "Робот, а теперь поезжай в холл"), (55, "да")),
         asked("кухня?", asked("холл?", came("кухня", "холл")))),
@@ -384,19 +436,22 @@ async def person(stand: DryStand, ride: Ride, text: str) -> None:
     if isinstance(decision, NotAddressed):
         ride.note("слух", f"не роботу: {decision.reason}")
         return
+    ride.words = decision.text
+    ride.turns.heard()
     await stand.engine.run(decision)
 
 
 async def play(stand: DryStand, ride: Ride, scene: Scene) -> List[str]:
     """Сыграть сцену; что не сошлось - строками."""
-    turns = []
+    turns, watch = [], asyncio.ensure_future(ride.watch())
     for when, words in scene.lines:
         await its_time(stand, ride.began, when)
         turns.append(asyncio.ensure_future(person(stand, ride, words)))
         if isinstance(when, str):
             await turns[-1]  # следующее окно откроется после ответа робота на эти слова
     await asyncio.gather(*turns)
-    await settle(stand.engine)
+    await ride.over()
+    watch.cancel()
     if scene.goes is not None and not scene.goes(ride):
         return [f"✗ поехал: {', '.join(ride.gone) or 'никуда'}; приехал: {', '.join(ride.came) or 'никуда'}"]
     return []
