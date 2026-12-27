@@ -149,7 +149,8 @@ def test_db_inside_robot_data_is_refused(tmp_path):
 
 
 def time_reply(tmp_path, *argv):
-    """Что тул ``get_current_time`` отдал модели в стенде консоли с данными флагами: данные тула из ответа ``tool``."""
+    """Что тул ``get_current_time`` отдал модели в стенде консоли с данными флагами: данные тула из ответа ``tool``.
+    Спрашиваем о Токио: на просто «который час?» отвечает код, модель данных не видит."""
     seen = []
 
     def ask_time(msgs, tools):
@@ -162,7 +163,7 @@ def time_reply(tmp_path, *argv):
     stand = umeasure.fake_stand(ask_time, tmp_path, "A", None, clock=chat.console_clock(args))
     try:
         before = datetime.now().astimezone()
-        asyncio.run(chat.Console(stand, args, lambda line: None).send("Который час?"))
+        asyncio.run(chat.Console(stand, args, lambda line: None).send("Который час в Токио?"))
         after = datetime.now().astimezone()
     finally:
         stand.close()

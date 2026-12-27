@@ -9,7 +9,8 @@
 
 * ``POST …/chat/completions`` (DeepSeek и MiniMax, формат OpenAI) — команда хода тулом ``command``:
   на реплику со словами «который час» сначала действие ``get_current_time``, следующим запросом — речь;
-  на любую другую — речь. Запрос без тула ``command`` получает короткий текст;
+  на любую другую — речь. Запрос без тула ``command`` получает короткий текст. Проба спрашивает «который час в
+  Токио»: на просто «который час» робот отвечает сам, без модели (``clock_ask`` ядра);
 * ``GET /user/balance`` — баланс DeepSeek (его спрашивает сторож здоровья провайдеров);
 * ``POST /v1/t2a_v2`` и прочие пути MiniMax — 503: озвучка MiniMax «лежит», узел речи уходит на запасной синтез;
 * ``POST /bot<токен>/<метод>`` — Telegram Bot API: ``getMe``, ``getUpdates``, ``sendMessage`` и остальные методы.
@@ -43,7 +44,7 @@ TOOL_MARK = "который час"
 TOOL_NAME = "get_current_time"
 #: Telegram: человек пробы (он же в ``TELEGRAM_ALLOWED_USERS`` контейнера бота) и его сообщения.
 TELEGRAM_USER_ID = 4242
-TELEGRAM_TEXTS = ("привет, это проба чата", "который час?")
+TELEGRAM_TEXTS = ("привет, это проба чата", "который час в Токио?")
 TELEGRAM_FIRST_UPDATE_ID = 1001
 TELEGRAM_SECOND_AFTER_S = 25.0
 TELEGRAM_GO_MARK = "telegram_go"
