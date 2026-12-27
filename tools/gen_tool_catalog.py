@@ -641,6 +641,8 @@ SKILL_TOOLS: dict[str, tuple[str, ...]] = {
         "clear_waypoints",
         "get_current_pose",
     ),
+    # #5396 «робот, выключайся»: погасить платы по просьбе человека рядом.
+    "power": ("power_off",),
     "mapping": (
         "start_mapping",
         "continue_mapping",

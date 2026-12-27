@@ -302,6 +302,7 @@ export const TOOL_WORDS: Readonly<Record<string, string>> = {
   get_battery_level: "заряд",
   get_current_time: "время",
   get_robot_status: "состояние робота",
+  power_off: "выключение робота",
   search_web: "поиск в сети",
   chimera_perform: "выступление"
 };

@@ -1,6 +1,6 @@
 # slice_policy.yaml — sender → slices → tools (ADR-0052, issue #1998 §6.2)
 #
-# Каталог инструментов нарезан на пять срезов. Каждый sender
+# Каталог инструментов нарезан на срезы. Каждый sender
 # (``dialog_node``, ``avatar_supervisor``, ``harness``) перечисляет,
 # какие срезы ему доступны. Если sender не указан — он не может
 # вызвать ничего (fail-closed). Если указан, но у него нет нужного
@@ -26,6 +26,7 @@ senders:
   dialogue_node:
     - core
     - personality
+    - voice
 
   # Оператор (avatar_supervisor / ТАРС): привилегированный
   # пользователь, имеет доступ ко всем срезам включая operator.admin.
@@ -143,6 +144,12 @@ slices:
     - optimize_map
     - load_map
     - delete_map
+
+  # ── VOICE: только голосом, человеку рядом с роботом. Чат, ТАРС и скрипты стенда бывают далеко, а включить
+  # робота потом можно лишь кнопкой на нём.
+  voice:
+    # «робот, выключайся» - docs/runbooks/power-off.md
+    - power_off
 
   # ── OPERATOR.SPEECH: речевой канал оператора (через ТАРС).
   # ``set_voice`` / ``set_tts_provider`` / ``list_tts_voices`` уже
