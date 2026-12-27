@@ -55,6 +55,7 @@ from types import MappingProxyType
 from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import rclpy
+from geometry_msgs.msg import PoseWithCovarianceStamped
 from rob_box_mcp_tools.ros_exit import shutdown_rclpy
 from rcl_interfaces.msg import SetParametersResult
 from rclpy.node import Node
@@ -97,6 +98,7 @@ from rob_box_dialog.speaker_adapter import confident_name, named_self, speaker_r
 from rob_box_dialog.turn import TurnEngine, host_sections, note_late, say_late
 from rob_box_dialog.turn_log import TurnLog
 from rob_box_dialog.voice_warmth import WarmVoices
+from rob_box_dialog.way_back import WayBack
 from rob_box_dialog.window_reset import REASON_E2E_OFF, REASON_E2E_ON, reset_if_idle
 from rob_box_dialog_host.dialog_v2_ports import CallCounter, V2Ports, assemble_llm
 from rob_box_dialog_host.map_item_registry import MapItemRegistry
@@ -105,6 +107,7 @@ from rob_box_dialog_host.now_section import now_section
 from rob_box_dialog_host.speaker_memory import SpeakerMemory
 from rob_box_dialog_host.tts_voice_registry import robot_default_voice
 from rob_box_dialog_host.people_registry import PeopleRegistry
+from rob_box_dialog_host.robot_pose import RobotPose
 from rob_box_dialog_host.trip_confirm_store import TripConfirmStore
 from rob_box_dialog_host.trip_left import TripLeft
 from rob_box_dialog_host.waypoint_registry import WaypointRegistry
@@ -510,8 +513,10 @@ def build_chats(
             log=log,
             epoch=lambda: session.snapshot.epoch,
             on_ask=llm_metrics(llm),
+            waypoints=node._waypoints.names,  # точки карты и место старта - те же, что у голоса (ADR-0165 §9.7)
             map_items=node._map_items.names,  # «покажи Барсика» (#4369)
             trip_confirm=node._trip_confirm,  # режим один у голоса и чатов (ADR-0165 §9.3)
+            way_back=node._way_back,
         )
         ports = ChatPorts(base, chat_id, send, log, hold, robot, progress)
         chats.adopt(base.executor, chat_id)  # по чату - чьи озвучки снимает его стоп (#3868)
@@ -670,6 +675,11 @@ class DialogNode(Node):
                                  registry_feeds.latched_qos())
         self._trip_left = TripLeft()  # остаток пути поездки: «далеко ещё?», слова по дороге (ADR-0165 §9.5)
         self.create_subscription(String, registry_feeds.TRIP_LEFT_TOPIC, registry_feeds.feeder(self._trip_left), 1)
+        # откуда послали: «съезди в холл и вернись сюда», «вернись обратно» (ADR-0165 §9.7) - одно у голоса и чатов
+        pose = RobotPose()
+        self.create_subscription(PoseWithCovarianceStamped, registry_feeds.POSE_TOPIC,
+                                 registry_feeds.pose_feeder(pose), 1)
+        self._way_back = WayBack(pose.spot, self._waypoints.map_name, lambda: self._trip_left.meters() is not None)
         self._ports = V2Ports(
             self,
             llm,
@@ -685,6 +695,7 @@ class DialogNode(Node):
             map_items=self._map_items.names,
             trip_left=self._trip_left.meters,
             trip_confirm=self._trip_confirm,
+            way_back=self._way_back,
         )
         self._sound_answer = wire_sound_answer(self)
         self._reporter = ProviderStateReporter(
