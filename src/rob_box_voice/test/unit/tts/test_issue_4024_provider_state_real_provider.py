@@ -176,6 +176,24 @@ def test_prebaked_audio_without_a_provider_publishes_no_provider_state() -> None
     assert node.provider_state_pub.sent == []
 
 
+def _chimera_line(chain: list[str]) -> list:
+    """Что ушло в provider_state, когда реплику прочла Химера, а голос робота - первый в ``chain``."""
+    node = _node(effective=chain[0])
+    node.provider_chain = chain
+    _commit(node, _presynth("chimera", "chimera_male"), voice="chimera_male")
+    return node.provider_state_pub.sent
+
+
+def test_a_line_asked_of_the_chimera_does_not_become_the_voice_of_the_robot() -> None:
+    """«Скажи химерой …» - одна реплика: голос робота прежний, и модель видит прежний каталог голосов."""
+    assert _chimera_line(["minimax", "yandex", "silero"]) == []
+
+
+def test_the_chimera_chosen_as_the_voice_of_the_robot_is_reported() -> None:
+    (state,) = _chimera_line(["chimera", "minimax", "yandex", "silero"])
+    assert (state["provider"], state["voice"]) == ("chimera", "chimera_male")
+
+
 def test_publish_provider_state_never_accepts_a_label_as_the_provider() -> None:
     """Структурная защита воронки: что бы ни передали, наружу уходит провайдер из каталога реестра."""
     node = _node(effective="yandex")

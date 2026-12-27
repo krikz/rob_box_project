@@ -640,8 +640,15 @@ def _provider_for_state(node, requested, reason: str) -> Optional[str]:
     голосов пустел, и голоса сегментов сказки не сверялись. Метка не из каталога - не провайдер: громкая запись в лог
     и публикация фактического (``node._effective_provider()`` - первый живой в цепочке). Модульная функция, как
     :func:`_text_or_language_notice`: класс ``TTSNode`` в бюджете ADR-0145.
+
+    Реплику прочёл голос «только по просьбе» (Химера), а голос робота другой - ``None``: о голосе робота она ничего не
+    говорит. Живой робот 27.12.2026, 14:41 UTC: после «скажи химерой …» модель и каталог ролей видели голосом робота
+    Химеру, и в следующей сказке енот заговорил ею, а рассказчик - обычным голосом.
     """
     provider = known_provider(requested)
+    chain = getattr(node, "provider_chain", None) or [provider]
+    if reason == "synthesis_ok" and provider in ON_REQUEST_PROVIDERS and chain[0] != provider:
+        return None
     if requested and not provider:
         node.get_logger().warning(
             f"⚠️ [issue 4024] provider_state: {requested!r} не провайдер синтеза (reason={reason}) — "
