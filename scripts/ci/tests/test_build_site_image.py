@@ -14,6 +14,7 @@ import os
 import shutil
 import subprocess
 import threading
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -311,6 +312,49 @@ def test_smoke_container_has_no_network(monkeypatch: pytest.MonkeyPatch) -> None
     )
 
 
+LOCAL_IMAGES = "\n".join(
+    [
+        "ghcr.io/krikz/rob_box:quest-lyrical-dev-0000001-amd64\tsha256:a1\t2026-12-19 06:33:00 +0300 MSK",
+        "ghcr.io/krikz/rob_box:quest-lyrical-dev-0000002-amd64\tsha256:a2\t2026-12-19 06:33:00 +0300 MSK",
+        "ghcr.io/krikz/rob_box:quest-lyrical-dev-0000003-amd64\tsha256:a3\t2026-12-19 06:33:00 +0300 MSK",
+        "ghcr.io/krikz/rob_box:quest-lyrical-dev-0000004-amd64\tsha256:a4\t2026-12-24 06:33:00 +0300 MSK",
+    ]
+)
+
+
+def test_only_old_console_images_without_a_container_leave_the_disk() -> None:
+    """Старый без контейнера — мусор; из второго создан контейнер по имени, из третьего — по ID; четвёртый свежий."""
+    used = {"ghcr.io/krikz/rob_box:quest-lyrical-dev-0000002-amd64", "sha256:a3"}
+    now = datetime(2026, 12, 27, tzinfo=timezone.utc)
+    assert site.stale_images(LOCAL_IMAGES, used, now) == ["ghcr.io/krikz/rob_box:quest-lyrical-dev-0000001-amd64"]
+    assert site.stale_images("", used, now) == []
+
+
+@pytest.mark.parametrize("docker_works", [True, False])
+def test_cleanup_removes_the_stale_and_never_fails_the_build(
+    monkeypatch: pytest.MonkeyPatch, capsys, docker_works: bool
+) -> None:
+    commands: list[list[str]] = []
+
+    def fake_run(command, cwd=None, capture=False):
+        commands.append(command)
+        if command[:3] == ["docker", "image", "ls"]:
+            return LOCAL_IMAGES.replace("2026-", "2025-")
+        if command[1] == "ps":
+            return "c1\n"
+        if command[1] == "inspect":
+            return "sha256:a3 ghcr.io/krikz/rob_box:quest-lyrical-dev-0000002-amd64\n"
+        if not docker_works:
+            raise site.SiteImageError("демон не ответил")
+        return ""
+
+    monkeypatch.setattr(site, "run", fake_run)
+    site.drop_stale_images()
+    prefix = "ghcr.io/krikz/rob_box:quest-lyrical-dev-000000"
+    assert commands[-1] == ["docker", "image", "rm", f"{prefix}1-amd64", f"{prefix}4-amd64"]
+    assert ("::warning::" in capsys.readouterr().out) is not docker_works
+
+
 NODE_STDERR_OF_THE_INCIDENT = """[WARN] [1797161014.1] [rmw_zenoh_cpp]: Unable to connect to a Zenoh router.
 [WARN] [1797161015.2] [quest_node]: Quest PIN: 000000 (show this to operator)
 Traceback (most recent call last):
@@ -538,7 +582,7 @@ def test_registry_that_does_not_answer_is_an_error_not_an_empty_list() -> None:
 @pytest.fixture()
 def flow(registry: Registry, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """main() на реестре-сервере. Сборка кладёт тег площадки в реестр; что ещё она делает, задаёт тест."""
-    calls: dict[str, list] = {"build": [], "smoke": [], "labels": []}
+    calls: dict[str, list] = {"build": [], "smoke": [], "labels": [], "cleanup": []}
     # base — дайджест базы после сборки: тот же, что в реестре (сборка по кешу), пока тест не задал другой.
     # base_action — что сделала с базой сборка, если трогала её: собрала или нашла образ тех же входов (#6657).
     behaviour = {
@@ -583,6 +627,7 @@ def flow(registry: Registry, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setattr(site, "build", fake_build)
     monkeypatch.setattr(site, "smoke", fake_smoke)
     monkeypatch.setattr(site, "image_labels", fake_labels)
+    monkeypatch.setattr(site, "drop_stale_images", lambda: calls["cleanup"].append(True))
     # Коммит по тегу ищет настоящий git — это проверяют тесты ниже; здесь любой тег ведёт к COMMIT.
     monkeypatch.setattr(site, "resolve_commit", lambda _root, _short: COMMIT)
     summary = tmp_path / "summary.md"
@@ -626,6 +671,7 @@ def test_missing_site_tag_is_built_checked_and_reported(
     assert "Теги робота до и после: 4, изменений нет" in text
     assert f"- Отпечаток входов (`rob-box.source-hash`): `{FINGERPRINT}`" in text
     assert calls["labels"] == calls["smoke"]
+    assert calls["cleanup"] == [True]
     assert "::error::" not in capsys.readouterr().out
 
 
@@ -857,7 +903,7 @@ def test_wrong_tag_is_refused_before_the_registry_is_touched(
 ) -> None:
     run, calls, _behaviour, _summary = flow
     assert run("--tag", tag) == 1
-    assert calls == {"build": [], "smoke": [], "labels": []}
+    assert not any(calls.values())
     assert "::error::тег" in capsys.readouterr().out
 
 

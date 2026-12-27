@@ -1296,6 +1296,13 @@ jobs:
           echo "- TTS: \`$TTS_CLEAN\`" >> $GITHUB_STEP_SUMMARY
           echo "- STT: \`$STT_CLEAN\`" >> $GITHUB_STEP_SUMMARY
 
+      # /tmp у раннера общая с katana, и каждый прогон оставлял там запись, журналы и два каталога: за два месяца
+      # набралось 1600 штук, 16 ГБ. Сами артефакты GitHub хранит 14 дней, дольше незачем и здесь.
+      - name: Old results — off the disk
+        if: ${{ always() }}
+        continue-on-error: true
+        run: find /tmp -mindepth 1 -maxdepth 1 -name 'e2e_*' -mtime +14 -exec rm -rf {} +
+
       # Ключи не остаются на сборочной машине между прогонами (#5400). Шаг последний: ssh идёт до конца работы.
       - name: Remove the keys (#5400)
         if: ${{ always() }}
