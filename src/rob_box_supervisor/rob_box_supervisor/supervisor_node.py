@@ -591,17 +591,7 @@ class AvatarSupervisor(Node):
         # tool_provider: "ros_mcp" (реальные MCP-инструменты через
         # LLMToolCallAdapter → /mcp/execute), "fake"/"none" — тесты/smoke.
         self.declare_parameter("tool_provider", "ros_mcp")
-        # ADR-0083 §E — память оператора больше НЕ отдельный файл. Оба
-        # агента (personality + operator) пишут в ``/data/harness_voice.db``
-        # через ``SQLiteVoiceMemory(agent=...)``: ``agent='operator'`` для
-        # ТАРС, ``agent='personality'`` для личности. Колонка ``agent``
-        # в ``facts`` создана миграцией 011_agent_namespace.sql (PR #2276).
-        #
-        # Параметр ``operator_db_path`` оставлен в виде DEPRECATED
-        # fallback — общий host-path ``./data/voice:/data`` уже
-        # смонтирован у supervisor и voice-assistant.
-        self.declare_parameter("sqlite_db_path", "/data/harness_voice.db")
-        self.declare_parameter("operator_db_path", "/data/harness_voice.db")
+        # Память ТАРС — журнал действий. Своей базы фактов у него нет (ADR-0083 §2.4).
         self.declare_parameter("journal_path", "/data/operator_journal.jsonl")
         # Записи журнала старше N секунд не уходят в инжект ТАРС (#3297).
         self.declare_parameter("journal_max_age_s", 1800)
