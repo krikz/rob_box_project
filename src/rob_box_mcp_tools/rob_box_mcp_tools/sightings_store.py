@@ -105,6 +105,17 @@ class SightingsStore:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def forget(self, person_ids: Iterable[str]) -> int:
+        """«Забудь меня» (ADR-0123 §11): стереть встречи этих людей на всех картах; сколько их было. Id - полные; строки
+        под коротким id (8 знаков) - тоже их."""
+        full = [str(pid) for pid in person_ids if pid]
+        if not full:
+            return 0
+        ids = [*full, *(pid[:8] for pid in full)]
+        with self._lock, self._connect() as conn:
+            places = ", ".join("?" for _ in ids)
+            return int(conn.execute(f"DELETE FROM {TABLE} WHERE person_id IN ({places})", ids).rowcount)
+
     def count(self, map_id: Optional[str] = None) -> int:
         with self._lock, self._connect() as conn:
             if map_id is None:

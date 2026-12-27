@@ -10,6 +10,8 @@ Subscribes:
     /voice/speaker/rename   (String)  — JSON {"speaker_id"|"old_name", "new_name"}
     /voice/speaker/merge    (String)  — JSON {"src_speaker_id","dst_speaker_id"} —
                                          issue W5-4, склейка дублей одного голоса
+    /voice/speaker/forget   (String)  — JSON {"request_id","speaker_id"} — «забудь меня»: профиль стереть
+                                         (#7152, core/forget_voice.py)
     /voice/stt/utterance, /voice/stt/echo (Utterance) — вердикт stt_node по
                                          фразе рядом с речью робота (#4145,
                                          core/echo_window.listen): опознание
@@ -26,6 +28,7 @@ Publishes:
                                      топиком уходят ack на register/merge/rename
                                      (поле event). Ключи словаря <-> поля -
                                      rob_box_core.speaker_wire.
+    /voice/speaker/forgotten (String) — JSON {"request_id","speaker_id","ok"}: ответ на /voice/speaker/forget
 
 Runtime-параметр (``ros2 param set``, НЕ топик — issue #2750, см. §"Seam
 guard" в ADR-0128):
@@ -130,7 +133,8 @@ from rob_box_voice.observability import (
     start_metrics_server,
 )
 
-from .core import addressed_voice, echo_window, epithet_exchange, unnamed_voice, voice_epithet, voice_model
+from .core import (addressed_voice, echo_window, epithet_exchange, forget_voice, unnamed_voice, voice_epithet,
+                   voice_model)
 from .core.utterance_id import compute_utterance_id
 from .utils import speaker_embeddings as _se_mod
 from .utils.speaker_embeddings import SpeakerDatabase, SpeakerMatch
@@ -1457,6 +1461,7 @@ class SpeakerIdNode(Node):
         # меняет только после вердикта stt_node «человек» (/voice/stt/utterance; /voice/stt/echo — эхо, нет вердикта
         # за срок — тоже не меняет), решение одно у stt_node.
         self._echo_verdicts = echo_window.listen(self, submit=self._submit)
+        forget_voice.attach(self)  # «забудь меня» (#7152)
         addressed_voice.install(
             self, enabled=bool(self.get_parameter("unnamed_profiles_addressed_only").value), submit=self._submit
         )

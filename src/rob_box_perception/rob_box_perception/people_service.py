@@ -21,6 +21,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from .face_candidates import candidate_groups
 from .face_collage import TARGET_MARK, Tile, build_collage
+from .face_forget import VOICE_PREFIX, forget_by_voice
 from .face_misses import MissJournal, default_journal_path
 from .face_merge import MERGE_MAX, SIMILAR_K_MAX, merge_people, similar_people
 from .face_store import MODE_EXHIBITION, FaceStore, best_snapshot_bytes, card_snapshot_bytes
@@ -29,7 +30,7 @@ from .face_store import MODE_EXHIBITION, FaceStore, best_snapshot_bytes, card_sn
 PHOTO_MAX_BYTES = 200 * 1024
 
 #: Значения ``People.srv`` ``op`` (зеркало констант .srv: модуль не импортирует ROS-типы).
-OP_LIST, OP_PHOTO, OP_SET_NAME, OP_SIMILAR, OP_MERGE, OP_COLLAGE, OP_CARD = 0, 1, 2, 3, 4, 5, 6
+OP_LIST, OP_PHOTO, OP_SET_NAME, OP_SIMILAR, OP_MERGE, OP_COLLAGE, OP_CARD, OP_FORGET = 0, 1, 2, 3, 4, 5, 6, 7
 
 #: Фильтр списка - перечисление, а не свободный текст; кроме поиска по имени ``name:<часть имени или клички>``
 #: (rob_box_project#5895: «найди Васю» у ТАРС и на экране «ЛИЦА» - по всей базе, а не по 30 последним).
@@ -205,6 +206,8 @@ class PeopleService:
             return self._collage(person_id)
         if op == OP_CARD:
             return card_reply(self._store, person_id)  # функция модуля: класс не раздуваем (class_budget)
+        if op == OP_FORGET:
+            return forget_reply(self._store, person_id, self._backup_root)
         if op == OP_MERGE:
             return self._merge(person_id, filter)  # id источников - в поле ``filter`` (через запятую), .srv не меняем
         return _refuse("bad_op")
@@ -393,6 +396,15 @@ def card_reply(store: FaceStore, query: str) -> Reply:
     return Reply(True, "", head, jpeg)
 
 
+def forget_reply(store: FaceStore, whose: str, backup_root: Path) -> Reply:
+    """«Забудь меня» (``OP_FORGET``): лица, связанные с голосом ``voice:<speaker_id>``, стёрты вместе с копиями. Работает
+    во всех режимах (ADR-0123 §5). Связанных лиц нет - успех с пустым списком: стирать нечего."""
+    query = (whose or "").strip()
+    if not query.startswith(VOICE_PREFIX) or len(query) == len(VOICE_PREFIX):
+        return _refuse("bad_id")
+    return Reply(True, "", {"ids": forget_by_voice(store, query[len(VOICE_PREFIX):], backup_root)})
+
+
 def serve(service: PeopleService, request: Any, response: Any) -> Any:
     """Колбэк ROS-сервиса ``People``: запрос -> :meth:`PeopleService.handle` -> поля ответа. Исключение хранилища -
     отказ ``store_error``, а не тишина клиента."""
@@ -406,7 +418,7 @@ def serve(service: PeopleService, request: Any, response: Any) -> Any:
     return response
 
 
-__all__ = ["CANDIDATES_FILTER", "FILTERS", "LIST_MAX", "NAME_MAX", "OP_CARD", "OP_COLLAGE", "OP_LIST", "OP_MERGE",
-           "OP_PHOTO", "OP_SET_NAME", "OP_SIMILAR", "PAGE_SEPARATOR", "PeopleService", "REASONS", "Reply",
-           "PHOTO_MAX_BYTES", "candidates_reply", "card_reply", "day_start", "fit_jpeg", "serve", "split_page",
-           "valid_name"]
+__all__ = ["CANDIDATES_FILTER", "FILTERS", "LIST_MAX", "NAME_MAX", "OP_CARD", "OP_COLLAGE", "OP_FORGET", "OP_LIST",
+           "OP_MERGE", "OP_PHOTO", "OP_SET_NAME", "OP_SIMILAR", "PAGE_SEPARATOR", "PeopleService", "REASONS", "Reply",
+           "PHOTO_MAX_BYTES", "candidates_reply", "card_reply", "day_start", "fit_jpeg", "forget_reply", "serve",
+           "split_page", "valid_name"]
