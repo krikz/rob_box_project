@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created": "2026-12-27",
-  "base_sha": "4f464848c04c6be84daf2af23d788a0bbaac2f13",
+  "base_sha": "e3e7b0e80189224378509c1ee27bde638180d64b",
   "limits": {
     "wmc": 80,
     "methods": 40
@@ -16,8 +16,8 @@
       "methods": 59
     },
     "src/rob_box_quest/rob_box_quest/quest_node.py:QuestNode": {
-      "wmc": 144,
-      "methods": 33
+      "wmc": 135,
+      "methods": 32
     },
     "src/rob_box_quest/rob_box_quest/server/ws_server.py:WSSServer": {
       "wmc": 212,

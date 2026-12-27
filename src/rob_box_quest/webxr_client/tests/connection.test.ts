@@ -692,15 +692,14 @@ describe("Connection.sendVoiceAudio streamId (ADR-0071)", () => {
 
 // ─── issue #2113 (quest #2112, Captain Bridge): TARS1/TARS2 transport шов ──
 //
-// quest_node.py релеит /tars1/text и /avatar/tars/panel_url в
-// JSON_EVENT(type="tars1_text"|"tars_panel_url") — см.
-// QuestNode._on_tars1_text / _on_tars_panel_url и их unit-тесты
+// quest_node.py релеит /tars1/text и /avatar/tars/panel_data в
+// JSON_EVENT(type="tars1_text"|"tars_panel_data") — см.
+// QuestNode._on_tars1_text / _on_tars_panel_data и их unit-тесты
 // (src/rob_box_quest/test/unit/test_quest_tars_transport.py). Этот блок
 // проверяет вторую половину того же шва: что декодер клиента
 // (wire/connection.ts) корректно доносит эти события до `onJsonEvent`
 // колбэка нетронутыми — именно оттуда main.ts зовёт
-// `bridge.tars1Panel.append()` / `bridge.tars2Panel.setPanelUrl()`
-// (см. main.ts, ветки `type === "tars1_text"` / `type === "tars_panel_url"`).
+// `bridge.tars1Panel.append()` / `bridge.tars2Panel.setPanelData()`.
 describe("Connection JSON_EVENT relay: TARS1/TARS2 (issue #2113)", () => {
   beforeEach(() => {
     FakeWebSocket.instances = [];
@@ -754,54 +753,22 @@ describe("Connection JSON_EVENT relay: TARS1/TARS2 (issue #2113)", () => {
     });
   });
 
-  it("delivers tars_panel_url ok status unchanged to onJsonEvent", async () => {
+  it("delivers tars_panel_data with its series unchanged to onJsonEvent", async () => {
     const seen: unknown[] = [];
     const { server } = connectWithJsonEvents((ev) => seen.push(ev));
-
-    server.send(
-      encodeJsonFrame(FrameType.JSON_EVENT, 0, {
-        type: "tars_panel_url",
-        request_id: "req1",
-        url: "http://prometheus.lan/grafana/d/prometheus-overview?query=cpu",
-        status: "ok",
-        error: "",
-        ts_ms: 5678
-      }) as unknown as ArrayBuffer
-    );
-
-    await new Promise<void>((r) => queueMicrotask(() => queueMicrotask(() => r())));
-    expect(seen.length).toBe(1);
-    expect(seen[0]).toMatchObject({
-      type: "tars_panel_url",
+    const event = {
+      type: "tars_panel_data",
       request_id: "req1",
-      url: "http://prometheus.lan/grafana/d/prometheus-overview?query=cpu",
-      status: "ok"
-    });
-  });
+      status: "ok",
+      title: "загрузка процессоров плат, проценты",
+      series: [{ name: "Main Pi", labels: {}, points: [[1788893900, 39.4]] }],
+      ts_ms: 5678
+    };
 
-  it("delivers tars_panel_url error status with empty url unchanged", async () => {
-    const seen: unknown[] = [];
-    const { server } = connectWithJsonEvents((ev) => seen.push(ev));
-
-    server.send(
-      encodeJsonFrame(FrameType.JSON_EVENT, 0, {
-        type: "tars_panel_url",
-        request_id: "req2",
-        url: "",
-        status: "error",
-        error: "empty query",
-        ts_ms: 9999
-      }) as unknown as ArrayBuffer
-    );
+    server.send(encodeJsonFrame(FrameType.JSON_EVENT, 0, event) as unknown as ArrayBuffer);
 
     await new Promise<void>((r) => queueMicrotask(() => queueMicrotask(() => r())));
-    expect(seen.length).toBe(1);
-    expect(seen[0]).toMatchObject({
-      type: "tars_panel_url",
-      status: "error",
-      url: "",
-      error: "empty query"
-    });
+    expect(seen).toEqual([event]);
   });
 });
 

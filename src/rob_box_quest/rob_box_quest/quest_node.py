@@ -1908,10 +1908,6 @@ class QuestNode(Node):
             self._on_tars1_text,
             10,
         )
-        # issue #2113 — consumer /avatar/tars/panel_url: avatar_supervisor
-        # (tars_panel.py) публикует URL Grafana-панели после LLM tool call
-        # show_metrics(query). Relay в JSON_EVENT (type="tars_panel_url");
-        # клиент — tars2Panel.setPanelUrl/setState в main.ts.
         # issue #3253 Ш3 — служебная информация экрана ТАРС 1: DJ-режим/тема
         # и узнанный по голосу собеседник сводятся в событие tars_status
         # (core/tars_status.py); клиент кладёт его в tars1Panel.setInfo.
@@ -2050,17 +2046,7 @@ class QuestNode(Node):
         )
         self._nav_activity_subs = subscribe_nav_activity(self, self._nav_activity)
         self._nav_activity_timer = self.create_timer(1.0, self._nav_activity.on_timer)
-        self._tars_panel_url_sub = self.create_subscription(
-            String,
-            "/avatar/tars/panel_url",
-            self._on_tars_panel_url,
-            10,
-        )
-        # issue #2184 — consumer /avatar/tars/panel_data: те же tool call'ы,
-        # но с РЯДАМИ ТОЧЕК из Prometheus/Loki, а не с одной ссылкой.
-        # Relay в JSON_EVENT (type="tars_panel_data"); клиент рисует их на
-        # canvas (tars2Panel.setPanelData). URL-канал выше остаётся ради
-        # обратной совместимости со старыми сборками клиента.
+        # Графики ТАРС (ADR-0085): ответ супервизора с рядами точек → событие шлему, рисует он сам.
         self._tars_panel_data_sub = self.create_subscription(
             String,
             "/avatar/tars/panel_data",
@@ -3128,37 +3114,6 @@ class QuestNode(Node):
             self.ws_server.broadcast_json_event,
             self.get_logger().debug,
         )
-
-    def _on_tars_panel_url(self, msg: String) -> None:
-        """ROS /avatar/tars/panel_url → JSON_EVENT (type=tars_panel_url).
-
-        issue #2113: ``tars_panel.py`` (avatar_supervisor) публикует URL
-        Grafana-панели после LLM tool call ``show_metrics(query)``.
-        Контракт входа — String JSON
-        ``{request_id, url, status, error}``. ``status="error"`` → ``url``
-        пуст — клиент обязан показать честное состояние (см.
-        ``tars2_metrics_panel.ts`` ``setState("error")``), а не пустую
-        панель. Битый JSON молча дропаем (тот же best-effort relay, что у
-        ``_on_avatar_command_result``/``_on_tars1_text``).
-        """
-        try:
-            payload = json.loads(msg.data or "")
-        except (json.JSONDecodeError, TypeError):
-            return
-        if not isinstance(payload, dict):
-            return
-        event = {
-            "type": "tars_panel_url",
-            "request_id": str(payload.get("request_id", "") or ""),
-            "url": str(payload.get("url", "") or ""),
-            "status": str(payload.get("status", "") or ""),
-            "error": str(payload.get("error", "") or ""),
-            "ts_ms": int(time.time() * 1000),
-        }
-        try:
-            self.ws_server.broadcast_json_event(event)
-        except Exception as e:  # noqa: BLE001
-            self.get_logger().debug(f"tars_panel_url broadcast failed: {e}")
 
     def _on_tars_panel_data(self, msg: String) -> None:
         """ROS /avatar/tars/panel_data → JSON_EVENT tars_panel_data: ряды точек, которые шлем рисует сам (ADR-0085)."""

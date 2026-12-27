@@ -239,7 +239,7 @@ def test_events_diff_report() -> None:
     """Сверка событий в режиме ОТЧЁТА — НЕ падаем.
 
     Серверная сторона шлёт много типов JSON_EVENT (stream_list, pong,
-    voice_list, floor_lost, tars1_text, tars_panel_url, ...), но
+    voice_list, floor_lost, tars1_text, tars_panel_data, ...), но
     ``_on_json_event`` обрабатывает только ``ping`` — остальные
     отправляются из специализированных хендлеров (``stream_select`` →
     ``_send(stream_select_ack)``, мост → ``_send(voice_list)`` и т.п.).

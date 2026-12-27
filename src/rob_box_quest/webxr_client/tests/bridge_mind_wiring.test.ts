@@ -37,7 +37,7 @@ describe("экран «ГОЛОВА» в сцене мостика", () => {
 
   it("графики ТАРС 2 пришли — экран уступает крыло на время", () => {
     const yields = main.match(/bridge\.mind\.yieldFor\(MIND_YIELD_TO_METRICS_MS\);/g) ?? [];
-    expect(yields).toHaveLength(2);
+    expect(yields).toHaveLength(1);
   });
 
   it("вкладка — цель луча; нажатие разбирает экран; тик и разбор есть", () => {

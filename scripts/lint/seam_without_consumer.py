@@ -673,8 +673,8 @@ def _param_defaults(func_node: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[s
 
     ROS wiring code in this repo commonly takes the topic as a keyword
     parameter with the real topic string as its default (``def __init__(self,
-    node, *, panel_url_topic: str = "/avatar/tars/panel_url"): ...
-    node.create_publisher(String, panel_url_topic, 10)``), so a bare
+    node, *, panel_data_topic: str = "/avatar/tars/panel_data"): ...
+    node.create_publisher(String, panel_data_topic, 10)``), so a bare
     parameter reference resolves through its default when the body itself
     doesn't reassign it. This assumes callers don't override the default —
     true for every call site in this repo today; if that ever changes for a
