@@ -51,10 +51,11 @@ PAGE_LIMIT = 1000
 SCHEMA = 1
 
 
-def fetch_lines(start_s: float, end_s: float, loki_url: str = LOKI_URL) -> List[str]:
-    """Строки ``voice-assistant`` окна из Loki, по времени, без дублей. Только GET ``query_range``."""
+def fetch_lines(start_s: float, end_s: float, loki_url: str = LOKI_URL, line_filter: str = LINE_FILTER) -> List[str]:
+    """Строки ``voice-assistant`` окна из Loki, по времени, без дублей. Только GET ``query_range``. ``line_filter`` -
+    какие строки нужны (``scripts/dialog/ride_report.py`` берёт свои)."""
     seen: Dict[Tuple[int, str], None] = {}
-    query = "{container=" + json.dumps(CONTAINER) + "} |~ " + json.dumps(LINE_FILTER)
+    query = "{container=" + json.dumps(CONTAINER) + "} |~ " + json.dumps(line_filter)
     w0 = int(start_s * 1e9)
     end_ns = int(end_s * 1e9)
     while w0 < end_ns:
