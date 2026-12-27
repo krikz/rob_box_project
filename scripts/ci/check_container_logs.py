@@ -43,6 +43,9 @@ check_container_status.sh.
     выкатка в соседнем контейнере (17.12.2026: health_monitor в `perception` на Main Pi
     увидел, как `stt_node` на Sound Pi пропал на минуту). Настоящее падение ноды видно в
     журнале и статусе её собственного контейнера. В отчёте — блок DEPLOY TRANSIENT;
+  * ошибки TF «extrapolation into the past» — туда же, если эта выкатка пересоздала того, кто держит дерево TF
+    (TF_SOURCES), и с его старта прошло не больше TF_RESTART_WINDOW_SEC. Выкатка №33 (27.12.2026): сменилось описание
+    робота, `nav2` остался и 10 секунд писал ERROR. Позже окна или без пересоздания — TF пропал сам: critical;
   * сводка health_monitor («--- Recent Errors ---») каждый период печатает последние ошибки
     заново, с возрастом «(Ns ago)». Возраст больше окна выкатки — событие было до выкатки:
     блок BEFORE DEPLOY, без счётчиков (17.12.2026, выкатка №47: «proximity_guard (1369s ago):
@@ -87,6 +90,10 @@ REPORT_LINE_MARK = " …[обрезано, {n} символов]"
 # У не пересозданного выкаткой контейнера в окне выкатки это переход (#6130).
 NODE_DOWN_RE = re.compile(r"нода упала: /", re.IGNORECASE)
 DEPLOY_TRANSIENT_LINES_LIMIT = 5
+# Контейнеры Main Pi, которые держат дерево TF: описание робота и колёсная одометрия.
+TF_SOURCES = ("robot-state-publisher", "ros2-control")
+TF_PAST_RE = re.compile(r"\[(\d{9,}\.\d+)\] \[transformPoseInTargetFrame\]: Extrapolation Error .*into the past")
+TF_RESTART_WINDOW_SEC = 30.0
 # Возраст события в сводке health_monitor: «[ERROR] proximity_guard (1369s ago): …».
 AGE_RE = re.compile(r"\((\d+)s ago\)")
 # Запас к окну, секунды: сводку печатают раз в период, возраст в ней округлён.
@@ -297,6 +304,24 @@ def split_deploy_transients(logs: str) -> tuple[str, list[str]]:
     return "\n".join(kept), transient
 
 
+def tf_restart_times(starts: dict[str, str], deploy_started_at: str | None) -> list[float]:
+    """Когда эта выкатка пересоздала держателей дерева TF; `starts` — контейнер → StartedAt."""
+    sources = [starts[name] for name in TF_SOURCES if name in starts]
+    fresh = [_parse_started_at(at) for at in sources if not kept_by_deploy(at, deploy_started_at)]
+    return [at.timestamp() for at in fresh if at is not None]
+
+
+def split_tf_restart(logs: str, restarted_at: list[float]) -> tuple[str, list[str]]:
+    """Ошибки TF, пока дерево пересобиралось под работающим узлом, — отдельно. Позже окна TF пропал сам: это поломка."""
+    kept: list[str] = []
+    transient: list[str] = []
+    for line in logs.splitlines():
+        match = TF_PAST_RE.search(line)
+        ages = [float(match.group(1)) - at for at in restarted_at] if match else []
+        (transient if any(0.0 <= age <= TF_RESTART_WINDOW_SEC for age in ages) else kept).append(line)
+    return "\n".join(kept), transient
+
+
 def split_before_window(logs: str, window_seconds: float) -> tuple[str, list[str]]:
     """Строки сводки о событиях старше окна — отдельно: у не пересозданного контейнера это до выкатки (#6130)."""
     kept: list[str] = []
@@ -349,8 +374,13 @@ def check_logs(
             logs_start, _ = split_deploy_transients(logs_start)
         dumps.append((container, start, since, logs_start, logs))
 
+    tf_restarts = tf_restart_times({name: start[0] for name, start, *_ in dumps if start}, deploy_started_at)
     for container, start, since, logs_start, logs in dumps:
         print(f"Checking logs for: {container}")
+        if container in transients:
+            logs, late_tf = split_tf_restart(logs, tf_restarts)
+            logs_start, _ = split_tf_restart(logs_start, tf_restarts)
+            transients[container] += late_tf
         siblings = "\n".join(other_logs for other, _start, _since, _head, other_logs in dumps if other != container)
         before = list(dict.fromkeys(line.strip() for line in before_deploy.get(container, []) if line.strip()))
         if before:
@@ -364,7 +394,7 @@ def check_logs(
             report.append("")
         transient = list(dict.fromkeys(line.strip() for line in transients.get(container, []) if line.strip()))
         if transient:
-            print(f"  ↻ {container}: не пересоздавался; «Нода упала» в окне выкатки — переход ({len(transient)})")
+            print(f"  ↻ {container}: не пересоздавался; ошибки, пока выкатка пересоздавала соседей ({len(transient)})")
             report.append(
                 f"=== {container} DEPLOY TRANSIENT (не пересоздавался; ноды пересоздала эта выкатка, since {since}) ==="
             )
