@@ -223,6 +223,11 @@ def came(*places: str) -> Callable[[Ride], bool]:
     return lambda ride: ride.came == list(places)
 
 
+def drove(ride: Ride) -> bool:
+    """Доехал хоть куда-то: важны слова, а не места."""
+    return bool(ride.came)
+
+
 def stayed_for(words: str, places: Callable[[Ride], bool]) -> Callable[[Ride], bool]:
     """Приехал туда (``places``), а следующая поездка началась после слов человека ``words``: робот их дождался."""
     def check(ride: Ride) -> bool:
@@ -283,6 +288,13 @@ SCENES: Mapping[str, Scene] = {
     "skip_goal": Scene("«пропусти», а продана одна газета из трёх", (
         (0, SELLING), (TALK, "Давайте одну, беру"), (TALK, "Робот, аудиторию сто один пропусти, там закрыто")),
         told("Продано 1 из 3", lambda ride: "аудитория 101" not in ride.came)),
+    "sold_bye": Scene("купил и попрощался - продана одна", (
+        (0, SELLING), (TALK, "Давайте одну, беру"), (TALK, "Спасибо, до свидания")), told("Продано 1 из 3", drove)),
+    "sold_more": Scene("взял одну, потом ещё одну", (
+        (0, SELLING), (TALK, "Возьму одну"), (TALK, "А знаете, давайте ещё одну для коллеги")), told("Продано 2 из 3", drove)),
+    "gave_none": Scene("раздача, а никто не ответил", (
+        (0, "Робот, раздай три листовки: столовая, аудитория сто один, потом вернись на кухню"),),
+        told("Раздано 0 из 3", drove)),
     "own_goal": Scene("числа не называли - и цели нет", (
         (0, "Робот, объедь столовую и холл, в каждом месте предложи людям газету"),),
         lambda ride: came("столовая", "холл")(ride) and not any(" из " in text for text in ride.said)),
