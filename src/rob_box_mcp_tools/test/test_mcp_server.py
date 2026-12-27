@@ -175,6 +175,7 @@ def _install_fake_mcp_server_dependencies(monkeypatch):
         "RegisterSpeakerTool": "register_speaker",
         "SetVoiceTool": "set_voice",
         "MemorySaveTool": "memory_save",
+        "MemoryForgetTool": "memory_forget",
         "MemorySearchTool": "memory_search",
         "MemoryContextTool": "memory_context",
         "StopMusicTool": "stop_music",

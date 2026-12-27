@@ -286,6 +286,7 @@ export const TOOL_WORDS: Readonly<Record<string, string>> = {
   get_current_pose: "где я",
   memory_search: "поиск в памяти",
   memory_save: "запись в память",
+  memory_forget: "стирание из памяти",
   memory_context: "память",
   get_perception_context: "что видит",
   speak_text: "речь",

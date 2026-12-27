@@ -95,6 +95,8 @@ slices:
     - search_web
     - faq_search
     - memory_save
+    # #7152: «забудь, что я люблю чай» - стереть записанное о собеседнике
+    - memory_forget
     - memory_search
     - memory_context
     # генерация музыки (KIE/Suno) и её кэш

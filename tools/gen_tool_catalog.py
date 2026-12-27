@@ -663,6 +663,7 @@ SKILL_TOOLS: dict[str, tuple[str, ...]] = {
     ),
     "memory": (
         "memory_save",
+        "memory_forget",
         "memory_search",
         "memory_context",
         "register_speaker",
