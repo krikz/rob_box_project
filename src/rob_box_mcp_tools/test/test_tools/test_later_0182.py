@@ -120,6 +120,26 @@ def test_the_deed_waits_for_the_dialog_that_restarts(robot):
 
 
 @pytest.mark.unit
+def test_on_the_wire_the_robot_says_why_it_does_not_go(module):
+    tool = module.LaterTool(_Node(), charging=lambda: True)
+    reply = tool.execute(do="act", when="через 5 минут", what="поезжай в столовую", promise="поеду в столовую")
+    assert reply.message == "Через пять минут поеду в столовую. Только отключи провод: я на зарядке."
+
+
+@pytest.mark.unit
+def test_the_deeds_of_the_checks_do_not_go_to_the_battle(robot):
+    """Стенд и e2e на настоящем роботе: их «каждые десять минут объезжай этаж» кончается вместе с ними."""
+    node, tool = robot
+    tool.execute(**KETTLE)
+    tool.trial(True)
+    tool.execute(do="act", when="каждые 10 минут", what="объезжай этаж", promise="буду объезжать этаж")
+    lists = node.topics[later_registry.TOPIC].sent
+    assert [deed["text"] for deed in json.loads(lists[-1])] == ["объезжай этаж"], "диалог видит дела проверок"
+    tool.trial(False)
+    assert [deed["text"] for deed in json.loads(lists[-1])] == ["выключить чайник"]
+
+
+@pytest.mark.unit
 def test_a_refusal_is_a_phrase_not_an_error(robot):
     _, tool = robot
     reply = tool.execute(do="remind", when="когда придёт Маша", what="поздороваться")

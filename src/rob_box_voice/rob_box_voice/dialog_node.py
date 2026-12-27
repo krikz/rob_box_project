@@ -879,6 +879,7 @@ class DialogNode(Node):
         if enabled:
             self._speaker_memory.reset_e2e()
         self._warm.reset()  # беседа с голосами без имени — заново, как окно диалога
+        self._later.forget()  # просьба другого режима, что ждёт свободного робота, не исполнится (ADR-0182)
         self._loop.call_soon_threadsafe(self._engine.reset_window, REASON_E2E_ON if enabled else REASON_E2E_OFF)
         return True
 

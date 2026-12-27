@@ -175,6 +175,18 @@ def test_the_model_knows_what_is_planned(robot):
     assert "каждые десять минут буду объезжать этаж" in llm.asked[0]
 
 
+def test_the_request_of_the_checks_does_not_wait_for_the_battle_mode(robot):
+    """Со стенда просили поехать, робот был занят, а стенд выключили: настоящий робот этого не сделает."""
+    llm = _LLM({"speech": "Лови."})
+    node = robot(voice=llm)
+    node._later._moving = lambda: True
+    _due(node, JOKE)
+    _until(lambda: node._later._waiting, "просьба ждёт робота")
+    node._apply_e2e_mode(False)
+    _until(lambda: not node._later._waiting, "ждать перестали")
+    assert llm.asked == [] and _said(node) == []
+
+
 def test_a_broken_event_starts_nothing(robot):
     node = robot()
     dn.on_later(node, types.SimpleNamespace(data="не JSON"))
