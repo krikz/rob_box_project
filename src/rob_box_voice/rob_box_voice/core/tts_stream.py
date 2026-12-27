@@ -19,6 +19,7 @@
   сказать человеку (#5800). Первый звук ждёт свой короткий срок, а не весь облачный (:func:`first_audio_wait`, #5749).
 * :func:`play_local` - воспроизведение из ``TTSNode._sap_local_playback``: ``started`` перед первым
   кадром, огибающая рта по каждому куску, длительность реплики - когда поток кончился.
+* :func:`collect` - реплика целиком, собранная из потока: для пред-синтеза, где длительность нужна до звука.
 
 Обрыв потока ПОСЛЕ начала звука честно закрывает реплику ошибкой ``minimax_stream_broken`` (не ``finished``):
 хвост фразы не прозвучал, и молча делать вид, что прозвучал, нельзя (capability-honest, tts-extension-points).
@@ -40,7 +41,7 @@ from typing import Any, Callable, List, Optional, Tuple
 
 import numpy as np
 
-from rob_box_llm.errors import TTSTimeoutError
+from rob_box_llm.errors import TTSConnectionError, TTSError, TTSTimeoutError
 
 #: Сколько речи (после срезки начальной тишины) накопить до старта: второй кусок приходит через 0.1-0.6 с
 #: после первого, а первый - 0.35 с (почти вся - тишина). С 0.5 с запас до опустошения буфера по спайку
@@ -323,6 +324,39 @@ async def _produce(node: Any, provider: Any, text: str, settings: Any, stream: P
         stream.finish(f"{type(exc).__name__}: {exc}")
     finally:
         await chunks.aclose()
+
+
+async def collect(node: Any, provider: Any, text: str, settings: Any, timeout_s: float) -> dict:
+    """Реплика MiniMax целиком, но из потока: готова втрое раньше, чем обычным запросом. Замер на плате робота 28.12.2026,
+    абзац в 155 знаков, 12 с речи: запрос на 32 кГц - 4,7 с, поток на 16 кГц - 1,35 с. Ответ одним куском ждёт, пока готово
+    всё, и едет по туннелю площадки вдвое тяжелее, а динамик всё равно играет 16 кГц.
+
+    Звук тот же (склейка кусков бит-в-бит равна целому), тишина в начале не срезается: по ней стоят паузы между абзацами и
+    первый слог куплета на такте. Оборвался, кончился без звука или не уложился в ``timeout_s`` - исключение провайдера:
+    повтор и запасной провайдер - как у обычного запроса."""
+    pieces: List[np.ndarray] = []
+    rates: List[int] = []
+
+    async def read() -> None:
+        chunks = provider.stream(text, settings=settings)
+        try:
+            async for chunk in chunks:
+                if chunk.finish_reason == "error":
+                    raise TTSConnectionError("поток MiniMax оборвался посреди реплики", provider="minimax")
+                if chunk.samples:
+                    audio, rate = node._decode_minimax_audio(chunk.samples, chunk.format, chunk.sample_rate)
+                    pieces.append(audio)
+                    rates.append(rate)
+        finally:
+            await chunks.aclose()
+
+    try:
+        await asyncio.wait_for(read(), timeout_s)
+    except asyncio.TimeoutError as exc:
+        raise TTSTimeoutError(f"поток MiniMax не кончился за {timeout_s:.0f} с", provider="minimax") from exc
+    if not pieces:
+        raise TTSError("поток MiniMax кончился без звука", provider="minimax")
+    return {"audio_np": np.concatenate(pieces), "sample_rate": rates[0]}
 
 
 def play_local(node: Any, stream: PcmStream, speech_id: Optional[str], gain: float,

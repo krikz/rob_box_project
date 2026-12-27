@@ -729,6 +729,19 @@ def _synthesize_chimera(node, voice, language, text: str, ctx: Dict[str, Any]) -
             record_tts_synthesize("chimera", success=succeeded, duration_s=time.monotonic() - started)
 
 
+async def _minimax_whole(node, provider, text: str, voice: Optional[str], language: Optional[str]) -> dict:
+    """Реплика MiniMax целиком: из потока (:func:`.core.tts_stream.collect` - втрое быстрее), а когда поток выключен
+    (``minimax_streaming``) или просят контейнер (WAV/MP3/OGG, ``minimax_format``) - одним запросом. Контейнер
+    декодируется в mono float32 (``utils/audio_transcode.py``), частота - из него же."""
+    if getattr(node, "minimax_streaming", False) and node.minimax_format == TTSFormat.PCM:
+        settings = TTSNode._minimax_settings(node, voice, language, sample_rate=node.audio_output_sample_rate)
+        return await tts_stream.collect(node, provider, text, settings, float(node.minimax_timeout))
+    # unbound: тестовые заглушки ноды несут только атрибуты minimax_*
+    whole = await provider.synthesize(text, settings=TTSNode._minimax_settings(node, voice, language))
+    audio_np, sample_rate = node._decode_minimax_audio(whole.samples, whole.format, whole.sample_rate)
+    return {"audio_np": audio_np, "sample_rate": sample_rate}
+
+
 def _chimera_audio(node, chimera, prepared: str, used_voice: str, ctx: Dict[str, Any]) -> str:
     """Звук Химеры в ``ctx``; возвращает, что замерено к этому моменту (для строки лога).
 
@@ -3928,7 +3941,7 @@ class TTSNode(Node):
                     patient=ctx.get("patient", False),
                 )
             else:
-                self.get_logger().info("🔊 Синтез через MiniMax T2A v2 (HTTP)...")
+                self.get_logger().info("🔊 Синтез через MiniMax T2A v2 (целиком)...")
                 result = self._synthesize_minimax(
                     text,
                     voice=_mm_voice,
@@ -4762,7 +4775,7 @@ class TTSNode(Node):
         voice: str = None,
         language: str = None,
     ) -> dict:
-        """Асинхронный синтез через MiniMax T2A v2 HTTP API.
+        """Асинхронный синтез реплики целиком через MiniMax T2A v2 (:func:`_minimax_whole`).
 
         Поддерживает все 4 контейнера (``PCM``/``WAV``/``MP3``/``OGG``) —
         после получения ответа аудио декодируется в int16 LE PCM через
@@ -4793,12 +4806,8 @@ class TTSNode(Node):
             )
 
         provider = self._ensure_minimax_provider()
-
-        # unbound: тестовые заглушки ноды несут только атрибуты minimax_*
-        settings = TTSNode._minimax_settings(self, voice, language)
-
         try:
-            tts_audio = await provider.synthesize(text, settings=settings)
+            return await _minimax_whole(self, provider, text, voice, language)
         except MiniMaxTTSError:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -4806,25 +4815,6 @@ class TTSNode(Node):
                 f"MiniMax synthesis unexpected error: {exc}",
                 provider="minimax",
             ) from exc
-
-        # Транскодируем в mono float32. Поддерживаются PCM/WAV/MP3/OGG —
-        # см. utils/audio_transcode.py.
-        audio_np, decoded_sample_rate = self._decode_minimax_audio(
-            tts_audio.samples,
-            tts_audio.format,
-            tts_audio.sample_rate,
-        )
-
-        if decoded_sample_rate != tts_audio.sample_rate:
-            # Контейнер (WAV header) дал sample_rate отличный от запрошенного.
-            # Это редкий случай (MiniMax должен вернуть то, что попросили),
-            # но logging помогает при отладке.
-            self.get_logger().debug(
-                f"minimax: контейнер SR ({decoded_sample_rate}) != запрошенный SR "
-                f"({tts_audio.sample_rate}); используем контейнерный"
-            )
-
-        return {"audio_np": audio_np, "sample_rate": decoded_sample_rate}
 
     async def _synthesize_minimax_with_retry(
         self,
