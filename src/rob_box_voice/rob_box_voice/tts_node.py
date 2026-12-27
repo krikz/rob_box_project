@@ -723,9 +723,9 @@ def _synthesize_chimera(node, voice, language, text: str, ctx: Dict[str, Any]) -
 def _chimera_audio(node, chimera, prepared: str, used_voice: str, ctx: Dict[str, Any]) -> str:
     """Звук Химеры в ``ctx``; возвращает, что замерено к этому моменту (для строки лога).
 
-    В динамик - по предложениям (``ctx["stream_ok"]``, :mod:`.core.tts_pieces`): первая фраза звучит, пока движок
-    читает следующие; в ``ctx["audio_np"]`` - поток, куски уже в топике речи. Пред-синтез, шлем и «бурундук» -
-    одним рендером, как раньше. Куплет рэпа (такт подложки ``ctx["beat_s"]``) - целиком и на сетке тактов (#5542).
+    В динамик - по мере счёта (``ctx["stream_ok"]``, :mod:`.core.tts_pieces`): реплика звучит, пока движок считает её
+    дальше; в ``ctx["audio_np"]`` - поток, куски уже в топике речи. Пред-синтез, шлем и «бурундук» получают её целиком.
+    Куплет рэпа (такт подложки ``ctx["beat_s"]``) - целиком и на сетке тактов (#5542).
     """
     if ctx.get("beat_s", 0.0) > 0:
         ctx["audio_np"] = chimera.verse_np(prepared, ctx["beat_s"], voice=used_voice)
@@ -736,10 +736,9 @@ def _chimera_audio(node, chimera, prepared: str, used_voice: str, ctx: Dict[str,
         ctx["sample_rate"] = chimera.sample_rate
         return "синтез"
     result = tts_pieces.open_for_playback(
-        node, chimera.pieces(prepared, voice=used_voice), chimera.sample_rate,
-        pause_s=chimera.sentence_pause_s, timeout_s=chimera.piece_timeout_s)
+        node, chimera.pieces(prepared, voice=used_voice), chimera.sample_rate, timeout_s=chimera.piece_timeout_s)
     ctx["audio_np"], ctx["sample_rate"], ctx["result"] = result["audio_np"], result["sample_rate"], result
-    return "по предложениям, первая фраза через"
+    return "по мере счёта, первый звук через"
 
 
 def _yandex_audio(node, yandex_tts, prepared: str, used_voice: str, ctx: Dict[str, Any]) -> str:
@@ -756,7 +755,7 @@ def _yandex_audio(node, yandex_tts, prepared: str, used_voice: str, ctx: Dict[st
         return "одним запросом"
     result = tts_pieces.open_for_playback(
         node, yandex_tts.pieces(prepared, voice=used_voice, speed=speed), yandex_tts.sample_rate,
-        pause_s=yandex_tts.sentence_pause_s, timeout_s=yandex_tts.piece_timeout_s)
+        timeout_s=yandex_tts.piece_timeout_s)
     ctx["audio_np"], ctx["sample_rate"], ctx["result"] = result["audio_np"], result["sample_rate"], result
     return "по предложениям, первая фраза уже звучит"
 

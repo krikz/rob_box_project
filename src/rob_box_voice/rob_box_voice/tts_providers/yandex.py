@@ -46,9 +46,6 @@ YANDEX_SAMPLE_RATE: int = 22050
 #: Звук по проводу: OGG Opus (в 4,6 раза меньше байт) или WAV (запасной: нечем разобрать Opus).
 OGG_OPUS = "ogg_opus"
 WAV = "wav"
-#: Пауза между предложениями при синтезе кусками (:meth:`YandexTTSProvider.pieces`): своей тишины не добавляем -
-#: у каждого ответа Yandex есть свои края, и целая реплика из нескольких запросов всегда клеилась без пауз (#931).
-SENTENCE_PAUSE_S: float = 0.0
 #: Сколько ждать первый кусок (с): предложение в OGG Opus - десятки КБ, около секунды и на канале стенда (~44 КБ/с);
 #: запас - на сеть площадки. Не дождались - ошибка Yandex, цепочка провайдеров идёт дальше (#5749).
 PIECE_TIMEOUT_S: float = 15.0
@@ -259,11 +256,6 @@ class YandexTTSProvider(BaseTTSProvider):
             yield segment
 
     @property
-    def sentence_pause_s(self) -> float:
-        """Пауза между кусками :meth:`pieces` (с) - :data:`SENTENCE_PAUSE_S`."""
-        return SENTENCE_PAUSE_S
-
-    @property
     def piece_timeout_s(self) -> float:
         """Сколько ждать первый кусок :meth:`pieces` (с) - :data:`PIECE_TIMEOUT_S`."""
         return PIECE_TIMEOUT_S
@@ -335,7 +327,6 @@ __all__ = [
     "MIN_PIECE_CHARS",
     "OGG_OPUS",
     "PIECE_TIMEOUT_S",
-    "SENTENCE_PAUSE_S",
     "WAV",
     "YANDEX_SAMPLE_RATE",
     "YandexTTSProvider",
