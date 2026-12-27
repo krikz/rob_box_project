@@ -20,6 +20,8 @@ Docker, Zenoh. Репозиторий ведёт товарищ Шифу; код
 
 - **Голосовой диалог v2 с вейк-словом.** Модель отдаёт команду, код исполняет её и сам говорит об исходе ([ADR-0150](docs/adr/0150-dialog-v2-session-command-event.md), [ADR-0148](docs/adr/0148-code-decides-llm-speaks.md)).
 - **Узнаёт людей по голосу и лицу.** Лицо и голос связываются, незнакомцу выдаётся кличка ([ADR-0164](docs/adr/0164-person-identity-face-voice-nickname.md)).
+- **Смотрит и читает.** «Что тут написано?» — читает таблички, вывески и листы перед камерой и отвечает тем, что прочёл дважды одинаково; «понаблюдай» — следит за человеком и говорит, что увидел.
+- **Помнит, что где стоит.** Мебель, стены и прочитанные таблички остаются на карте: «поезжай к дивану у кухни», «подъедь к табличке „Склад“» ([ADR-0169](docs/adr/0169-semantic-map-layer-static-objects.md)).
 - **Пульт в Telegram.** Бот оператора живёт на Sound Pi (`docker/sound/telegram_bot`, пакет `rob_box_telegram`).
 - **Живая музыка и DJ-сеты.** Синтез в SuperCollider, аранжировщик и DJ-движок ([ADR-0149](docs/adr/0149-arranger-v2-dj-engine.md), [ADR-0147](docs/adr/0147-dj-set-energy-arc.md)).
 - **Лицо на светодиодах.** Драйвер [ros2leds](https://github.com/krikz/ros2leds) подключён сабмодулем (`src/ros2leds`), общие эффекты — его пакет `led_matrix_effects`, анимации лица — [`src/rob_box_animations`](src/rob_box_animations/README.md).
