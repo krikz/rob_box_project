@@ -9,6 +9,8 @@ import inspect
 import json
 from pathlib import Path
 
+import pytest
+
 from rob_box_voice.core.sound_answer import (
     DISABLE_FORMS,
     ENABLE_FORMS,
@@ -62,6 +64,37 @@ def test_enable_and_disable_are_closed_forms():
     assert classify("отвечай звуками и спой") == ""
     assert all(classify(" ".join(form)) == "enable" for form in ENABLE_FORMS)
     assert all(classify(" ".join(form)) == "disable" for form in DISABLE_FORMS)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "отвечай словами",
+        "ну всё давай отвечай словами",
+        "ладно, говори уже нормально",
+        "говори, пожалуйста, по-человечески",
+        "хватит рычать",
+        "не рычи",
+        "хватит отвечать звуками",
+        "перестань говорить звуками животных",
+    ],
+)
+def test_the_mode_is_left_in_ones_own_words(text, tmp_path):
+    """27.12.2026, набор №32: на «отвечай словами» робот зарычал и рычал дальше ещё четверть часа."""
+    (tmp_path / "elephant.wav").write_bytes(b"")
+    gate = SoundAnswerGate(str(_MANIFEST), str(tmp_path))
+    clip, spoken, published, _lines_out = _wrapped(gate)
+    gate.observe("отвечай звуками животных", "s", 0)
+    clip("t0", 0, "Хорошо")
+    assert (spoken, len(published)) == ([], 1)
+    assert gate.observe(text, "s", 0) == "disable"
+    clip("t1", 0, "Хорошо, отвечаю словами")
+    assert (spoken, len(published)) == (["Хорошо, отвечаю словами"], 1)
+
+
+@pytest.mark.parametrize("text", ["говори нормально про погоду", "не говори никому", "хватит", "ответь двумя словами"])
+def test_other_words_leave_the_mode_alone(text):
+    assert classify(text) != "disable"
 
 
 def test_precise_text_is_not_replaced_by_a_clip():
