@@ -26,7 +26,7 @@ export function isSimStaleRequested(search: string): boolean {
 }
 
 /**
- * `?sim_service=missing` — мок-«консоль» не видит службу руля и режимов робота (#5817): в таблице статуса «РУЛЬ НЕТ
+ * `?sim_service=missing` — мок-«консоль» не видит службу руля робота (#5817): в таблице статуса «РУЛЬ НЕТ
  * СЛУЖБЫ» и плашка тревоги. Вернуть службу на ходу: `__robBoxSim.robot.supervisorService = "ok"`.
  */
 export function isSimServiceMissingRequested(search: string): boolean {

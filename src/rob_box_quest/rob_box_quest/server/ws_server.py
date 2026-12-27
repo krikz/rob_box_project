@@ -83,7 +83,7 @@ from rob_box_core.bridge_protocol import (
     VOICE_PRESET_IDS,  # noqa: F401  (re-export для обратной совместимости)
 )
 
-# msgpack — payload supervisor-API (0x30..0x33). Импорт ленив: в некоторых
+# msgpack — payload supervisor-API (0x31..0x33). Импорт ленив: в некоторых
 # dev-env модуль может отсутствовать (как у нас на билд-машине для пары
 # тестов status). Бинарные фреймы с msgpack-payload идут через отдельный
 # encode_helpers.
@@ -103,21 +103,13 @@ JSON_CMD_HANDLERS: dict[str, Any] = {}
 # Helper-ы — чистая логика, тестируются прямо в protocol/protocol/ тестах.
 
 VALID_FLOORS_V2: tuple[str, ...] = ("teleop", "voice")
-VALID_MODES_V2: tuple[str, ...] = (
-    "off",
-    "telegram_active",
-    "avatar_present",
-    "mixed",
-    "teleop_only",
-    "voice_only",
-)
 
 # Каркас supervisor-API frame-типов. Расширение (новый supervisor frame)
 # = добавить FrameType в этот набор + handler в SUPERVISOR_HANDLERS ниже.
 # Сейчас только бинарные supervisor-фреймы; cmd-flow (supervisor_* через
 # JSON_CMD) живёт отдельно в _on_json_cmd.
 SUPERVISOR_FRAME_TYPES: frozenset[FrameType] = frozenset(
-    {FrameType.SET_MODE, FrameType.ACQUIRE_FLOOR, FrameType.RELEASE_FLOOR}
+    {FrameType.ACQUIRE_FLOOR, FrameType.RELEASE_FLOOR}
 )
 
 
@@ -203,7 +195,7 @@ async def _dispatch_voice_audio(self, ws, session, sid, payload) -> bool:
 
 async def _dispatch_supervisor(self, ws, session, ftype, payload) -> bool:
     # Supervisor-API (§3 + §11 + AV-16). Только v2-сессии; v1 присылает
-    # 0x30..0x32 → ERROR{PROTOCOL_VERSION} (возвращается из самого
+    # 0x31..0x32 → ERROR{PROTOCOL_VERSION} (возвращается из самого
     # _handle_supervisor_command).
     # Вне цикла приёма: команда ждёт ответ супервизора, а ping этого сеанса не должен стоять в очереди (#5594).
     _run_supervisor_command(self, ws, session, self._handle_supervisor_command(ws, session, ftype, payload))
@@ -246,13 +238,11 @@ async def _dispatch_unknown(self, ws, ftype) -> bool:
     return True
 
 
-# Команды JSON_CMD, которые ждут ответ супервизора (руль, режим). Их обработчики приём кадров сеанса не ждёт.
+# Команды JSON_CMD, которые ждут ответ супервизора (руль). Их обработчики приём кадров сеанса не ждёт.
 SUPERVISOR_JSON_CMDS: frozenset = frozenset(
     {
-        "avatar_set_mode",
         "avatar_acquire_floor",
         "avatar_release_floor",
-        "supervisor_set_mode",
         "supervisor_acquire_floor",
         "supervisor_release_floor",
     }
@@ -365,9 +355,6 @@ FRAME_HANDLERS: dict = {
     ),
     FrameType.VOICE_AUDIO: lambda self, ws, session, sid, payload: _dispatch_voice_audio(
         self, ws, session, sid, payload
-    ),
-    FrameType.SET_MODE: lambda self, ws, session, payload: _dispatch_supervisor(
-        self, ws, session, FrameType.SET_MODE, payload
     ),
     FrameType.ACQUIRE_FLOOR: lambda self, ws, session, payload: _dispatch_supervisor(
         self, ws, session, FrameType.ACQUIRE_FLOOR, payload
@@ -686,13 +673,6 @@ class Bridge(Protocol):
         """
         ...
 
-    def supervisor_set_mode(self, client_id: str, mode: str) -> dict:
-        """``SET_MODE`` через FSM ModeManager (§3/§4.1).
-
-        Returns: dict с ключами applied/reason/actual_mode (опц.).
-        """
-        ...
-
     def supervisor_state(self) -> "object | None":
         """Текущий снапшот ``/avatar/state`` (msgpack bytes или уже
         распакованный dict — caller использует ; см. AV-16 §3 строка 66).
@@ -862,17 +842,9 @@ class NoOpBridge:
     def supervisor_release_floor(self, client_id: str, floor: str) -> dict:
         return {"applied": True, "reason": "noop_released"}
 
-    def supervisor_set_mode(self, client_id: str, mode: str) -> dict:
-        return {
-            "applied": True,
-            "reason": "noop_mode_set",
-            "actual_mode": mode,
-        }
-
     def supervisor_state(self):
         """NoOpBridge: всегда возвращает минимальный вменяемый снапшот."""
         return {
-            "mode": "off",
             "teleop_floor": None,
             "voice_floor": None,
             "last_event": None,
@@ -2389,11 +2361,11 @@ class WSSServer:
     # Декомпозиция (voice-vr 17, t_af606d97, ADR-0021 R1):
     #  * 4 pre-guard'а (protocol_version, auth, msgpack unpack, client_id
     #    normalization) вынесены в _prepare_supervisor_dispatch (CC≤15).
-    #  * Per-frame логика — module-level handler-ы (_handle_set_mode /
-    #    _handle_acquire_floor / _handle_release_floor / _handle_set_voice)
+    #  * Per-frame логика — module-level handler-ы (_handle_acquire_floor /
+    #    _handle_release_floor)
     #    с сигнатурой ``async (server, ws, session, data, client_id) -> None``.
     #  * Общий snapshot-отправитель вынесен в _send_supervisor_state_update
-    #    (раньше была копипаста в SET_MODE success и FLOOR success).
+    #    (раньше была копипаста).
     #  * Диспетчер табличный (SUPERVISOR_HANDLERS), default-ветка ловит
     #    «неизвестный supervisor frame» → ERROR{BAD_PAYLOAD}.
     async def _handle_supervisor_command(
@@ -2403,7 +2375,7 @@ class WSSServer:
         ftype: FrameType,
         payload: bytes,
     ) -> None:
-        """0x30/0x31/0x32 от клиента. Доступно только v2-сессиям.
+        """0x31/0x32 от клиента. Доступно только v2-сессиям.
 
         v1 → ``ERROR{PROTOCOL_VERSION}`` (наш выбранный поведенческий контракт,
         см. design.md / meta-quest-api.md §11 строки 451-462): молча игнорировать
@@ -2497,8 +2469,7 @@ class WSSServer:
     async def _send_supervisor_state_update(self, ws) -> None:
         """Отправить клиенту STATE_UPDATE с msgpack {state: <bridge snapshot>}.
 
-        Вынесен из двух копи-паст (SET_MODE success + FLOOR success). Если
-        bridge ещё не подключился (``snapshot is None``) — молча ничего не
+        Если bridge ещё не подключился (``snapshot is None``) — молча ничего не
         шлём, клиент дождётся следующего STATE_UPDATE (1 Hz keep-alive или
         следующая успешная supervisor-команда).
         """
@@ -2522,53 +2493,6 @@ class WSSServer:
 # Handler'ы не делают pre-guard'ы (это работа _prepare_supervisor_dispatch);
 # они работают с уже провалидированными (data, client_id) и сразу
 # диспетчируют в bridge.
-
-
-async def _handle_set_mode(
-    server: "WSSServer",
-    ws,
-    session: ClientSession,
-    data: dict,
-    client_id: str,
-) -> None:
-    """SET_MODE (0x30): валидация mode → bridge.supervisor_set_mode → STATE_UPDATE.
-
-    Контракт: applied=False → FSM не пропустила → MODE_CONFLICT;
-    иначе → успех → STATE_UPDATE со свежим снапшотом.
-    """
-    mode = data.get("mode")
-    if not isinstance(mode, str) or mode not in VALID_MODES_V2:
-        await server._send_error(
-            ws,
-            0,
-            ErrorCode.BAD_PAYLOAD,
-            f"mode must be one of {list(VALID_MODES_V2)}; got {mode!r}",
-        )
-        return
-    try:
-        body = await _call_bridge(server.bridge.supervisor_set_mode, client_id, mode)
-    except Exception as exc:  # noqa: BLE001
-        # Мост не должен валить event-loop; если падает — это баг
-        # реализации Bridge и его надо исправлять, но клиент получит
-        # INTERNAL и сможет retry.
-        log.exception("supervisor_set_mode bridge crashed: %s", exc)
-        await server._send_error(
-            ws,
-            0,
-            ErrorCode.INTERNAL,
-            f"supervisor_set_mode: {exc}",
-        )
-        return
-    if not body.get("applied"):
-        await server._send_error(
-            ws,
-            0,
-            ErrorCode.MODE_CONFLICT,
-            str(body.get("reason", "refused")),
-        )
-        return
-    # Успех: шлём клиенту свежий STATE_UPDATE с msgpack {state: ...}.
-    await server._send_supervisor_state_update(ws)
 
 
 async def _handle_acquire_floor(
@@ -2669,7 +2593,7 @@ async def _handle_floor_op(
             err_message,
         )
         return
-    # Успех: STATE_UPDATE со свежим snapshot (аналогично SET_MODE).
+    # Успех: STATE_UPDATE со свежим snapshot.
     await server._send_supervisor_state_update(ws)
 
 
@@ -2683,9 +2607,8 @@ async def _handle_floor_op(
 # Значения — module-level async-функции (НЕ bound-методы WSSServer),
 # потому что dict инициализируется в module-scope, где instance
 # WSSServer ещё не существует. Сигнатура handler-а — см. комментарий
-# выше перед _handle_set_mode.
+# выше перед _handle_acquire_floor.
 SUPERVISOR_HANDLERS: dict[FrameType, Any] = {
-    FrameType.SET_MODE: _handle_set_mode,
     FrameType.ACQUIRE_FLOOR: _handle_acquire_floor,
     FrameType.RELEASE_FLOOR: _handle_release_floor,
 }
@@ -2936,8 +2859,8 @@ async def _json_cmd_voice_listen(server, ws, session, payload):
 
 async def _json_cmd_supervisor(server, ws, session, payload):
     cmd = payload.get("cmd")
-    # [voice-vr 09 / issue #2194]: канонические имена — ``avatar_set_mode``
-    # / ``avatar_acquire_floor`` / ``avatar_release_floor`` (мета-API
+    # [voice-vr 09 / issue #2194]: канонические имена —
+    # ``avatar_acquire_floor`` / ``avatar_release_floor`` (мета-API
     # ADR-0080 §1.2). Прежние ``supervisor_*`` остаются рабочими алиасами
     # (старые клиенты, тесты в test_ws_server_v2.py) — но каждое
     # использование логируем WARNING, чтобы легче отследить откат на
@@ -2984,12 +2907,8 @@ async def _json_cmd_supervisor(server, ws, session, payload):
         payload = {**payload, "cmd": cmd}
         if "floor" not in payload and "kind" in payload:
             payload["floor"] = payload["kind"]
-    if cmd == "supervisor_set_mode":
-        if not await _json_cmd_supervisor_set_mode(server, ws, client_id, payload):
-            return
-    else:
-        if not await _json_cmd_supervisor_floor_op(server, ws, client_id, payload):
-            return
+    if not await _json_cmd_supervisor_floor_op(server, ws, client_id, payload):
+        return
     await server._send(
         ws,
         FrameType.JSON_EVENT,
@@ -3024,23 +2943,6 @@ async def _json_cmd_supervisor_get_state(server, ws) -> None:
         await server._send_error(ws, 0, ErrorCode.INTERNAL, "supervisor_state snapshot is msgpack bytes; use binary STATE_UPDATE frame instead")
         return
     await server._send(ws, FrameType.JSON_EVENT, 0, {"type": "supervisor_state", "state": snapshot, "ts_ms": int(time.time() * 1000)})
-
-
-async def _json_cmd_supervisor_set_mode(server, ws, client_id, payload) -> bool:
-    mode = payload.get("mode")
-    if not isinstance(mode, str) or mode not in VALID_MODES_V2:
-        await server._send_error(ws, 0, ErrorCode.BAD_PAYLOAD, f"mode must be one of {list(VALID_MODES_V2)}; got {mode!r}")
-        return False
-    try:
-        body = await _call_bridge(server.bridge.supervisor_set_mode, client_id, mode)
-    except Exception as exc:  # noqa: BLE001
-        log.exception("supervisor_set_mode bridge crashed: %s", exc)
-        await server._send_error(ws, 0, ErrorCode.INTERNAL, f"supervisor_set_mode: {exc}")
-        return False
-    if not body.get("applied"):
-        await server._send_error(ws, 0, ErrorCode.MODE_CONFLICT, str(body.get("reason", "refused")))
-        return False
-    return True
 
 
 async def _json_cmd_supervisor_floor_op(server, ws, client_id, payload) -> bool:
@@ -3165,13 +3067,11 @@ JSON_CMD_HANDLERS.update(
         "voice_mode": _json_cmd_voice_mode,
         "voice_listen_start": _json_cmd_voice_listen,
         "voice_listen_stop": _json_cmd_voice_listen,
-        "supervisor_set_mode": _json_cmd_supervisor,
         "supervisor_acquire_floor": _json_cmd_supervisor,
         "supervisor_release_floor": _json_cmd_supervisor,
         "supervisor_get_state": _json_cmd_supervisor,
         # [voice-vr 09 / issue #2194] канонические имена (ADR-0080 §1.2);
         # avatar_get_state НЕ регистрируем — senderless, удалён (closes #2194).
-        "avatar_set_mode": _json_cmd_supervisor,
         "avatar_acquire_floor": _json_cmd_supervisor,
         "avatar_release_floor": _json_cmd_supervisor,
         "list_voices": _json_cmd_list_voices,

@@ -26,7 +26,7 @@ Backward-compatibility policy (v1):
     predate ``last_event`` produce ``last_event=None``).
 
 Typical payload budget:
-    The off-mode idle frame (mode='off', all floors None, no event) must
+    The idle frame (all floors None, no event) must
     serialize to <=200 bytes (1 Hz publication leaves headroom under the
     ROS2 default 1 KB/s introspection budget). See ``test_state.py::5``.
 
@@ -61,6 +61,10 @@ SCHEMA_VERSION: int = 1
 
 #: Метка вида в строке ``/avatar/state``: за ней base64 от msgpack-кадра.
 WIRE_PREFIX: str = "b64:"
+
+#: Режимов аватара нет (ADR-0028 §4.1), а поле ``mode`` в кадре остаётся на один набор: страница консоли до №35
+#: кадр без него не разбирает, и руль в шлеме стал бы «неизвестен», пока консоль площадки не обновится.
+LEGACY_MODE: str = "off"
 
 
 class StateVersionError(ValueError):
@@ -99,7 +103,6 @@ class AvatarState:
     ``test_state.py::6`` for the external-decoder contract test.
     """
 
-    mode: str
     teleop_floor: Optional[FloorState]
     voice_floor: Optional[FloorState]
     last_event: Optional[AvatarEvent]
@@ -128,7 +131,7 @@ def pack(state: AvatarState) -> bytes:
     future fields.
     """
     payload: Dict[str, Any] = {
-        "mode": state.mode,
+        "mode": LEGACY_MODE,
         "teleop_floor": _floor_to_dict(state.teleop_floor),
         "voice_floor": _floor_to_dict(state.voice_floor),
         "last_event": _event_to_dict(state.last_event),
@@ -179,7 +182,6 @@ def unpack(data: bytes) -> AvatarState:
         )
 
     return AvatarState(
-        mode=str(raw.get("mode", "off")),
         teleop_floor=_dict_to_floor(raw.get("teleop_floor")),
         voice_floor=_dict_to_floor(raw.get("voice_floor")),
         last_event=_dict_to_event(raw.get("last_event")),

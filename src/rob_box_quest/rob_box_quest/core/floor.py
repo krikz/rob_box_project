@@ -90,17 +90,12 @@ class AvatarFloorSnapshot:
     Attributes:
         teleop_holder: client_id держателя teleop_floor или None.
         voice_holder: client_id держателя voice_floor или None.
-        avatar_mode: текущий режим FSM ("off" / "telegram_active" /
-            "avatar_present" / "mixed"). Используется только для
-            информационных сообщений в логах и UI — решения о гейтах
-            принимаются по ``teleop_holder``.
         schema_version: версия схемы /avatar/state (AV-14). Если
             None — мы не знаем версию и считаем snapshot сырым.
     """
 
     teleop_holder: Optional[str] = None
     voice_holder: Optional[str] = None
-    avatar_mode: str = "off"
     schema_version: Optional[int] = None
 
 
@@ -132,11 +127,6 @@ class AvatarStateFloorCache:
     def voice_holder(self) -> Optional[str]:
         """client_id текущего держателя voice_floor или None."""
         return self._snapshot.voice_holder
-
-    @property
-    def avatar_mode(self) -> str:
-        """Текущий режим FSM (для логов и UI)."""
-        return self._snapshot.avatar_mode
 
     def is_held_by(self, client_id: Optional[str]) -> bool:
         """True если ``client_id`` держит teleop_floor прямо сейчас.

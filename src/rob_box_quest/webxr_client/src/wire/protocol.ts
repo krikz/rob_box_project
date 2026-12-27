@@ -26,7 +26,7 @@ export enum FrameType {
   GOODBYE = 0x20,
   // Supervisor-команды (Phase 2, subprotocol `robbox-quest-v2`).
   // Payload — msgpack, см. meta-quest-api.md §3 / docs/adr/0028-avatar-supervisor.md §4.4.
-  SET_MODE = 0x30,
+  // 0x30 — смена режима аватара, снята (ADR-0028 §4.1): номер не занимать.
   ACQUIRE_FLOOR = 0x31,
   RELEASE_FLOOR = 0x32,
   STATE_UPDATE = 0x33,

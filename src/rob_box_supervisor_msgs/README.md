@@ -11,10 +11,8 @@ Typed services and messages that retire the previous `std_srvs/Trigger`
 |------|------|----------|
 | `AcquireFloor.srv` | service | Replace `acquire_floor` (Trigger) — typed `client_id`/`floor` |
 | `ReleaseFloor.srv` | service | Replace `release_floor` (Trigger) — typed `client_id`/`floor` |
-| `SetAvatarMode.srv` | service | Replace `set_avatar_mode` (Trigger) — typed `client_id`/`mode` (FSM event) |
 | `TeleopHeartbeat.msg` | topic | `/teleop_heartbeat` (AV-13 dead-man ping) |
-| `FloorState.msg` | msg | Single-floor snapshot, nested inside `AvatarStateMsg` |
-| `AvatarStateMsg.msg` | msg | Typed alternative to `/avatar/state` (Phase 2, alongside msgpack) |
+| `ExecuteCommand.srv`, `Command.msg`, `Response.msg` | service | `/supervisor/execute` — one entry point for clients (ADR-0051 §2.1) |
 
 ## Build
 
@@ -23,8 +21,9 @@ colcon build --packages-select rob_box_supervisor_msgs
 ```
 
 Builds with `ament_cmake` + `rosidl_default_generators`. The user-facing
-Python types live in `rob_box_supervisor_msgs.srv.{AcquireFloor,ReleaseFloor,SetAvatarMode}`
-and `rob_box_supervisor_msgs.msg.{TeleopHeartbeat,FloorState,AvatarStateMsg}`.
+Python types live in `rob_box_supervisor_msgs.srv.{AcquireFloor,ReleaseFloor,ExecuteCommand}`
+and `rob_box_supervisor_msgs.msg.{TeleopHeartbeat,Command,Response}`. `/avatar/state` has no typed
+message: its only codec is `rob_box_supervisor.core.state` (ADR-0028 §4.3).
 
 ## Why a separate package?
 

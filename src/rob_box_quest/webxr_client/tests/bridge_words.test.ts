@@ -11,13 +11,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   LINK_WORDS,
-  MODE_TITLES,
   PTT_TITLES,
   STREAM_TITLES,
   floorWord,
   floorsLine,
   linkWord,
-  modeTitle,
   pttTitle,
   streamTitle
 } from "../src/state/bridge_words";
@@ -235,16 +233,6 @@ describe("экран ТАРС: значения строк «СЛУЖЕБНОЕ�
     expect(pttTitle("whisper")).toBe("whisper");
   });
 
-  it("режим — словами, без кодовых имён (строка «режим» экрана ТАРС)", () => {
-    for (const mode of Object.keys(MODE_TITLES)) {
-      expect(modeTitle(mode), mode).not.toContain("_");
-    }
-    expect(modeTitle("avatar_present")).toBe("вы — оператор");
-    expect(modeTitle("mixed")).toBe("смешанный");
-    expect(modeTitle("off")).toBe("аватар выкл");
-    expect(modeTitle("night_watch")).toBe("night_watch");
-  });
-
   it("связь: у каждой строки состояния страницы есть слово для экрана ТАРС", () => {
     const pageStatuses = [...mainSource.matchAll(/setStatus\("([^"]+)"/g)].map((match) => match[1]);
     expect(pageStatuses.length).toBeGreaterThanOrEqual(5);
@@ -265,7 +253,6 @@ describe("экран ТАРС: значения строк «СЛУЖЕБНОЕ�
     expect(flat).toContain(
       'floor: sup ? floorsLine(floorLabel(sup, "teleop", supervisorMyClientId), floorLabel(sup, "voice", supervisorMyClientId)) : null,'
     );
-    expect(flat).toContain("mode: sup ? modeTitle(String(sup.mode)) : null,");
     expect(flat).toContain("ptt: pttTitle(voicePttMode),");
     expect(flat).not.toContain("teleop ${");
   });

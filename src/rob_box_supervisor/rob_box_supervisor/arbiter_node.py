@@ -1,91 +1,24 @@
-"""AvatarArbiter — ROS 2 нода-арбитр floor/FSM без LLM (ADR-0051 §2.2, #1987).
+"""AvatarArbiter — узел-арбитр руля без LLM (ADR-0051 §2.2, #1987).
 
-Вынесена из ``avatar_supervisor`` (supervisor_node.py) арбитражная часть:
-единственный владелец ``LockManager`` + FSM режимов + агрегация
-``/avatar/state``. Сервисы ``acquire_floor`` / ``release_floor`` /
-``set_avatar_mode`` отвечают по адресу ``/avatar_arbiter/*`` с жёстким
-latency-бюджетом (< 100 мс): в этом процессе НЕТ LLM / агентского цикла /
-voice-параметров (ADR-0051 §2.2, целевая архитектура §4).
+Единственный владелец ``LockManager``: кто держит руль и право на голос, сторож мёртвой руки, замок
+``/teleop_lock`` и публикация ``/avatar/state``. Сервисы ``/avatar_arbiter/acquire_floor`` и
+``/avatar_arbiter/release_floor`` отвечают быстрее 100 мс: LLM, агентского цикла и голосовых параметров в этом
+процессе нет (целевая архитектура §4).
 
-Дизайн:
-- Параметр ``mode`` (default ``"monitor"``). В ``monitor``-режиме нода
-  публикует ``/avatar/state`` из агрегатора и **отвечает** на сервисы
-  ``AcquireFloor`` / ``ReleaseFloor`` / ``SetAvatarMode`` типизированным
-  ответом ``success=true, applied=false, reason=supervisor_in_monitor_mode``,
-  **не** меняя ``twist_mux`` inputs (ADR-0028 §4.5). Это минимизирует
-  blast radius: нода задеплоена и наблюдает, реальное влияние — после
-  явного ``mode:=active``.
-- В ``active``-режиме реально арбитрирует floor-ы (см. W3-2/W3-4 ниже).
+- Параметр ``mode`` (умолчание ``"monitor"``). В ``monitor`` узел публикует ``/avatar/state`` и отвечает на заявки
+  ``applied=false, reason=supervisor_in_monitor_mode``, ничего не меняя (ADR-0028 §4.5); в ``active`` выдаёт руль.
+- Запрос и ответ — поля ``rob_box_supervisor_msgs/srv/{AcquireFloor,ReleaseFloor}.srv`` (ADR-0028 §4.3, #1904).
+- Пакета сообщений нет (CI без сборки IDL) — узел пишет WARN и остаётся в ``monitor``: сервисы объявляются как
+  ``std_srvs/Trigger`` и отвечают тем же «наблюдаю» в ``message``. Лазейки к ``LockManager`` мимо типов нет.
 
-Типизированный wire-контракт (ADR-0028 §4.3):
-Сервисы ``acquire_floor`` / ``release_floor`` / ``set_avatar_mode``
-объявлены на типизированных IDL из пакета ``rob_box_supervisor_msgs``
-(см. docs/adr/0028-avatar-supervisor.md §4.3 и карточку AV-12,
-issue #1904). Поля запроса и ответа больше НЕ проходят через JSON в
-``std_msgs/String.message`` — клиент шлёт ``{client_id, floor}`` /
-``{client_id, mode}`` напрямую, сервер отвечает
-``{granted, held_by, applied, reason}`` / ``{success, mode, reason,
-applied}`` как typed fields.
+Режимов аватара (``off``, ``telegram_active``, ``avatar_present``, ``mixed``) нет: их никто не просил, и они сняты
+(ADR-0028 §4.1). Шлем берёт сразу руль, чат не просит ничего. ``mode`` выше — о другом: вмешивается узел или
+только наблюдает.
 
-Раньше (W3-2/W3-4, issue #968 wave2) для acquire/release/mode
-использовался ``std_srvs/Trigger`` и ``client_id``/``floor``/``event``
-сморгались через ``request.data`` как JSON-строка —
-`std_srvs/Trigger.Request` в реальном ROS 2 не имеет полей (пусто
-перед ``---`` в .srv), так что JSON-вариант работал только внутри
-процесса супервизора (поэтому весь W3-2 контракт был ЧЕСТНО
-задокументированным техдолгом, см. ADR-0028 §4.2). Эта карточка
-(AV-12) окончательно выводит три сервиса на типизированный wire —
-теперь они работают и через процессы / по сети.
+Источники истины: ADR-0028 §4.2–§4.5 и §6 Q4, ADR-0051 §2.2, docs/architecture/SYSTEM_OVERVIEW.md §5.4,
+docs/architecture/meta-quest-api.md §3 и §5.1.
 
-W3-2 (issue #968 wave2, провалы G2/G3) — ``acquire_floor``/
-``release_floor`` безусловные заглушки заменены: в ``active``-режиме
-реально захватывают/отпускают floor через
-:class:`~rob_box_supervisor.core.locks.LockManager` (dead-man 500 мс,
-ADR-0028 §6 Q4). Контракт теперь — типизированный IDL (AV-12).
-
-W3-4 (issue #968 wave2) — ``set_avatar_mode`` тоже больше не
-заглушка: в ``active``-режиме реально меняет режим через
-:class:`~rob_box_supervisor.core.fsm.ModeManager` (переходы —
-ADR-0028 §4.1) и отвечает ``applied=true`` + текущим avatar-режимом
-в типизированном поле ``mode``.
-
-``request.mode`` — это ЦЕЛЕВОЙ режим (``off``/``telegram_active``/
-``avatar_present``/``mixed``), а не имя FSM-события: так требует
-wire-контракт ``meta-quest-api.md`` §3 (фрейм ``0x30 SET_MODE``) и
-ADR-0028 §4.3, где поле ответа называется ``actual_mode``.
-``ModeManager`` при этом остаётся событийным автоматом — целевой
-режим превращается в событие таблицей :data:`MODE_TRANSITIONS`,
-и это единственное место, где такое превращение происходит.
-Клиенты имён событий не знают: одно событие значит разные переходы
-из разных режимов (``quest_release`` — это ``avatar_present → off``,
-но ``mixed → telegram_active``), поэтому событие на проводе
-неоднозначно без клиентской копии FSM, а копия разъедется.
-При уходе из активного avatar-режима (``*_release``/``force_off``/
-``both_release``) floor-ы, которые ``ModeManager`` перестал считать
-занятыми, зеркально освобождаются и в ``LockManager`` — иначе
-остаётся висячий holder, до которого никто больше не может достучаться
-через ``ReleaseFloor`` (см. :py:meth:`_set_avatar_mode_logic`).
-
-Источники истины:
-- ADR-0028 §4.3 (ROS 2 API)
-- ADR-0028 §4.5 (monitor-режим)
-- ADR-0028 §6 Q4 (``dead_man_trips_total{client_id}``)
-- ADR-0051 §2.2 + целевая архитектура §4 (вынос арбитра из супервизора)
-- docs/architecture/SYSTEM_OVERVIEW.md §5.4
-- docs/architecture/meta-quest-api.md §3, §5.1 (wire-контракт клиентов)
-- docs/plans/2026-08-24-avatar-decomposition.md §AV-6
-
-Zenoh: ``ZENOH_SESSION_CONFIG_URI`` env-переменная подхватывается
-rmw_zenoh_cpp автоматически — нам читать её вручную не нужно, только
-залогировать на старте для диагностики (см. :py:meth:`__init__`).
-
-Импорт IDL — ленивый/через try-import (ADR-0028 §4.5 fail-safe):
-``rob_box_supervisor_msgs`` может отсутствовать (например, mock-rclpy
-CI-окружение без собранного IDL). В этом случае нода логирует WARN на
-старте и остаётся в monitor-режиме с честным fallback: сервисы
-объявляются как ``std_srvs/Trigger``, ответы кладутся в ``message``
-JSON-ом (прежний W3-2 контракт). Активный режим в fallback отключён,
-чтобы не оставлять лазейку к LockManager через невалидный wire.
+Zenoh: ``ZENOH_SESSION_CONFIG_URI`` подхватывает rmw_zenoh_cpp; узел только пишет её в журнал на старте.
 """
 
 from __future__ import annotations
@@ -104,7 +37,6 @@ from std_msgs.msg import String as RosString
 from rob_box_supervisor.arbiter_answers import (
     fill_acquire_floor_response,
     fill_release_floor_response,
-    fill_set_avatar_mode_response,
     survives_handler_error,
 )
 from rob_box_supervisor.core.state import (
@@ -113,8 +45,6 @@ from rob_box_supervisor.core.state import (
     StateVersionError,
     encode_for_ros_string,
 )
-from rob_box_supervisor.core.fsm import Mode  # noqa: WPS433 — для статической таблицы переходов в _floors_to_release_after_transition
-from rob_box_supervisor.core.locks import Floor  # noqa: WPS433 — для статической таблицы release в _floors_to_release_after_transition
 from rob_box_supervisor.ros_exit import shutdown_rclpy
 
 
@@ -136,91 +66,11 @@ MONITOR_MODE_REASON = "supervisor_in_monitor_mode"
 
 # Reason-коды для типизированных ответов. Экспортируются константами, чтобы
 # клиенты/тесты могли матчить без магических литералов (S14 ADR-0028).
-REASON_OK = "ok"
 REASON_GRANTED = "granted"
 REASON_RELEASED = "released"
 REASON_HELD_BY_OTHER = "held_by_other"
 REASON_BAD_REQUEST = "bad_request"
-REASON_CONFLICT = "conflict"
 REASON_PERMISSION_DENIED = "permission_denied"
-REASON_INVALID_EVENT = "invalid_event"
-REASON_INVALID_REQUEST = "invalid_request"
-REASON_APPLIED = "applied"
-# По ADR-0028 §4.5 — в monitor-режиме сервис НЕ вмешивается, но и НЕ
-# отказывает клиенту. Стандартное behaviour: applied=false, reason=MONITOR_MODE_REASON.
-REASON_MONITOR = MONITOR_MODE_REASON
-
-
-# FSM-событийные имена (ADR-0028 §4.1 mermaid). Это ВНУТРЕННИЙ словарь
-# арбитра: ровно ``core.fsm._ALL_EVENTS``, ни одного лишнего. Раньше
-# здесь лежали ещё ``quest_acquire_full_floor``/``quest_release_teleop``/
-# ``telegram_release_voice`` — имена рёбер из mermaid-диаграммы, которых
-# в ``core.fsm`` не существует; ``ModeManager.transition()`` отвечал на
-# них ``ValueError``. Держим список синхронным с автоматом, а не с
-# картинкой.
-#
-# На провод события НЕ выходят: клиент шлёт целевой режим (см.
-# ``MODE_TRANSITIONS`` ниже и ``SetAvatarMode.srv``).
-EVENT_TELEGRAM_ACQUIRE_FLOOR = "telegram_acquire_floor"
-EVENT_TELEGRAM_ACQUIRE_VOICE_FLOOR = "telegram_acquire_voice_floor"
-EVENT_TELEGRAM_RELEASE = "telegram_release"
-EVENT_QUEST_ACQUIRE_FLOOR = "quest_acquire_floor"
-EVENT_QUEST_ACQUIRE_FLOOR_TELEOP_ONLY = "quest_acquire_floor_teleop_only"
-EVENT_QUEST_RELEASE = "quest_release"
-EVENT_BOTH_RELEASE = "both_release"
-EVENT_FORCE_OFF = "force_off"
-
-
-# Wire-уровневые имена режимов (поле ``mode`` в SetAvatarMode и во фрейме
-# ``0x30 SET_MODE``, meta-quest-api.md §3). Совпадают со значениями
-# ``core.fsm.Mode``.
-WIRE_MODE_OFF = "off"
-WIRE_MODE_TELEGRAM_ACTIVE = "telegram_active"
-WIRE_MODE_AVATAR_PRESENT = "avatar_present"
-WIRE_MODE_MIXED = "mixed"
-
-WIRE_MODES: tuple = (
-    WIRE_MODE_OFF,
-    WIRE_MODE_TELEGRAM_ACTIVE,
-    WIRE_MODE_AVATAR_PRESENT,
-    WIRE_MODE_MIXED,
-)
-
-# (текущий режим, целевой режим) → FSM-событие, которым ModeManager этот
-# переход делает. Единственное место, где целевой режим превращается в
-# событие: клиенты этой таблицы не знают и знать не должны.
-#
-# Почему таблица, а не «событие на проводе»: одно и то же событие значит
-# разные переходы в зависимости от текущего режима (``quest_release`` —
-# это ``avatar_present → off``, но ``mixed → telegram_active``). Событие
-# на проводе поэтому неоднозначно, если клиент не держит у себя копию
-# FSM. Копия неизбежно разъедется — см. ADR-0028 §4.1.
-#
-# Отсутствие пары в таблице = переход недостижим за один шаг (например
-# ``off → mixed``: mixed требует ДВУХ клиентов). Такой запрос отклоняется
-# c ``reason="conflict"``; сами через промежуточное состояние не ходим.
-# Пара «режим сам в себя» отсутствует намеренно — идемпотентный no-op
-# обрабатывается до обращения к таблице.
-MODE_TRANSITIONS: dict = {
-    # * → off: escape hatch, всегда разрешён (ADR-0028 §4.1 + §6 Q1).
-    (WIRE_MODE_TELEGRAM_ACTIVE, WIRE_MODE_OFF): EVENT_FORCE_OFF,
-    (WIRE_MODE_AVATAR_PRESENT, WIRE_MODE_OFF): EVENT_FORCE_OFF,
-    (WIRE_MODE_MIXED, WIRE_MODE_OFF): EVENT_FORCE_OFF,
-    # off → *
-    (WIRE_MODE_OFF, WIRE_MODE_TELEGRAM_ACTIVE): EVENT_TELEGRAM_ACQUIRE_FLOOR,
-    (WIRE_MODE_OFF, WIRE_MODE_AVATAR_PRESENT): EVENT_QUEST_ACQUIRE_FLOOR,
-    # telegram_active → *
-    (WIRE_MODE_TELEGRAM_ACTIVE, WIRE_MODE_AVATAR_PRESENT): EVENT_QUEST_ACQUIRE_FLOOR,
-    (
-        WIRE_MODE_TELEGRAM_ACTIVE,
-        WIRE_MODE_MIXED,
-    ): EVENT_QUEST_ACQUIRE_FLOOR_TELEOP_ONLY,
-    # avatar_present → *
-    (WIRE_MODE_AVATAR_PRESENT, WIRE_MODE_MIXED): EVENT_TELEGRAM_ACQUIRE_VOICE_FLOOR,
-    # mixed → *
-    (WIRE_MODE_MIXED, WIRE_MODE_TELEGRAM_ACTIVE): EVENT_QUEST_RELEASE,
-    (WIRE_MODE_MIXED, WIRE_MODE_AVATAR_PRESENT): EVENT_TELEGRAM_RELEASE,
-}
 
 
 # Wire-уровневые имена floor-ов (поле ``floor`` в AcquireFloor/ReleaseFloor
@@ -266,87 +116,24 @@ def _lock_to_wire_floor(lock: Optional[str]) -> str:
 
 
 def _try_load_supervisor_msgs() -> dict:
-    """Ленивая загрузка IDL-типов из ``rob_box_supervisor_msgs``.
+    """Типы сервисов руля из ``rob_box_supervisor_msgs``: ``{"Acq": AcquireFloor, "Rel": ReleaseFloor}``.
 
-    Делается на старте ноды (а не на module-import), потому что в CI с
-    mock-rclpy этого пакета нет, и статический импорт уронит весь test
-    suite. Паттерн взят из ``quest_node.py`` (``vesc_msgs`` try-import).
+    Загружаются на старте узла, а не при импорте модуля: в CI с mock-rclpy пакета нет. Нет пакета — оба ключа
+    ``None``, и узел остаётся на запасном ответе (см. ``_register_services``).
 
-    Возвращает dict с ключами ``Acq``/``AcqReq``/``AcqResp``/``Rel``/``RelReq``/
-    ``RelResp``/``Set``/``SetReq``/``SetResp``/``TeleopHeartbeat``/``FloorState``/
-    ``AvatarState`` (Python-классы из сгенерированных
-    ``rob_box_supervisor_msgs.srv`` / ``.msg``).
-
-    ``Acq``/``Rel``/``Set`` — ПОЛНЫЕ srv-классы (``AcquireFloor`` /
-    ``ReleaseFloor`` / ``SetAvatarMode``) с nested ``.Request``/``.Response``.
-    Они используются в :py:meth:`AvatarArbiter._register_services` для
-    ``create_service()`` — rclpy требует полный srv-класс, иначе бросает
-    ``RuntimeError: The service type provided is not valid``
-    (см. issue #1904, раунды e2e 337..341, карточка t_979f0cb2). До этого
-    фикса нода передавала ``AcquireFloor.Request`` и падала в
-    ``__init__`` ещё до публикации сервисов → docker restart-policy →
-    crash-loop, который блокировал все пять подряд e2e-раундов.
-
-    ``*Req``/``*Resp`` — вложенные ``.Request``/``.Response``-классы.
-    Нужны для построения объектов запросов/ответов из логики ноды
-    (LockManager/StateAggregator — см. callback-и сервисов и
-    ``_fill_*_response``). Сами по себе они НЕ валидный аргумент
-    ``create_service()`` (см. выше).
-
-    Если модуль недоступен — каждый ключ равен ``None``; вызывающий код
-    обязан это обработать (см. ``__init__`` и сервисные callback-и).
+    Это ПОЛНЫЕ srv-классы (с вложенными ``.Request``/``.Response``): ``create_service()`` принимает только их.
+    ``AcquireFloor.Request`` на этом месте ронял узел ещё в ``__init__`` («The service type provided is not valid»)
+    и пять прогонов e2e подряд (#1904).
     """
-    types_map: dict = {  # noqa: WPS234 — инициализация «пустого» dict'a перед try
-        "Acq": None,
-        "AcqReq": None,
-        "AcqResp": None,
-        "Rel": None,
-        "RelReq": None,
-        "RelResp": None,
-        "Set": None,
-        "SetReq": None,
-        "SetResp": None,
-        "AvatarState": None,
-        "FloorState": None,
-        "TeleopHeartbeat": None,
-    }
     try:
-        from rob_box_supervisor_msgs.srv import (  # noqa: WPS433
-            AcquireFloor,
-            ReleaseFloor,
-            SetAvatarMode,
-        )
-
-        # Полные srv-классы — ОБЯЗАТЕЛЬНО для create_service() (см. docstring).
-        types_map["Acq"] = AcquireFloor
-        types_map["Rel"] = ReleaseFloor
-        types_map["Set"] = SetAvatarMode
-        # Вложенные Request/Response — для построения объектов в callback-ах.
-        types_map["AcqReq"] = AcquireFloor.Request
-        types_map["AcqResp"] = AcquireFloor.Response
-        types_map["RelReq"] = ReleaseFloor.Request
-        types_map["RelResp"] = ReleaseFloor.Response
-        types_map["SetReq"] = SetAvatarMode.Request
-        types_map["SetResp"] = SetAvatarMode.Response
+        from rob_box_supervisor_msgs.srv import AcquireFloor, ReleaseFloor  # noqa: PLC0415, WPS433
     except ImportError:
-        return types_map
-    try:
-        from rob_box_supervisor_msgs.msg import (  # noqa: WPS433
-            AvatarStateMsg as AvatarState,
-            FloorState as FloorStateMsg,
-            TeleopHeartbeat as TeleopHeartbeatMsg,
-        )
-
-        types_map["AvatarState"] = AvatarState
-        types_map["FloorState"] = FloorStateMsg
-        types_map["TeleopHeartbeat"] = TeleopHeartbeatMsg
-    except ImportError:  # pragma: no cover — srv и msg собираются вместе
-        pass
-    return types_map
+        return {"Acq": None, "Rel": None}
+    return {"Acq": AcquireFloor, "Rel": ReleaseFloor}
 
 
 class AvatarArbiter(Node):
-    """ROS 2 нода ``avatar_arbiter`` — арбитр floor/FSM без LLM (Vision Pi)."""
+    """ROS 2 нода ``avatar_arbiter`` — арбитр руля без LLM (Vision Pi)."""
 
     # ── topic / service constants (ADR-0028 §4.3) ─────────────────────
     AVATAR_STATE_TOPIC = "/avatar/state"
@@ -356,12 +143,11 @@ class AvatarArbiter(Node):
 
     # Сервисы объявляются с АБСОЛЮТНЫМИ именами под префиксом
     # ``/avatar_arbiter/`` (ADR-0051 §2.2, issue #1987): клиенты
-    # (quest_node, ТАРС) ходят на /avatar_arbiter/{acquire_floor,
-    # release_floor,set_avatar_mode}. Раньше супервизор регистрировал
-    # эти сервисы относительными именами в корне (/acquire_floor и т.д.).
+    # (фасад /supervisor/execute) ходят на /avatar_arbiter/{acquire_floor,
+    # release_floor}. Раньше супервизор регистрировал эти сервисы
+    # относительными именами в корне (/acquire_floor и т.д.).
     ACQUIRE_FLOOR_SERVICE = "/avatar_arbiter/acquire_floor"
     RELEASE_FLOOR_SERVICE = "/avatar_arbiter/release_floor"
-    SET_AVATAR_MODE_SERVICE = "/avatar_arbiter/set_avatar_mode"
 
     # ── heartbeat (AV-13, ADR-0028 §4.4 S10) ──────────────────────────
     TELEOP_HEARTBEAT_TOPIC = "/teleop_heartbeat"
@@ -386,7 +172,7 @@ class AvatarArbiter(Node):
     # floor-а не критична (dead-man 500 мс уже внутри). 20 Гц дешевле, чем
     # отдельный rclpy event-driven callback на каждое изменение LockManager,
     # и не зависит от того, кто дёрнул acquire/release — один таймер
-    # покрывает все пути (heartbeat-trip, прямой release, FSM-переход).
+    # покрывает все пути (heartbeat-trip, прямой release).
     TELEOP_LOCK_PUBLISH_PERIOD_S = 0.05
 
     def __init__(self) -> None:
@@ -440,8 +226,6 @@ class AvatarArbiter(Node):
             DeadManCounter,
             Floor,
             LockManager,
-            Mode,
-            ModeManager,
             StateAggregator,
         )
 
@@ -455,14 +239,6 @@ class AvatarArbiter(Node):
         self._lock_manager = LockManager(
             clock=self._now_ms, timeout_ms=self._dead_man_timeout_ms
         )
-        # ModeManager — FSM avatar-режимов (off/telegram_active/
-        # avatar_present/mixed, ADR-0028 §4.1), подключён в W3-4 под
-        # SetAvatarMode. С ADR-0051 §2.2 FSM хранит ТОЛЬКО ``mode`` —
-        # никаких holder-полей; единственный владелец floor-ов это
-        # :class:`LockManager` (см. ``core.fsm`` docstring).
-        # ``_set_avatar_mode_logic`` зеркалит releases из FSM в
-        # LockManager best-effort (см. её docstring).
-        self._mode_manager = ModeManager()
         # Снимок последних известных holder-ов — нужен только чтобы отличить
         # "floor освободился через dead-man" от "floor и так был свободен"
         # при периодической проверке в _publish_avatar_state (метрика
@@ -533,7 +309,7 @@ class AvatarArbiter(Node):
         # ── twist_mux lock publisher (ADR-0081 R1/R3, #2191, #4694) ─────
         # /teleop_lock — std_msgs/Bool. Источник истины один
         # (LockManager.holder(Floor.TELEOP)) — публикуем из таймера,
-        # чтобы пути (acquire/release/expire/FSM-переход) не разъехались.
+        # чтобы пути (acquire/release/expire) не разъехались.
         # QoS: RELIABLE + VOLATILE, не latched. twist_mux (ros-humble-twist-mux)
         # подписывается LockTopicHandle на SystemDefaultsQoS — durability
         # VOLATILE (include/twist_mux/topic_handle.hpp, пакет не патчим).
@@ -565,19 +341,12 @@ class AvatarArbiter(Node):
         # (CI mock-rclpy, битая сборка), фолбэк на std_srvs/Trigger с
         # JSON-в-message — прежний W3-2 контракт, и нода остаётся в monitor.
         self._msgs_types = _try_load_supervisor_msgs()
-        # Проверяем именно ПОЛНЫЕ srv-классы (Acq/Set), а не вложенные
-        # Request/Response — create_service() требует полный srv-класс
-        # (см. ``_try_load_supervisor_msgs`` docstring и карточку t_979f0cb2).
-        # Если IDL загружен частично (например, только .msg, но не .srv),
-        # typed-путь недоступен и мы уходим в std_srvs/Trigger fallback.
-        self._use_typed_floor_services: bool = (
-            self._msgs_types["Acq"] is not None and self._msgs_types["Set"] is not None
-        )
+        self._use_typed_floor_services: bool = all(self._msgs_types.values())
 
         if not self._use_typed_floor_services:
             # Не fatal — это fail-safe (ADR-0028 §4.5). Нода остаётся
             # наблюдателем, в monitor-режиме, и сервисы объявляются на
-            # std_srvs/Trigger со старым JSON-контрактом (W3-2/W3-4).
+            # std_srvs/Trigger со старым JSON-контрактом (W3-2).
             self._log.warning(
                 "rob_box_supervisor_msgs IDL недоступен — floor-сервисы на "
                 "std_srvs/Trigger fallback, нода остаётся в monitor (ADR-0028 §4.5)."
@@ -585,8 +354,8 @@ class AvatarArbiter(Node):
 
         self._register_services()
 
-        # Периодическая публикация /avatar/state — 1 Гц. Перемены (руль выдан, отпущен, снят сторожем, сменён
-        # режим) публикуются сразу, вне очереди: см. обработчики сервисов и _check_floor_expiry.
+        # Периодическая публикация /avatar/state — 1 Гц. Перемены (руль выдан, отпущен, снят сторожем)
+        # публикуются сразу, вне очереди: см. обработчики сервисов и _check_floor_expiry.
         self._timer = self.create_timer(1.0, self._publish_avatar_state)
 
         self._log_startup_diagnostics()
@@ -731,8 +500,8 @@ class AvatarArbiter(Node):
         Отличие от 1 Гц-таймера только в том, кто её инициировал: тик
         публикует по расписанию, а сюда приходят из
         :py:meth:`_check_floor_expiry` (floor сняли по dead-man) и из
-        обработчиков сервисов (floor выдали, отпустили или сменили
-        режим): клиентам надо узнать об этом сразу, а не через секунду.
+        обработчиков сервисов (floor выдали или отпустили): клиентам
+        надо узнать об этом сразу, а не через секунду.
 
         Кодек — тот же :func:`encode_for_ros_string` (AV-14 #1906):
         второй путь сериализации здесь недопустим, ровно на нём
@@ -757,13 +526,13 @@ class AvatarArbiter(Node):
 
     # ── service registration (типизированный IDL или fallback) ────────
     def _register_services(self) -> None:
-        """Объявить ``acquire_floor`` / ``release_floor`` / ``set_avatar_mode``.
+        """Объявить ``acquire_floor`` и ``release_floor``.
 
         С типизированным IDL (``rob_box_supervisor_msgs``) — поля запроса/
         ответа становятся typed attributes; клиенты могут не сериализовать
         JSON и не парсить ``message``. Без IDL (CI / недосборка) — fallback
         на ``std_srvs/Trigger`` + JSON-в-``data``/``message``, как было в
-        W3-2/W3-4 (документированный техдолг). Этот dual-mode — fail-safe по
+        W3-2 (документированный техдолг). Этот dual-mode — fail-safe по
         ADR-0028 §4.5, чтобы нода могла быть задеплоена и без пересборки
         workspace, оставаясь безопасным наблюдателем.
         """
@@ -784,11 +553,6 @@ class AvatarArbiter(Node):
                 self.RELEASE_FLOOR_SERVICE,
                 self._on_release_floor,
             )
-            self._srv_set_mode = self.create_service(
-                self._msgs_types["Set"],
-                self.SET_AVATAR_MODE_SERVICE,
-                self._on_set_avatar_mode,
-            )
         else:
             from std_srvs.srv import Trigger
 
@@ -797,9 +561,6 @@ class AvatarArbiter(Node):
             )
             self._srv_release = self.create_service(
                 Trigger, self.RELEASE_FLOOR_SERVICE, self._on_release_floor_fb
-            )
-            self._srv_set_mode = self.create_service(
-                Trigger, self.SET_AVATAR_MODE_SERVICE, self._on_set_avatar_mode_fb
             )
 
     # ── helpers ──────────────────────────────────────────────────────
@@ -842,7 +603,6 @@ class AvatarArbiter(Node):
         """Build the wire-format :class:`AvatarState` from the canonical sources.
 
         Sources of truth (per ADR-0028 §4.2, see audit §1.2 G3):
-          - avatar ``mode`` ← :py:attr:`ModeManager.mode`
           - floors ownership ← :class:`LockManager` (dead-man aware)
           - ``last_event`` ← last dead-man trip recorded on the local
             :class:`StateAggregator` (Phase 1 metric) — None if no trip yet.
@@ -888,7 +648,6 @@ class AvatarArbiter(Node):
         last_event = self._aggregator.last_event_as_avatar_event(now_ms)
 
         return AvatarState(
-            mode=str(self._mode_manager.mode.value),
             teleop_floor=teleop_floor,
             voice_floor=voice_floor,
             last_event=last_event,
@@ -955,8 +714,7 @@ class AvatarArbiter(Node):
         Работаем в monitor- и active-режимах одинаково: LockManager —
         единственный владелец floor-ов (ADR-0028 §4.2), его состояние
         не зависит от self._mode. monitor (ADR-0028 §4.5) отличается
-        только тем, что сервисы acquire/release/set_mode не меняют
-        floor-ы, но LockManager.holder() всё равно читает то, что
+        только тем, что сервисы acquire/release не меняют floor-ы, но LockManager.holder() всё равно читает то, что
         записали раньше (или вообще ничего, если монитор свежий).
 
         БЕЗ de-dup (ADR-0081 §5.4, решение владельца): публикуем значение
@@ -1177,7 +935,7 @@ class AvatarArbiter(Node):
             "reason": REASON_RELEASED,
         }
 
-    # Перемена (руль выдан, отпущен, режим сменён) публикуется в /avatar/state сразу, не на тике 1 Гц. Руль без
+    # Перемена (руль выдан, отпущен) публикуется в /avatar/state сразу, не на тике 1 Гц. Руль без
     # heartbeat живёт dead_man_timeout_ms (500 мс), а клиент шлёт heartbeat только после того, как увидел себя
     # держателем: при публикации раз в секунду заявка, пришедшая в начале секунды, истекала раньше, чем клиент
     # узнавал, что руль выдан (#5594). В monitor логика ничего не выдаёт и не применяет — публикации нет.
@@ -1207,236 +965,12 @@ class AvatarArbiter(Node):
             self._publish_avatar_state_inline()
         return fill_release_floor_response(response, body)
 
-    @staticmethod
-    def _extract_avatar_mode_request(
-        request: Any,
-    ) -> tuple[Optional[str], Optional[str]]:
-        """Достать ``mode``/``client_id`` из типизированного SetAvatarMode-запроса.
-
-        AV-12: ``SetAvatarMode.Request`` из ``rob_box_supervisor_msgs``
-        имеет typed-поля ``client_id: string`` и ``mode: string``.
-        ``mode`` — ЦЕЛЕВОЙ avatar-режим (``off``/``telegram_active``/
-        ``avatar_present``/``mixed``), как требует wire-контракт
-        ``meta-quest-api.md`` §3 (фрейм ``0x30 SET_MODE``) и ADR-0028 §4.3
-        (поле ответа там называется ``actual_mode`` — значит в запросе
-        желаемый). Имя FSM-события на провод НЕ выходит: превращение
-        режима в событие живёт в ``MODE_TRANSITIONS``.
-
-        Прошлый JSON-в-``data`` fallback УБРАН (карточка AV-12, W3-2/R13)
-        по тем же причинам, что и для floor-ов.
-
-        Возвращает ``(target_mode, client_id)``.
-        """
-        target_mode = getattr(request, "mode", None)
-        client_id = getattr(request, "client_id", None)
-        if not target_mode:
-            return None, (str(client_id) if client_id else None)
-        return str(target_mode), (str(client_id) if client_id else None)
-
-    @staticmethod
-    def _target_mode_to_event(current_mode: str, target_mode: str) -> Optional[str]:
-        """``(текущий режим, целевой режим)`` → имя FSM-события.
-
-        Чистая функция над :data:`MODE_TRANSITIONS` — тестируется без
-        rclpy и без ноды. Возвращает ``None``, если переход недостижим за
-        один шаг; вызывающий превращает это в ``reason="conflict"``.
-
-        Запрос текущего же режима сюда не доходит — идемпотентный no-op
-        разбирается выше по стеку (см. :py:meth:`_set_avatar_mode_logic`).
-        """
-        return MODE_TRANSITIONS.get((current_mode, target_mode))
-
-    def _set_avatar_mode_logic(
-        self, target_mode: Optional[str], client_id: Optional[str]
-    ) -> dict:
-        """Чистая логика ``SetAvatarMode`` через ModeManager (W3-4, тестируется без rclpy).
-
-        Принимает ЦЕЛЕВОЙ режим (wire-контракт, см.
-        :py:meth:`_extract_avatar_mode_request`), переводит его в
-        FSM-событие через :data:`MODE_TRANSITIONS` и уже событие отдаёт
-        ``ModeManager``.
-
-        В ``monitor`` — как раньше: ``applied=false``, avatar-режим не
-        трогаем (ADR-0028 §4.5/S12). В ``active`` — реально прогоняем
-        событие через :class:`~rob_box_supervisor.core.fsm.ModeManager`;
-        валидация самого перехода (``ConflictError``) остаётся внутри
-        ModeManager, здесь только маппинг в ``success``/``applied``/
-        ``reason``.
-
-        Floor-синхронизация (ADR-0051 §2.2, продолжение W3-2/ADR-0028 §4.2):
-        ``ModeManager`` хранит **только режим** — единственный
-        владелец floor-ов это :class:`LockManager`. После перехода
-        режима арбитр зеркально освобождает в LockManager те floor-ы,
-        которые по новому режиму стали «недостижимы»
-        (:py:meth:`_floors_to_release_after_transition`) — owner-а
-        берём прямо из ``LockManager.holder()``, не из FSM. Если
-        holder-а нет (dead-man уже сработал) или это уже другой
-        client_id (состояния разошлись) — это отдельный инцидент,
-        не валим переход.
-
-        Возвращает dict для адаптера ``arbiter_answers.fill_set_avatar_mode_response``:
-
-        - ``success``: bool
-        - ``applied``: bool (false в monitor / при отказе)
-        - ``mode``: str — текущий avatar-режим после запроса (для
-          клиента, который не подписан на ``/avatar/state``)
-        - ``reason``: str — машино-читаемая причина (``applied`` /
-          ``conflict`` / ``invalid_event`` / ``bad_request`` /
-          ``monitor``)
-        """
-        if self._mode != "active":
-            return {
-                "success": True,
-                "applied": False,
-                "mode": self._mode_manager.mode.value,
-                "reason": MONITOR_MODE_REASON,
-            }
-        current = self._mode_manager.mode.value
-
-        # Пустой или неизвестный режим — bad_request. Проверяем ДО
-        # идемпотентной ветки, иначе опечатка молча выглядела бы как
-        # успешный no-op.
-        if not target_mode or target_mode not in WIRE_MODES:
-            return {
-                "success": True,
-                "applied": False,
-                "mode": current,
-                "reason": REASON_BAD_REQUEST,
-            }
-
-        # Запросили режим, в котором уже находимся — идемпотентный no-op.
-        # Клиенты пере-отправляют SET_MODE на реконнекте, и падать на
-        # этом нельзя (ADR-0028 §4.1: повторный acquire — no-op).
-        if target_mode == current:
-            return {
-                "success": True,
-                "applied": True,
-                "mode": current,
-                "reason": REASON_APPLIED,
-            }
-
-        event = self._target_mode_to_event(current, target_mode)
-        if event is None:
-            # Переход недостижим за один шаг (``off → mixed`` требует двух
-            # клиентов). Через промежуточное состояние сами не ходим.
-            return {
-                "success": True,
-                "applied": False,
-                "mode": current,
-                "reason": REASON_CONFLICT,
-            }
-
-        from rob_box_supervisor.core import Floor, FSMConflictError  # noqa: PLC0415
-
-        prev_mode = self._mode_manager.mode
-
-        try:
-            new_mode = self._mode_manager.transition(event, client_id)
-        except ValueError:
-            # Сюда попасть можно, только если MODE_TRANSITIONS разъехался
-            # с ``core.fsm._ALL_EVENTS`` — это баг супервизора, а не
-            # клиента, поэтому success=False, а не тихий отказ.
-            self._log.error(
-                f"SetAvatarMode: MODE_TRANSITIONS отдал неизвестное событие "
-                f"{event!r} для перехода {current!r} -> {target_mode!r}"
-            )
-            return {
-                "success": False,
-                "applied": False,
-                "mode": self._mode_manager.mode.value,
-                "reason": REASON_INVALID_EVENT,
-            }
-        except FSMConflictError:
-            return {
-                "success": True,
-                "applied": False,
-                "mode": self._mode_manager.mode.value,
-                "reason": REASON_CONFLICT,
-            }
-
-        # Floor-синхронизация (ADR-0051 §2.2): после перехода режима
-        # отпускаем те floor-ы в LockManager, которые стали «висячими»
-        # (по новому режиму их никто не держит). Owner-а берём из
-        # самого LockManager — это единственный источник истины.
-        for floor in self._floors_to_release_after_transition(prev_mode, new_mode):
-            holder = self._lock_manager.holder(floor)
-            if holder is not None:
-                self._release_lock_manager_floor(holder, floor)
-
-        return {
-            "success": True,
-            "applied": True,
-            "mode": new_mode.value,
-            "reason": REASON_APPLIED,
-        }
-
-    @staticmethod
-    def _floors_to_release_after_transition(prev_mode: Mode, new_mode: Mode) -> tuple:
-        """Какие floor-ы в LockManager надо зеркально освободить после FSM-перехода.
-
-        Это статическая (mode-only) функция: по паре ``(prev_mode,
-        new_mode)`` мы знаем, какие floor-ы по новому режиму никем не
-        должны быть заняты. Owner-а ищем через :py:meth:`LockManager.holder`
-        — FSM-у про holder-ов ничего знать не надо (ADR-0051 §2.2,
-        второй инвариант «один владелец floor»).
-
-        Таблица (ADR-0028 §4.1, ровно та же что и в
-        ``MODE_TRANSITIONS``):
-
-          - в ``off`` оба floor-а свободны (escape hatch);
-          - ``telegram_active → avatar_present``: телеграм отдал
-            voice_floor квесту, освобождаем voice (teleop уже занят
-            квестом — не трогаем, LockManager хранит это);
-          - ``avatar_present → mixed``: телеграм взял voice, квест
-            держит teleop; ни один из ранее занятых floor-ов не
-            освобождается;
-          - ``telegram_active → mixed``: квест взял teleop; ничего
-            не освобождаем (телеграм продолжает держать voice);
-          - ``mixed → telegram_active``: квест ушёл, освобождаем teleop;
-          - ``mixed → avatar_present``: телеграм ушёл, освобождаем voice;
-          - ``mixed → off``: оба ушли, освобождаем оба;
-          - ``* → off`` (force_off): оба.
-        """
-        del prev_mode  # Переходы out→off и mixed→* уже выражены через new_mode.
-
-        if new_mode == Mode.OFF:
-            return (Floor.VOICE, Floor.TELEOP)
-        return ()
-
-    def _release_lock_manager_floor(self, client_id: str, floor: str) -> None:
-        """Зеркально отпустить ``floor`` в ``LockManager`` вслед за ModeManager (W3-4).
-
-        ``PermissionError`` (floor в LockManager уже держит другой
-        client_id — состояния разошлись) не валит переход режима:
-        ModeManager уже принял решение, floor-синхронизация — best-effort
-        диагностика, а не транзакция.
-        """
-        try:
-            self._lock_manager.release(client_id, floor)
-        except PermissionError as exc:
-            self._log.warning(f"SetAvatarMode: floor sync release failed: {exc}")
-        if self._known_floor_holders.get(floor) == client_id:
-            self._known_floor_holders[floor] = None
-
-    @survives_handler_error("SetAvatarMode")
-    def _on_set_avatar_mode(self, request: Any, response: Any) -> Any:
-        """``SetAvatarMode`` (типизированный IDL, ADR-0028 §4.3, AV-12)."""
-        target_mode, client_id = self._extract_avatar_mode_request(request)
-        body = self._set_avatar_mode_logic(target_mode, client_id)
-        self._log.info(
-            f"SetAvatarMode: target={target_mode} client_id={client_id} mode={self._mode} "
-            f"applied={body['applied']} avatar_mode={body['mode']} reason={body['reason']}"
-        )
-        if body["applied"]:
-            self._publish_avatar_state_inline()
-        return fill_set_avatar_mode_response(response, body)
-
     # Типизированные ответы заполняют функции arbiter_answers (поля — ровно как в .srv).
 
-    # ── fallback (std_srvs/Trigger) callbacks (W3-2/W3-4 legacy) ────
+    # ── fallback (std_srvs/Trigger) callbacks (W3-2 legacy) ────
     # Используются только если rob_box_supervisor_msgs недоступен (CI mock-rclpy
     # ИЛИ недосборка workspace). В этом случае нода остаётся в monitor и
-    # сервисы возвращают тот же W3-2/W3-4 JSON-в-message контракт.
+    # сервисы возвращают тот же W3-2 JSON-в-message контракт.
     def _on_acquire_floor_fb(self, request: Any, response: Any) -> Any:
         """Fallback ``acquire_floor`` на ``std_srvs/Trigger`` (монитор-only).
 
@@ -1454,18 +988,12 @@ class AvatarArbiter(Node):
         body = self._monitor_response()
         return self._fill_monitor_response(response, body)
 
-    def _on_set_avatar_mode_fb(self, request: Any, response: Any) -> Any:
-        """Fallback ``set_avatar_mode`` на ``std_srvs/Trigger``."""
-        body = self._monitor_response()
-        return self._fill_monitor_response(response, body)
-
     def _fill_monitor_response(self, response: Any, body: Optional[dict] = None) -> Any:
         """Заполнить ``std_srvs/Trigger.response`` (success/message) монитор-ответом.
 
         Trigger.response имеет поля ``success: bool`` и ``message: string``.
-        Кладём в ``message`` JSON-строку с полями ``applied``, ``granted``,
-        ``held_by``, ``mode`` и ``reason`` (по ADR-0028 §4.5 клиенты
-        должны видеть всё то же, что и в типизированном ответе).
+        Кладём в ``message`` JSON-строку с полями ``applied`` и ``reason``
+        (по ADR-0028 §4.5 клиенты должны видеть, что узел наблюдает).
         """
         if body is None:
             body = self._monitor_response()
@@ -1477,8 +1005,7 @@ class AvatarArbiter(Node):
     @staticmethod
     def _fill_floor_response(response: Any, body: dict) -> Any:
         """Симметричный adapter: заполнить ``std_srvs/Trigger.response`` для
-        acquire/release_floor и set_avatar_mode (W3-2 legacy). Все три
-        fallback-callback-а используют этот метод для единого JSON-конверта.
+        acquire/release_floor (W3-2 legacy).
 
         В коде не вызывается на типизированном пути (там используются
         ``arbiter_answers.fill_acquire_floor_response`` и т.д.) — оставлен для симметрии

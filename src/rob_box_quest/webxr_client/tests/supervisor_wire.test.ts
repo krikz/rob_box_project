@@ -1,5 +1,5 @@
 // AV-17: subprotocol-негоциация v2/v1 + STATE_UPDATE (0x33) + supervisor-
-// ошибки (FLOOR_HELD / MODE_CONFLICT) на уровне Connection.
+// ошибка FLOOR_HELD на уровне Connection.
 //
 // Своя копия in-memory FakeWebSocket (connection.test.ts держит её локально),
 // плюс поле `protocol` — сервер сообщает выбранный subprotocol именно так
@@ -142,7 +142,6 @@ const tick = () => new Promise<void>((r) => queueMicrotask(() => queueMicrotask(
 
 const STATE_PAYLOAD = (over: Record<string, unknown> = {}) =>
   encodeMsgpackMap({
-    mode: "avatar_present",
     teleop_floor: { client_id: "quest-1", since_ms: 1000, last_heartbeat_ms: 1500 },
     voice_floor: null,
     since_ms: 900,
@@ -172,18 +171,16 @@ describe("Connection subprotocol negotiation (AV-17)", () => {
     const before = client.sentFrames.length;
     expect(conn.sendAcquireFloor("quest-1", "teleop")).toBe(true);
     expect(conn.sendReleaseFloor("quest-1", "teleop")).toBe(true);
-    expect(conn.sendSetMode("quest-1", "avatar_present")).toBe(true);
     const sent = client.sentFrames.slice(before).map((f) => decodeFrame(f).type);
-    expect(sent).toEqual([FrameType.ACQUIRE_FLOOR, FrameType.RELEASE_FLOOR, FrameType.SET_MODE]);
+    expect(sent).toEqual([FrameType.ACQUIRE_FLOOR, FrameType.RELEASE_FLOOR]);
   });
 
-  it("сервер ответил v1 → фреймы 0x30–0x32 НЕ отправляются", () => {
+  it("сервер ответил v1 → фреймы 0x31–0x32 НЕ отправляются", () => {
     const { conn, client } = connect({ protocol: "robbox-quest-v1" });
     expect(conn.getNegotiatedVersion()).toBe("v1");
     const before = client.sentFrames.length;
     expect(conn.sendAcquireFloor("quest-1", "teleop")).toBe(false);
     expect(conn.sendReleaseFloor("quest-1", "voice")).toBe(false);
-    expect(conn.sendSetMode("quest-1", "mixed")).toBe(false);
     expect(client.sentFrames.length).toBe(before);
   });
 
@@ -216,7 +213,6 @@ describe("Connection STATE_UPDATE 0x33 (AV-17)", () => {
     );
     await tick();
     expect(sink.states.length).toBe(1);
-    expect(sink.states[0].mode).toBe("avatar_present");
     expect(sink.states[0].teleopFloor.clientId).toBe("quest-1");
   });
 
@@ -236,7 +232,7 @@ describe("Connection STATE_UPDATE 0x33 (AV-17)", () => {
       encodeFrame(
         FrameType.STATE_UPDATE,
         0,
-        encodeMsgpackMap({ mode: "off" } as never)
+        encodeMsgpackMap({ since_ms: 1 } as never)
       ) as unknown as ArrayBuffer
     );
     await tick();
@@ -254,10 +250,9 @@ describe("Connection STATE_UPDATE 0x33 (AV-17)", () => {
     client.close(1006, "network");
     expect(conn.sendAcquireFloor("quest-1", "teleop")).toBe(false);
     expect(conn.sendReleaseFloor("quest-1", "teleop")).toBe(false);
-    expect(conn.sendSetMode("quest-1", "mixed")).toBe(false);
   });
 
-  it("reconnect на v1-сервер → negotiatedVersion=v1, 0x30–0x32 не уходят", () => {
+  it("reconnect на v1-сервер → negotiatedVersion=v1, 0x31–0x32 не уходят", () => {
     const { conn, client } = connect({ protocol: "robbox-quest-v2" });
     expect(conn.getNegotiatedVersion()).toBe("v2");
     client.close(1006, "network");
@@ -320,18 +315,6 @@ describe("Connection supervisor errors (AV-17)", () => {
     expect(sink.errors[0].meta?.held_by).toBe("telegram-42");
     // Не должно дублироваться в generic onError.
     expect(sink.genericErrors.some((e) => e.code === "FLOOR_HELD")).toBe(false);
-  });
-
-  it("ERROR{MODE_CONFLICT} → onSupervisorError", async () => {
-    const { server, sink } = connect({ protocol: "robbox-quest-v2" });
-    server.send(
-      encodeJsonFrame(FrameType.ERROR, 0, {
-        code: "MODE_CONFLICT",
-        message: "fsm rejected off→mixed"
-      }) as unknown as ArrayBuffer
-    );
-    await tick();
-    expect(sink.errors.map((e) => e.code)).toEqual(["MODE_CONFLICT"]);
   });
 
   it("обычный ERROR остаётся в generic onError", async () => {

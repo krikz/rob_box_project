@@ -77,10 +77,10 @@ export interface ConnectionListeners {
    */
   onSupervisorState?: (state: SupervisorState) => void;
   /**
-   * Сервер ответил `ERROR{FLOOR_HELD}` / `MODE_CONFLICT` на supervisor-
-   * команду. Подробности в `meta-quest-api.md` §8.
+   * Сервер ответил `ERROR{FLOOR_HELD}` на заявку о
+   * руле. Подробности в `meta-quest-api.md` §8.
    */
-  onSupervisorError?: (code: "FLOOR_HELD" | "MODE_CONFLICT", message: string, meta?: Record<string, unknown>) => void;
+  onSupervisorError?: (code: "FLOOR_HELD", message: string, meta?: Record<string, unknown>) => void;
   onError?: (code: string, message: string) => void;
 }
 
@@ -412,11 +412,11 @@ export class Connection {
 
   // ----------------------------------------------------------------
   // Supervisor-команды (Phase 2, subprotocol robbox-quest-v2).
-  // API: meta-quest-api.md §3 (0x30–0x32) + ADR-0028 §4.4.
+  // API: meta-quest-api.md §3 (0x31, 0x32) + ADR-0028 §4.4.
   //
-  // Все три — no-op, если сервер не выбрал v2 (`negotiatedVersion`).
+  // Обе — no-op, если сервер не выбрал v2 (`negotiatedVersion`).
   // Это graceful degradation: v1 сервер (Phase 1 rob_box_quest без
-  // avatar_supervisor) не понимает эти frame-типы, слать 0x30..0x32 —
+  // avatar_supervisor) не понимает эти frame-типы, слать 0x31..0x32 —
   // шум в его логе + риск гонок.
   // ----------------------------------------------------------------
 
@@ -430,15 +430,6 @@ export class Connection {
       this.ws !== null &&
       this.ws.readyState === 1
     );
-  }
-
-  /** `SET_MODE` (0x30). @returns true если отправлено. */
-  sendSetMode(clientId: string, mode: string): boolean {
-    if (!this.canSendSupervisor()) return false;
-    const payload = encodeMsgpackMap({ client_id: clientId, mode });
-    const bytes = encodeFrame(FrameType.SET_MODE, 0, payload);
-    this.ws!.send(bytes as unknown as ArrayBuffer);
-    return true;
   }
 
   /** `ACQUIRE_FLOOR` (0x31). @returns true если отправлено. */
@@ -638,13 +629,9 @@ export class Connection {
       return "state";
     }
     // SUBSCRIBE / UNSUBSCRIBE / JSON_CMD от сервера не ожидаются в Phase 1.
-    // SET_MODE / ACQUIRE_FLOOR / RELEASE_FLOOR — это client→server
+    // ACQUIRE_FLOOR / RELEASE_FLOOR — это client→server
     // команды; если сервер прислал их обратно, это баг протокола.
-    if (
-      frame.type === FrameType.SET_MODE ||
-      frame.type === FrameType.ACQUIRE_FLOOR ||
-      frame.type === FrameType.RELEASE_FLOOR
-    ) {
+    if (frame.type === FrameType.ACQUIRE_FLOOR || frame.type === FrameType.RELEASE_FLOOR) {
       this.listeners.onError?.("BAD_PAYLOAD", `unexpected server→client supervisor frame 0x${frame.type.toString(16)}`);
       return "unexpected";
     }
@@ -721,7 +708,7 @@ export class Connection {
     // Supervisor-ошибки — отдельный канал, чтобы UI мог показать
     // тост «руль сейчас у оператора Telegram», не путая с обычным
     // серверным error (meta-quest-api.md §8).
-    if (code === "FLOOR_HELD" || code === "MODE_CONFLICT") {
+    if (code === "FLOOR_HELD") {
       const meta: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(obj)) {
         if (k !== "code" && k !== "message") meta[k] = v;

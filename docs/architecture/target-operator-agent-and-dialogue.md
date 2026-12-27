@@ -16,6 +16,8 @@ ADR-0001 §2.7.1 (`DialogHarness` как параллельная реализа
 **Основано на:** разбор кода `develop` @ `20e1b9e3`, см. §2
 **Продолжение:** `docs/adr/0080-voice-and-headset-control-eight-seams.md` —
 статус шагов этого плана на 08.09 (§13.0) плюс четыре шва, которых здесь не было
+**Отменено позже:** режимы аватара (`set_avatar_mode`, `SetAvatarMode`, `ModeManager`) — их никто не просил, сняты
+27.12.2026 (`docs/adr/0028-avatar-supervisor.md` §4.1); `/avatar/state` так и остался строкой msgpack, типа `AvatarStateMsg` нет
 
 ---
 

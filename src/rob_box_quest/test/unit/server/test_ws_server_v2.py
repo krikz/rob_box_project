@@ -6,8 +6,7 @@
 - [ ] v1-сессия присылает 0x31 → ERROR{PROTOCOL_VERSION}.
 - [ ] v1-сессия НЕ получает STATE_UPDATE (в т.ч. keep-alive).
 - [ ] v2 ACQUIRE_FLOOR → supervisor-сервис → STATE_UPDATE с msgpack.
-- [ ] v2 SET_MODE с невалидным mode → ERROR{BAD_PAYLOAD}.
-- [ ] v2 SET_MODE когда FSM отвергает (Bridge returns applied=False) → MODE_CONFLICT.
+- [ ] снятые кадр 0x30 и команда avatar_set_mode → ERROR, сеанс жив (ADR-0028 §4.1).
 - [ ] v2 ACQUIRE_FLOOR когда floor занят → ERROR{FLOOR_HELD} с held_by.
 - [ ] client_id из payload игнорируется (Bridge receives server-side client_id).
 - [ ] JSON_CMD{supervisor_*} (эквивалент §5.1) → supervisor_state event + ts_ms.
@@ -57,13 +56,10 @@ class _FakeServiceClient:
 
         class _Trigger:
             # Поля типизированного IDL (AV-12): AcquireFloor/ReleaseFloor
-            # берут client_id+floor, SetAvatarMode — client_id+mode.
-            # event больше нет: маппинг режим→событие живёт в
-            # супервизоре, клиент шлёт целевой режим как есть.
+            # берут client_id+floor.
             def __init__(self) -> None:
                 self.client_id = None
                 self.floor = None
-                self.mode = None
 
         class _TriggerSrv:
             Request = _Trigger
@@ -105,7 +101,6 @@ class _ConfigurableBridge:
         self,
         acquire_response: dict | None = None,
         release_response: dict | None = None,
-        set_mode_response: dict | None = None,
         initial_state: dict | None = None,
     ) -> None:
         self.acquire_response = acquire_response or {
@@ -114,15 +109,9 @@ class _ConfigurableBridge:
             "reason": "ok",
         }
         self.release_response = release_response or {"applied": True, "reason": "ok"}
-        self.set_mode_response = set_mode_response or {
-            "applied": True,
-            "reason": "ok",
-            "actual_mode": "off",
-        }
-        self._state = initial_state or {"mode": "off"}
+        self._state = initial_state or {"version": 1}
         self.acquire_calls: list = []
         self.release_calls: list = []
-        self.set_mode_calls: list = []
 
     # --- старые Phase 1 методы (нужны для build → QuestNode аналога) ---
     def publish_quest(self, linear, angular):
@@ -179,10 +168,6 @@ class _ConfigurableBridge:
         self.release_calls.append((client_id, floor))
         return self.release_response
 
-    def supervisor_set_mode(self, client_id, mode):
-        self.set_mode_calls.append((client_id, mode))
-        return self.set_mode_response
-
     def supervisor_state(self):
         return self._state
 
@@ -215,7 +200,7 @@ async def v2_client(fixed_pin):
     server = WSSServer(
         bridge=_ConfigurableBridge(
             acquire_response={"granted": True, "applied": True, "reason": "ok"},
-            initial_state={"mode": "off", "version": 1},
+            initial_state={"teleop_floor": None, "version": 1},
         ),
         pin=fixed_pin,
     )
@@ -388,7 +373,7 @@ async def test_v2_acquire_floor_success_returns_state_update(v2_client, fixed_pi
         decoded = msgpack.unpackb(raw, raw=False)
         # STATE_UPDATE payload — msgpack-dict с ключом ``state`` (см. §3 строка 66).
         assert "state" in decoded, f"missing 'state' wrapper in {decoded}"
-        assert decoded["state"].get("mode") == "off"
+        assert decoded["state"].get("version") == 1
         # Bridge получил именно server-side client_id, не «spoofed_telegram».
         bridge = server.bridge
         assert bridge.acquire_calls, "acquire не был вызван на Bridge"
@@ -403,66 +388,31 @@ async def test_v2_acquire_floor_success_returns_state_update(v2_client, fixed_pi
             pass
 
 
-async def test_v2_set_mode_invalid_returns_bad_payload(v2_client, fixed_pin):
-    """SET_MODE с mode='hacker_special' → ERROR{BAD_PAYLOAD} (нет в списке)."""
-    http_client, _server = v2_client
+async def test_v2_retired_avatar_mode_is_refused_and_session_lives(v2_client, fixed_pin):
+    """Режимов аватара нет (ADR-0028 §4.1): кадр 0x30 и avatar_set_mode старой страницы — отказ, руль берётся дальше."""
+    http_client, server = v2_client
     ws = await _open_ws(http_client, "robbox-quest-v2")
+
+    def error_with(code):
+        return lambda ftype, p: ftype == FrameType.ERROR and json.loads(p.decode("utf-8")).get("code") == code
+
     try:
         await _send_hello(ws, fixed_pin)
         await _drain_welcome(ws)
-        payload = msgpack.packb({"client_id": "quest:xyz", "mode": "hacker_special"}, use_bin_type=True)
-        await ws.send_bytes(encode_frame(FrameType.SET_MODE, 0, payload))
+        payload = msgpack.packb({"client_id": "quest:xyz", "mode": "mixed"}, use_bin_type=True)
+        await ws.send_bytes(bytes([0x30]) + encode_frame(FrameType.ACQUIRE_FLOOR, 0, payload)[1:])
+        assert (await _read_first(ws, error_with("BAD_PAYLOAD"), timeout_s=1.0))[0] != "TIMEOUT"
 
-        def is_bad_payload(ftype, p):
-            if ftype != FrameType.ERROR:
-                return False
-            err = json.loads(p.decode("utf-8"))
-            return err.get("code") == "BAD_PAYLOAD"
+        command = json.dumps({"cmd": "avatar_set_mode", "ts_ms": 1000, "mode": "avatar_present"}).encode("utf-8")
+        await ws.send_bytes(encode_frame(FrameType.JSON_CMD, 0, command))
+        assert (await _read_first(ws, error_with("UNKNOWN_COMMAND"), timeout_s=1.0))[0] != "TIMEOUT"
 
-        result = await _read_first(ws, is_bad_payload, timeout_s=1.0)
-        assert result[0] != "TIMEOUT"
+        payload = msgpack.packb({"floor": "teleop"}, use_bin_type=True)
+        await ws.send_bytes(encode_frame(FrameType.ACQUIRE_FLOOR, 0, payload))
+        assert (await _read_first(ws, lambda ftype, p: ftype == FrameType.STATE_UPDATE, timeout_s=1.0))[0] != "TIMEOUT"
+        assert [floor for _client, floor in server.bridge.acquire_calls] == ["teleop"]
     finally:
-        try:
-            await ws.close()
-        except Exception:  # noqa: BLE001
-            pass
-
-
-async def test_v2_set_mode_fsm_rejects_returns_mode_conflict(fixed_pin):
-    """SET_MODE когда FSM supervisor-а вернула applied=False → ERROR{MODE_CONFLICT}."""
-    bridge = _ConfigurableBridge(
-        set_mode_response={
-            "applied": False,
-            "reason": "fsm_refused:off_requires_force_off",
-            "actual_mode": "telegram_active",
-        }
-    )
-    server = WSSServer(bridge=bridge, pin=fixed_pin)
-    app = build_app(server)
-    async with TestClient(TestServer(app)) as client:
-        ws = await client.ws_connect("/quest", protocols=("robbox-quest-v2",))
-        try:
-            await _send_hello(ws, fixed_pin)
-            await _drain_welcome(ws)
-            payload = msgpack.packb({"mode": "mixed"}, use_bin_type=True)
-            await ws.send_bytes(encode_frame(FrameType.SET_MODE, 0, payload))
-
-            def is_mode_conflict(ftype, p):
-                if ftype != FrameType.ERROR:
-                    return False
-                err = json.loads(p.decode("utf-8"))
-                return err.get("code") == "MODE_CONFLICT"
-
-            result = await _read_first(ws, is_mode_conflict, timeout_s=1.0)
-            assert result[0] != "TIMEOUT"
-            # Подтверждаем что Bridge всё-таки был вызван.
-            assert bridge.set_mode_calls
-            assert bridge.set_mode_calls[0][1] == "mixed"
-        finally:
-            try:
-                await ws.close()
-            except Exception:  # noqa: BLE001
-                pass
+        await ws.close()
 
 
 async def test_v2_acquire_floor_conflict_returns_floor_held_with_holder(fixed_pin):
@@ -529,7 +479,7 @@ async def test_v2_json_cmd_supervisor_acquire_floor(v2_client, fixed_pin):
         ev = json.loads(raw.decode("utf-8"))
         assert ev["type"] == "supervisor_state"
         assert "ts_ms" in ev
-        assert ev["state"]["mode"] == "off"  # initial_state в bridge
+        assert ev["state"]["version"] == 1  # initial_state в bridge
         # floor был передан, Bridge вызвался с правильным floor-ом.
         assert server.bridge.acquire_calls[0][1] == "voice"
     finally:
@@ -559,7 +509,7 @@ async def test_v2_json_cmd_supervisor_get_state(v2_client, fixed_pin):
         assert result[0] != "TIMEOUT"
         ev = json.loads(result[1].decode("utf-8"))
         assert ev["type"] == "supervisor_state"
-        assert ev["state"]["mode"] == "off"
+        assert ev["state"]["version"] == 1
     finally:
         try:
             await ws.close()
@@ -696,51 +646,11 @@ async def test_protocol_version_field_in_session_after_handshake(v2_client):
 
 
 # === [voice-vr 09 / issue #2194] avatar_* canonical names ===================
-# До этой правки клиент шлёт avatar_set_mode / avatar_acquire_floor /
-# avatar_release_floor, а сервер знал только supervisor_*. Кликал оператор
+# До этой правки клиент шлёт avatar_acquire_floor / avatar_release_floor,
+# а сервер знал только supervisor_*. Кликал оператор
 # кнопку на панели мостика — сервер молча ронял хвост _on_json_cmd,
 # ERROR не возвращался (DoD #3 карточки). Ниже — acceptance для новых
 # канонических имён и для терминального ERROR{UNKNOWN_COMMAND}.
-
-
-async def test_v2_json_cmd_avatar_set_mode_calls_bridge(v2_client, fixed_pin):
-    """JSON_CMD{avatar_set_mode} → bridge.supervisor_set_mode с правильным mode.
-
-    Acceptance [voice-vr 09 / #2194]: смена режима с панели меняет avatar_mode.
-    """
-    http_client, server = v2_client
-    ws = await _open_ws(http_client, "robbox-quest-v2")
-    try:
-        await _send_hello(ws, fixed_pin)
-        await _drain_welcome(ws)
-        body = json.dumps(
-            {"cmd": "avatar_set_mode", "ts_ms": 1000, "mode": "avatar_present"}
-        ).encode("utf-8")
-        await ws.send_bytes(encode_frame(FrameType.JSON_CMD, 0, body))
-
-        def is_state_event(ftype, p):
-            if ftype != FrameType.JSON_EVENT:
-                return False
-            try:
-                ev = json.loads(p.decode("utf-8"))
-            except Exception:  # noqa: BLE001
-                return False
-            return ev.get("type") == "supervisor_state"
-
-        result = await _read_first(ws, is_state_event, timeout_s=1.0)
-        assert result[0] != "TIMEOUT"
-        # Bridge получил client_id от сервера и mode от клиента.
-        assert server.bridge.set_mode_calls, "supervisor_set_mode not called"
-        called_client_id, called_mode = server.bridge.set_mode_calls[0]
-        assert called_mode == "avatar_present"
-        assert called_client_id == server_client_id(
-            list(server._sessions.values())[0].session_id
-        )
-    finally:
-        try:
-            await ws.close()
-        except Exception:  # noqa: BLE001
-            pass
 
 
 async def test_v2_json_cmd_avatar_acquire_floor_with_kind_payload(v2_client, fixed_pin):
@@ -887,10 +797,10 @@ async def test_v2_unknown_json_cmd_returns_error_unknown_command(v2_client, fixe
             pass
 
 
-async def test_v2_legacy_supervisor_set_mode_still_works_with_warning(
+async def test_v2_legacy_supervisor_alias_still_works_with_warning(
     v2_client, fixed_pin, caplog
 ):
-    """Legacy ``supervisor_set_mode`` остаётся работоспособным alias + пишет WARNING.
+    """Legacy ``supervisor_acquire_floor`` остаётся работоспособным alias + пишет WARNING.
 
     Acceptance [voice-vr 09 / #2194] «Что входит»: supervisor_*
     остаются алиасами на один релиз с WARNING при использовании.
@@ -903,7 +813,7 @@ async def test_v2_legacy_supervisor_set_mode_still_works_with_warning(
         await _send_hello(ws, fixed_pin)
         await _drain_welcome(ws)
         body = json.dumps(
-            {"cmd": "supervisor_set_mode", "client_id": "any", "mode": "teleop_only"}
+            {"cmd": "supervisor_acquire_floor", "client_id": "any", "floor": "teleop"}
         ).encode("utf-8")
         with caplog.at_level(logging.WARNING):
             await ws.send_bytes(encode_frame(FrameType.JSON_CMD, 0, body))
@@ -920,12 +830,12 @@ async def test_v2_legacy_supervisor_set_mode_still_works_with_warning(
         result = await _read_first(ws, is_state_event, timeout_s=1.0)
         assert result[0] != "TIMEOUT"
         # Bridge всё-таки вызвался (legacy alias работает).
-        assert server.bridge.set_mode_calls
-        assert server.bridge.set_mode_calls[0][1] == "teleop_only"
+        assert server.bridge.acquire_calls
+        assert server.bridge.acquire_calls[0][1] == "teleop"
         # WARNING в лог ушёл.
         assert any(
             "deprecated JSON_CMD alias" in rec.message
-            and "supervisor_set_mode" in rec.message
+            and "supervisor_acquire_floor" in rec.message
             for rec in caplog.records
         ), "no WARNING log for legacy supervisor_* alias"
     finally:

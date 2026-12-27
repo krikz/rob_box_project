@@ -1,6 +1,6 @@
 """Вызов ``/supervisor/execute`` из узла консоли и разбор ответа — без зависимостей от ROS.
 
-Команды консоли «взять руль», «отпустить руль», «сменить режим» идут супервизору сервисом ``ExecuteCommand``
+Команды консоли «взять руль» и «отпустить руль» идут супервизору сервисом ``ExecuteCommand``
 (ADR-0051 §2.1); супервизор передаёт их арбитру. Узел обязан дождаться ответа и отдать клиенту настоящий исход.
 
 До #5594 ответа не получал никто. Узел планировал корутину на цикл asyncio текущего потока и 50 мс ждал её
@@ -50,7 +50,7 @@ def report_service_visibility(
 ) -> None:
     """Раз в секунду: видна ли узлу служба ``/supervisor/execute`` (#5817).
 
-    Руль и режимы идут этой службой. У консоли площадки её объявление приходит через шлюз и может не дойти при
+    Руль идёт этой службой. У консоли площадки её объявление приходит через шлюз и может не дойти при
     живых темах (#5772): робот «на связи», руль «свободен», а взять его нельзя. Итог проверки уходит оператору в
     ``robot_status.supervisor_service``, перемена — в журнал узла. Правило — ``core.service_watch.ServiceWatch``.
 
@@ -63,8 +63,8 @@ def report_service_visibility(
         return
     if event.kind == "lost":
         logger.warning(
-            f"quest: служба {service} узлу не видна {event.missing_s:.0f} с, а арбитр слышен: руль и режимы с мостика "
-            "не работают. Проверка и лечение — docs/runbooks/quest-site-probe.md, раздел 3.8 (#5772)"
+            f"quest: служба {service} узлу не видна {event.missing_s:.0f} с, а арбитр слышен: руль с мостика "
+            "не берётся. Проверка и лечение — docs/runbooks/quest-site-probe.md, раздел 3.8 (#5772)"
         )
     else:
         logger.info(f"quest: служба {service} снова видна (не была видна {event.missing_s:.0f} с)")
@@ -74,7 +74,7 @@ def execute_response_to_dict(response: Any) -> dict:
     """``ExecuteCommand.Response`` → dict для сервера WebSocket.
 
     ``response.response`` — вложенный ``Response.msg`` с полями ``accepted``, ``applied``, ``reason``, ``held_by``,
-    ``actual_mode``, ``contacted_service`` (``rob_box_supervisor_msgs/msg/Response.msg``).
+    ``contacted_service`` (``rob_box_supervisor_msgs/msg/Response.msg``).
 
     Ключи результата:
 
@@ -83,7 +83,7 @@ def execute_response_to_dict(response: Any) -> dict:
       и отклонил («держит другой»), фасад отдаёт как ``applied=True, accepted=False``; по одному ``applied``
       отказ выглядел бы выдачей (#5594);
     * ``success`` — то же, что ``granted``;
-    * ``reason``, ``held_by``, ``mode`` (из ``actual_mode``), ``contacted_service`` — как в ответе.
+    * ``reason``, ``held_by``, ``contacted_service`` — как в ответе.
     """
     outer = getattr(response, "response", response)
     applied = bool(getattr(outer, "applied", False))
@@ -94,7 +94,6 @@ def execute_response_to_dict(response: Any) -> dict:
         "granted": granted,
         "reason": _text(getattr(outer, "reason", "")),
         "held_by": _text(getattr(outer, "held_by", "")),
-        "mode": _text(getattr(outer, "actual_mode", "")),
         "contacted_service": _text(getattr(outer, "contacted_service", "")),
     }
 

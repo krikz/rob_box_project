@@ -38,7 +38,6 @@ from typing import Any, Callable, Optional
 # int-константы, чтобы quest_node не зависел от IDL на mock-стенде.
 _KIND_ACQUIRE_FLOOR: int = 1
 _KIND_RELEASE_FLOOR: int = 2
-_KIND_SET_AVATAR_MODE: int = 3
 
 from audio_common_msgs.msg import AudioData
 from geometry_msgs.msg import PolygonStamped, PoseWithCovarianceStamped, Twist
@@ -474,12 +473,12 @@ class QuestBridge:
         self._heartbeat_pub = heartbeat_pub
         # Phase 2 (issue #2002): supervisor service-client — ЕДИНЫЙ
         # /supervisor/execute (ExecuteCommand). Legacy Trigger-клиенты
-        # на /avatar_arbiter/{acquire_floor,release_floor,set_avatar_mode}
-        # удалены в Phase 2 C3 (см. ADR-AF-0013 — маленькие PR).
+        # на /avatar_arbiter/{acquire_floor,release_floor} удалены в
+        # Phase 2 C3 (см. ADR-AF-0013 — маленькие PR).
         # None в unit-тестах моста; реальный клиент создаётся в QuestNode
         # и прокидывается через ``supervisor_execute_client=``. Sync-обёртки
-        # supervisor_acquire_floor / supervisor_release_floor /
-        # supervisor_set_mode живут ниже и идут через _srv_execute.
+        # supervisor_acquire_floor / supervisor_release_floor живут ниже
+        # и идут через _srv_execute.
         self._srv_execute = supervisor_execute_client
         self._state_sub = avatar_state_subscription
         # Локальный кеш последнего /avatar/state snapshot (msgpack bytes).
@@ -1422,35 +1421,9 @@ class QuestBridge:
             floor=floor,
         )
 
-    def supervisor_set_mode(self, client_id: str, mode: str) -> dict:
-        """``SET_MODE`` (0x30) → ``execute(KIND_SET_AVATAR_MODE)``.
-
-        Phase 2 (issue #2002): клиент шлёт ExecuteCommand с
-        ``Command(avatar_event=mode)`` на /supervisor/execute.
-        Supervisor проксирует в avatar_arbiter.SetAvatarMode.
-
-        Целевой режим уходит на провод КАК ЕСТЬ. Маппинг «режим → FSM-
-        событие» живёт только в арбитре
-        (``arbiter_node.MODE_TRANSITIONS``, AV-12): одно событие значит
-        разные переходы из разных режимов, поэтому клиентская копия
-        таблицы обязана разъехаться. Здесь она и была неверной —
-        ``mixed`` жёстко маппился в ``quest_acquire_floor_teleop_only``,
-        что верно только из ``telegram_active``, а неизвестный режим по
-        умолчанию превращался в ``force_off``, то есть опечатка выключала
-        аватар.
-        """
-        if self._srv_execute is None:
-            return self._supervisor_unavailable("set_avatar_mode")
-        return self._run_supervisor_execute(
-            "set_avatar_mode",
-            kind=_KIND_SET_AVATAR_MODE,
-            client_id=client_id,
-            avatar_event=mode,
-        )
-
     @staticmethod
     def _supervisor_unavailable(name: str) -> dict:
-        # «applied=False» + reason — клиент получит MODE_CONFLICT/FLOOR_HELD,
+        # «applied=False» + reason — клиент получит FLOOR_HELD,
         # что совпадает с поведением supervisor в monitor-режиме. Если бы
         # возвращали INTERNAL, дев-сессии и монитор-развёртывания не смогли бы
         # тестировать WS-контракт без полного supervisor'а.
@@ -1467,7 +1440,6 @@ class QuestBridge:
         kind: int,
         client_id: Optional[str] = None,
         floor: Optional[str] = None,
-        avatar_event: Optional[str] = None,
     ) -> dict:
         """Собрать ``ExecuteCommand.Request`` и дождаться ответа ``/supervisor/execute``.
 
@@ -1482,8 +1454,6 @@ class QuestBridge:
             command_obj.client_id = client_id
         if floor is not None:
             command_obj.floor = floor
-        if avatar_event is not None:
-            command_obj.avatar_event = avatar_event
         return call_supervisor(
             self._srv_execute,
             request_obj,
@@ -1568,7 +1538,6 @@ class QuestBridge:
         return AvatarFloorSnapshot(
             teleop_holder=(teleop.client_id if teleop is not None else None),
             voice_holder=(voice.client_id if voice is not None else None),
-            avatar_mode=str(state.mode) if state.mode else "off",
             schema_version=int(state.version) if state.version else None,
         )
 
@@ -2111,8 +2080,8 @@ class QuestNode(Node):
         # Phase 2 (issue #2002, ADR-AF-0013): supervisor service-client —
         # ЕДИНЫЙ /supervisor/execute (ExecuteCommand.srv, ADR-0051 §2.1).
         # supervisor.execute(Command) реально проксирует в avatar_arbiter
-        # (LockManager/FSM, ADR-0051 §2.2). Старые Trigger-клиенты
-        # на /avatar_arbiter/{acquire_floor,release_floor,set_avatar_mode}
+        # (LockManager, ADR-0051 §2.2). Старые Trigger-клиенты
+        # на /avatar_arbiter/{acquire_floor,release_floor}
         # удалены в Phase 2 C3 — клиент ходит только через execute.
         from rob_box_supervisor_msgs.srv import ExecuteCommand as _Exc  # noqa: PLC0415
         from rob_box_supervisor_msgs.msg import Command as _Cmd  # noqa: PLC0415
@@ -2881,7 +2850,7 @@ class QuestNode(Node):
         """1 Hz robot_status broadcast."""
         self._status.update_wifi(read_wifi_rssi(iface=self._wifi_iface))
         self._status.set_mode(self.bridge.current_mode(time.monotonic()))
-        # Видна ли служба руля и режимов (#5817): итог — в robot_status, перемена — в журнал.
+        # Видна ли служба руля (#5817): итог — в robot_status, перемена — в журнал.
         report_service_visibility(
             self._service_watch,
             self._srv_execute,

@@ -78,7 +78,6 @@ def _full_state() -> AvatarState:
     - last_event with structured args dict (forces msgpack map-of-mix)
     """
     return AvatarState(
-        mode="mixed",
         teleop_floor=FloorState(
             client_id="квест-1",  # cyrillic, multi-byte UTF-8
             since_ms=1_700_000_000_100,
@@ -133,7 +132,6 @@ class TestStateWireContract:
         говорит прямо, а не молчит.
         """
         idle = AvatarState(
-            mode="off",
             teleop_floor=None,
             voice_floor=None,
             last_event=None,
@@ -162,11 +160,10 @@ class TestStateWireContract:
         with pytest.raises(StateTransportError):
             decode_from_ros_string(wire)
 
-    def test_round_trip_off_mode_idle_under_budget(self) -> None:
-        """The off-mode idle frame must fit in 200 bytes (per state.py
+    def test_round_trip_idle_under_budget(self) -> None:
+        """The idle frame must fit in 200 bytes (per state.py
         module docstring) — this is the intropection budget ADR."""
         idle = AvatarState(
-            mode="off",
             teleop_floor=None,
             voice_floor=None,
             last_event=None,
@@ -174,7 +171,7 @@ class TestStateWireContract:
         )
         wire = encode_for_ros_string(idle)
         # base64: 4 символа на 3 байта msgpack плюс метка — 108 символов на кадр покоя.
-        assert len(wire.encode("utf-8")) <= 200, f"off-mode idle frame too large: {len(wire.encode('utf-8'))} bytes"
+        assert len(wire.encode("utf-8")) <= 200, f"idle frame too large: {len(wire.encode('utf-8'))} bytes"
 
     def test_empty_string_raises_state_transport_error(self) -> None:
         """Empty payload is a contract violation, not a silent default."""
@@ -220,7 +217,6 @@ class TestStateWireContract:
         """0xC3 is a 2-byte UTF-8 prefix; it must NOT be re-interpreted
         as UTF-8 anywhere on the path."""
         state = AvatarState(
-            mode="off",
             teleop_floor=None,
             voice_floor=None,
             last_event=AvatarEvent(

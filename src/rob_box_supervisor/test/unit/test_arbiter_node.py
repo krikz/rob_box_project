@@ -1,14 +1,13 @@
 """Unit-тесты для AvatarArbiter ROS 2 ноды (ADR-0051 §2.2, issue #1987).
 
 AvatarArbiter — отдельная нода ``avatar_arbiter`` (без LLM), в которую из
-``avatar_supervisor`` переехал арбитраж floor/FSM + публикация
-``/avatar/state``: LockManager, ModeManager, агрегатор, типизированные
-сервисы ``/avatar_arbiter/{acquire_floor,release_floor,set_avatar_mode}``,
+``avatar_supervisor`` переехал арбитраж руля + публикация
+``/avatar/state``: LockManager, агрегатор, типизированные
+сервисы ``/avatar_arbiter/{acquire_floor,release_floor}``,
 heartbeat-подписка ``/teleop_heartbeat`` и dead-man watcher (AV-13).
 
 Запускаются через mock-rclpy из conftest.py (FakeNode / FakeService +
-std_srvs.srv.Trigger + rob_box_supervisor_msgs.srv.AcquireFloor/ReleaseFloor/
-SetAvatarMode).
+std_srvs.srv.Trigger + rob_box_supervisor_msgs.srv.AcquireFloor/ReleaseFloor).
 
 Покрытие (то же, что раньше тестировалось на AvatarSupervisor — чистое
 перемещение без изменения логики, #1987):
@@ -16,11 +15,11 @@ SetAvatarMode).
 - /avatar/state publisher создан (latched QoS).
 - Подписки на /odom, /device/snapshot созданы; голоса арбитр не слушает (#3711).
 - Сервисы на АБСОЛЮТНЫХ именах /avatar_arbiter/acquire_floor /
-  release_floor / set_avatar_mode (типизированный IDL — AV-12).
+  release_floor (типизированный IDL — AV-12); режимов аватара нет (ADR-0028 §4.1).
 - AcquireFloor в monitor → granted=false, applied=false, reason=monitor.
 - Timer-callback публикует /avatar/state (raw-evidence).
 - Heartbeat трип через aggregator → счётчик в /avatar/state.last_event.
-- SetAvatarMode / AcquireFloor в active-режиме через FSM / LockManager.
+- AcquireFloor / ReleaseFloor в active-режиме через LockManager.
 - Телеоп-heartbeat + dead-man watcher (AV-13, fake-clock).
 """
 from __future__ import annotations
@@ -31,21 +30,18 @@ import types
 import unittest
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from nav_msgs.msg import Odometry
 from std_msgs.msg import String as RosString
 
-from rob_box_supervisor.core.fsm import Mode, ModeManager
+from rob_box_supervisor import arbiter_node
 from rob_box_supervisor.arbiter_node import (
-    MODE_TRANSITIONS,
     MONITOR_MODE_REASON,
     REASON_BAD_REQUEST,
     REASON_GRANTED,
     REASON_HELD_BY_OTHER,
-    REASON_MONITOR,
     REASON_RELEASED,
-    WIRE_MODES,
     AvatarArbiter,
 )
 
@@ -100,13 +96,6 @@ def _make_typed_release_request(client_id: str = "", floor: str = "") -> MagicMo
     req = MagicMock()
     req.client_id = client_id
     req.floor = floor
-    return req
-
-
-def _make_typed_set_mode_request(client_id: str = "", mode: str = "") -> MagicMock:
-    req = MagicMock()
-    req.client_id = client_id
-    req.mode = mode
     return req
 
 
@@ -174,15 +163,6 @@ def _release_response_to_dict(resp: MagicMock) -> dict:
     }
 
 
-def _set_mode_response_to_dict(resp: MagicMock) -> dict:
-    return {
-        "success": resp.success,
-        "mode": resp.mode,
-        "reason": resp.reason,
-        "applied": resp.applied,
-    }
-
-
 def _get_typed_srv_type():
     """Полный srv-класс ``AcquireFloor`` (с nested ``.Request``/``.Response``).
 
@@ -204,12 +184,6 @@ def _get_typed_release_srv_type():
     return sys.modules["rob_box_supervisor_msgs.srv"].ReleaseFloor
 
 
-def _get_typed_set_mode_srv_type():
-    import sys
-
-    return sys.modules["rob_box_supervisor_msgs.srv"].SetAvatarMode
-
-
 def _get_typed_srv_full_type():
     """Алиас для обратной совместимости с тестами, которым нужен
     полный srv-класс ``AcquireFloor`` (для ``Response._FIELDS``)."""
@@ -218,10 +192,6 @@ def _get_typed_srv_full_type():
 
 def _get_typed_release_full_type():
     return _get_typed_release_srv_type()
-
-
-def _get_typed_set_mode_full_type():
-    return _get_typed_set_mode_srv_type()
 
 
 def _get_typed_request_only(srv_name: str):
@@ -296,22 +266,14 @@ class TestAvatarArbiterCreation(unittest.TestCase):
         """AV-12: нода загружает rob_box_supervisor_msgs через try-import.
 
         При наличии conftest мок-ов — ``use_typed_floor_services`` True,
-        и сервисы объявляются на AcquireFloor/ReleaseFloor/SetAvatarMode.
-
-        Проверяем ОБА набора ключей: полные srv-классы (``Acq``/``Set``)
-        для ``create_service`` и вложенные Request/Response (``AcqReq``/
-        ``SetReq``) для построения объектов запросов/ответов в callback-ах.
+        и сервисы объявляются на AcquireFloor/ReleaseFloor.
         """
         node = AvatarArbiter()
         try:
             self.assertTrue(node._use_typed_floor_services)
             # Полные srv-классы — нужны create_service() (см. t_979f0cb2).
-            self.assertIsNotNone(node._msgs_types["Acq"])
-            self.assertIsNotNone(node._msgs_types["Rel"])
-            self.assertIsNotNone(node._msgs_types["Set"])
-            # Вложенные Request/Response — нужны callback-ам.
-            self.assertIsNotNone(node._msgs_types["AcqReq"])
-            self.assertIsNotNone(node._msgs_types["SetReq"])
+            self.assertIs(node._msgs_types["Acq"], _get_typed_srv_type())
+            self.assertIs(node._msgs_types["Rel"], _get_typed_release_srv_type())
         finally:
             node.destroy_node()
 
@@ -366,7 +328,7 @@ class TestAvatarArbiterTopology(unittest.TestCase):
         names = [s.name for s in self.node._services]
         self.assertIn("/avatar_arbiter/acquire_floor", names)
         self.assertIn("/avatar_arbiter/release_floor", names)
-        self.assertIn("/avatar_arbiter/set_avatar_mode", names)
+        self.assertEqual(len(names), 2, "режимов аватара у арбитра нет (ADR-0028 §4.1)")
 
     def test_services_use_typed_srv_type(self) -> None:
         """AV-12 acceptance: сервисы объявлены на AcquireFloor (не Trigger).
@@ -377,10 +339,8 @@ class TestAvatarArbiterTopology(unittest.TestCase):
         srv_types_by_name = {s.name: s.srv_type for s in self.node._services}
         typed_acquire = _get_typed_srv_type()
         typed_release = _get_typed_release_srv_type()
-        typed_set_mode = _get_typed_set_mode_srv_type()
         self.assertIs(srv_types_by_name["/avatar_arbiter/acquire_floor"], typed_acquire)
         self.assertIs(srv_types_by_name["/avatar_arbiter/release_floor"], typed_release)
-        self.assertIs(srv_types_by_name["/avatar_arbiter/set_avatar_mode"], typed_set_mode)
 
 
 class TestAvatarArbiterMonitorServices(unittest.TestCase):
@@ -388,7 +348,6 @@ class TestAvatarArbiterMonitorServices(unittest.TestCase):
 
     - acquire_floor: success=true, granted=false, applied=false, reason=monitor
     - release_floor: success=true, applied=false, reason=monitor
-    - set_avatar_mode: success=true, applied=false, mode=<text>, reason=monitor
     """
 
     def setUp(self) -> None:
@@ -423,25 +382,12 @@ class TestAvatarArbiterMonitorServices(unittest.TestCase):
         self.assertFalse(body["applied"])
         self.assertEqual(body["reason"], MONITOR_MODE_REASON)
 
-    def test_set_avatar_mode_monitor_response(self) -> None:
-        svc = next(s for s in self.node._services if s.name == "/avatar_arbiter/set_avatar_mode")
-        req = _make_typed_set_mode_request(client_id="telegram1", mode="telegram_active")
-        resp = _make_typed_response(_get_typed_set_mode_full_type())
-        svc.callback(req, resp)
-        body = _set_mode_response_to_dict(resp)
-        self.assertTrue(body["success"])
-        self.assertFalse(body["applied"])
-        self.assertEqual(body["reason"], MONITOR_MODE_REASON)
-        # avatar_mode (текущий mode ModeManager) эхом приходит в response.mode
-        # в Phase 1 это "off" (стартовое состояние FSM).
-        self.assertEqual(body["mode"], "off")
-
     def test_no_trigger_srv_type_for_typed_services(self) -> None:
         """Регресс W3-2: сервисы НЕ должны быть на std_srvs/Trigger."""
         from std_srvs.srv import Trigger
 
         srv_types_by_name = {s.name: s.srv_type for s in self.node._services}
-        for name in ("/avatar_arbiter/acquire_floor", "/avatar_arbiter/release_floor", "/avatar_arbiter/set_avatar_mode"):
+        for name in ("/avatar_arbiter/acquire_floor", "/avatar_arbiter/release_floor"):
             self.assertIsNot(srv_types_by_name[name], Trigger)
 
 
@@ -467,14 +413,13 @@ class TestCreateServiceSrvTypeContract(unittest.TestCase):
     """
 
     def test_register_services_uses_full_srv_class(self) -> None:
-        """(a) нода регистрирует каждый из трёх сервисов на полном srv-классе."""
+        """(a) нода регистрирует каждый сервис на полном srv-классе."""
         node = AvatarArbiter()
         try:
             srv_types_by_name = {s.name: s.srv_type for s in node._services}
             for name, full_name in (
                 ("/avatar_arbiter/acquire_floor", "AcquireFloor"),
                 ("/avatar_arbiter/release_floor", "ReleaseFloor"),
-                ("/avatar_arbiter/set_avatar_mode", "SetAvatarMode"),
             ):
                 srv_type = srv_types_by_name[name]
                 # Полный srv-класс имеет nested .Request и .Response.
@@ -581,34 +526,19 @@ class TestCreateServiceSrvTypeContract(unittest.TestCase):
             except Exception:
                 pass
 
-    def test_use_typed_guard_requires_full_srv_class(self) -> None:
-        """(c) ``_use_typed_floor_services`` зависит от ПОЛНЫХ srv-классов.
+    def test_without_idl_services_fall_back_to_trigger(self) -> None:
+        """(c) Пакета сообщений нет - узел жив, сервисы на ``std_srvs/Trigger`` отвечают «наблюдаю»."""
+        from std_srvs.srv import Trigger
 
-        Имитируем ситуацию «IDL частично загружен: только .msg, не .srv»
-        — guard должен уйти в Trigger fallback, а не в typed-путь с None
-        (как было до фикса, когда guard смотрел на ``AcqReq``/``SetReq``
-        и тихо выбирал typed-путь без полного srv-класса).
-        """
-        node = AvatarArbiter()
+        with patch.object(arbiter_node, "_try_load_supervisor_msgs", return_value={"Acq": None, "Rel": None}):
+            node = AvatarArbiter()
         try:
-            # Guard вычислен в __init__, проверяем его формулу:
-            # ``_use_typed_floor_services = Acq is not None and Set is not None``.
-            # Если кто-то переключит формулу обратно на AcqReq/SetReq —
-            # этот assert его поймает, потому что AcqReq != Acq.
-            msgs = node._msgs_types
-            self.assertIs(msgs["Acq"], _get_typed_srv_type())  # полный srv-класс
-            self.assertIs(msgs["AcqReq"], _get_typed_request_only("AcquireFloor"))
-            # Sanity-логика guard: если полные классы есть, typed-путь ок;
-            # если кто-то занулит их (частичный IDL) — guard уйдёт в False.
-            msgs["Acq"] = None
-            msgs["Set"] = None
-            # Пересчитываем формулу, как она записана в __init__:
-            recomputed = msgs["Acq"] is not None and msgs["Set"] is not None
-            self.assertFalse(recomputed)
-            # Возвращаем как было для tearDown.
-            import sys as _sys2
-            msgs["Acq"] = _get_typed_srv_type()
-            msgs["Set"] = _sys2.modules["rob_box_supervisor_msgs.srv"].SetAvatarMode
+            self.assertFalse(node._use_typed_floor_services)
+            node._mode = "active"
+            for service in node._services:
+                self.assertIs(service.srv_type, Trigger)
+                answer = service.callback(Trigger.Request(), Trigger.Response())
+                self.assertEqual((answer.success, json.loads(answer.message)), (True, {"applied": False, "reason": MONITOR_MODE_REASON}))
         finally:
             node.destroy_node()
 
@@ -894,7 +824,7 @@ class TestAcquireFloorTypedContract(unittest.TestCase):
         acquire_body = self._acquire("quest", "teleop")
         self.assertFalse(acquire_body["applied"])
         self.assertFalse(acquire_body["granted"])
-        self.assertEqual(acquire_body["reason"], REASON_MONITOR)
+        self.assertEqual(acquire_body["reason"], MONITOR_MODE_REASON)
 
         svc = next(s for s in self.node._services if s.name == "/avatar_arbiter/release_floor")
         req = _make_typed_release_request(client_id="quest", floor="teleop")
@@ -902,7 +832,7 @@ class TestAcquireFloorTypedContract(unittest.TestCase):
         svc.callback(req, resp)
         release_body = _release_response_to_dict(resp)
         self.assertFalse(release_body["applied"])
-        self.assertEqual(release_body["reason"], REASON_MONITOR)
+        self.assertEqual(release_body["reason"], MONITOR_MODE_REASON)
 
     def test_no_json_in_data_field_used(self) -> None:
         """Рергресс R13: _extract_floor_request НЕ парсит JSON из request.data.
@@ -921,206 +851,6 @@ class TestAcquireFloorTypedContract(unittest.TestCase):
         # legacy-запрос с пустым client_id/floor → bad_request;
         # НЕ granted (т.е. JSON-в-data больше НЕ маскирует иллюзию работы).
         self.assertFalse(body["granted"])
-        self.assertEqual(body["reason"], REASON_BAD_REQUEST)
-
-
-class TestSetAvatarModeTypedContract(unittest.TestCase):
-    """AV-12 acceptance: typed SetAvatarMode в active-режиме через ModeManager.
-
-    Контракт запроса — ``client_id``/``mode`` (последний — имя FSM-события,
-    см. ADR-0028 §4.1). Прошлый JSON-в-data fallback УБРАН.
-    """
-
-    def setUp(self) -> None:
-        self.node = AvatarArbiter()
-        self.node._mode = "active"
-
-    def tearDown(self) -> None:
-        self.node.destroy_node()
-
-    def _set_mode(self, client_id: str, mode: str) -> dict:
-        svc = next(s for s in self.node._services if s.name == "/avatar_arbiter/set_avatar_mode")
-        req = _make_typed_set_mode_request(client_id=client_id, mode=mode)
-        resp = _make_typed_response(_get_typed_set_mode_full_type())
-        svc.callback(req, resp)
-        return _set_mode_response_to_dict(resp)
-
-    def test_mode_manager_instantiated(self) -> None:
-        """W3-4 задел: ``ModeManager`` инстанцируется в ноде (раньше — нет)."""
-        self.assertIsInstance(self.node._mode_manager, ModeManager)
-        self.assertEqual(self.node._mode_manager.mode, Mode.OFF)
-
-    def test_valid_transition_applies_and_changes_mode(self) -> None:
-        """``off → telegram_active``: applied=true, новый режим виден в ответе."""
-        body = self._set_mode("telegram1", "telegram_active")
-        self.assertTrue(body["applied"], body)
-        self.assertEqual(body["mode"], "telegram_active")
-        self.assertEqual(self.node._mode_manager.mode, Mode.TELEGRAM_ACTIVE)
-
-    def test_unreachable_target_refused_as_conflict(self) -> None:
-        """``off → mixed`` недостижим за один шаг: ``mixed`` требует ДВУХ
-        клиентов (ADR-0028 §4.1). Отказ, режим не меняется — через
-        промежуточное состояние супервизор сам не ходит."""
-        body = self._set_mode("quest1", "mixed")
-        self.assertFalse(body["applied"], body)
-        self.assertEqual(body["reason"], "conflict")
-        self.assertEqual(body["mode"], "off")
-        self.assertEqual(self.node._mode_manager.mode, Mode.OFF)
-
-    def test_unknown_mode_refused_as_bad_request(self) -> None:
-        """Имя, которого нет среди режимов — ``bad_request``.
-
-        Отдельно от ``conflict``: клиент прислал мусор (или, что важнее,
-        имя FSM-события по старому контракту AV-12 — ``mode`` на проводе
-        теперь целевой режим). Это ошибка запроса, а не занятый floor.
-        """
-        body = self._set_mode("telegram1", "telegram_acquire_floor")
-        self.assertFalse(body["applied"], body)
-        self.assertEqual(body["reason"], REASON_BAD_REQUEST)
-        self.assertEqual(self.node._mode_manager.mode, Mode.OFF)
-
-    def test_same_mode_is_idempotent_noop(self) -> None:
-        """Запрос текущего режима — no-op с ``applied=true``.
-
-        Клиенты пере-отправляют SET_MODE на реконнекте (meta-quest-api.md
-        §3), и падать на этом нельзя.
-        """
-        self._set_mode("telegram1", "telegram_active")
-        body = self._set_mode("telegram1", "telegram_active")
-        self.assertTrue(body["applied"], body)
-        self.assertEqual(body["reason"], "applied")
-        self.assertEqual(body["mode"], "telegram_active")
-        self.assertEqual(self.node._mode_manager.mode, Mode.TELEGRAM_ACTIVE)
-
-    def test_off_is_always_reachable(self) -> None:
-        """``* → off`` — escape hatch (ADR-0028 §4.1 + §6 Q1 fail-safe):
-        из любого активного режима выключение проходит."""
-        for entry, client in (
-            ("telegram_active", "telegram1"),
-            ("avatar_present", "quest1"),
-        ):
-            with self.subTest(entry=entry):
-                self.node._mode_manager = ModeManager()
-                self._set_mode(client, entry)
-                body = self._set_mode(client, "off")
-                self.assertTrue(body["applied"], body)
-                self.assertEqual(body["mode"], "off")
-
-    def test_two_step_path_off_to_mixed(self) -> None:
-        """``off → telegram_active → mixed``: полный путь до ``mixed``
-        собирается из двух шагов ДВУХ клиентов, как в ADR-0028 §4.1."""
-        self._set_mode("telegram1", "telegram_active")
-        body = self._set_mode("quest1", "mixed")
-        self.assertTrue(body["applied"], body)
-        self.assertEqual(body["mode"], "mixed")
-        self.assertEqual(self.node._mode_manager.mode, Mode.MIXED)
-
-    def test_mixed_splits_back_by_target(self) -> None:
-        """Из ``mixed`` целевой режим однозначно выбирает, КТО уходит.
-
-        Это и есть причина, по которой на проводе режим, а не событие:
-        одно событие ``quest_release`` значит ``avatar_present → off``,
-        но ``mixed → telegram_active``.
-        """
-        self._set_mode("telegram1", "telegram_active")
-        self._set_mode("quest1", "mixed")
-        body = self._set_mode("quest1", "telegram_active")
-        self.assertTrue(body["applied"], body)
-        self.assertEqual(body["mode"], "telegram_active")
-
-    def test_mode_transitions_table_matches_core_fsm(self) -> None:
-        """Анти-дрейф: каждое событие из ``MODE_TRANSITIONS`` существует в
-        ``core.fsm``, и каждый ключ — пара валидных wire-режимов.
-
-        Ровно эта рассинхронизация и была багом: в супервизоре лежали
-        имена рёбер mermaid-диаграммы (``quest_acquire_full_floor`` и
-        др.), которых у автомата нет.
-        """
-        from rob_box_supervisor.core.fsm import _ALL_EVENTS
-
-        for (src, dst), event in MODE_TRANSITIONS.items():
-            with self.subTest(transition=f"{src}->{dst}"):
-                self.assertIn(src, WIRE_MODES)
-                self.assertIn(dst, WIRE_MODES)
-                self.assertNotEqual(src, dst, "no-op не должен быть в таблице")
-                self.assertIn(event, _ALL_EVENTS)
-
-    def test_wire_modes_match_fsm_mode_enum(self) -> None:
-        """Анти-дрейф: ``WIRE_MODES`` == значения ``core.fsm.Mode``.
-
-        Если в FSM появится пятый режим, а на проводе нет — запрос на него
-        будет отвергнут как ``bad_request``, и это надо заметить здесь, а
-        не на роботе.
-        """
-        self.assertEqual(set(WIRE_MODES), {m.value for m in Mode})
-
-    def test_empty_mode_refused(self) -> None:
-        """AV-12 acceptance: пустой mode → bad_request, режим не меняется."""
-        body = self._set_mode("telegram1", "")
-        self.assertFalse(body["applied"], body)
-        self.assertEqual(body["reason"], REASON_BAD_REQUEST)
-        self.assertEqual(self.node._mode_manager.mode, Mode.OFF)
-
-    def test_monitor_mode_still_applied_false(self) -> None:
-        """Регресс ADR-0028 §4.5: в ``monitor`` SetAvatarMode по-прежнему
-        ``applied=false``, avatar-режим не трогается."""
-        self.node._mode = "monitor"
-        body = self._set_mode("telegram1", "telegram_active")
-        self.assertFalse(body["applied"])
-        self.assertEqual(body["reason"], MONITOR_MODE_REASON)
-        self.assertEqual(self.node._mode_manager.mode, Mode.OFF)
-
-    def test_mode_change_releases_lock_manager_floors(self) -> None:
-        """W3-4 — уход из активного avatar-режима синхронно освобождает
-        LockManager floor-ы того же ``client_id``: иначе остаётся висячий
-        holder, до которого больше не достучаться через ``ReleaseFloor``
-        (см. docstring ``AvatarArbiter._set_avatar_mode_logic``)."""
-        # Клиент реально держит оба floor-а через LockManager (как будто
-        # раньше отдельно вызвал AcquireFloor — W3-2). Используем
-        # LockManager-имена, т.к. работаем напрямую с LockManager.
-        from rob_box_supervisor.core import Floor as LockFloor
-
-        self.node._acquire_floor_logic("questA", LockFloor.TELEOP)
-        self.node._acquire_floor_logic("questA", LockFloor.VOICE)
-        # И тот же client_id зафиксирован в FSM как участник avatar_present.
-        entered = self._set_mode("questA", "avatar_present")
-        self.assertEqual(entered["mode"], "avatar_present")
-
-        result = self._set_mode("questA", "off")
-        self.assertTrue(result["applied"], result)
-        self.assertEqual(result["mode"], "off")
-
-        self.assertIsNone(self.node._lock_manager.holder(LockFloor.TELEOP))
-        self.assertIsNone(self.node._lock_manager.holder(LockFloor.VOICE))
-
-    def test_no_phase2_warning_logged(self) -> None:
-        """Регресс: вводящий в заблуждение warning «Phase 2 не реализован» убран."""
-        self.node._log.reset_mock()
-        self._set_mode("telegram1", "telegram_active")
-        for call in self.node._log.warning.call_args_list:
-            msg = call.args[0] if call.args else ""
-            self.assertNotIn("Phase 2", msg)
-
-    def test_set_avatar_mode_logs_single_msg_arg(self) -> None:
-        """Регресс #1644 (см. ``_log_startup_diagnostics``): ``info()`` должен
-        получать РОВНО один позиционный ``msg``-аргумент."""
-        self.node._log.reset_mock()
-        self._set_mode("telegram1", "telegram_active")
-        self.assertTrue(self.node._log.info.called)
-        call = self.node._log.info.call_args
-        self.assertEqual(len(call.args), 1, f"info() должен получить 1 positional arg, got {call.args!r}")
-        self.assertEqual(call.kwargs, {})
-
-    def test_no_json_in_data_field_used(self) -> None:
-        """Рергресс R13: _extract_avatar_mode_request НЕ парсит JSON из request.data."""
-        legacy_req = MagicMock(spec=["data"])
-        legacy_req.data = json.dumps({"mode": "telegram_active", "client_id": "telegram1"})
-
-        svc = next(s for s in self.node._services if s.name == "/avatar_arbiter/set_avatar_mode")
-        resp = _make_typed_response(_get_typed_set_mode_full_type())
-        svc.callback(legacy_req, resp)
-        body = _set_mode_response_to_dict(resp)
-        self.assertFalse(body["applied"])
         self.assertEqual(body["reason"], REASON_BAD_REQUEST)
 
 
@@ -1543,24 +1273,6 @@ class TestTeleopLockPublishers(unittest.TestCase):
         self.assertEqual(len(pub.published), before + n_ticks)
         self.assertTrue(all(m.data for m in pub.published[before:]))
 
-    # ── FSM-переход отпускает floor → /teleop_lock = False ───────────
-    def test_mode_transition_releases_floor_and_lock(self) -> None:
-        """Если FSM-переход (mixed → off) освобождает floor в LockManager —
-        /teleop_lock переходит в False. Источник истины един (LockManager),
-        отдельной синхронизации lock-ов не нужно.
-        """
-        from rob_box_supervisor.core import Floor as LockFloor
-
-        self.node._lock_manager.acquire("quest", LockFloor.TELEOP)
-        self.node._publish_teleop_locks()  # → True
-        teleop_pub = self.node._publishers["/teleop_lock"]
-        self.assertTrue(teleop_pub.published[-1].data)
-
-        # Имитируем то, что делает _release_lock_manager_floor после FSM.
-        self.node._release_lock_manager_floor("quest", LockFloor.TELEOP)
-        self.node._publish_teleop_locks()
-        self.assertFalse(teleop_pub.published[-1].data)
-
     # ── #4694: опоздавший VOLATILE-подписчик видит текущее значение ──
     def test_late_volatile_subscriber_sees_current_true_and_false(self) -> None:
         """#4694: опоздавший VOLATILE-подписчик (twist_mux, ros2 topic echo)
@@ -1673,7 +1385,6 @@ class TestServiceAnswersFollowSrvFiles(unittest.TestCase):
         for srv_type in (
             _get_typed_srv_full_type(),
             _get_typed_release_full_type(),
-            _get_typed_set_mode_full_type(),
         ):
             with self.subTest(srv=srv_type.__name__):
                 self.assertEqual(
@@ -1702,15 +1413,10 @@ class TestServiceAnswersFollowSrvFiles(unittest.TestCase):
             {"granted": False, "held_by": "quest:first", "reason": REASON_HELD_BY_OTHER, "applied": True},
         )
 
-    def test_release_and_set_mode_answers_fit_their_srv(self) -> None:
+    def test_release_answer_fits_its_srv(self) -> None:
         self._acquire("quest:abc")
         release = self._release("quest:abc")
         self.assertEqual((release.success, release.applied, release.reason), (True, True, REASON_RELEASED))
-
-        response = _make_typed_response(_get_typed_set_mode_full_type())
-        request = _make_typed_set_mode_request(client_id="quest:abc", mode="off")
-        answer = self._service("set_avatar_mode").callback(request, response)
-        self.assertEqual((answer.success, answer.applied, answer.mode), (True, True, "off"))
 
     def test_granted_acquire_publishes_state_at_once(self) -> None:
         """Клиент шлёт heartbeat только после ``/avatar/state`` «руль наш»; ждать тика 1 Гц дольше срока руля."""

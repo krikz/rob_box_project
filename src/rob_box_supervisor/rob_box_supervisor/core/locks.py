@@ -9,7 +9,7 @@ ADR-0028 §4.2 (LockManager) + §6 Q4 (dead-man 500 мс). Это чистая
     держит; идемпотентно для того же клиента (повторный acquire — no-op).
   - release(client_id, floor) → None; PermissionError если client_id
     не совпадает с holder; no-op если floor уже released / никем не
-    занят (идемпотентность FSM-переходов).
+    занят (повторный release — не ошибка).
   - heartbeat(client_id, floor, now_ms) → None; PermissionError если
     client_id не совпадает с holder; обновляет last_heartbeat_ms.
   - holder(floor) → client_id | None; если прошло > DEAD_MAN_TIMEOUT_MS
@@ -93,7 +93,7 @@ class LockManager:
     """Менеджер floor-ов: `teleop_floor` + `voice_floor` с dead-man timeout.
 
     Потокобезопасность: НЕ потокобезопасен (по контракту используется из
-    однопоточного FSM-обработчика ROS 2 callback-group, см. ADR-0028 §4).
+    однопоточного обработчика ROS 2 callback-group, см. ADR-0028 §4).
     """
 
     def __init__(

@@ -286,7 +286,7 @@ map ──(rtabmap)──► icp_odom ──(odom_tf_ahead)──► odom ──
 | `/sensors/data` | Показания платы датчиков, JSON раз в секунду | `sensor-bridge` | — |
 | `/tof/points` | Низкие препятствия от дальномеров у пола; пока выключены | `sensor-bridge` | `nav2`, `proximity-guard` |
 | `/tof/clear` | Докуда у пола свободно: по этим лучам карты стирают метки | `sensor-bridge` | `nav2` |
-| `/avatar/state` | Режим аватара и владельцы прав | `avatar-arbiter` | консоль, `telegram-bot` |
+| `/avatar/state` | Кто держит руль и право на голос | `avatar-arbiter` | консоль шлема |
 | `/panel_image` | Кадр лица для панелей | `led-matrix` | драйвер панелей |
 
 Топики голоса, музыки, Telegram и ТАРСа с владельцем каждого — в [`architecture/ownership.yml`](../../architecture/ownership.yml); кто пишет топик не по этой карте, того не пропустит CI.
@@ -298,8 +298,7 @@ map ──(rtabmap)──► icp_odom ──(odom_tf_ahead)──► odom ──
 **`avatar_arbiter`** (контейнер `avatar-arbiter`) — арбитр прав, без языковой модели.
 
 - Прав два: `teleop` — руль, `voice` — голос. У каждого не больше одного владельца.
-- Режимы аватара: `off`, `telegram_active`, `avatar_present`, `mixed`; переходы — таблица `MODE_TRANSITIONS`.
-- Сервисы: `/avatar_arbiter/acquire_floor`, `/avatar_arbiter/release_floor`, `/avatar_arbiter/set_avatar_mode` (типы — [`rob_box_supervisor_msgs`](../../src/rob_box_supervisor_msgs/README.md)).
+- Сервисы: `/avatar_arbiter/acquire_floor` и `/avatar_arbiter/release_floor` (типы — [`rob_box_supervisor_msgs`](../../src/rob_box_supervisor_msgs/README.md)).
 - Пока право на руль занято, держит замок `/teleop_lock` (раздел 5.1).
 - Хозяин руля подтверждает себя в `/teleop_heartbeat`. Молчит дольше 500 мс — право снимается.
 
@@ -310,7 +309,7 @@ map ──(rtabmap)──► icp_odom ──(odom_tf_ahead)──► odom ──
 | Тип | `std_msgs/String`: `b64:` и дальше base64 от msgpack |
 | QoS | RELIABLE, TRANSIENT_LOCAL, глубина 1 — новый подписчик сразу получает последнее состояние |
 | Частота | 1 Гц и сразу при каждой перемене |
-| Внутри | режим; у каждого права — владелец, с какого времени и когда подтверждал себя; последнее событие |
+| Внутри | у каждого права — владелец, с какого времени и когда подтверждал себя; последнее событие |
 | Нет свежего | консоль через 3,5 с считает владельца руля неизвестным |
 
 **`avatar_supervisor`** (контейнер `avatar-supervisor`) — ТАРС, агент оператора: получает поручение в `/avatar/command`, сам выбирает инструменты и отвечает в `/avatar/command_result`.

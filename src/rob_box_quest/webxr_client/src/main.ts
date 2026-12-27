@@ -98,7 +98,7 @@ import type {
 } from "./wire/messages";
 import { createToast, type Toast } from "./ui/toast";
 import { formatClock } from "./state/tars1_layout";
-import { floorsLine, linkWord, modeTitle, pttTitle } from "./state/bridge_words";
+import { floorsLine, linkWord, pttTitle } from "./state/bridge_words";
 import { parseTarsStatus, type TarsStatusFields } from "./state/tars_status";
 import {
   ALONE_OFF,
@@ -854,7 +854,7 @@ export function bootstrap(opts: BootstrapOptions): {
   let supervisorState: SupervisorState | null = null;
   let supervisorMyClientId: string | null = null;
   let supervisorDegraded = false;
-  // #5817: узел консоли слышит робота, но не видит его службу руля и режимов (robot_status.supervisor_service).
+  // #5817: узел консоли слышит робота, но не видит его службу руля (robot_status.supervisor_service).
   let robotServiceMissing = false;
   // Кэш предыдущего floorLabel для teleop: чтобы зафиксировать переход
   // «my → other» и снять ARM (только на этом переходе).
@@ -1293,8 +1293,8 @@ export function bootstrap(opts: BootstrapOptions): {
   // TTL сигналов истекает сам по себе (сервер `idle` может не прислать).
   const tarsActivityTicker = setInterval(syncTarsActivity, 500);
   // Правая колонка рамки ТАРС 1 (#3253 Ш1): только то, что клиент реально знает, и словами оператора
-  // (state/bridge_words.ts, issue #5837). Раньше сюда шли имена из кода: CONNECTED, teleop my, avatar_present,
-  // none. Чего клиент не знает — панель рисует прочерк, ничего не выдумываем.
+  // (state/bridge_words.ts, issue #5837). Раньше сюда шли имена из кода: CONNECTED, teleop my, none.
+  // Чего клиент не знает — панель рисует прочерк, ничего не выдумываем.
   let tarsLinkText: string | null = null;
   let tarsLastReplyAtMs: number | null = null;
   // #3253 Ш3: модель, синтез, слова вызова, тема и «кто рядом» — от узла консоли (tars_status). Чего узел на
@@ -1315,7 +1315,6 @@ export function bootstrap(opts: BootstrapOptions): {
       floor: sup
         ? floorsLine(floorLabel(sup, "teleop", supervisorMyClientId), floorLabel(sup, "voice", supervisorMyClientId))
         : null,
-      mode: sup ? modeTitle(String(sup.mode)) : null,
       ptt: pttTitle(voicePttMode),
       lastReplyAt: tarsLastReplyAtMs === null ? null : formatClock(tarsLastReplyAtMs)
     });
@@ -2343,11 +2342,7 @@ export function bootstrap(opts: BootstrapOptions): {
           setArbiterSilent(false);
           applySupervisorState(state);
         },
-        onSupervisorError: (code, message) => {
-          if (code !== "FLOOR_HELD") {
-            toast.show(`Режим не разрешён сейчас: ${message}`, { level: "warn", autoHideMs: 5000 });
-            return;
-          }
+        onSupervisorError: (_code, message) => {
           // Причину называет сервер. «У другого оператора» пишем только когда это она и есть: раньше так
           // подписывался любой отказ, в том числе «арбитр не ответил» (#5594).
           const note = floorRefusalNote(message);
