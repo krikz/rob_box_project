@@ -6,6 +6,7 @@ import asyncio
 import concurrent.futures
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -1610,5 +1611,12 @@ def test_4328_clear_stop_counts_barge_in_and_non_stop_does_not(node):
 
 def test_snapshot_sections_carry_tts_context_4370(node):
     """#4370: окно модели получает ``tts_context`` с именем звучащего голоса - подсказка ссылается на него (М10 n402)."""
-    section = node._sections(node._session.snapshot, "какой у тебя голос?")["tts_context"]
+    sections = node._sections(node._session.snapshot, "какой у тебя голос?")
+    section = sections["tts_context"]
     assert section["provider"] and section["current_voice"] and section["current_voice_name"]
+    assert re.fullmatch(r"[а-я]+, \d+ [а-я]+ 20\d\d, \d\d:\d\d", sections["now"])  # день и час - первым делом
+
+
+def test_the_chat_agent_knows_what_day_it_is(node):
+    engine = node._chats.engine(495)
+    assert set(engine._sections(engine.session.snapshot, "какой сегодня праздник")) == {"now"}

@@ -101,6 +101,7 @@ from rob_box_dialog.window_reset import REASON_E2E_OFF, REASON_E2E_ON, reset_if_
 from rob_box_dialog_host.dialog_v2_ports import CallCounter, V2Ports, assemble_llm
 from rob_box_dialog_host.map_item_registry import MapItemRegistry
 from rob_box_dialog_host.music_player_state import MUSIC_EVENT_TOPIC, MUSIC_STATE_TOPIC, parse_music_state
+from rob_box_dialog_host.now_section import now_section
 from rob_box_dialog_host.speaker_memory import SpeakerMemory
 from rob_box_dialog_host.tts_voice_registry import robot_default_voice
 from rob_box_dialog_host.people_registry import PeopleRegistry
@@ -521,6 +522,7 @@ def build_chats(
             log=_RosLog(node.get_logger()),  # потолок хода (В31)
             sing=sing,
             voices=voices,
+            sections=lambda _snap, _text: now_section(),
         )
         base.on_late = functools.partial(late_outcome, engine, ports.late)
         base.on_quiet = functools.partial(late_outcome, engine, no_words)  # итог без слов - журналу чата (#5824)
@@ -959,10 +961,11 @@ class DialogNode(Node):
     # -- выход и служебное ---------------------------------------------------------------------------------------
 
     def _sections(self, snap: Any, text: str) -> Dict[str, Any]:
-        """Разделы снимка хода из владельцев: собеседник, провайдеры, музыка, звучащий голос (``tts_context``, #4370) и
-        род речи робота по нему (``speech_gender``) — данные, не правила; журнал смены — на вопрос о ней
+        """Разделы снимка хода из владельцев: день и час, собеседник, провайдеры, музыка, звучащий голос (``tts_context``,
+        #4370) и род речи робота по нему (``speech_gender``) — данные, не правила; журнал смены — на вопрос о ней
         (``shift_log.shift_asked``, #4076): самого собеседника он кличкой не зовёт (ADR-0164 §4.1)."""
         return {
+            **now_section(),
             **host_sections(snap, self._music, reporter_context(self._reporter), self._turn_memory),
             "tts_context": plan_host.tts_context(self),
             "speech_gender": plan_host.speech_gender(self),
