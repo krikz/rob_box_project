@@ -281,7 +281,7 @@ class TelegramNode(Node):
         self.max_angular_speed = float(p("max_angular_speed").value)
         self.move_duration = float(p("move_duration").value)
         self.camera_cache = CameraCache(ttl=p("camera_cache_ttl").value)
-        self.latest_map_grid = self._active_chat_id = self._telegram_app = None
+        self.latest_map_grid = self._telegram_app = None
         # Issue #1195 — echo path (LLM replies back into the chat).
         # ``_telegram_loop`` is the asyncio loop owned by the telegram
         # thread; ``_response_queue`` is consumed by ``_chat_echo_worker``
@@ -447,9 +447,6 @@ class TelegramNode(Node):
                 f"voice_floor={state.voice_floor} mode={state.mode}"
             )
 
-    def set_active_chat(self, chat_id: int) -> None:
-        self._active_chat_id = chat_id
-
     def request_chat_stop(self, chat_id: int) -> None:
         """Человек нажал «стоп» (#4243): индикатор хода снять, хост диалога попросить отменить ход этого чата.
         Останавливать ли что-то на самом деле, решает хост: он же присылает фразу «остановил»."""
@@ -465,11 +462,9 @@ class TelegramNode(Node):
         # Issue #1195 — источник реплики: source=telegram + chat_id. По ним dialog_node (PR-12a #3706) отдаёт её
         # телеграм-агенту этого чата, и ответ приходит в чат. chat_id обязателен: реплику без чата диалог считает
         # сказанной роботу вслух, и ответ звучит в комнате (так отвечали кнопки меню).
-        # Он же становится "active chat": туда уходит ответ супервизора без адреса (_on_avatar_command_result).
         m = UtteranceMsg()
         m.text = text
         m.provider = "telegram"
-        self.set_active_chat(chat_id)
         m.source = UtteranceMsg.SOURCE_TELEGRAM
         m.chat_id = int(chat_id)
         # #4243: ссылка на сообщение человека едет с репликой и возвращается с ответом (chat_refs).
@@ -587,8 +582,9 @@ class TelegramNode(Node):
         /avatar/command_result с ``request_id='telegram:<chat_id>:<ts_ms>'``.
         Здесь извлекаем chat_id из request_id и уводим summary оператору
         тем же echo-путём, что диалоговые ответы (_response_queue →
-        _chat_echo_worker). Несводимый request_id (uuid4 — malformed_input)
-        → fallback на active-чат, иначе drop.
+        _chat_echo_worker). Чата в request_id нет — спрашивали не отсюда:
+        ответ шлему и консоли (``quest:…``) раньше уходил в чат, который
+        писал роботу последним, — чужой разговор мог получить любой.
         """
         try:
             payload = json.loads(msg.data or "")
@@ -600,9 +596,7 @@ class TelegramNode(Node):
         if not summary:
             return
         ok = bool(payload.get("ok"))
-        chat_id = self._resolve_avatar_result_chat(
-            str(payload.get("request_id", "") or "")
-        ) or self._active_chat_id
+        chat_id = self._resolve_avatar_result_chat(str(payload.get("request_id", "") or ""))
         loop, queue = self._telegram_loop, self._response_queue
         if not (loop and queue and chat_id):
             self.get_logger().debug(

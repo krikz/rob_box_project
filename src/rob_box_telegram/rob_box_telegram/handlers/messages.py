@@ -210,8 +210,7 @@ async def _flush_buffer(chat_id: int, context: ContextTypes.DEFAULT_TYPE) -> Non
     # Forward to the unified dialogue pipeline with the source marker
     # (issue #1195): source=telegram + chat_id lets dialog_node skip the wake-word
     # gate (chat messages are explicit address) and route the LLM reply
-    # back into this chat. The chat_id is also recorded as "active chat"
-    # so voice-initiated replies echo here too.
+    # back into this chat.
     message_ids = buf.get("message_ids") or [None]
     node.forward_to_stt(combined_text, chat_id=chat_id, message_id=message_ids[0])
 
@@ -308,7 +307,6 @@ async def voice_message_handler(update: Update, context: ContextTypes.DEFAULT_TY
     if playvoice_mode:
         # Mode B: Robot speaks the transcribed text.
         # AV-10 (ADR-0028 §4.4): TTS идёт через supervisor voice_floor.
-        node.set_active_chat(chat_id)
         result = node.publish_tts_with_floor(text)
         if not result.granted:
             held = result.held_by or "другим оператором"
