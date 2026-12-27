@@ -54,10 +54,6 @@
     },
     "src/rob_box_telegram/rob_box_telegram/handlers/callbacks.py": {
       "_handle_quick": 16
-    },
-    "src/rob_box_telegram/rob_box_telegram/supervisor_client.py": {
-      "SupervisorClient._on_state_msg": 16,
-      "SupervisorClient._parse_execute_response": 22
     }
   },
   "_refactor_cards": {},
@@ -169,18 +165,6 @@
       "path": "src/rob_box_telegram/rob_box_telegram/handlers/callbacks.py",
       "method": "_handle_quick",
       "cc": 16,
-      "since": "scope extension 2026-09-29 (architecture audit, G run 36577898577); legacy grandfather"
-    },
-    {
-      "path": "src/rob_box_telegram/rob_box_telegram/supervisor_client.py",
-      "method": "SupervisorClient._on_state_msg",
-      "cc": 16,
-      "since": "scope extension 2026-09-29 (architecture audit, G run 36577898577); legacy grandfather"
-    },
-    {
-      "path": "src/rob_box_telegram/rob_box_telegram/supervisor_client.py",
-      "method": "SupervisorClient._parse_execute_response",
-      "cc": 22,
       "since": "scope extension 2026-09-29 (architecture audit, G run 36577898577); legacy grandfather"
     }
   ]

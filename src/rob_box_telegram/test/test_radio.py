@@ -5,11 +5,10 @@
 
 * ``/radio on|off`` per-chat, default ``off`` — поведение голосовых
   не меняется пока не включили.
-* Публикация чанками с темпом воспроизведения: fake-clock проверяет,
-  что число чанков == ожидаемое и каждый == chunk_bytes (кроме
-  последнего, который может быть короче).
-* Чанки публикуются под ``AcquireFloor(voice)`` — отказ супервизора
-  возвращает ``REASON_FLOOR_BUSY`` и НЕ публикует ничего.
+* Публикация чанками: число чанков == ожидаемое и каждый == chunk_bytes
+  (кроме последнего, который может быть короче).
+* Темп речи (fake-clock): очередь ``sound_node`` не переполняется, STOP
+  уходит, когда всё прозвучало.
 * Превышение ``radio_max_duration_s`` → ``REASON_TOO_LONG``, чанки НЕ
   публикуются.
 * Превышение ``radio_max_bytes`` → ``REASON_TOO_BIG``, чанки НЕ
@@ -20,7 +19,7 @@
 * ``VoiceTranscodeError`` не должен ронять ноду — оборачивается в
   RadioResult.
 
-Тесты НЕ поднимают ROS. ``node`` — stub с ``supervisor`` и двумя
+Тесты НЕ поднимают ROS. ``node`` — stub с двумя
 mock-publish-методами (``publish_voice_audio_chunk``, ``publish_voice_audio_stop``).
 """
 
@@ -31,7 +30,7 @@ import sys
 import unittest
 from pathlib import Path
 from typing import Any, Dict, List
-from unittest.mock import MagicMock
+from unittest.mock import patch
 
 _THIS_DIR = Path(__file__).resolve().parent
 _PKG_PARENT = _THIS_DIR.parent
@@ -40,8 +39,8 @@ if str(_PKG_PARENT) not in sys.path:
 
 import shutil
 
+from rob_box_telegram import radio as radio_module  # noqa: E402
 from rob_box_telegram.radio import (  # noqa: E402
-    CHUNK_REALTIME_S,
     DEFAULT_CHUNK_MS,
     RadioPublisher,
     RadioResult,
@@ -49,7 +48,6 @@ from rob_box_telegram.radio import (  # noqa: E402
     get_radio_mode,
     set_radio_mode,
 )
-from rob_box_telegram.supervisor_client import AcquireResult, Floor, SupervisorClient  # noqa: E402
 
 
 FIXTURES_DIR = _THIS_DIR / "fixtures"
@@ -72,8 +70,7 @@ def _fake_pcm_bytes(duration_ms: int, fill: int = 0) -> bytes:
 class _StubNode:
     """Минимальный stand-in для TelegramNode, без rclpy."""
 
-    def __init__(self, *, supervisor: SupervisorClient) -> None:
-        self.supervisor = supervisor
+    def __init__(self) -> None:
         self.chunks: List[bytes] = []
         self.stops: int = 0
 
@@ -84,23 +81,13 @@ class _StubNode:
         self.stops += 1
 
 
-def _make_supervisor(mode: str = "monitor") -> SupervisorClient:
-    """Создать SupervisorClient без rclpy (monitor mode — без подписок)."""
-    return SupervisorClient(
-        node=MagicMock(),  # monitor mode не трогает node.create_subscription
-        client_id="telegram-test",
-        mode=mode,
-    )
-
-
 @unittest.skipUnless(VALID_OGG.exists() and FFMPEG_AVAILABLE,
                          f"fixture/ffmpeg missing: {VALID_OGG} / ffmpeg={FFMPEG_AVAILABLE}")
 class TestRadioPublisherHappyPath(unittest.IsolatedAsyncioTestCase):
     """Успешный путь: OGG → PCM → чанки в /avatar/voice_in."""
 
     async def asyncSetUp(self) -> None:
-        self.supervisor = _make_supervisor()
-        self.node = _StubNode(supervisor=self.supervisor)
+        self.node = _StubNode()
         self.radio = RadioPublisher(
             self.node,
             chunk_ms=DEFAULT_CHUNK_MS,
@@ -131,33 +118,6 @@ class TestRadioPublisherHappyPath(unittest.IsolatedAsyncioTestCase):
         # Последний чанк — либо полный, либо короче.
         self.assertLessEqual(len(self.node.chunks[-1]), chunk_bytes)
 
-    async def test_pcm_published_under_voice_floor(self):
-        """Все чанки ушли ТОЛЬКО пока супервизор держит floor (mock-check)."""
-        calls: List[Any] = []
-
-        def _hook(floor: Floor, client_id: str) -> AcquireResult:
-            calls.append(("acquire", floor, client_id))
-            # Записываем состояние floor на момент публикации.
-            return AcquireResult(granted=True, contacted_service=False)
-
-        self.supervisor.set_mock_response("acquire", _hook)
-        self.supervisor.set_mock_response("release", lambda **kw: calls.append(("release", kw["floor"])))
-
-        result = await self.radio.publish_radio(chat_id=42, ogg_bytes=VALID_OGG.read_bytes())
-        self.assertTrue(result.ok)
-        self.assertGreater(len(self.node.chunks), 0)
-
-        # И acquire, и release были вызваны с voice_floor.
-        self.assertGreater(len([c for c in calls if c[0] == "acquire"]), 0)
-        self.assertTrue(
-            all(c[1] == Floor.VOICE for c in calls),
-            f"expected all calls with Floor.VOICE, got {calls}",
-        )
-        self.assertTrue(
-            any(c[0] == "release" for c in calls),
-            "release was never called — floor leak!",
-        )
-
     async def test_stop_published_after_stream(self):
         """После рации в /voice/sound/stop уходит STOP (sound_node закрывает stream)."""
         result = await self.radio.publish_radio(chat_id=42, ogg_bytes=VALID_OGG.read_bytes())
@@ -166,15 +126,14 @@ class TestRadioPublisherHappyPath(unittest.IsolatedAsyncioTestCase):
 
 
 class TestRadioPublisherRejections(unittest.IsolatedAsyncioTestCase):
-    """Негативные пути: файл слишком большой / длинный / битый / floor занят.
+    """Негативные пути: файл слишком большой / длинный / битый.
 
-    Некоторые тесты (too_long, transcode, floor) требуют ffmpeg и валидную
+    Некоторые тесты (too_long, transcode) требуют ffmpeg и валидную
     фикстуру — мы проверяем в начале каждого такого теста.
     """
 
     async def asyncSetUp(self) -> None:
-        self.supervisor = _make_supervisor()
-        self.node = _StubNode(supervisor=self.supervisor)
+        self.node = _StubNode()
         # Делаем лимиты удобными для негативных тестов:
         # * max_bytes=128  → b"\x00"*200 → REASON_TOO_BIG
         # * max_duration_s=2.0 → нужно подменить чтобы получить TOO_LONG
@@ -226,60 +185,13 @@ class TestRadioPublisherRejections(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.node.chunks), 0)
         self.assertIsNotNone(result.error)
 
-    async def test_floor_denied_returns_floor_busy(self):
-        """Супервизор отказал в voice_floor → REASON_FLOOR_BUSY, без публикации.
-
-        Чтобы дойти до floor-check, нужен валидный OGG и достаточно
-        большие max_bytes / max_duration_s. Поднимаем их в этой рации.
-        """
-        if not FFMPEG_AVAILABLE or not VALID_OGG.exists():
-            self.skipTest("нужны ffmpeg и валидная OGG-фикстура")
-        radio = RadioPublisher(
-            self.node,
-            chunk_ms=DEFAULT_CHUNK_MS,
-            max_duration_s=30.0,
-            max_bytes=5 * 1024 * 1024,
-        )
-        self.supervisor.set_test_mode("always_deny")
-        result = await radio.publish_radio(
-            chat_id=42,
-            ogg_bytes=VALID_OGG.read_bytes(),
-        )
-        self.assertFalse(result.ok)
-        self.assertEqual(result.reason, RadioResult.REASON_FLOOR_BUSY)
-        self.assertEqual(len(self.node.chunks), 0)
-        self.assertEqual(result.held_by, "quest")
-
-    async def test_no_supervisor_node_returns_no_supervisor(self):
-        """Узел без supervisor client → REASON_NO_SUPERVISOR, без падения.
-
-        Требует валидный OGG + ffmpeg (чтобы пройти size/duration и дойти
-        до supervisor-check). Большие лимиты — чтобы duration_check тоже
-        прошёл.
-        """
-        if not FFMPEG_AVAILABLE or not VALID_OGG.exists():
-            self.skipTest("нужны ffmpeg и валидная OGG-фикстура")
-        node = _StubNode(supervisor=_make_supervisor())
-        node.supervisor = None  # type: ignore[assignment]
-        radio = RadioPublisher(
-            node,
-            chunk_ms=DEFAULT_CHUNK_MS,
-            max_duration_s=30.0,
-            max_bytes=5 * 1024 * 1024,
-        )
-        result = await radio.publish_radio(chat_id=42, ogg_bytes=VALID_OGG.read_bytes())
-        self.assertFalse(result.ok)
-        self.assertEqual(result.reason, RadioResult.REASON_NO_SUPERVISOR)
-
-
 @unittest.skipUnless(VALID_OGG.exists() and FFMPEG_AVAILABLE,
                          f"fixture/ffmpeg missing: {VALID_OGG} / ffmpeg={FFMPEG_AVAILABLE}")
 class TestRadioPublisherPerChatLock(unittest.IsolatedAsyncioTestCase):
     """Per-chat lock: один чат — последовательно; разные чаты — параллельно."""
 
     async def asyncSetUp(self) -> None:
-        self.supervisor = _make_supervisor()
-        self.node = _StubNode(supervisor=self.supervisor)
+        self.node = _StubNode()
         # Делаем время в 0 — тесты fake-clock'ом не нужны, нам важно
         # только количество публикаций, а не их реальный тайминг.
         self.radio = RadioPublisher(
@@ -343,7 +255,7 @@ class TestRadioPublisherPerChatLock(unittest.IsolatedAsyncioTestCase):
             self.radio.publish_radio(chat_id=1, ogg_bytes=ogg),
             self.radio.publish_radio(chat_id=2, ogg_bytes=ogg),
         )
-        # Каждая рация публикует 1 чанк за раз (внутри with_floor);
+        # Каждая рация публикует 1 чанк за раз;
         # параллельные рации из разных чатов могут пересечься (max ≥ 1).
         self.assertGreaterEqual(max_in_flight, 1)
 
@@ -394,11 +306,41 @@ class TestChunkPcmBytes(unittest.TestCase):
         self.assertEqual(_chunk_pcm_bytes(80), 4 * _chunk_pcm_bytes(20))
 
 
-class TestChunkRealtimeTiming(unittest.TestCase):
-    """CHUNK_REALTIME_S == chunk_ms / 1000 (sentinel против дрейфа констант)."""
+class TestSpeechPace(unittest.IsolatedAsyncioTestCase):
+    """Куски уходят в темпе речи. Робот, 27.12.2026: 457 кусков разом — дошло 10, остальное выбросила очередь."""
 
-    def test_realtime_matches_chunk_ms(self):
-        self.assertEqual(CHUNK_REALTIME_S, DEFAULT_CHUNK_MS / 1000.0)
+    QUEUE = 10  # столько кусков помнит подписка sound_node на /avatar/voice_in
+
+    async def _broadcast(self, duration_ms: int):
+        """Проиграть «речь» на поддельных часах; вернуть (когда ушёл каждый кусок, когда ушёл STOP)."""
+        now, sent_at, stopped_at = [0.0], [], []
+
+        async def sleep(seconds: float) -> None:
+            now[0] += seconds
+
+        node = _StubNode()
+        node.publish_voice_audio_chunk = lambda _piece: sent_at.append(now[0])
+        node.publish_voice_audio_stop = lambda: stopped_at.append(now[0])
+        with patch.object(radio_module, "ogg_to_pcm16k", return_value=_fake_pcm_bytes(duration_ms)), patch.object(
+            radio_module.time, "monotonic", lambda: now[0]
+        ), patch.object(radio_module.asyncio, "sleep", sleep):
+            result = await RadioPublisher(node).publish_radio(chat_id=1, ogg_bytes=b"ogg")
+        self.assertTrue(result.ok)
+        return sent_at, stopped_at
+
+    async def test_the_queue_of_the_listener_never_overflows(self):
+        sent_at, stopped_at = await self._broadcast(9000)
+        self.assertEqual(len(sent_at), 450)
+        waiting = [number - at / (DEFAULT_CHUNK_MS / 1000.0) for number, at in enumerate(sent_at, start=1)]
+        self.assertLess(max(waiting), self.QUEUE)
+        self.assertGreater(min(waiting), 0.0, "слушатель остался без звука посреди речи")
+        self.assertEqual(len(stopped_at), 1)
+        self.assertAlmostEqual(stopped_at[0], 9.0, delta=0.1)
+
+    async def test_a_short_word_is_heard_to_the_end(self):
+        sent_at, stopped_at = await self._broadcast(40)
+        self.assertEqual(len(sent_at), 2)
+        self.assertAlmostEqual(stopped_at[0], 0.04, delta=0.001)
 
 
 if __name__ == "__main__":

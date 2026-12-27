@@ -28,7 +28,7 @@ MENU: Mapping[str, Entry] = MappingProxyType({
     "start": Entry("Приветствие и главное меню"),
     "help": Entry("Список всех команд"),
     "menu": Entry("Быстрое меню кнопками"),
-    "avatar": Entry("Кто сейчас за рулём и голосом робота"),
+    "avatar": Entry("Кто сейчас рулит роботом"),
     "photo": Entry("Фото с фронтальной камеры"),
     "photo_up": Entry("Фото с потолочной камеры"),
     "photo_depth": Entry("Карта глубины (OAK-D)"),

@@ -26,8 +26,8 @@ floor-ы). :class:`ModeManager` остаётся только за режима�
 AV-14 (issue #1906) — :mod:`core.state` is the **single source of truth**
 for the ``/avatar/state`` wire format: ``AvatarState`` dataclass +
 ``encode_for_ros_string`` / ``decode_from_ros_string`` codec. The
-publisher (``supervisor_node._publish_avatar_state``) and every consumer
-(currently ``supervisor_client`` in ``rob_box_telegram``) MUST round-trip
+publisher (``arbiter_node._publish_avatar_state``) and every consumer
+(currently the helmet console, ``rob_box_quest``) MUST round-trip
 through these helpers and not hand-roll their own msgpack/JSON encoding.
 No silent fallback, no second codec — see the module docstring of
 :mod:`core.state` and the audit

@@ -1,8 +1,7 @@
 """Регресс #5053: образ telegram-bot обязан нести rob_box_supervisor.
 
-``telegram_node.py`` импортирует ``rob_box_supervisor.ros_exit`` на старте,
-``supervisor_client.py`` - кодек ``core.state``. База ``ros2-zenoh`` этого
-пакета не содержит. Пропавший COPY или пропавший
+``telegram_node.py`` импортирует ``rob_box_supervisor.ros_exit`` на старте. База
+``ros2-zenoh`` этого пакета не содержит. Пропавший COPY или пропавший
 ``--packages-select`` снова дают ``ModuleNotFoundError`` и рестарт-петлю.
 
 Сети нет: читается только Dockerfile. Сборка образа этим тестом не
@@ -72,8 +71,3 @@ def test_supervisor_copy_is_after_dialog_core_pip() -> None:
     build_at = text.find("colcon build")
     assert pip_at != -1, "пин rob-box-dialog-core пропал"
     assert 0 < pip_at < copy_at < build_at
-
-
-def test_msgpack_apt_present_for_supervisor_codec() -> None:
-    """Кодек AV-14 импортирует msgpack; apt-пакет объявлен exec_depend супервизора."""
-    assert "python3-msgpack" in _text()

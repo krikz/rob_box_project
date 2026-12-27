@@ -306,12 +306,7 @@ async def voice_message_handler(update: Update, context: ContextTypes.DEFAULT_TY
 
     if playvoice_mode:
         # Mode B: Robot speaks the transcribed text.
-        # AV-10 (ADR-0028 §4.4): TTS идёт через supervisor voice_floor.
-        result = node.publish_tts_with_floor(text)
-        if not result.granted:
-            held = result.held_by or "другим оператором"
-            await update.message.reply_text(f"🚫 Голос удерживает {held}. " "Дождитесь окончания текущего ответа.")
-            return
+        node.say_aloud(text)
         await update.message.reply_text(
             f"🎤 Распознано: _{text}_\n\n🗣 Робот произносит текст.",
             parse_mode="Markdown",
@@ -343,13 +338,8 @@ async def _reply_radio_result(update: Update, chat_id: int, result) -> None:
         text = f"📻 Слишком большой файл ({result.bytes_ // 1024} КБ)."
     elif reason == RadioResult.REASON_TOO_LONG:
         text = f"📻 Слишком длинное сообщение ({result.duration_ms / 1000:.1f} с). " "Укоротите запись."
-    elif reason == RadioResult.REASON_FLOOR_BUSY:
-        held = result.held_by or "другим оператором"
-        text = f"🚫 Голос удерживает {held}. Рация сейчас недоступна."
     elif reason == RadioResult.REASON_TRANSCODE:
         text = "⚠️ Не удалось декодировать голосовое (битый файл?)."
-    elif reason == RadioResult.REASON_NO_SUPERVISOR:
-        text = "⚠️ Внутренняя ошибка: нет клиента супервизора."
     else:
         text = f"⚠️ Рация не сработала: {reason}"
     await update.message.reply_text(text)

@@ -80,6 +80,10 @@ MAIN_MENU_KEYBOARD = InlineKeyboardMarkup(
     ]
 )
 
+# ─── Кто рулит (/avatar) ──────────────────────────────────────────────────────
+
+AVATAR_KEYBOARD = InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Обновить", callback_data="avatar:refresh")]])
+
 # ─── Movement velocity presets ────────────────────────────────────────────────
 
 # callback_data "move:*" → (linear_x, angular_z)

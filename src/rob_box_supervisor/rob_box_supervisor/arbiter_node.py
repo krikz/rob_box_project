@@ -902,7 +902,7 @@ class AvatarArbiter(Node):
         :mod:`core.state`. Никакого локального ``msgpack.packb``, никакого
         JSON-fallback'a — последний был именно тем путём, по которому
         издатель (msgpack-as-latin-1) и потребитель (``json.loads`` в
-        ``supervisor_client``) разошлись. Если codec raise (битый state
+        боте Telegram) разошлись. Если codec raise (битый state
         или отсутствующий msgpack) — пропускаем тик и шумим
         rate-limited WARN, чтобы не молча проглатывать (issue #1906).
         """
