@@ -36,9 +36,11 @@ nodes:
     owner: voice
     package: rob_box_voice
     # #3781 этап 9: обмен кличками с лицом (core/epithet_exchange.py, install) публикует /voice/speaker/epithets
+    # #7152: «забудь меня» (core/forget_voice.py, attach) публикует /voice/speaker/forgotten
     source:
       - src/rob_box_voice/rob_box_voice/speaker_id_node.py
       - src/rob_box_voice/rob_box_voice/core/epithet_exchange.py
+      - src/rob_box_voice/rob_box_voice/core/forget_voice.py
   command_node:
     owner: voice
     package: rob_box_voice
@@ -234,6 +236,22 @@ topics:
     # общую кличку пары; ответная тема лица - /perception/people/epithets
     writers_allowed: [speaker_id_node]
     readers: [vision_face_node]
+  /voice/speaker/forget:
+    owner: mcp_server
+    type: std_msgs/String
+    status: live
+    introduced_by: "#7152"
+    # «забудь меня» (ADR-0123 §11.1): тул memory_forget просит стереть профиль голоса; JSON request_id, speaker_id
+    writers_allowed: [mcp_server]
+    readers: [speaker_id_node]
+  /voice/speaker/forgotten:
+    owner: speaker_id_node
+    type: std_msgs/String
+    status: live
+    introduced_by: "#7152"
+    # ответ на /voice/speaker/forget: ok - профиль был и стёрт; не вышло - ответа нет, тул ждёт свой срок
+    writers_allowed: [speaker_id_node]
+    readers: [mcp_server]
   # /voice/speaker/{merge,observe,epithet}: единственный писатель — нода v1, удалена в PR-15 15p (#3711); записи сняты.
   # Подписки speaker_id_node на observe/epithet, писатель epithet_request и /voice/stt/speaker сняты в #4354 A2;
   # /voice/speaker/merge остаётся ручным входом оператора.
