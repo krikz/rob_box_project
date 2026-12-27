@@ -48,7 +48,7 @@
 ### 2.9 Два выхода звука
 
 Свои ответы ТАРС говорит в наушники шлема, а слова, которые оператор просит сказать, — в динамик робота
-([ADR-0067][0067]).
+([ADR-0078][0078] §2).
 
 ### 2.10 С личностью — одна связь
 
@@ -83,7 +83,7 @@
 
 [0028]: 0028-avatar-supervisor.md
 [0052]: 0052-mcp-slice-guard-on-transport.md
-[0067]: 0067-operator-tts-headset-channel.md
 [0071]: 0071-operator-agent-step-5a-wake-stream.md
+[0078]: 0078-tars-helmet-audio-queue.md
 [0150]: 0150-dialog-v2-session-command-event.md
 [old]: https://github.com/krikz/rob_box_project/blob/2c509803c146fd63fec2be1ad02d6b3ac953cce2/docs/adr/0051-supervisor-operator-agent-arbiter-split.md
