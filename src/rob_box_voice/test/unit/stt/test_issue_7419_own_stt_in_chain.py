@@ -138,3 +138,42 @@ def test_a_robot_without_the_model_hears_as_before(module, robot):
     assert [provider.name for provider in node._build_provider_chain()] == ["yandex"]
     text, attempts = module._recognize_for_source(node, AUDIO, module._SRC_RESPEAKER)
     assert text is None and _answers(attempts) == [("yandex", "timeout")]
+
+
+def test_the_effective_provider_and_the_health_report_skip_a_disabled_local_model(module, robot):
+    from rob_box_voice.core.provider_health import stt_provider_states
+    from rob_box_voice.stt_fallback import ProviderDeadCache
+
+    node = robot(lambda: "", Model(""))
+    node.provider_chain = ["yandex", "gigaam", "vosk"]
+    node._provider_dead_cache = ProviderDeadCache()
+    node._provider_dead_cache.mark_dead("yandex", "timeout")
+    node._own_stt._model.result(5)
+    assert node._effective_provider() == "gigaam"
+    assert [state.name for state in stt_provider_states(node)] == node.provider_chain
+    node._own_stt = None
+    assert node._effective_provider() == "vosk"
+    assert [state.name for state in stt_provider_states(node)] == ["yandex", "vosk"]
+
+
+@pytest.mark.parametrize("echo", [True, False])
+def test_the_node_compares_after_checking_echo(module, robot, monkeypatch, echo):
+    node = robot(lambda: "робот который час", Model("погода"))
+    node.wake_words = ["робот"]
+    node.publish_state = MagicMock()
+    admission = MagicMock(note=None, dropped=False)
+    admission.echo.return_value = SimpleNamespace(note="echo") if echo else None
+    node._echo = MagicMock()
+    node._echo.admit.return_value = admission
+    monkeypatch.setattr(module.speech_chunks, "publish", MagicMock())
+    monkeypatch.setattr(module, "is_metrics_enabled", lambda: False)
+    node._process_audio(SimpleNamespace(data=AUDIO), module._SRC_RESPEAKER)
+    own = node._own_stt
+    own._pool.submit(lambda: None).result(5)
+    rows = [c.args[0] for c in own._log.info.call_args_list if "[own-pair]" in c.args[0]]
+    if echo:
+        assert not rows
+        module.speech_chunks.publish.assert_not_called()
+    else:
+        assert len(rows) == 1 and "cloud_call=1 own_call=0 cloud_words=3 own_words=1 edits=3" in rows[0]
+        module.speech_chunks.publish.assert_called_once()

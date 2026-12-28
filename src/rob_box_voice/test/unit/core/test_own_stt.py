@@ -111,7 +111,7 @@ def test_empty_and_short_answers_count_but_name_prefix_is_not_a_call(heard, reas
     assert f"cloud_call=0 own_call=1 {counts}" in line
 
 
-def test_no_fake_agreement_from_fallback_echo_or_second_language_and_no_second_decode(heard):
+def test_no_fake_agreement_from_fallback_helmet_or_second_language_and_no_second_decode(heard):
     model = Model()
     own = heard(model)
     robot = node(own)

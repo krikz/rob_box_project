@@ -436,15 +436,15 @@ def test_show_queue_phrase_only_on_failure_in_turn():
     assert not tf.tier1_silent(tf.kn.SHOW_QUEUE_KIND, [("play_animation", "failed")])
 
 
-# --- адаптер строк лога (синтетические строки, без реплик людей) ---
-
-_P = "[dialog_node-3] [INFO] [1793743448.500000000] [dialog_node]: "
 def test_gigaam_and_vosk_are_both_local_even_when_empty():
     assert tf.stt_cloud_failed("yandex:timeout(100ms)->gigaam:empty(520ms)->vosk:empty(60ms)")
     assert not tf.stt_cloud_failed("gigaam:error(2ms)->vosk:error(1ms)")
     assert not tf.stt_cloud_failed("yandex:empty(110ms)->gigaam:error(2ms)")
 
 
+# --- адаптер строк лога (синтетические строки, без реплик людей) ---
+
+_P = "[dialog_node-3] [INFO] [1793743448.500000000] [dialog_node]: "
 _STT = "[stt_node-5] [WARN] [1793743448.500000000] [stt_node]: [stt_attempt] "
 _TTS = "[tts_node-4] [INFO] [1793743448.500000000] [tts_node]: "
 
