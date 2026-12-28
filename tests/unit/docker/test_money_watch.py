@@ -113,6 +113,17 @@ def test_no_key_means_the_service_is_not_asked(monkeypatch):
     assert money.ask(DEEPSEEK._replace(url="http://127.0.0.1:9/")) is None
 
 
+@pytest.mark.parametrize("via, asked", [("minimax", False), (" MiniMax ", False), ("deepseek", True), ("", True)])
+def test_the_deepseek_wallet_matters_only_while_the_robot_spends_it(bank, monkeypatch, via, asked):
+    """28.12.2026: DeepSeek зовётся через подписку MiniMax, и пустой счёт DeepSeek роботу не мешает."""
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-secret")
+    monkeypatch.setenv("DEEPSEEK_VIA", via)
+    monkeypatch.setattr(_Bank, "body", json.dumps({"balance_infos": []}).encode())
+    assert money.ask(bank) == (money.Left(0.0) if asked else None)
+    monkeypatch.setenv("MINIMAX_API_KEY", "sk-secret")
+    assert money.ask(bank._replace(key="minimax", env="MINIMAX_API_KEY")) == money.Left(0.0)
+
+
 # --- когда говорить -------------------------------------------------------------------------------------------------
 
 
@@ -157,7 +168,8 @@ def test_a_weekly_norm_that_lasts_till_its_renewal_is_silent():
     assert week(renews_days=1) == []
     assert week(renews_days=5) == [
         "💳 MiniMax: осталось 60 % недельной нормы, примерно на 2 дня. Это голос и мозг робота; без него он говорит "
-        "голосом Яндекса.\nОбновится само через 5 дней. Раньше — только сменой подписки: https://platform.minimax.io"
+        "голосом Яндекса и понимает только простые команды.\n"
+        "Обновится само через 5 дней. Раньше — только сменой подписки: https://platform.minimax.io"
     ]
 
 
