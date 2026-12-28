@@ -4,9 +4,9 @@
 12,8 %, GigaAM 9,3 %, Vosk 38,2 %. Фраза в 5 с занимает 0,6 с двух ядер Sound Pi, модель - 380 МБ памяти. Откуда числа и
 как повторить - ``docs/dialog/own_stt.md``.
 
-Робот отвечает по тексту облака, а своё распознавание слушает ту же фразу рядом с ним (:func:`beside`) и пишет в журнал,
-что услышало: разницу считает ``scripts/dialog/own_stt_report.py``. Облако не ответило - фразу отдаёт оно
-(:func:`adapter`), и ждать не приходится: текст к этому времени уже готов.
+Своё распознавание разбирает ту же фразу рядом с Яндексом (:func:`beside`). Если облако не ответило, цепочка
+использует уже начатый разбор (:func:`adapter`). При ответе Яндекса сравниваем слова на самой плате (:func:`compare`).
+В журнал сравнения идут только числа для ``scripts/dialog/own_stt_report.py``, не вторая расшифровка.
 """
 
 from __future__ import annotations
@@ -16,10 +16,12 @@ import time
 from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 
 import numpy as np
 
+from rob_box_dialog.words import name_tokens
+from rob_box_voice.core.phrase_end import is_called
 from rob_box_voice.core.utterance_id import compute_utterance_id
 
 #: Имя в цепочке провайдеров (``stt_provider_chain``).
@@ -47,6 +49,24 @@ def _open(folder: Path = FOLDER) -> Any:
         model=str(folder / WEIGHTS), tokens=str(folder / TOKENS), num_threads=NUM_THREADS)
 
 
+def distance(left: Sequence[str], right: Sequence[str]) -> int:
+    """Сколько слов поправить, чтобы одна фраза стала другой. Не мера точности: эталона нет."""
+    row = list(range(len(right) + 1))
+    for number, word in enumerate(left, 1):
+        above, row[0] = row[0], number
+        for column, other in enumerate(right, 1):
+            above, row[column] = row[column], min(row[column] + 1, row[column - 1] + 1, above + (word != other))
+    return row[-1]
+
+
+def _metrics(cloud: str, own: str, names: Sequence[str], ms: int) -> str:
+    left, right = name_tokens(cloud), name_tokens(own)
+    return (
+        f"👂 [own-pair] cloud_call={int(is_called(cloud, names))} own_call={int(is_called(own, names))} "
+        f"cloud_words={len(left)} own_words={len(right)} edits={distance(left, right)} ms={ms}"
+    )
+
+
 class OwnStt:
     """Распознаватель на плате: фразы по одной, в своём потоке; ту же фразу второй раз не считает."""
 
@@ -63,16 +83,17 @@ class OwnStt:
         if trouble is None:
             self._log.info("👂 [own] своё распознавание готово: слушает рядом с облаком и подхватит, если оно замолчит")
         else:
-            self._log.warning(f"👂 [own] своё распознавание не завелось: {type(trouble).__name__}: {trouble}")
+            self._log.warning(f"👂 [own] своё распознавание не завелось: {type(trouble).__name__}")
 
     @property
     def broken(self) -> bool:
         """Модель не открылась: в цепочке провайдеров её нет."""
         return self._model.done() and self._model.exception() is not None
 
-    def loaded(self) -> bool:
-        """Дождаться модели: её загрузка в срок фразы не входит."""
-        return self._model.exception() is None
+    @property
+    def ready(self) -> bool:
+        """Для отчёта о здоровье: не ждём и не объявляем здоровой модель, пока она грузится."""
+        return self._model.done() and not self.broken
 
     def hear(self, pcm: bytes, patient: bool = True) -> Optional[Future]:
         """Фраза в очередь; уже стоит или разобрана - та же запись. Без терпения при длинной очереди - ``None``."""
@@ -82,7 +103,7 @@ class OwnStt:
                 waiting = sum(not phrase.done() for phrase in self._heard.values())
                 if not patient and waiting >= WAITING_MAX:
                     return None
-                self._heard[key] = self._pool.submit(self._listen, key, pcm)
+                self._heard[key] = self._pool.submit(self._listen, pcm)
                 while len(self._heard) > KEEP:
                     self._heard.popitem(last=False)
             return self._heard[key]
@@ -91,18 +112,30 @@ class OwnStt:
         """Слова фразы (PCM16 моно, 16 кГц); рядом с облаком её уже разобрали - сразу."""
         phrase = self.hear(pcm)
         assert phrase is not None  # с терпением место в очереди есть всегда
-        return phrase.result()
+        return phrase.result()[0]
 
-    def _listen(self, key: str, pcm: bytes) -> str:
+    def _listen(self, pcm: bytes) -> tuple[str, int]:
         began = time.monotonic()
         try:
             text = self._decode(pcm)
-        except Exception as exc:  # noqa: BLE001 - рядом с облаком исключения никто не ждёт: видно его только в журнале
-            self._log.warning(f"👂 [own] {key} не разобрал фразу: {type(exc).__name__}: {exc}")
-            raise
-        spent_ms = (time.monotonic() - began) * 1000
-        self._log.info(f"👂 [own] {key} {text!r} | {len(pcm) / 2 / RATE:.2f} с звука за {spent_ms:.0f} мс")
-        return text
+        except Exception as exc:  # noqa: BLE001 - сообщение декодера может содержать слова фразы
+            self._log.warning(f"👂 [own] не разобрал фразу: {type(exc).__name__}")
+            raise RuntimeError(type(exc).__name__) from None
+        return text, round((time.monotonic() - began) * 1000)
+
+    def compare(self, key: str, cloud: str, names: Sequence[str]) -> None:
+        """Только уже запущенный разбор, без второго декодирования и ожидания в потоке диалога."""
+        with self._lock:
+            phrase = self._heard.get(key)
+        if phrase is not None:
+            # Один поток: разбор уже стоит раньше в этой же очереди, даже если Яндекс ответил первым.
+            self._pool.submit(self._score, phrase, cloud, tuple(names))
+
+    def _score(self, phrase: Future, cloud: str, names: Sequence[str]) -> None:
+        if phrase.exception() is not None:
+            return  # о неудаче уже сказал _listen
+        text, ms = phrase.result()
+        self._log.info(_metrics(cloud, text, names, ms))
 
     def _decode(self, pcm: bytes) -> str:
         wave = np.frombuffer(pcm[:len(pcm) - len(pcm) % 2], "<i2").astype(np.float32) / 32768.0
@@ -128,10 +161,29 @@ def beside(node: Any, pcm: bytes) -> None:
         own.hear(pcm, patient=False)
 
 
+def compare(node: Any, microphone: bool, key: str, attempts: Sequence[Any]) -> None:
+    """После отсева эха: только микрофон и один ответ Яндекса. Не шлем, не второй язык, не запасной провайдер."""
+    own = getattr(node, "_own_stt", None)
+    if own is None or not microphone or len(attempts) != 1:
+        return
+    answer = attempts[0]
+    if answer.provider == "yandex" and answer.reason in ("ok", "empty", "low_confidence"):
+        own.compare(key, answer.text or "", node.wake_words)
+
+
+def active_chain(node: Any, chain: Sequence[str]) -> list[str]:
+    """Не обещать запасного распознавателя без загруженной модели."""
+    own = getattr(node, "_own_stt", None)
+    if own is not None and own.ready:
+        return list(chain)
+    return [name for name in chain if name != NAME]
+
+
 def adapter(node: Any, make: Callable[..., Any]) -> Any:
     """Провайдер цепочки (``make`` - адаптер узла) или ``None``, если распознавателя нет."""
     own = getattr(node, "_own_stt", None)
-    return None if own is None or own.broken else make(NAME, own.text, own.loaded)
+    # Загрузка уже идёт с запуска ноды. Дожидаемся её только внутри вызова под сторожем, не в prepare().
+    return None if own is None or own.broken else make(NAME, own.text)
 
 
-__all__ = ["NAME", "OwnStt", "adapter", "beside", "start"]
+__all__ = ["NAME", "OwnStt", "active_chain", "adapter", "beside", "compare", "start"]

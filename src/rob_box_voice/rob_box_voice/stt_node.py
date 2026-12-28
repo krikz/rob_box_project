@@ -936,7 +936,7 @@ class STTNode(Node):
 
     def _process_audio(self, msg: AudioData, source: str) -> None:
         """
-        Общий пайплайн распознавания (Yandex STT → Vosk fallback) + маршрутизация.
+        Общий пайплайн распознавания (очередь провайдеров) + маршрутизация.
 
         ``source`` — откуда пришёл аудио (см. ``_SRC_*``). Единственная точка
         маршрутизации речи (целевая §7, #1990). От источника зависит:
@@ -991,8 +991,7 @@ class STTNode(Node):
         # Фиксируем старт фразы (окно «замолчал → акцепт»).
         self._phrase_started_at = time.monotonic()
 
-        # Идём через единый select_recognition: primary=Yandex, fallback=Vosk,
-        # 1 retry на primary, soft-timeout yandex_timeout_s. Возвращает
+        # select_recognition: цепочка и повторы заданы параметрами узла. Возвращает
         # (text, attempts) — text может быть None при итоговом отклонении.
         # Issue #1234 — OpenTelemetry span ``stt.recognize`` (этап 2):
         # обёртка всего распознавания (включая retry/fallback). Атрибуты
@@ -1054,6 +1053,8 @@ class STTNode(Node):
             self._echo.publish_echo(self._active_utterance_id, text)
             self.publish_state("ready")
             return
+
+        own_stt.compare(self, source == _SRC_RESPEAKER, self._active_utterance_id, attempts)
 
         # Публикация результата по источнику (wake-роутер, #1990)
         if text and not is_short_phrase(text, min_chars=self.min_text_chars):
@@ -1413,7 +1414,7 @@ class STTNode(Node):
         До Phase 2 бюджет был один на всех, и retry доставались только
         первому в цепочке. С тремя провайдерами это неверно: у MiniMax
         свой таймаут (5с), у Yandex свой (12с, issue #1477), а Vosk и своё
-        распознавание офлайновые — им ни таймаут, ни повтор не нужны.
+        распознавание офлайновые — у них свой срок и нет повтора.
         """
         if ProviderPolicy is None:  # pragma: no cover — без stt_fallback
             return {}
@@ -1472,7 +1473,8 @@ class STTNode(Node):
         # Провайдер, чей брошенный вызов ещё висит, цепочка не зовёт (``_skip_hung``) - слушает не он, даже когда
         # TTL его отметки в кэше «мёртвых» истёк (ревью PR #4140, #4135).
         return effective_provider(
-            chain, getattr(self, "_provider_dead_cache", None), getattr(self, "_hang_guard", None)
+            own_stt.active_chain(self, chain), getattr(self, "_provider_dead_cache", None),
+            getattr(self, "_hang_guard", None),
         )
 
     def _load_persisted_provider_state(self) -> None:

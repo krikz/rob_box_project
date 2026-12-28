@@ -30,7 +30,7 @@ stt_node:
     # перебиванию хватает готового текста: в 3 случаях из 4 он раньше первого partial, иначе позже примерно на 0,1 с.
     # Откат — поменять местами.
     yandex_phase_order: [FULL_DATA, REAL_TIME]
-    # Второй раз ту же фразу облаку не отдаём: пока его ждали, её уже разобрало своё распознавание (own_stt ниже).
+    # Второй раз ту же фразу облаку не отдаём: следующее в цепочке — своё распознавание (own_stt ниже).
     yandex_max_retries: 0
     retry_backoff_s: 1.0
     min_text_chars: 3
@@ -67,9 +67,9 @@ stt_node:
     # /data — тот же том, что у tts_provider_state.json (issue #1229):
     # рестарт ноды не должен заново платить таймаут мёртвому облаку.
     provider_state_file: /data/stt_provider_state.json
-    # #7419: своё распознавание (core/own_stt.py, модель GigaAM-v3 из ресурсного пака). Каждую фразу, которая ушла в облако,
-    # разбирает рядом с ним: строки «👂 [own]» в журнал, счёт — scripts/dialog/own_stt_report.py. Фраза в 5 с — 0,6 с двух
-    # ядер Sound Pi, память — 380 МБ. false — без него: запасными остаются MiniMax и Vosk.
+    # #7419: своё распознавание (core/own_stt.py, GigaAM-v3 из ресурсного пака). Сравниваем рядом с Яндексом на плате.
+    # В «👂 [own-pair]» только числа — scripts/dialog/own_stt_report.py. Фраза в 5 с — 0,6 с двух ядер Sound Pi,
+    # память — 380 МБ. false — без него: запасными остаются MiniMax и Vosk.
     own_stt: true
     unclear_phrase: Не расслышал, скажи ещё раз
     unclear_cooldown_s: 5.0
