@@ -151,3 +151,63 @@ def test_the_map_asked_for_aloud_is_said_to_be_the_map():
     robot.latest_map_grid = grid()
     sent(robot, camera_photo.MAP, "🗺 Карта", aloud=True)
     assert robot.aloud == [camera_photo.SENT_ALOUD_MAP]
+
+
+def pixels(png):
+    """PNG этой картинки - строки RGB: заголовок, сжатые строки без фильтров (``map_image._png``)."""
+    import struct
+    import zlib
+
+    at, width, height, body = 8, 0, 0, b""
+    while at < len(png):
+        size, kind = struct.unpack(">I4s", png[at : at + 8])
+        chunk = png[at + 8 : at + 8 + size]
+        if kind == b"IHDR":
+            width, height = struct.unpack(">II", chunk[:8])
+        elif kind == b"IDAT":
+            body += chunk
+        at += 12 + size
+    raw = zlib.decompress(body)
+    rows = [raw[row * (width * 3 + 1) + 1 : (row + 1) * (width * 3 + 1)] for row in range(height)]
+    return [[tuple(row[col * 3 : col * 3 + 3]) for col in range(width)] for row in rows]
+
+
+def placed(width=40, height=30, turn=1.0):
+    """Решётка 2 × 1,5 м с началом в нуле; ``turn`` - ``w`` поворота начала."""
+    out = grid(width, height, [0] * (width * height))
+    out.info.origin = SimpleNamespace(position=SimpleNamespace(x=0.0, y=0.0), orientation=SimpleNamespace(w=turn))
+    return out
+
+
+@pytest.mark.parametrize("photo_id, pose", [
+    ("map", None),
+    ("map:1.20:-0.45:1.571", camera_photo.Pose(1.2, -0.45, 1.571)),
+    ("map:1:2", None),
+    ("map:a:b:c", None),
+    ("front", None),
+])
+def test_where_the_robot_is_comes_in_the_id(photo_id, pose):
+    assert camera_photo.pose_of(photo_id) == pose and camera_photo.is_map(photo_id) == photo_id.startswith("map")
+
+
+def test_the_robot_is_a_red_dot_where_it_stands():
+    """«Где ты на карте?»: робот в метре справа и полуметре вверх от начала карты - красная точка там же на картинке."""
+    robot = node()
+    robot.latest_map_grid = placed()
+    bot = sent(robot, "map:1.00:0.50:0.000", "🗺 Карта")
+    [photo] = bot.photos
+    assert photo["caption"] == "🗺 Карта" + camera_photo.MARKED
+    picture = pixels(photo["photo"])
+    scale = len(picture[0]) // 40
+    row, col = int((30 - 1 - 10 + 0.5) * scale), int((20 + 0.5) * scale)
+    assert picture[row][col] == (220, 40, 40) and picture[0][0] == (235, 235, 235)
+
+
+@pytest.mark.parametrize("photo_id, turn", [("map:5.00:0.50:0.000", 1.0), ("map:1.00:0.50:0.000", 0.7), ("map", 1.0)])
+def test_no_dot_where_it_would_be_a_lie(photo_id, turn):
+    """Робот вне карты, карта повёрнута или позы нет - карта без отметки, и подпись об отметке молчит."""
+    robot = node()
+    robot.latest_map_grid = placed(turn=turn)
+    [photo] = sent(robot, photo_id, "🗺 Карта").photos
+    colours = {pixel for row in pixels(photo["photo"]) for pixel in row}
+    assert photo["caption"] == "🗺 Карта" and (220, 40, 40) not in colours

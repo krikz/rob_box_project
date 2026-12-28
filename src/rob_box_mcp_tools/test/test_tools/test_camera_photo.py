@@ -94,6 +94,20 @@ def test_the_map_aloud_is_neither_counted_nor_flashed(monkeypatch):
     assert room.log == [(camera_photo.OWNER, "photo", "снимок")] and room.body["id"] == "map" and room.body["aloud"] is True
 
 
+def where(ok=True):
+    return lambda: SimpleNamespace(ok=ok, x=1.2, y=-0.45, theta=1.5708, reason="" if ok else "нет трансформа")
+
+
+@pytest.mark.parametrize("pose, photo_id", [(where(), "map:1.20:-0.45:1.571"), (where(ok=False), "map"), (None, "map")])
+def test_the_map_carries_where_the_robot_is(monkeypatch, pose, photo_id):
+    """Бот отметит робота на карте по ``id`` снимка; позы нет - просто карта."""
+    room = Room(monkeypatch)
+    room.tool._pose = pose
+    assert room.tool.execute(camera="map", chat="telegram:7").data["photo_id"] == photo_id
+    room.tool.execute(camera="map")
+    assert room.body["id"] == photo_id
+
+
 def test_the_count_is_not_waited_for_forever(monkeypatch):
     """Робот пел, и счёт застрял в очереди: люди стоят - снимаем, а камера всё это время включена."""
     room = Room(monkeypatch, talks=10**6)

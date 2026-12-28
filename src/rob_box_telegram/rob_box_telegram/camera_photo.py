@@ -10,13 +10,14 @@
 
 from __future__ import annotations
 
+import json
 import os
 from typing import Any, Dict, Optional, Tuple
 
 from rob_box_dialog.chats import chat_of
 
 from . import item_photo
-from .map_image import occupancy_png
+from .map_image import Pose, marked_png
 
 #: Камера тула ``camera_photo`` - параметр ноды с её темой.
 TOPICS: Dict[str, str] = {"front": "camera_topic", "ceiling": "camera_up_topic"}
@@ -29,6 +30,8 @@ OWNER = "telegram:owner"
 #: Почему снимка нет - без точки в конце: её ставит ``item_photo.deliver``.
 NO_FRAME = "Снимка нет: камера не отдаёт кадр"
 NO_MAP = "Карты нет: я её ещё не построил"
+#: К подписи карты, когда робот на ней отмечен.
+MARKED = ". Красная точка — я, стрелка — куда смотрю"
 MAP_BROKEN = "Карту не получилось нарисовать"
 SENT_ALOUD = "Готово! Снимок у хозяина в Телеграме."
 SENT_ALOUD_MAP = "Готово! Карта у хозяина в Телеграме."
@@ -48,8 +51,8 @@ def ros_fetch(node: Any, wait_s: Optional[float] = None) -> item_photo.Fetch:
     """Свежий кадр камеры; блокирует поток до ``camera_wait_s``: подписка на камеру живёт, только пока просят кадр."""
 
     def fetch(camera: str) -> Tuple[bytes, str]:
-        if camera == MAP:
-            return map_picture(node)
+        if is_map(camera):
+            return map_picture(node, pose_of(camera))[:2]
         topic = getattr(node, TOPICS.get(camera, ""), "")
         jpeg = node.camera_subscriptions.request(topic, node.camera_wait_s if wait_s is None else wait_s) if topic else None
         return (jpeg, "") if jpeg else (b"", NO_FRAME)
@@ -57,15 +60,35 @@ def ros_fetch(node: Any, wait_s: Optional[float] = None) -> item_photo.Fetch:
     return fetch
 
 
-def map_picture(node: Any) -> Tuple[bytes, str]:
-    """Карта картинкой; её ещё нет или она битая - почему."""
+def is_map(photo_id: str) -> bool:
+    """Просят карту: ``map`` или ``map:x:y:курс``."""
+    return photo_id.partition(":")[0] == MAP
+
+
+def pose_of(photo_id: str) -> Optional[Pose]:
+    """Где робот, по ``id`` снимка карты: ``map:x:y:курс`` (тул ``camera_photo``).
+
+    Просто ``map`` или не разобрать - ``None``."""
+    name, _, rest = photo_id.partition(":")
+    parts = rest.split(":")
+    if name != MAP or len(parts) != 3:
+        return None
+    try:
+        return Pose(*(float(part) for part in parts))
+    except ValueError:
+        return None
+
+
+def map_picture(node: Any, pose: Optional[Pose] = None) -> Tuple[bytes, str, bool]:
+    """Карта картинкой и отмечен ли на ней робот; её ещё нет или она битая - почему."""
     grid = getattr(node, "latest_map_grid", None)
     if grid is None:
-        return b"", NO_MAP
+        return b"", NO_MAP, False
     try:
-        return occupancy_png(grid), ""
+        picture, marked = marked_png(grid, pose)
+        return picture, "", marked
     except (ValueError, TypeError, AttributeError):  # решётка не той формы: размеры не сходятся с данными
-        return b"", MAP_BROKEN
+        return b"", MAP_BROKEN, False
 
 
 async def deliver(sender: Any, chat_id: int, payload: str, node: Any) -> None:
@@ -74,6 +97,18 @@ async def deliver(sender: Any, chat_id: int, payload: str, node: Any) -> None:
     if body.get("warm"):
         ros_fetch(node, 0.0)(str(body.get("id") or ""))
         return
-    trouble = await item_photo.deliver(sender, chat_id, payload, ros_fetch(node))
+    shot = str(body.get("id") or "")
+    if is_map(shot):
+        trouble = await deliver_map(sender, chat_id, body, node)
+    else:
+        trouble = await item_photo.deliver(sender, chat_id, payload, ros_fetch(node))
     if body.get("aloud"):
-        node.publish_tts(trouble or (SENT_ALOUD_MAP if body.get("id") == MAP else SENT_ALOUD))
+        node.publish_tts(trouble or (SENT_ALOUD_MAP if is_map(shot) else SENT_ALOUD))
+
+
+async def deliver_map(sender: Any, chat_id: int, body: Dict[str, Any], node: Any) -> str:
+    """Карта в чат: подпись говорит, что робот на ней отмечен, - только если он и правда отмечен."""
+    picture, trouble, marked = map_picture(node, pose_of(str(body.get("id") or "")))
+    caption = f"{body.get('caption') or ''}{MARKED if marked else ''}"
+    payload = json.dumps({**body, "caption": caption}, ensure_ascii=False)
+    return await item_photo.deliver(sender, chat_id, payload, lambda _shot: (picture, trouble))
