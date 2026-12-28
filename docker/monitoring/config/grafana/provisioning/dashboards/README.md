@@ -15,6 +15,7 @@ This directory contains 4 specialized Grafana dashboards for the Rob Box demo st
 | **Платы (#5409, ADR-0180)** | `rob_box_boards.json` | 10 | Температура SoC, ступень и обороты вентилятора, просадка питания, память, нагрузка, контейнеры не в порядке, выброшенные строки журнала, сообщения сторожа — по строкам `board:` агентов здоровья в Loki |
 | **Колёса (#4283, #6750)** | `rob_box_wheels.json` | 8 | Ток, поправка регулятора `speed`, пик тока, доля у потолка, скорость колёс, напряжение, ложные провалы eRPM — по строкам `wheel_telemetry` журнала `ros2-control` (vesc_nexus ≥ 2.4.0, провалы — с 2.5.0; раз в 15 с хода) в Loki |
 | **Площадка: консоль Quest (#6302, ADR-0178)** | `rob_box_site_console.json` | 8 | Состояния сторожа площадки, снятия руля по причине, сеансы шлема и аварийный стоп, наибольший `max_ping_gap`, молчание арбитра, WARN/ERROR, журналы сторожа и консоли — по строкам `host="katana-site"` (promtail-site, `docker/site/compose.site-logs.yaml`) в Loki |
+| **Яндекс Облако: рубли за речь** | `rob_box_cloud_costs.json` | 6 | Сколько стоили распознавание и озвучка за сутки и за неделю, сколько фраз ушло в облако и сколько из них без слов, по часам и по суткам — по счётчикам `voice_stt_recognize_total` и `voice_tts_synthesize_total` в Prometheus; цена единицы — переменная вверху |
 
 ### 📖 Documentation
 
