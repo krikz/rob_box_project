@@ -742,6 +742,14 @@ class TestTelegramBridge(unittest.IsolatedAsyncioTestCase):
 
         self.assertIs(self.node.latest_map_grid, grid)
 
+    def test_waypoints_subscription_keeps_the_last_list(self) -> None:
+        """Точки маршрута для номеров на карте («покажи карту»): последнее сообщение темы как есть."""
+
+        callback = self._subscription_for("/navigation/waypoints").callback
+        self.assertIsNone(self.node.latest_waypoints)
+        callback(types.SimpleNamespace(data='{"map": "дом", "waypoints": []}'))
+        self.assertEqual(self.node.latest_waypoints, '{"map": "дом", "waypoints": []}')
+
     # ── Test 4: Telegram bot starts (mock Application) ────────────────
 
     def test_start_telegram_bot_is_patched_during_bridge_tests(self) -> None:
