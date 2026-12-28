@@ -8,8 +8,8 @@ cv2 или Hailo здесь нет и быть не должно.
 Покрываем:
   1. Узнавание: новый эмбеддинг создаёт запись, похожий — матчится
      без дубля (§3/§6).
-  2. Рост галереи: вытеснение самого похожего на остальные при
-     переполнении ``max_embeddings`` (§4.1).
+  2. Рост галереи: что уходит при переполнении ``max_embeddings`` -
+     повтор, а не редкий вид (§4.1).
   3. Ротация снимков встреч, эталон не ротируется (§4.1).
   4. Гейтинг по режимам: workshop/exhibition/strict (§2).
   5. Переходы режимов: workshop→exhibition, *→strict, «мягче ничего
@@ -684,46 +684,68 @@ class TestDisambiguateNamedBeatsDuplicate:
             )
 
 
+def _look(look: int, shot: int, closeness: float = 0.97) -> np.ndarray:
+    """Кадр ``shot`` вида ``look``: два кадра одного вида похожи на ``closeness`` в квадрате (0.94), разных видов - никак."""
+    vector = np.zeros(DIM, dtype=np.float32)
+    vector[look] = closeness
+    vector[10 + shot] = np.sqrt(1.0 - closeness ** 2)
+    return vector
+
+
 class TestGalleryEviction:
+    """Какой вектор уходит из полной галереи (ADR-0123 §4.1, ``face_store.extra_vector``)."""
 
-    def test_evicts_farthest_from_medoid_not_most_typical(self, tmp_path):
-        """issue #2772: старое правило вытесняло самый ТИПИЧНЫЙ вектор
-        («несёт меньше всего новой информации») — ровно наоборот тому,
-        что нужно галерее одной личности. Новое правило вытесняет
-        вектор, дальше всех от медоида галереи (выброс), а якорь
-        (типичный, многократно подтверждённый ракурс) остаётся.
+    def test_repeat_leaves_before_a_rare_look(self):
+        """Прежде первым уходил самый непохожий: у Литвина из 431 встречи остался один поворот (робот, 28.12.2026)."""
+        usual, rare = [_look(0, shot) for shot in range(4)], 0.6 * _basis(0) + 0.8 * _basis(1)
+        gallery = [*usual, rare]
+        gone = fs.extra_vector(gallery)
+        assert gone < 4, 'редкий вид остаётся, уходит повтор привычного'
 
-        Углы подобраны так же, как в прежнем тесте на вытеснение: при
-        4 элементах медоид — theta=0.05 (index 2, максимальная сумма
-        сходств к остальным трём), а дальше всех от него — theta=0.20
-        (index 3, единственный «выброс» на отшибе кластера)."""
-        store = fs.FaceStore(
-            root=str(tmp_path), mode=fs.MODE_WORKSHOP, max_embeddings=3,
-        )
-        thetas = [0.0, 0.03, 0.05, 0.20]
-        embeddings = [_combo(t) for t in thetas]
+    def test_repeat_farther_from_the_medoid_leaves(self):
+        """Из пары похожих остаётся тот, что ближе к середине: якорь галереи не вымывается (issue #2772)."""
+        gallery = [_combo(theta) for theta in (0.0, 0.03, 0.05, 0.9)]
+        assert fs.extra_vector(gallery) != 2, 'theta=0.05 - медоид'
+        assert fs.extra_vector(gallery) in (0, 1)
 
-        match0 = store.record_encounter(embeddings[0])
-        assert match0.is_new is True
-        for emb in embeddings[1:]:
-            m = store.record_encounter(emb)
-            assert m.is_new is False, 'все точки лежат близко друг к другу'
+    def test_nobody_like_him_leaves_first(self):
+        """Одиночка, ни на кого в галерее не похожий, - след ошибочной склейки: уходит раньше повторов."""
+        gallery = [_look(0, 0), _look(0, 1), _basis(5), _look(0, 2)]
+        assert fs.extra_vector(gallery) == 2
 
-        gallery = store.gallery(match0.person_id)
-        assert len(gallery) == 3
+    def test_two_shots_of_an_unlike_look_stay(self):
+        """Маска в руке не похожа на ту же маску на кресле (0.20), но снята дважды: последние два кадра - не повтор."""
+        gallery = [_combo(0.0), _look(2, 0), _combo(0.7), _look(2, 1), _combo(1.4)]
+        gone = fs.extra_vector(gallery)
+        assert gone in (0, 2, 4)
 
-        def _contains(vec):
-            return any(np.allclose(g, vec, atol=1e-6) for g in gallery)
+    def test_without_repeats_the_farthest_leaves(self):
+        """Повторов нет - как раньше: самый далёкий от середины."""
+        gallery = [_combo(theta) for theta in (0.0, 0.7, 1.4, 2.1)]
+        assert fs.extra_vector(gallery) == 3
 
-        assert _contains(embeddings[0])
-        assert _contains(embeddings[1])
-        assert _contains(embeddings[2]), (
-            'theta=0.05 — медоид галереи (якорь), должен остаться'
-        )
-        assert not _contains(embeddings[3]), (
-            'theta=0.20 — дальше всех от медоида (выброс), должен быть '
-            'вытеснен первым (issue #2772)'
-        )
+    def test_anchor_stays_when_only_one_fits(self, tmp_path):
+        store = fs.FaceStore(root=str(tmp_path), mode=fs.MODE_WORKSHOP, max_embeddings=1)
+        first = store.record_encounter(_basis(0))
+        store.record_encounter(_combo(0.1))
+        assert np.allclose(store.gallery(first.person_id)[0], _basis(0), atol=1e-6)
+
+    def test_merged_look_is_not_forgotten(self, tmp_path):
+        """«Это тоже он»: новый вид, который человек присоединил к полной галерее, остаётся - и через полсотни привычных встреч."""
+        store = fs.FaceStore(root=str(tmp_path), mode=fs.MODE_WORKSHOP, max_embeddings=20)
+        known = store.record_encounter(_look(0, 0)).person_id
+        store.attach_name(known, 'Литвин')
+        for shot in range(1, 40):
+            store.record_encounter(_look(0, shot))
+        strangers = {store.record_encounter(_look(1, 40 + shot)).person_id for shot in range(3)}
+        assert len(strangers) == 1 and known not in strangers
+
+        assert store.merge(known, strangers.pop())
+        assert store.identify(_look(1, 50)).name == 'Литвин'
+        for shot in range(60, 110):
+            assert store.record_encounter(_look(0, shot)).name == 'Литвин'
+        assert store.identify(_look(1, 51)).name == 'Литвин'
+        assert len(store.gallery(known)) == 20
 
 
 # ============================================================================
