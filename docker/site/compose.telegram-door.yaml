@@ -1,0 +1,28 @@
+# Дверь в Telegram для домашней колонки «Игорёк» (krikz/rob_box_station). Из дома api.telegram.org не отвечает:
+# 28.12.2026 четыре попытки по 16 с, все таймаут, — а с этой машины отвечает за 0,3 с.
+#
+# Голый проброс TCP. TLS колонка поднимает сама и проверяет имя api.telegram.org, поэтому здесь виден только шифр, а
+# токена бота здесь нет. Слушает на адресе этой машины в Tailscale и впускает одну колонку.
+#
+#   cd ~/rob_box_site/repo/docker/site
+#   docker compose -p telegram-door --env-file ~/rob_box_site/telegram-door.env -f compose.telegram-door.yaml up -d
+#
+# В telegram-door.env две строки: DOOR_HOST — адрес этой машины в Tailscale, DOOR_GUEST — адрес колонки. На колонке —
+# RBX_TG_VIA=<DOOR_HOST>:8444. Проверка с неё — docs/runbooks/station-igor-install.md, «Telegram из дома».
+services:
+  telegram-door:
+    image: alpine/socat:1.8.0.3
+    container_name: telegram-door
+    pull_policy: if_not_present
+    network_mode: host
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "2"
+    mem_limit: 32m
+    command:
+      - TCP-LISTEN:8444,bind=${DOOR_HOST:?адрес этой машины в Tailscale},range=${DOOR_GUEST:?адрес колонки}/32,fork,reuseaddr,keepalive,max-children=16
+      - TCP:api.telegram.org:443,connect-timeout=10,keepalive
+    # Tailscale после перезагрузки поднимается позже docker: адреса ещё нет, socat выходит, и его запускают снова.
+    restart: unless-stopped
