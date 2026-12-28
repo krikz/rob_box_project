@@ -70,6 +70,10 @@ class _FakeServer:
     def get_logger(self):
         return self._logger
 
+    def create_publisher(self, *_args, **_kwargs):
+        """Снимок с камеры уходит в чат сам (``_chat_post``); куда именно - дело его теста."""
+        return object()
+
     def _register_gen_library_tools(self):
         self.gen_library_registered = True
 

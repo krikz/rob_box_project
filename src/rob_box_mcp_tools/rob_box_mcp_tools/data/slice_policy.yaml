@@ -64,6 +64,8 @@ slices:
     - get_current_pose
     - get_robot_status
     - get_perception_context
+    # ADR-0182: живой снимок - в чат, откуда просят, или хозяину
+    - camera_photo
     - get_sound_info
     - get_music_state
     - list_waypoints

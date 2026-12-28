@@ -44,6 +44,8 @@ MAPPING_WHITELIST: frozenset = frozenset({
     "get_current_time",
     "get_battery_level",
     "get_perception_context",
+    "camera_photo",
+    "later",             # таймер и напоминание карте не мешают; поездку в срок остановит этот же гард
     "speak_text",
     "listen_for_response",
     "play_animation",

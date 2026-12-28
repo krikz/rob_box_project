@@ -588,6 +588,8 @@ SKILL_TOOLS: dict[str, tuple[str, ...]] = {
         "listen_for_response",
         # дела на потом (ADR-0182): отложить можно любую просьбу, и поездку, и музыку
         "later",
+        # «сфотографируй нас»: снимок хозяину в Telegram
+        "camera_photo",
     ),
     "composer": (
         "request_music",

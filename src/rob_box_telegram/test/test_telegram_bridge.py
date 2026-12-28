@@ -1000,7 +1000,7 @@ class TestChatStopAndQuote(TestTelegramBridge):
 
     async def _photo_of(self, body: dict):
         """``DialogOutput(kind=photo)`` из топика в очередь чата, её работник - боту; вернуть, у кого взят снимок."""
-        from rob_box_telegram import item_photo, person_photo
+        from rob_box_telegram import camera_photo, item_photo, person_photo
 
         async def inline(call, *args):
             return call(*args)
@@ -1016,6 +1016,7 @@ class TestChatStopAndQuote(TestTelegramBridge):
             patch.object(asyncio, "to_thread", inline),
             patch.object(person_photo, "ros_fetch", owner("faces", True, "", b"face")),
             patch.object(item_photo, "ros_fetch", owner("map", b"item", "")),
+            patch.object(camera_photo, "ros_fetch", owner("camera", b"live", "")),
         ):
             bot = await self._spoken(*items)
         return asked, bot.send_photo.await_args.kwargs["photo"]
@@ -1026,6 +1027,11 @@ class TestChatStopAndQuote(TestTelegramBridge):
         face = await self._photo_of({"id": "fff371fe", "caption": "знакомый"})
         self.assertEqual(item, ([("map", "couch-1")], b"item"))
         self.assertEqual(face, ([("faces", "fff371fe")], b"face"))
+
+    async def test_live_photo_comes_from_the_camera_of_the_bot_itself(self) -> None:
+        """«Пришли фото»: какую камеру снять, назвал тул ``camera_photo``."""
+        live = await self._photo_of({"id": "front", "caption": "📸 Фронтальная камера", "kind": "camera"})
+        self.assertEqual(live, ([("camera", "front")], b"live"))
 
     # ── #3868: вопрос «Маршрут: … Поехали?» и его кнопки ─────────────────
 

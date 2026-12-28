@@ -72,6 +72,7 @@ from .registry import MCPToolRegistry
 from .topic_publish import execute_as
 from .tools import (
     ApproachPersonTool,
+    CameraPhotoTool,
     FindPersonTool,
     ObserveTool,
     ReadTextTool,
@@ -925,6 +926,8 @@ class MCPServer(Node):
         self.registry.register(PowerOffTool(self, stop=lambda: stop_navigation.execute()))
 
         # Perception tools
+        # «пришли фото», «сфотографируй нас»: живой снимок с камеры - в чат или хозяину; ядро знает тул с 0.7.345
+        self.registry.register(CameraPhotoTool(self, say=_speech_teller(self), post=_chat_post(self)))
         self.perception_context_tool = GetPerceptionContextTool(self)
         self.battery_tool = GetBatteryLevelTool(self)
         self.registry.register(self.perception_context_tool)

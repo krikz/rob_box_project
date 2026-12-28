@@ -96,7 +96,8 @@ class WallClock(LiveClock):
 @dataclass
 class Ride:
     """Дорога и речь вместо робота: тулы поездки, стоп, речь по длине текста; ``lines`` - лента с секундами,
-    ``gone`` - куда робот поехал, ``came`` - куда приехал (``at`` - там и стоит), ``said`` - что сказал."""
+    ``gone`` - куда робот поехал, ``came`` - куда приехал (``at`` - там и стоит), ``said`` - что сказал, ``shots`` - где снимал и
+    людей ли."""
 
     stand: DryStand
     way: Mapping[str, float] = field(default_factory=lambda: dict(WAY))
@@ -115,6 +116,7 @@ class Ride:
     book: Any = None
     deeds: List[Any] = field(default_factory=list)
     words: str = ""
+    shots: List[Tuple[str, bool]] = field(default_factory=list)
 
     def note(self, who: str, text: str) -> None:
         self.lines.append(f"{time.time() - self.began:6.1f}  {who:8} {text}")
@@ -259,6 +261,9 @@ class Ride:
             return {"waypoints": [{"name": name} for name in self.way], "count": len(self.way)}
         if call.name == "get_perception_context" and self.left is None:
             return ONE_PERSON
+        if call.name == kn.CAMERA_PHOTO_TOOL:
+            self.shots.append((self.at, call.arguments.get("people") is True))
+            return {"id": call.arguments.get("camera") or "front"}
         if call.name == kn.FACE_GROUP_TOOL:
             return {"kind": "turn", "source": "lidar", "group": call.arguments.get("expected") or 1, "turned_deg": 180}
         if call.name == kn.APPROACH_TOOL and self.left is None:
@@ -426,6 +431,9 @@ SCENES: Mapping[str, Scene] = {
     "back": Scene("«когда я вернусь, напомни»: сначала имя", (
         (0, "Робот, когда я вернусь, напомни про цветы"), (8, "Саша"), (40, "→ Саша")),
         told("Саша, напоминаю про цветы.", lambda ride: not ride.gone)),
+    "photo": Scene("«сфотографируй нас», а потом - столовую", (
+        (0, "Робот, сфотографируй нас"), (12, "Робот, съезди в столовую и сфотографируй, что там")),
+        lambda ride: ride.shots == [(START, True), ("столовая", False)]),
     "busy_road": Scene("срок подошёл, а робот в пути", (
         (0, "Робот, через две минуты поезжай на кухню"), (3, "Робот, а сейчас объедь столовую и холл")),
         through("столовая", "холл", "кухня")),
