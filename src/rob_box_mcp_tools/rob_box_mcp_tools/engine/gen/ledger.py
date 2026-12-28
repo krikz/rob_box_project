@@ -79,6 +79,12 @@ class GenLedger:
             row = self._conn.execute("SELECT 1 FROM gen_rejected WHERE source_sha = ?", (source_sha,)).fetchone()
         return row is not None
 
+    def refusals(self, work_id: str) -> int:
+        """Сколько разных исходников пьесы ``work_id`` отклонил Suno."""
+        with self._lock:
+            row = self._conn.execute("SELECT COUNT(*) FROM gen_rejected WHERE work_id = ?", (work_id,)).fetchone()
+        return int(row[0])
+
     def spent_since(self, ts_iso: str) -> float:
         """Сумма кредитов с момента ``ts_iso`` (UTC ISO)."""
         with self._lock:
