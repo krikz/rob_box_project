@@ -19,10 +19,14 @@ from rob_box_dialog import knowledge as kn
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType, shared_publisher
 from .sound import TRIGGER_TOPIC
 
+#: «Покажи карту»: не камера, а карта, которую построил робот; картинку бот берёт у себя, как /photo_map
+#: (ядро ``map_photo``).
+MAP = "map"
 #: Подпись под снимком. Что на нём, никто не знает: его не смотрит ни код, ни модель.
 CAPTIONS: Dict[str, str] = {
     "front": "📸 Фронтальная камера",
     "ceiling": "📸 Потолочная камера",
+    MAP: "🗺 Карта, которую я построил",
 }
 #: Чат хозяина: какой он, знает бот (``rob_box_telegram.camera_photo.OWNER``).
 OWNER = "telegram:owner"
@@ -79,7 +83,8 @@ class CameraPhotoTool(MCPTool):
             "больше некуда. Снимает и отправляет код, вслух он сам просит улыбнуться и считает «три, два, один»: без "
             "вызова снимок не обещай, что на нём - не описывай. Просят и рассказать, что или кто там, - рядом "
             "get_perception_context; просят другое («и расскажи анекдот») - ответ в speech той же командой: после "
-            "снимка слова тебе уже не дадут. Лицо из базы - это person_photo, предмет с карты - map_item_photo."
+            "снимка слова тебе уже не дадут. Лицо из базы - это person_photo, предмет с карты - map_item_photo, "
+            "а «покажи карту» - camera map: карта, которую построил робот."
         )
 
     @property
@@ -90,10 +95,10 @@ class CameraPhotoTool(MCPTool):
                 type="string",
                 description=(
                     "front - перед роботом (по умолчанию); ceiling - та, что смотрит в потолок: только если просят её "
-                    "или потолок."
+                    "или потолок; map - не камера, а карта, которую построил робот: «покажи карту», «пришли карту»."
                 ),
                 required=False,
-                enum=["front", "ceiling"],
+                enum=["front", "ceiling", "map"],
                 default="front",
             ),
             MCPToolParameter(
@@ -119,7 +124,11 @@ class CameraPhotoTool(MCPTool):
         return MCPToolResult(success=True, message="", data=data)
 
     def shoot(self, camera: str, people: bool) -> None:
-        """Сняли вслух: счёт, вспышка, просьба боту."""
+        """Сняли вслух: счёт, вспышка, просьба боту. Карта - не снимок: ни счёта, ни вспышки."""
+        if camera == MAP:
+            self._ask_bot(camera, caption=f"{CAPTIONS[camera]} — попросили вслух", aloud=True)
+            self.log_info("🗺 карта - хозяину")
+            return
         if people:
             self._count_down(camera)
         self._flash()

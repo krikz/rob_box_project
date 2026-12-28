@@ -116,4 +116,38 @@ def test_the_bot_knows_every_camera_of_the_tool():
     tools = json.loads(CATALOG.read_text(encoding="utf-8"))["tools"]
     [tool] = [row for row in tools if row["name"] == kn.CAMERA_PHOTO_TOOL]
 
-    assert tool["parameters"]["properties"]["camera"]["enum"] == list(camera_photo.TOPICS)
+    assert tool["parameters"]["properties"]["camera"]["enum"] == list(camera_photo.CAMERAS)
+
+
+def grid(width=4, height=3, data=None):
+    """Решётка RTAB-Map: свободно, занято и неизвестно."""
+    cells = data if data is not None else [0, 100, -1, 50] * (width * height // 4)
+    return SimpleNamespace(info=SimpleNamespace(width=width, height=height, resolution=0.05), data=cells)
+
+
+def test_the_map_is_the_last_grid_drawn():
+    """«Покажи карту»: камеры нет, картинку бот рисует из решётки, что держит для /photo_map."""
+    robot = node()
+    robot.latest_map_grid = grid()
+    bot = sent(robot, camera_photo.MAP, "🗺 Карта")
+    [photo] = bot.photos
+    assert photo["photo"].startswith(b"\x89PNG") and photo["caption"] == "🗺 Карта" and bot.messages == []
+    assert robot.camera_subscriptions.asked == [], "камеру не будят"
+
+
+@pytest.mark.parametrize("map_grid, said", [
+    (None, "Карты нет: я её ещё не построил."),
+    (grid(data=[0, 1, 2]), "Карту не получилось нарисовать."),
+])
+def test_no_map_is_told_in_words(map_grid, said):
+    robot = node()
+    robot.latest_map_grid = map_grid
+    bot = sent(robot, camera_photo.MAP, "🗺 Карта")
+    assert bot.photos == [] and bot.messages == [said]
+
+
+def test_the_map_asked_for_aloud_is_said_to_be_the_map():
+    robot = node()
+    robot.latest_map_grid = grid()
+    sent(robot, camera_photo.MAP, "🗺 Карта", aloud=True)
+    assert robot.aloud == [camera_photo.SENT_ALOUD_MAP]
