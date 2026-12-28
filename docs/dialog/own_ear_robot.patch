@@ -1,6 +1,6 @@
 --- a/training/kws/config.yaml
 +++ b/training/kws/config.yaml
-@@ -1,38 +1,41 @@
+@@ -1,38 +1,44 @@
 -# Слово-имя колонки и команды без облака. Другое имя — другие `names` и `near`, затем `./run.sh` на песочнице.
 -# Модель отдаёт хосту классы igorek, stop, louder, quieter.
 -names: [игорёк, "игорёк!", "игорёк?", "игорёк.", игорёчек, игорёша, игорюша, игорёха, игорян, игоряша, ну игорёк, эй игорёк]
@@ -8,6 +8,9 @@
 +# Модель отдаёт классы robot, stop, louder, quieter.
 +names: [р+обот, робб+окс, "р+обот!", "робб+окс!", р+оббокс, роб+окс, "р+обот?", "р+обот.", "робб+окс?", эй р+обот, эй робб+окс,
 +        ну р+обот, а р+обот]
++# Слова перед именем: «салют, робот», «слушай, робот» — имя тогда в конце записи.
++intros: [салют, привет, слушай, ну что, спасибо, милый, эй ты, давай, скажи, здравствуй, пока, дорогой, хороший, так, всё, стой,
++         да, нет, ну-ка, добрый день, доброе утро, спокойной ночи, как дела, где ты, иди сюда, смотри, кто ты, это]
  words:
 -  stop: [стоп, хватит, замолчи]
 +  stop: [стоп, стой, хватит, замолчи]
@@ -69,11 +72,19 @@
 +  real_share: 0.15  # доля записей с микрофона робота среди примеров имени
 --- a/training/kws/synth.py
 +++ b/training/kws/synth.py
-@@ -43,5 +43,5 @@
+@@ -23,5 +23,5 @@
+ 
+ def load_tts():
+-    model, _ = torch.hub.load("snakers4/silero-models", "silero_tts", language="ru", speaker="v4_ru", trust_repo=True)
++    model = torch.package.PackageImporter(str(Path.home() / "models" / "silero_v4_ru.pt")).load_pickle("tts_models", "model")
+     model.to(torch.device("cuda" if torch.cuda.is_available() else "cpu"))
+     return model
+@@ -43,5 +43,6 @@
      names, requests = cfg["names"], cfg["requests"]
      chosen = [("name", text) for text in names[:3] + rnd.sample(names[3:], 3)]
 -    chosen += [("name", f"{names[0]}, {request}") for request in rnd.sample(requests, 5)]
 +    chosen += [("name", f"{rnd.choice(names[:2])}, {request}") for request in rnd.sample(requests, 7)]
++    chosen += [("late", f"{intro} {rnd.choice(names[:2])}") for intro in rnd.sample(cfg.get("intros", []), 4)]
      chosen += [(kind, rnd.choice(words)) for kind, words in cfg["words"].items()]
      chosen += [("near", text) for text in rnd.sample(cfg["near"], 9)]
 --- a/training/kws/train.py
@@ -84,13 +95,18 @@
 +import re
  import struct
  import time
-@@ -31,5 +32,5 @@
+@@ -31,9 +32,9 @@
  RATE = WINDOW = 16000  # окно модели — секунда
  N_MELS, N_FFT, HOP = 40, 400, 160  # 25 мс окно, 10 мс шаг
 -SILENCE, UNKNOWN, NAME = "_silence_", "_unknown_", "igorek"
 +SILENCE, UNKNOWN, NAME = "_silence_", "_unknown_", "robot"
  DEVICE = "cuda"
  #: Из чего пачка: имя, тишина и слова команд — остальное чужое; из чего чужое: трудное — всё, что осталось.
+ SHARES = {NAME: 0.24, "stop": 0.05, "louder": 0.04, "quieter": 0.04, SILENCE: 0.07}
+-STRANGERS = {"speech": 0.3, "real": 0.18, "near": 0.12, "other": 0.12}
++STRANGERS = {"speech": 0.22, "real": 0.32, "near": 0.12, "other": 0.12}
+ MINE_EVERY = 1000
+ SURE = (0.5, 0.8, 0.9, 0.95)
 @@ -126,5 +127,5 @@
          self.labels, self.real_share = labels, real_share
          said, misses = calls(), sorted((DATA / "miss").glob("*.wav"))
@@ -98,18 +114,20 @@
 +        names = sorted((DATA / "real" / NAME).glob("*.wav"))  # промахи колонки (``said``) — про её имя
          others = sorted((DATA / "real" / UNKNOWN).glob("*.wav"))
          self.held_names = [read_wav(path) for path in names if recorded(path) >= holdout]
-@@ -132,6 +133,9 @@
+@@ -132,6 +133,11 @@
          spoken = [read_wav(path) for path in names if recorded(path) < holdout]
          spoken = [wave for wave in spoken if len(wave) > RATE // 2]
 +        if not spoken:  # живых записей имени ещё нет — вся доля имени из озвучки
 +            self.real_share, spoken = 0.0, [np.zeros(RATE, dtype=np.int16)]
          self.names, self.onset = Clips(spoken), torch.tensor([onset(wave) for wave in spoken], device=DEVICE)
 -        self.others = Clips([read_wav(path) for path in others if recorded(path) < holdout])
++        # продолжение фразы после имени — тоже чужое, и сказано тем же микрофоном: «Робот, │ который сейчас час»
 +        strange = [read_wav(path) for path in others if recorded(path) < holdout]
++        strange += [wave[onset(wave) + int(0.9 * RATE):] for wave in spoken if len(wave) - onset(wave) > 2 * RATE]
 +        self.others = Clips(strange) if strange else None
          room = [read_wav(path) for path in misses if path.name not in said and recorded(path) < holdout]
          self.room = Clips(room + [read_wav(path) for path in (DATA / "noise").glob("*.wav")])
-@@ -140,8 +144,8 @@
+@@ -140,8 +146,8 @@
          self.voiced = {kind: Clips([sound[bounds[i]:bounds[i + 1]] for i in np.flatnonzero(kinds == kind)])
                         for kind in np.unique(kinds)}
 -        parts = ("far_0", "far_1", "far_2", "far_3", "crowd_0", "sounds")
@@ -120,7 +138,24 @@
 +        print(f"живые: имя {len(self.names)}, чужие {len(strange)}, шум {len(self.room)}; отложено "
                f"{len(self.held_names)}/{len(self.held_others)}; озвучка {sum(map(len, self.voiced.values()))}; корпус "
                f"{int(self.speech.length.sum()) / RATE / 3600:.1f} ч", flush=True)
-@@ -176,8 +180,10 @@
+@@ -153,8 +159,14 @@
+         index = self.names.pick(real)
+         live = self.names.cut(index, self.onset[index] - uniform(real, 0, 0.3 * RATE), uniform(real, 0.9, 1.12))
+-        clips, count = self.voiced["name"], count - real
+-        index, speed = clips.pick(count), uniform(count, 0.85, 1.2)
++        late = int((count - real) * 0.3) if "late" in self.voiced else 0
++        clips, count = self.voiced["name"], count - real - late
++        index, speed = clips.pick(count), uniform(count, 0.85, 1.35)
+         spare = (WINDOW * speed - clips.length[index].clamp(max=int(0.8 * RATE))).clamp(min=0)
+         voiced = clips.cut(index, -uniform(count, 0, 1) * spare, speed)
++        if late:  # «салют, робот»: имя кончает запись, перед ним — слова того же голоса
++            clips = self.voiced["late"]
++            index, speed = clips.pick(late), uniform(late, 0.85, 1.35)
++            begin = clips.length[index] - WINDOW * speed + uniform(late, 0, 0.3 * RATE)
++            voiced = torch.cat([voiced, clips.cut(index, begin, speed)])
+         return torch.cat([live, self.with_talk(voiced)])
+ 
+@@ -176,8 +188,12 @@
      def strangers(self, count: int) -> torch.Tensor:
          parts = {kind: int(count * share) for kind, share in STRANGERS.items()}
 -        live = self.others.pick(parts["real"])
@@ -132,10 +167,12 @@
 +            x.append(self.speech.anywhere(parts["real"]))
 +        else:
 +            live = self.others.pick(parts["real"])
-+            x.append(self.others.cut(live, uniform(len(live), -4000, 5000), uniform(len(live), 0.9, 1.12)))
++            room = (self.others.length[live] - WINDOW).clamp(min=0)  # половина — с начала фразы, половина — откуда угодно
++            begin = torch.where(uniform(len(live), 0, 1) < 0.5, uniform(len(live), -4000, 5000), uniform(len(live), 0, 1) * room)
++            x.append(self.others.cut(live, begin, uniform(len(live), 0.9, 1.12)))
          rest = count - sum(parts.values())
          if self.hard is None:
-@@ -203,6 +209,13 @@
+@@ -203,6 +219,13 @@
          room, talk, noise = (sound / level(sound) for sound in sounds)
          noise = torch.where(which < 0.35, room, torch.where((which < 0.5) & ~silence, talk, noise))
 -        x = x + noise * torch.where(silence, 1.0, level(x) * 10 ** (-uniform(size, 4, 34)[:, None] / 20))
@@ -150,7 +187,7 @@
 +        x = torch.where(silence & (torch.rand(size, 1, device=DEVICE) < 0.3), x * 1e-2, x)  # тишина шумодава - тоже тишина
          return torch.round(x * 32768).clamp(-32768, 32767) / 32768
  
-@@ -214,9 +227,13 @@
+@@ -214,9 +237,13 @@
  
  
 +def ready(part: str) -> bool:
@@ -165,7 +202,7 @@
 +    return [sound[bounds[i]:bounds[i + 1]] for i in range(len(texts)) if not re.search("робот|робб?о", str(texts[i]).lower())]
  
  
-@@ -363,5 +380,6 @@
+@@ -363,5 +390,6 @@
      torch.manual_seed(0)
      mixer = Mixer(labels, t["real_share"], since.timestamp())
 -    tests = {"просьб": corpus("far_test"), "чтения": corpus("crowd_test"), "звуков": corpus("sounds_test")}
