@@ -16,6 +16,7 @@ import pytest
 
 from rob_box_core.tool_catalog import get_tool
 from rob_box_dialog.later import Later, heard
+from rob_box_dialog.later_deed import LocalClock
 from rob_box_dialog.later_wait import Seen
 from rob_box_dialog_host import later_registry, later_turns, meet_watch, people_registry
 
@@ -167,6 +168,32 @@ def test_a_stranger_and_a_broken_line_are_not_masha(robot):
     for line in (Seen("Маша", (), 600.0, 1.0).wire(), "", "не JSON", "{}"):
         node.heard[meet_watch.TOPIC](line)
     assert later_turns.TOPIC not in node.topics and len(tool.book.items) == 1
+
+
+@pytest.mark.unit
+def test_the_plug_is_watched_by_the_tool_itself(module):
+    """«Когда отключу провод, поезжай в столовую»: диалог о проводе не знает, вольты - здесь, в ``mcp_server``."""
+    node, on, now = _Node(), [None], [1_798_389_600.0]
+    tool = module.LaterTool(node, charging=lambda: on[0], playing=lambda: None)
+    tool.book._time, tool.book._own._clock = LocalClock(lambda: now[0], steady=lambda: now[0]), lambda: now[0]
+
+    def wait(seconds):
+        for _ in range(seconds):
+            now[0] += 1
+            tool.tick()
+
+    wait(2)
+    on[0] = True
+    wait(2)
+    reply = tool.execute(do="act", when="когда отключу провод", what="поезжай в столовую", promise="поеду в столовую")
+    assert reply.message.startswith("Когда отключишь провод, поеду в столовую.")
+    wait(10)
+    events = node.topics[later_turns.TOPIC]
+    assert events.sent == [], "провод на месте"
+    on[0] = False
+    wait(5)
+    [due] = [heard(line) for line in events.sent]
+    assert (due.text, due.met, due.here) == ("поезжай в столовую", "*unplugged", "Провод отключили.")
 
 
 @pytest.mark.unit

@@ -207,6 +207,15 @@ def test_the_face_that_is_waited_for_is_told_to_the_owner(robot):
     assert (seen["name"], seen["aliases"]) == ("Маша", []) and seen["away"] >= 0
 
 
+def test_the_cat_that_is_waited_for_is_told_to_the_owner(robot):
+    """«Когда увидишь кошку, пришли фото»: предмет в кадре - тоже встреча; стул, которого никто не ждёт, - нет."""
+    node = robot()
+    _waits_for(node, "когда увидишь кошку")
+    for thing in ("chair", "cat", "chair", "cat", "cat"):
+        _sees(node, event_type="object", class_name=thing)
+    assert [seen["name"] for seen in _met(node)] == ["*cat"]
+
+
 def test_the_stub_camera_meets_nobody(robot):
     node = robot()
     _waits_for(node, "когда придёт Маша")

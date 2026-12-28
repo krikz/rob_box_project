@@ -1,7 +1,7 @@
-"""Кого робот видит и слышит - делам «когда придёт Маша…» (ADR-0182).
+"""Кого робот видит и слышит - делам «когда придёт Маша…», «когда увидишь кошку…» (ADR-0182).
 
-События лица и человека в кадре и узнанный голос - в ``MeetWatch`` ядра; он решает, кто пришёл, и пока в списке есть дело до встречи,
-говорит об этом тулу ``later`` темой ``meet_watch.TOPIC``. Молчит, когда самому заговорить нельзя: робот занят, рот заклеен, руль у
+События лица, человека и предмета в кадре и узнанный голос - в ``MeetWatch`` ядра; он решает, кто пришёл, и пока в списке есть дело до
+встречи, говорит об этом тулу ``later`` темой ``meet_watch.TOPIC``. Молчит, когда самому заговорить нельзя: робот занят, рот заклеен, руль у
 оператора или только что был тихий старт (#5725) - человек ещё здесь, скажет через несколько секунд.
 """
 
@@ -39,14 +39,16 @@ def watch(node: Any) -> MeetWatch:
 
 
 def on_event(meets: MeetWatch, msg: Any, marker: Optional[MeetingMarker]) -> None:
-    """``VisionEvent``: лицо - с именем, если узнали (``marker`` - начало Встречи: оно по многим кадрам), или человек, лица которого не
-    видно. Кличку безымянного знает только маркер."""
-    kind = getattr(msg, "event_type", "")
+    """``VisionEvent``: лицо - с именем, если узнали (``marker`` - начало Встречи: оно по многим кадрам), человек, лица которого не видно,
+    или предмет - кошка, мяч. Кличку безымянного знает только маркер."""
+    kind, sure = getattr(msg, "event_type", ""), float(getattr(msg, "confidence", 0.0) or 0.0)
     if kind == "face":
         name = marker.name if marker is not None else getattr(msg, "display_name", "")
         meets.face((name or "").strip(), marker.epithet if marker is not None else "", marker is not None)
     elif kind == "person":
-        meets.body(float(getattr(msg, "confidence", 0.0) or 0.0))
+        meets.body(sure)
+    elif kind == "object":
+        meets.thing(getattr(msg, "class_name", ""), sure)
 
 
 def on_reply(node: Any, decision: Addressed) -> None:

@@ -280,9 +280,9 @@ def test_deeds_for_later_live_in_a_file_and_the_clock_of_the_node_checks_them(mo
     class _Later:
         name, tick_s = "later", 1.0
 
-        def __init__(self, _node, path, charging):
+        def __init__(self, _node, path, charging, playing):
             paths.append(path)
-            self.charging = charging
+            self.charging, self.playing = charging, playing
 
         def tick(self):
             """Чей срок подошёл."""
@@ -303,7 +303,10 @@ def test_deeds_for_later_live_in_a_file_and_the_clock_of_the_node_checks_them(mo
     told = []
     for node.battery_tool.volts in (None, 38.4, 41.1):
         told.append(later.charging())
-    assert told == [False, False, True], "на проводе робот сам не едет, а напряжения ещё нет - не повод стоять"
+    assert told == [None, False, True], "батарея ещё молчит - не «провод отключили»"
+    assert later.playing() is None, "деки ещё нет"
+    node._player_owner = types.SimpleNamespace(is_playing=lambda: True)
+    assert later.playing() is True
 
 
 @pytest.mark.unit
