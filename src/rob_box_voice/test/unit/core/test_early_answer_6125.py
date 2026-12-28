@@ -261,6 +261,7 @@ def test_a_call_waits_for_the_words_after_it():
     node = _Stt()
     node.chunk("c0", 0, "робокс")
     assert node.published == []
+    assert any("просьбы пока нет" in line for line in node.log.lines)
     node.chunk("c1", 1, "включи рок")
     assert node.published == [("робокс включи рок", "c1", "yandex")]
     node.end(2)
@@ -326,6 +327,12 @@ def test_talk_beside_the_robot_does_not_go_on_with_the_request(why):
     else:
         node.chunk("c1", 1, words)
     assert [row[0] for row in node.published] == ["робокс который сейчас час"]
+    told = [line for line in node.log.lines if "не добавка" in line]
+    if why == "не следом":
+        assert told == []
+    else:
+        assert len(told) == 1 and f"слов {len(words.split())}, через {node.now - 100.0:.1f} с" in told[0]
+        assert f"40° → {node.deg:.0f}°" in told[0], "угол в журнале: по нему видно, та ли это сторона"
     node.end(3)
     assert [row[0] for row in node.published][1:] == [words], "остальное — само по себе, без зова"
 

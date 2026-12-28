@@ -217,6 +217,18 @@ class SpeechChunks:
                 phrase.asked = _Asked(mark.index, text, now, deg)
             return text
 
+    def apart(self, mark: ChunkMark, deg: Optional[float]) -> str:
+        """Почему кусок сразу за просьбой к ней не приклеился: слова, секунды и направления - в журнал. Просьбы не
+        было или кусок не следующий - пусто. 28.12.2026: «…сотри, пожалуйста» и через секунду «всё, что ты знаешь
+        обо мне» разошлись при шести словах и 2,3 с, а какой был угол, узнать оказалось не по чему."""
+        with self._lock:
+            phrase = self._phrases.get(mark.phrase)
+            asked = phrase.asked if phrase is not None else None
+            if asked is None or mark.index != asked.index + 1 or mark.index not in phrase.texts:
+                return ""
+            sides = " → ".join("?" if side is None else f"{side:.0f}°" for side in (asked.deg, deg))
+            return f"слов {len(phrase.texts[mark.index].split())}, через {self._clock() - asked.at:.1f} с, {sides}"
+
     def mark_of(self, chunk_id: str) -> Optional[ChunkMark]:
         """Метка куска ``chunk_id``, не снимая её (снимает :meth:`take`); метки нет — ``None``."""
         with self._lock:
@@ -304,7 +316,9 @@ def _answer_now(node: Any, mark: ChunkMark, chunks: SpeechChunks) -> str:
     if text:
         node.get_logger().info(f"⏩ [#6125] просьба сказана целиком — отвечаю на паузе ({len(text)} знаков)")
     else:
-        node.get_logger().info("⏸️ [#6125] пауза, просьбы пока нет — жду конец речи")
+        apart = chunks.apart(mark, deg)
+        note = f"сказанное следом — не добавка к просьбе ({apart})" if apart else "просьбы пока нет"
+        node.get_logger().info(f"⏸️ [#6125] пауза, {note} — жду конец речи")
     return text
 
 
