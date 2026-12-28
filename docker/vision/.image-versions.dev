@@ -1,7 +1,7 @@
 # Vision Pi image versions — staging (develop branch)
 # Managed automatically by CI (L-Build Single Service workflow)
 
-OAK_D_TAG=dev-f66a3aa
-LED_MATRIX_TAG=dev-f66a3aa
-CEILING_CAMERA_TAG=dev-f66a3aa
-VISION_HAILO_TAG=dev-f66a3aa
+OAK_D_TAG=dev-7fa5aeb
+LED_MATRIX_TAG=dev-7fa5aeb
+CEILING_CAMERA_TAG=dev-7fa5aeb
+VISION_HAILO_TAG=dev-7fa5aeb
