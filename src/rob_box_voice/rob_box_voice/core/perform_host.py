@@ -31,11 +31,13 @@ from rob_box_core.utterance import Utterance
 from rob_box_dialog import knowledge as kn
 from rob_box_dialog.command import Performance
 from rob_box_dialog.plan.backing import Backing, MusicStop
+from rob_box_dialog.plan.cries import CRY_KEY
 from rob_box_dialog.plan.perform import (AskReplace, Cancel, PerformBlock, Say, context_block, edit_asks_backing,
                                          repeats_said, repeats_whole)
 from rob_box_dialog.plan.plan_events import PlanEvent
 from rob_box_dialog.plan.rap_pauses import split_lines
 from rob_box_llm.provider import ToolCall, ToolResult
+from rob_box_mcp_tools.chimera_package import creatures
 
 _LOG = logging.getLogger(__name__)
 AGENT = "personality"
@@ -228,7 +230,7 @@ class PerformHost:
             self._run.turn_id, self._run.epoch = turn_id, epoch
             self.block = PerformBlock(perf, f"perform-{turn_id or next(self._ids)}", turn_id=turn_id, epoch=epoch,
                                       output_latency_ms=self._latency_ms, log=self._run.log,
-                                      voice_busy=self._speaking)
+                                      voice_busy=self._speaking, cries=creatures())
             playing = self._playing() if perf.backing in kn.PERFORM_BACKING_MOODS else ""
             self._run.apply(self.block.start(self._clock(), playing))
             self._on_start()
@@ -332,13 +334,13 @@ def heard(host: "PerformHost", speech_id: str, spoken_chars: int) -> Optional[tu
     """``(turn_id, текст, символы)`` реплики выступления, которая кончилась: сколько человек слышал.
 
     ``finished`` (состояние ``done``) — текст целиком. ``cancelled`` — ``spoken_chars`` символов, не больше текста.
-    Пред-синтез без звука, фраза ещё не отдана и чужой ``speech_id`` — ``None``: в «повтори» не идут. Функция модуля,
-    не метод: класс хоста на пороге бюджета (ADR-0145).
+    Пред-синтез без звука, фраза ещё не отдана, крик зверя и чужой ``speech_id`` — ``None``: в «повтори» не идут.
+    Функция модуля, не метод: класс хоста на пороге бюджета (ADR-0145).
     """
     with host._lock:
         block = host.block
         line = None if block is None else block.lines.find(speech_id)
-        if line is None or not line.speak:
+        if line is None or not line.speak or line.key == CRY_KEY:
             return None
         text = line.tts_text
         chars = len(text) if line.state == "done" else min(max(0, int(spoken_chars or 0)), len(text))

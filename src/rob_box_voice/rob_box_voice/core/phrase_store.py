@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
+from . import cries
 from .tts_stream import PcmStream
 from .voice_owner import minimax_voice
 
@@ -98,7 +99,10 @@ def take(node: Any, chain: List[str], voice: Optional[str], language: Optional[s
     """Реплика уже звучала этим голосом - взять её с диска (``ctx`` заполнен, синтез не нужен).
 
     Нет - ``False`` и отпечаток в ``ctx["phrase"]``: прозвучит целиком - её положит :func:`keep`. Спрашиваем до кэша
-    «мёртвых» провайдеров: готовой реплике сеть не нужна. MiniMax не первый в цепочке - голос робота не его."""
+    «мёртвых» провайдеров: готовой реплике сеть не нужна. MiniMax не первый в цепочке - голос робота не его. Крик зверя
+    посреди сказки готов всегда (:mod:`.cries`)."""
+    if cries.take(node, voice, text, ctx):
+        return True
     store = getattr(node, "_phrase_store", None)
     if store is None or chain[:1] != ["minimax"] or sink != "speaker" or ctx.get("beat_s") or len(text) > MAX_CHARS:
         return False
