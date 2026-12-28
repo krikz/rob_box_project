@@ -61,6 +61,11 @@ updates:
       # разрешит protobuf 7; патчи 6.x идут как обычно.
       - dependency-name: "protobuf"
         update-types: ["version-update:semver-major"]
+      # opentelemetry-*: в образе голоса версии закреплены под opentelemetry-api из voice-base
+      # (docker/sound/voice_assistant/Dockerfile; сверяет tests/unit/docker/test_voice_image_otel_packages.py).
+      # Бамп #7472 (28.12.2026) поднял нижнюю границу в src/rob_box_voice/requirements.txt выше образа — тест
+      # красный. Обновлять руками вместе с образом.
+      - dependency-name: "opentelemetry-*"
     groups:
       python-deps:
         patterns: ["*"]
