@@ -26,14 +26,18 @@ except ImportError:
     sys.modules["rob_box_dialog_msgs"].srv = _srv
 
 import asyncio  # noqa: E402
+import json  # noqa: E402
 import threading  # noqa: E402
 import time  # noqa: E402
 
+from rob_box_dialog.address import ASK_REPLY, VOICE, Addressed  # noqa: E402
 from rob_box_dialog.command import parse  # noqa: E402
 from rob_box_dialog.later import Due, Later  # noqa: E402
+from rob_box_dialog_host import meet_watch  # noqa: E402
 from rob_box_dialog_host.command_bridge import CommandResponse, for_turn  # noqa: E402
 from rob_box_llm.provider import ToolResult  # noqa: E402
 from rob_box_voice import dialog_node as dn  # noqa: E402
+from rob_box_voice.core import dialog_v2_parity as parity  # noqa: E402
 from rob_box_voice.core import registry_feeds  # noqa: E402
 
 KETTLE = Due("remind", "выключить чайник", "Напоминаю: выключить чайник.")
@@ -173,6 +177,79 @@ def test_the_model_knows_what_is_planned(robot):
     _hear(node, "Робот, я передумал")
     node.last_turn.result(timeout=10)
     assert "каждые десять минут буду объезжать этаж" in llm.asked[0]
+
+
+def _waits_for(node, when):
+    """В списке владельца - дело до встречи: диалог узнаёт о нём темой."""
+    book = Later("", tell=lambda deeds: registry_feeds.feeder(node._later_plan)(types.SimpleNamespace(data=deeds)))
+    book.call({"do": "remind", "when": when, "what": "ужин в холодильнике"})
+
+
+def _met(node):
+    return [json.loads(message.data) for message in _published(node, meet_watch.TOPIC)]
+
+
+def _sees(node, **fields):
+    values = {"event_type": "face", "source_camera": "oak_d", "embedding_id": "p1", "display_name": "", "attributes_json": "",
+              "confidence": 0.9, **fields}
+    parity.on_vision_event(node, types.SimpleNamespace(**values))
+
+
+def test_the_face_that_is_waited_for_is_told_to_the_owner(robot):
+    """«Когда придёт Маша, передай ей…»: узнал в лицо - сказал тулу; один кадр и чужие лица - нет."""
+    node = robot()
+    _sees(node, display_name="Маша")
+    _sees(node, display_name="Маша")
+    assert _met(node) == [], "никто никого не ждёт"
+    _waits_for(node, "когда придёт Маша")
+    _sees(node, display_name="Маша")
+    [seen] = _met(node)
+    assert (seen["name"], seen["aliases"]) == ("Маша", []) and seen["away"] >= 0
+
+
+def test_the_stub_camera_meets_nobody(robot):
+    node = robot()
+    _waits_for(node, "когда придёт Маша")
+    for _ in range(4):
+        _sees(node, display_name="Маша", source_camera="stub")
+    assert _met(node) == []
+
+
+def test_the_busy_robot_does_not_take_the_deed(robot):
+    """Рот заклеен - дело ждёт: отданное, оно пропало бы."""
+    node = robot()
+    _waits_for(node, "когда придёт Маша")
+    node._session.push_scene("Silence", "user")
+    for _ in range(4):
+        _sees(node, display_name="Маша")
+    assert _met(node) == []
+    node._session.pop_scene("Silence", "user")
+    node._meets.tick()
+    assert [seen["name"] for seen in _met(node)] == ["Маша"]
+
+
+def test_the_voice_that_is_waited_for_is_told_too(robot, monkeypatch):
+    node = robot()
+    _waits_for(node, "когда придёт Маша")
+    result = M.SpeakerResult()
+    result.utterance_id = "u7"
+    monkeypatch.setattr(dn, "speaker_result_to_payload", lambda message: {"utterance_id": "u7"})
+    monkeypatch.setattr(dn, "confident_name", lambda data: "Маша")
+    monkeypatch.setattr(dn, "speaker_ref", lambda data, now, prev: prev)
+    node._on_speaker(result)
+    node._meets.tick()
+    assert [seen["name"] for seen in _met(node)] == ["Маша"]
+
+
+def test_the_answer_to_the_question_is_told_to_the_owner(robot):
+    """«Когда встретишь Степаныча, спроси, где ключи» - «у вахтёра»: диалог отдаёт слова тулу, тот - тому, кто просил."""
+    node = robot(voice=_LLM({"ask": {"text": "Степаныч, а где ключи?", "expects": "free"}}))
+    _due(node, Due("act", "спроси, где ключи", asked_at="в 15:20", met="Степаныч"))
+    _until(lambda: node._later._question, "робот спросил")
+    parity.meet_feed.on_reply(node, Addressed("Робот, который час?", VOICE))
+    parity.meet_feed.on_reply(node, Addressed("ключи у вахтёра", ASK_REPLY))
+    parity.meet_feed.on_reply(node, Addressed("и ещё у Маши", ASK_REPLY))
+    assert [(seen["name"], seen["said"]) for seen in _met(node)] == [("Степаныч", "ключи у вахтёра")]
 
 
 def test_the_request_of_the_checks_does_not_wait_for_the_battle_mode(robot):

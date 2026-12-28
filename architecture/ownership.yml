@@ -84,8 +84,11 @@ nodes:
     # core/dialog_v2_ports.py; /dialog/plan_event публикует core/plan_host.py (планировщик ресурсов, PR-7b #3699;
     # до PR-15 15p #3711 файл числился за нодой v1)
     # Ход и транспорт хода (rob_box_dialog, rob_box_dialog_host.dialog_v2_ports) - пакет ядра по пину Dockerfile голоса;
-    # копии в монорепо нет с #4932, топики ROS объявляет хост.
-    source: [src/rob_box_voice/rob_box_voice/dialog_node.py, src/rob_box_voice/rob_box_voice/core/plan_host.py]
+    # копии в монорепо нет с #4932, топики ROS объявляет хост. /dialog/met публикует core/meet_feed.py (ADR-0182).
+    source:
+      - src/rob_box_voice/rob_box_voice/dialog_node.py
+      - src/rob_box_voice/rob_box_voice/core/plan_host.py
+      - src/rob_box_voice/rob_box_voice/core/meet_feed.py
   tts_node:
     owner: voice
     package: rob_box_voice
@@ -446,6 +449,15 @@ topics:
     # «хватит, больше не объезжай» не знал, что отменять
     writers_allowed: [mcp_server]
     readers: [dialog_node]
+  /dialog/met:
+    owner: dialog_node
+    type: std_msgs/String
+    status: live
+    introduced_by: "ADR-0182"
+    # кто рядом (rob_box_dialog.later_wait.Seen: имя, клички, сколько его не было и сколько он здесь) - делам «когда придёт
+    # Маша…»; раз в 4 с, только пока в списке есть дело до встречи и робот свободен (core/meet_feed.py)
+    writers_allowed: [dialog_node]
+    readers: [mcp_server]
   /dialog/chat/stop:
     owner: telegram_node
     type: std_msgs/String

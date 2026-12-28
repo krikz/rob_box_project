@@ -16,7 +16,8 @@ import pytest
 
 from rob_box_core.tool_catalog import get_tool
 from rob_box_dialog.later import Later, heard
-from rob_box_dialog_host import later_registry, later_turns
+from rob_box_dialog.later_wait import Seen
+from rob_box_dialog_host import later_registry, later_turns, meet_watch, people_registry
 
 _PKG = Path(__file__).resolve().parents[2] / "rob_box_mcp_tools"
 KETTLE = {"do": "remind", "when": "через 10 минут", "what": "выключить чайник"}
@@ -40,13 +41,16 @@ class _Topic:
 
 
 class _Node:
-    """Узел ``mcp_server``: по издателю на тему."""
+    """Узел ``mcp_server``: по издателю на тему; ``heard`` - колбэки подписок."""
 
     def __init__(self):
-        self.topics = {}
+        self.topics, self.heard = {}, {}
 
     def create_publisher(self, _type, topic, _qos):
         return self.topics.setdefault(topic, _Topic())
+
+    def create_subscription(self, _type, topic, callback, _qos):
+        self.heard[topic] = lambda data: callback(types.SimpleNamespace(data=data))
 
     def get_logger(self):
         return MagicMock()
@@ -74,7 +78,8 @@ def robot(module):
     node = _Node()
     tool = module.LaterTool(node)
     tool.now = 1_798_389_600.0
-    tool.book = Later("", lambda: tool.now, steady=lambda: tool.now, tell=tool._tell)
+    tool.book = Later("", lambda: tool.now, steady=lambda: tool.now, tell=tool._tell, people=tool.people.names)
+    tool.listen()
     return node, tool
 
 
@@ -139,11 +144,36 @@ def test_the_deeds_of_the_checks_do_not_go_to_the_battle(robot):
     assert [deed["text"] for deed in json.loads(lists[-1])] == ["выключить чайник"]
 
 
+PEOPLE = json.dumps({"version": 1, "people": [{"name": "Маша", "aliases": []}]}, ensure_ascii=False)
+DINNER = {"do": "remind", "when": "когда придёт Маша", "what": "ужин в холодильнике"}
+
+
+@pytest.mark.unit
+def test_the_one_who_came_is_told_what_was_asked(robot):
+    """Диалог увидел Машу - дело уходит ему же; второй раз о ней - уже нечего."""
+    node, tool = robot
+    node.heard[people_registry.TOPIC](PEOPLE)
+    assert tool.execute(**DINNER).message == "Когда придёт Маша, передам: ужин в холодильнике."
+    for _ in range(2):
+        node.heard[meet_watch.TOPIC](Seen("Маша", (), 600.0, 1.0).wire())
+    assert [heard(line).say for line in node.topics[later_turns.TOPIC].sent] == ["Маша, просили передать: ужин в холодильнике."]
+
+
+@pytest.mark.unit
+def test_a_stranger_and_a_broken_line_are_not_masha(robot):
+    node, tool = robot
+    node.heard[people_registry.TOPIC](PEOPLE)
+    assert "в лицо я этого человека пока не знаю" in tool.execute(**{**DINNER, "when": "когда встретишь Степаныча"}).message
+    for line in (Seen("Маша", (), 600.0, 1.0).wire(), "", "не JSON", "{}"):
+        node.heard[meet_watch.TOPIC](line)
+    assert later_turns.TOPIC not in node.topics and len(tool.book.items) == 1
+
+
 @pytest.mark.unit
 def test_a_refusal_is_a_phrase_not_an_error(robot):
     _, tool = robot
-    reply = tool.execute(do="remind", when="когда придёт Маша", what="поздороваться")
-    assert (reply.success, reply.error) == (False, "later_event") and reply.data["summary"].startswith("Ждать")
+    reply = tool.execute(do="act", when="когда Маша уйдёт", what="выключи музыку", promise="выключу музыку")
+    assert (reply.success, reply.error) == (False, "later_event") and reply.data["summary"].startswith("Такого я не замечу")
 
 
 @pytest.mark.unit

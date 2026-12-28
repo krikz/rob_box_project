@@ -9,14 +9,21 @@
 
 На проводе зарядки (``charging``) отложенную поездку робот не начинает, а говорит, что пора. Дела проверок - e2e и стенда HIL - в бой
 не переходят (:meth:`LaterTool.trial`).
+
+«Когда придёт Маша, передай ей…»: кого робот видит и узнал по голосу, говорит диалог темой :data:`MET_TOPIC` (:meth:`LaterTool.on_met`).
+Знает ли он Машу в лицо - из темы имён (``people_registry``): не знает - так и скажет, ставя дело.
 """
 
-from typing import Any, Callable, List
+from typing import Any, Callable, Iterable, List
 
-from rob_box_dialog.later import Later
+from rob_box_dialog.later import Due, Later
+from rob_box_dialog.later_wait import seen_of
 from rob_box_dialog_host.later_registry import TOPIC as PLAN_TOPIC
 from rob_box_dialog_host.later_turns import TOPIC
+from rob_box_dialog_host.meet_watch import TOPIC as MET_TOPIC
 from rob_box_dialog_host.now_section import robot_zone
+from rob_box_dialog_host.people_registry import TOPIC as PEOPLE_TOPIC
+from rob_box_dialog_host.people_registry import PeopleRegistry
 
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType, shared_publisher
 
@@ -32,7 +39,8 @@ class LaterTool(MCPTool):
 
     def __init__(self, node: Any = None, path: str = "", charging: Callable[[], bool] = lambda: False) -> None:
         super().__init__(node)
-        self.book = Later(path, zone=robot_zone(), log=self.log_info, tell=self._tell, charging=charging)
+        self.people = PeopleRegistry()
+        self.book = Later(path, zone=robot_zone(), log=self.log_info, tell=self._tell, charging=charging, people=self.people.names)
 
     @property
     def name(self) -> str:
@@ -53,15 +61,18 @@ class LaterTool(MCPTool):
     @property
     def description(self) -> str:
         return (
-            "Дела на потом: таймер, напоминание и любая просьба не на сейчас, а на срок: «через пять минут поезжай в "
-            "столовую», «в три часа включи музыку», «каждые десять минут объезжай этаж», «напомни через час "
-            "выключить духовку», «разбуди в семь», «поставь таймер на пять минут». Зови его вместо самой поездки или "
+            "Дела на потом: таймер, напоминание и любая просьба не на сейчас, а на срок или до встречи с человеком: "
+            "«через пять минут поезжай в столовую», «в три часа включи музыку», «каждые десять минут объезжай "
+            "этаж», «напомни через час выключить духовку», «разбуди в семь», «поставь таймер на пять минут», «когда "
+            "придёт Маша, передай ей, что ужин в холодильнике», «когда встретишь Степаныча, спроси, где ключи», "
+            "«когда я вернусь, напомни про цветы», «скажи, если кто войдёт». Зови его вместо самой поездки или "
             "музыки: в срок робот сделает это сам. «Постой в холле десять минут и вернись» - поездка в холл, за ней "
             "act «через 10 минут»: после поездки срок идёт с приезда. Запланированное видно в planned: «хватит», "
             "«больше не надо», «я передумал» о нём - cancel, «давай лучше раз в час», «в восемь», «добавь пять "
             "минут» - move, сколько осталось - list. Без этого тула словами не обещай: не сделаешь. Времени не "
-            "назвали - спроси, не выдумывай. Ждать события («когда придёт Маша», «если кто войдёт», «следи за "
-            "дверью») робот не умеет - так и скажи, не обещай. На когда поставлено, скажет код: сам не пиши."
+            "назвали - спроси, не выдумывай. Из событий робот замечает одно - пришёл человек: узнаёт в лицо и по "
+            "голосу. Других («когда закипит чайник», «когда Маша уйдёт») ждать не умеет - так и скажи, не обещай. "
+            "На когда поставлено, скажет код: сам не пиши."
         )
 
     @property
@@ -73,10 +84,12 @@ class LaterTool(MCPTool):
                 required=True,
                 enum=["remind", "act", "timer", "list", "move", "cancel"],
                 description=(
-                    "remind - сказать человеку в срок, что сделать ему: «напомни через час позвонить, а в девять выключить "
-                    "свет» - два remind; act - самому сделать в срок: поехать, включить, рассказать, спросить, "
-                    "поздравить, позвать; timer - сообщить, что время вышло; list - что запланировано и сколько осталось; "
-                    "move - другой срок тому, что уже запланировано; cancel - отменить."
+                    "remind - сказать человеку в срок, что сделать ему: «напомни через час позвонить, а в девять "
+                    "выключить свет» - два remind; передать слова тому, кто придёт, и сообщить, что он пришёл, - "
+                    "тоже remind; act - самому сделать в срок: поехать, включить, рассказать, спросить, "
+                    "поздороваться, поздравить, позвать; timer - сообщить, что время вышло; list - что "
+                    "запланировано и сколько осталось; move - другой срок тому, что уже запланировано; cancel - "
+                    "отменить."
                 ),
             ),
             MCPToolParameter(
@@ -84,10 +97,12 @@ class LaterTool(MCPTool):
                 type="string",
                 required=False,
                 description=(
-                    "Срок словами человека, по-русски: «через 20 минут», «в три часа», «завтра в 7 утра», «в пятницу "
-                    "в 18:30», «каждый день в 21:00», «по будням в 9 утра», «каждые 10 минут», «каждый час до "
-                    "18:00». День и часть суток сам не добавляй. У timer - на сколько: «5 минут». У move - новый "
-                    "срок или «ещё 5 минут», «на час раньше». У cancel - только если назвали."
+                    "Срок словами человека, по-русски: «через 20 минут», «в три часа», «завтра в 7 утра», «в "
+                    "пятницу в 18:30», «каждый день в 21:00», «по будням в 9 утра», «каждые 10 минут», «каждый час "
+                    "до 18:00». День и часть суток сам не добавляй. Или кого ждать, по имени: «когда придёт Маша», "
+                    "«когда встретишь Степаныча», «когда я вернусь», «когда кто-нибудь придёт». У timer - на "
+                    "сколько: «5 минут». У move - новый срок или «ещё 5 минут», «на час раньше». У cancel - только "
+                    "если назвали."
                 ),
             ),
             MCPToolParameter(
@@ -95,10 +110,10 @@ class LaterTool(MCPTool):
                 type="string",
                 required=False,
                 description=(
-                    "Без времени. remind - что напомнить: «выключить духовку», «пора вставать». act - просьба, как "
-                    "её сказали бы в тот момент: «поезжай в столовую», «включи музыку». timer - для чего, если "
-                    "сказали: «для пиццы». cancel и move - слова дела: «таймер», «столовая», «про врача»; «все» - "
-                    "только если просят отменить всё."
+                    "Без времени. remind - что напомнить: «выключить духовку», «пора вставать»; что передать: «ужин "
+                    "в холодильнике». act - просьба, как её сказали бы в тот момент: «поезжай в столовую», «включи "
+                    "музыку», «спроси, где ключи». timer - для чего, если сказали: «для пиццы». cancel и move - "
+                    "слова дела: «таймер», «столовая», «про врача»; «все» - только если просят отменить всё."
                 ),
             ),
             MCPToolParameter(
@@ -106,8 +121,8 @@ class LaterTool(MCPTool):
                 type="string",
                 required=False,
                 description=(
-                    "Только для act: то же от первого лица: «поеду в столовую», «включу музыку»; у повтора - «буду "
-                    "объезжать этаж»."
+                    "Только для act: то же от первого лица: «поеду в столовую», «включу музыку», «спрошу, где "
+                    "ключи»; у повтора - «буду объезжать этаж»."
                 ),
             ),
         ]
@@ -125,32 +140,53 @@ class LaterTool(MCPTool):
         """Режим e2e владельца включили или выключили (``mcp_server._apply_e2e_mode``)."""
         self.book.trial(on)
 
-    def tick(self) -> None:
-        """Чей срок подошёл - диалогу. Слушать ещё некому (диалог перезапускается) - дело ждёт."""
-        if not self.book.items:
-            return
+    def listen(self) -> None:
+        """Кто пришёл и кого робот знает в лицо - от диалога и зрения."""
         from std_msgs.msg import String  # noqa: PLC0415 - ROS-типы только в рантайме узла
 
-        publisher = shared_publisher(self.node, String, TOPIC, 10)
-        if not publisher.get_subscription_count():
-            return
-        for due in self.book.tick():
+        self.node.create_subscription(String, MET_TOPIC, self.on_met, 10)
+        self.node.create_subscription(String, PEOPLE_TOPIC, lambda message: self.people.feed(message.data), _latched())
+
+    def tick(self) -> None:
+        """Чей срок подошёл - диалогу. Слушать ещё некому (диалог перезапускается) - дело ждёт."""
+        if self.book.items and self._publisher().get_subscription_count():
+            self._send(self.book.tick())
+
+    def on_met(self, message: Any) -> None:
+        """Диалог увидел или услышал человека: дела до этой встречи - ему же."""
+        seen = seen_of(message.data)
+        if seen is not None:
+            self._send(self.book.met(seen))
+
+    def _send(self, dues: Iterable[Due]) -> None:
+        from std_msgs.msg import String  # noqa: PLC0415
+
+        for due in dues:
             message = String()
             message.data = due.wire()
-            publisher.publish(message)
-            self.log_info(f"⏰ [later] срок: {due.kind} → {due.chat or 'голос'}")
+            self._publisher().publish(message)
+            self.log_info(f"⏰ [later] {'встреча' if due.met else 'срок'}: {due.kind} → {due.chat or 'голос'}")
+
+    def _publisher(self) -> Any:
+        from std_msgs.msg import String  # noqa: PLC0415
+
+        return shared_publisher(self.node, String, TOPIC, 10)
 
     def _tell(self, deeds: str) -> None:
         """Список сменился - диалогу; перезапущенный голос получит его сразу."""
         if self.node is None:
             return
-        from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy  # noqa: PLC0415
         from std_msgs.msg import String  # noqa: PLC0415
 
-        latched = QoSProfile(reliability=ReliabilityPolicy.RELIABLE, depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         message = String()
         message.data = deeds
-        shared_publisher(self.node, String, PLAN_TOPIC, latched).publish(message)
+        shared_publisher(self.node, String, PLAN_TOPIC, _latched()).publish(message)
 
 
-__all__ = ["LaterTool", "PLAN_TOPIC", "TICK_S", "TOPIC"]
+def _latched() -> Any:
+    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy  # noqa: PLC0415
+
+    return QoSProfile(reliability=ReliabilityPolicy.RELIABLE, depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+
+
+__all__ = ["LaterTool", "MET_TOPIC", "PEOPLE_TOPIC", "PLAN_TOPIC", "TICK_S", "TOPIC"]

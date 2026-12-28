@@ -13,7 +13,8 @@ Executor → respond``, :class:`rob_box_dialog.turn.TurnEngine`); транспо
   (hold/resume/reset), ``/vision/hailo/events`` (встреча лицом и ``FaceSightings``, ``core.dialog_v2_parity``, #3912),
   ``/dialog/later`` и ``/dialog/later/list`` (дела на потом: чей срок подошёл и что запланировано, ADR-0182);
 * публикации: latched ``/dialog/session``, ``/dialog/turn_event`` и рефлексы, ``/dialog/intent``, ``/dialog/plan_event``
-  (через ``plan_host``), речь — ``speech_client``; ``ActionRequest`` не публикуется (подписчика нет, см. ports);
+  (через ``plan_host``), ``/dialog/met`` (кто рядом - делам до встречи, ``core.meet_feed``), речь — ``speech_client``;
+  ``ActionRequest`` не публикуется (подписчика нет, см. ports);
 * latched ``/voice/llm_status`` и ``/voice/wake_words`` (экран ТАРС, #3912);
 * таймеры: стартовая фраза (один раз), TTL кадров сцен (1 с), переиздание состояния LLM-провайдеров (2 с);
   дедлайн хода — в ``turn.py``.
@@ -72,6 +73,7 @@ from rob_box_dialog import face_group
 from rob_box_dialog import knowledge as kn
 from rob_box_dialog import stop_talk
 from rob_box_dialog.address import (
+    ASK_REPLY,
     BARE_WAKE,
     HELD,
     Addressed,
@@ -97,7 +99,7 @@ from rob_box_dialog.scenes import HOLD, RESET, RESUME, SceneDirector, apply_cont
 from rob_box_dialog.session import SceneFrame, Session
 from rob_box_dialog.shift_log import ShiftLog
 from rob_box_dialog.speaker_adapter import confident_name, named_self, speaker_ref
-from rob_box_dialog.turn import TurnEngine, host_sections, note_late, say_late
+from rob_box_dialog.turn import TurnEngine, host_sections, name_answered, note_late, say_late
 from rob_box_dialog.turn_log import TurnLog
 from rob_box_dialog.voice_warmth import WarmVoices
 from rob_box_dialog.way_back import WayBack
@@ -137,7 +139,7 @@ from rob_box_voice.observability import is_metrics_enabled, start_metrics_server
 from . import robot_profile
 from .core import chat_reply
 from .core import dialog_v2_parity as parity
-from .core import early_answer, echo_window, greeting_window, identity_question, mind_feed, plan_host, task_board
+from .core import early_answer, echo_window, greeting_window, identity_question, meet_feed, mind_feed, plan_host, task_board
 from .core import registry_feeds
 from .core.backlog_voice import note_backlog_voice
 from .core.chat_stop import TurnSteps, interrupt_chat, on_chat_stop, on_motion_stop
@@ -332,15 +334,16 @@ async def in_tool_turn(context: Mapping[str, Any], work: Awaitable[Any]) -> Any:
 
 
 def voice_turn_context(
-    speakers: Any, uid: str, text: str, wake_words: Optional[Sequence[str]] = None
+    speakers: Any, uid: str, text: str, wake_words: Optional[Sequence[str]] = None, named: str = ""
 ) -> Dict[str, Any]:
     """Контекст хода голосом для MCP-тулов (``tool_turn_context``): реплика и её id, а для гейта ``register_speaker``
     (#2925, ADR-0127 §8) - как человек назвал себя в реплике (``self_intro_name``, код по её словам) и кем голос ЭТОЙ
     реплики уверенно узнан (``known_speaker_name``, из реестра биометрии по ``utterance_id``, читается при вызове тула:
     биометрия приходит, пока идёт LLM). Без этого гейт в v2 молчал и «запомни, что Саша любит чай» голосом Нины
-    переименовывало бы живой профиль (#4054). Ход чата Telegram ключей гейта не получает: диктора-голоса у него нет."""
+    переименовывало бы живой профиль (#4054). Ход чата Telegram ключей гейта не получает: диктора-голоса у него нет.
+    ``named`` - имя в ответ на «Как тебя зовут?» дел на потом: голое «Саша» - тоже представление (ADR-0182)."""
     context: Dict[str, Any] = {"utterance_id": uid or None, "heard_text": text}
-    intro = named_self(text, wake_words=wake_words)
+    intro = named_self(text, wake_words=wake_words) or named
     if intro:
         context["self_intro_name"] = intro
     if uid:
@@ -765,6 +768,7 @@ class DialogNode(Node):
         self._later = LaterTurns(lambda: self._engine, functools.partial(later_turn, self),
                                  SimpleNamespace(run=functools.partial(later_chat_turn, self)), self.get_logger().info,
                                  moving=lambda: self._trip_left.meters() is not None)
+        self._meets = meet_feed.watch(self)  # кого видит и слышит - делам «когда придёт Маша…» (ADR-0182)
         self._subscribe()
         # Паритет с v1 (#3912): статус LLM/вейков для ТАРС, приветствие по встрече лицом, стартовая фраза.
         self._tars_status_feeds = parity.start_v2_status_feeds(self, String)
@@ -836,10 +840,12 @@ class DialogNode(Node):
                 f"[backlog] accumulated reason={decision.reason} entries=" f"{self._backlog.background_phrases(now)}"
             )
             return
-        self._later.heard()
+        self._later.heard(reply=decision.source == ASK_REPLY)
+        meet_feed.on_reply(self, decision)  # что ответил тот, кого просили спросить (ADR-0182)
         greeting = greeting_window.take_reply(self, decision.source, heard)
         self._interrupt(decision.text, uid, "utterance")
-        context = voice_turn_context(self._speakers, uid, decision.text, self._wake)
+        named = name_answered(self._engine, decision.source, decision.text)
+        context = voice_turn_context(self._speakers, uid, decision.text, self._wake, named)
         turn = in_tool_turn({**context, **recited_context(self)}, self._turn(decision, greeting, snap.epoch))
         self.last_turn = self._turns.add(asyncio.run_coroutine_threadsafe(turn, self._loop), uid)
 
@@ -916,6 +922,7 @@ class DialogNode(Node):
             self._speakers.submit(msg.utterance_id, data)
             note_backlog_voice(self, msg.utterance_id, data)  # фраза в бэклоге: кто сказал её (#3767, #3892)
             self._warm.note(data)  # сколько реплик у голоса без имени (voice_warmth)
+            self._meets.voice(confident_name(data) or "")
         self._session.set_speaker(speaker_ref(data, now=time.time(), prev=self._session.snapshot.speaker))
 
     def _on_speech_event(self, msg: Any) -> None:

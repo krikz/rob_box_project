@@ -34,6 +34,9 @@
 * :data:`LATER_TOPIC` - издатель ``mcp_server`` (тул ``later``), по событию. Ход начинает ``rob_box_dialog_host.later_turns``;
 * :data:`LATER_PLAN_TOPIC` - он же, весь список при каждом изменении, ``TRANSIENT_LOCAL``: на «больше не надо» и «сколько
   осталось?» ход знает, что запланировано (``rob_box_dialog_host.later_registry``).
+
+Обратно, от диалога тулу ``later``, идёт ``/dialog/met`` - кого робот видит и слышит, пока ждёт встречи: «когда придёт Маша, передай
+ей…» (``core.meet_feed``, ``rob_box_dialog_host.meet_watch``).
 """
 
 from __future__ import annotations
