@@ -143,7 +143,7 @@ def test_the_deeds_of_the_checks_do_not_go_to_the_battle(robot):
 def test_a_refusal_is_a_phrase_not_an_error(robot):
     _, tool = robot
     reply = tool.execute(do="remind", when="когда придёт Маша", what="поздороваться")
-    assert (reply.success, reply.error) == (False, "later_no_time") and reply.data["summary"].startswith("Не понял")
+    assert (reply.success, reply.error) == (False, "later_event") and reply.data["summary"].startswith("Ждать")
 
 
 @pytest.mark.unit
