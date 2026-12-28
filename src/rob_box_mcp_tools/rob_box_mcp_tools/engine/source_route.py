@@ -45,10 +45,18 @@ STYLE_CACHE = "style_cache"
 #: тысячи треков), а не это число. Было 200 «с запасом» при девяти треках 13.10; 11.12 в кэше 267, каверы от 13.10 в
 #: двести последних по дате создания не попали - и путь заказал лежащий на диске кавер заново за 12 кредитов.
 CACHE_LIMIT = 100000
-#: Настроение заказа -> стиль, когда жанр не назван. «Включи что-нибудь спокойное» играло клуб на 122 удара в минуту
-#: (робот, 28.12.2026): настроение меняло только энергию трека, а в кэше лежал «Ночной спокойный лаунж». Спокойный
-#: стиль - тот же, в который уходит сет по просьбе «помягче».
-MOOD_STYLES: Mapping[str, str] = {"calm": kn.SET_VIBES["softer"].style}
+#: Настроение заказа -> стили сочинённого раньше, когда жанр не назван. Робот, 28.12.2026: «что-нибудь спокойное» играло
+#: клуб на 122 удара в минуту, «весёлую музыку» - скрипичное соло на 60, а в кэше лежали и лаунж, и чиптюн: настроение
+#: меняло только энергию своего синта. Спокойный стиль - тот же, в который уходит сет по просьбе «помягче».
+CALM = "calm"
+MOOD_STYLES: Mapping[str, Tuple[str, ...]] = {
+    CALM: (kn.SET_VIBES["softer"].style,),
+    "groove": ("club", "breaks", "synthwave", "dnb"),
+    "bright": ("club", "chiptune", "synthwave", "breaks", "rock"),
+    "playful": ("chiptune", "club", "breaks", "rock"),
+    "dark": ("rave", "synthwave", "metal", "dnb"),
+    "epic": ("orchestral", "rock", "metal"),
+}
 
 
 def _hours_ago(stamp: Optional[str], now: datetime) -> Optional[float]:
@@ -63,13 +71,17 @@ def _hours_ago(stamp: Optional[str], now: datetime) -> Optional[float]:
 
 
 def in_mood(ask: SourceAsk, ctx: SourceContext, mood: Optional[str]) -> Tuple[SourceAsk, SourceContext]:
-    """Просьба без жанра, пути и движка («что-нибудь спокойное») играет сочинённое раньше в стиле настроения. Нет
-    такого в кэше - просьба как была: синт этот стиль не играет (``synth_fit``), а платить за новое не просили."""
-    style = MOOD_STYLES.get(mood or "", "")
-    if not style or not ask.plain or ask.engine or ask.tweak:
+    """Просьба без жанра, пути и движка («что-нибудь весёлое»): из сочинённого раньше - только то, что под настроение.
+    Спокойного свой синт не играет (``synth_fit`` лоуфая), и платить за новое не просили: есть в кэше спокойное -
+    играет оно, нет - просьба как была."""
+    styles = MOOD_STYLES.get(mood or "", ())
+    if not styles or not ask.plain or ask.engine or ask.tweak:
         return ask, ctx
-    calm = replace(ask, genre=style)
-    return (calm, ctx.without_generate(THEME_CACHE)) if set_cache(calm, ctx) else (ask, ctx)
+    fit = replace(ctx, cache=tuple(track for track in ctx.cache if track.style_key in styles))
+    if mood != CALM:
+        return ask, fit
+    calm = replace(ask, genre=styles[0])
+    return (calm, fit.without_generate(THEME_CACHE)) if set_cache(calm, fit) else (ask, ctx)
 
 
 def cache_track(row: Any, now: datetime) -> CacheTrack:
