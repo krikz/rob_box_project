@@ -427,16 +427,17 @@ def test_telegram_agent_may_write_text_beside_actions_personality_may_not() -> N
     """PR-12a (#3706): мост проверяет команду для своего агента — у телеграма ``speech`` при действиях — текст в чат
     (законно), у Личности — нарушение ``speech_with_actions`` (§4.1). Цепочка телеграма — ``wrapper_for(agent=)``.
 
-    Громкое действие — ``stop_music``: с #5020 ``play_sound`` тихий, речь Личности рядом с ним законна
-    (звук слышен сам, звукоподражание успеха больше не затирает слова).
+    Громкое действие — ``set_music_volume``: с #5020 ``play_sound`` тихий, речь Личности рядом с ним законна
+    (звук слышен сам, звукоподражание успеха больше не затирает слова); с ядра 0.7.364 и ``stop_music`` не пример —
+    о его исходе говорит код, слова рядом уходят в ``dropped`` без повтора (``knowledge.SPOKEN_OUTCOME_TOOLS``).
     """
-    loud = [{"tool": "stop_music", "args": {}}]
+    loud = [{"tool": "set_music_volume", "args": {"action": "louder"}}]
     reply = LLMResponse(tool_calls=(_command_call(speech="Включаю.", actions=loud),))
-    assert cb.judge(reply, ["stop_music"]).reason == kn.VIOLATION_SPEECH_WITH_ACTIONS
-    chat = cb.judge(reply, ["stop_music"], agent=kn.TEXT_CHANNEL_AGENT)
-    assert chat.speech == "Включаю." and [a.tool for a in chat.actions] == ["stop_music"]
+    assert cb.judge(reply, ["set_music_volume"]).reason == kn.VIOLATION_SPEECH_WITH_ACTIONS
+    chat = cb.judge(reply, ["set_music_volume"], agent=kn.TEXT_CHANNEL_AGENT)
+    assert chat.speech == "Включаю." and [a.tool for a in chat.actions] == ["set_music_volume"]
     wrapped = cb.wrapper_for(agent=kn.TEXT_CHANNEL_AGENT)(_Inner(DEEPSEEK_CAPS, [reply]))
-    assert wrapped._judged(reply, ["stop_music"]).speech == "Включаю."
+    assert wrapped._judged(reply, ["set_music_volume"]).speech == "Включаю."
     quiet = LLMResponse(tool_calls=(_command_call(speech="Включаю.", actions=SOUND),))
     personality = cb.judge(quiet, ["play_sound"])
     assert isinstance(personality, Command) and personality.speech == "Включаю."
