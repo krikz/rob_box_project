@@ -215,10 +215,10 @@ def test_the_node_does_not_wait_for_the_model(monkeypatch):
 
 # --- имя знакомого от своего распознавания (core/own_names.py) ---
 
-#: Слова записи из ролика владельца 28.12.2026: облако - «лейтенанта», GigaAM - «литвина».
-CLIP_OWN = "робот когда увидишь литвина передай привет"
+#: Как в ролике владельца 28.12.2026: облако - «лейтенанта» на месте фамилии, GigaAM - фамилия (здесь выдуманная).
+CLIP_OWN = "робот когда увидишь лотмана передай привет"
 CLIP_CLOUD = "робот когда увидишь лейтенанта передай привет"
-PEOPLE = '{"version": 1, "stamp": 0, "people": [{"name": "Литвин", "aliases": []}, {"name": "Денчик"}]}'
+PEOPLE = '{"version": 1, "stamp": 0, "people": [{"name": "Лотман", "aliases": []}, {"name": "Дениска"}]}'
 
 
 def _named(own, robot, text):
@@ -235,10 +235,10 @@ def test_a_known_name_comes_from_the_own_recognizer_and_only_counts_reach_the_jo
     own.people.feed(PEOPLE)
     robot = node(own)
     beside(robot, CLOCK)
-    assert _named(own, robot, CLIP_CLOUD) == "робот когда увидишь Литвина передай привет"
+    assert _named(own, robot, CLIP_CLOUD) == "робот когда увидишь Лотмана передай привет"
     [line] = _name_lines(robot)
     assert line.startswith("👂 [own-name] имён от своего распознавания: 1, ждал ") and line.endswith(" мс")
-    assert all(word not in str(robot.get_logger().mock_calls) for word in ("литвин", "Литвин", "лейтенант"))
+    assert all(word not in str(robot.get_logger().mock_calls) for word in ("лотман", "Лотман", "лейтенант"))
 
 
 def test_the_own_recognizer_is_awaited_no_longer_than_the_limit(heard, monkeypatch):
@@ -289,6 +289,6 @@ def test_the_names_of_known_people_come_from_the_face_gallery_topic(monkeypatch)
         string_type, topic, feed, qos = robot.create_subscription.call_args.args
         assert (string_type, topic, qos) == ("String", "/perception/people/names", "latched")
         feed(SimpleNamespace(data=PEOPLE))
-        assert own.people.names() == ("Литвин", "Денчик")
+        assert own.people.names() == ("Лотман", "Дениска")
     finally:
         own._pool.shutdown(wait=True)
