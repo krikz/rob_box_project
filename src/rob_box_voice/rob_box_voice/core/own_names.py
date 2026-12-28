@@ -96,18 +96,25 @@ def fix(cloud: str, own: str, known: Optional[Sequence[str]]) -> Tuple[str, int]
     ours = [plain for _index, plain in kept]
     theirs_tokens = [token for token in own.split() if _plain(token)]
     theirs = [_plain(token) for token in theirs_tokens]
-    changed = 0
-    for tag, first, last, other_first, other_last in SequenceMatcher(None, ours, theirs, autojunk=False).get_opcodes():
-        if tag != "replace" or last - first != 1 or other_last - other_first != 1:
-            continue
-        if not _anchored(ours, theirs, first, other_first):
-            continue
-        word, heard = ours[first], theirs[other_first]
-        if _odd(word, known) and known_person(heard, known) and _like(word, heard):
-            index = kept[first][0]
-            tokens[index] = _put(tokens[index], theirs_tokens[other_first])
-            changed += 1
-    return (" ".join(tokens), changed) if changed else (cloud, 0)
+    places = [(first, other) for first, other in _swaps(ours, theirs) if _heard_name(ours[first], theirs[other], known)]
+    for first, other in places:
+        index = kept[first][0]
+        tokens[index] = _put(tokens[index], theirs_tokens[other])
+    return (" ".join(tokens), len(places)) if places else (cloud, 0)
+
+
+def _swaps(ours: List[str], theirs: List[str]) -> List[Tuple[int, int]]:
+    """Места, где одно слово облака заменено одним словом своего распознавания, а сосед совпал."""
+    return [(first, other_first)
+            for tag, first, last, other_first, other_last
+            in SequenceMatcher(None, ours, theirs, autojunk=False).get_opcodes()
+            if tag == "replace" and last - first == 1 and other_last - other_first == 1
+            and _anchored(ours, theirs, first, other_first)]
+
+
+def _heard_name(word: str, heard: str, known: Sequence[str]) -> bool:
+    """Облако услышало не имя, своё на том же месте - знакомого, и на слух слова похожи."""
+    return _odd(word, known) and known_person(heard, known) and _like(word, heard)
 
 
 def _anchored(ours: List[str], theirs: List[str], first: int, other_first: int) -> bool:
