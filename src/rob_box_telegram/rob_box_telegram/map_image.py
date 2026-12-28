@@ -1,49 +1,56 @@
 """Карта робота картинкой: решётка RTAB-Map (``nav_msgs/OccupancyGrid``) - PNG.
 
-Для /photo_map и «покажи карту» (``camera_photo``).
+Для /photo_map и «покажи карту» (``camera_photo``). PNG пишет сам: numpy и zlib, без Pillow -
+его нет в окружении тестов бота.
 """
 
 from __future__ import annotations
 
-import io
+import math
+import struct
+import zlib
 
 import numpy as np
-from PIL import Image
+
+#: Короткая сторона картинки - не меньше, длинная - не больше, пикс.
+MIN_SIDE, MAX_SIDE = 400, 1200
 
 
 def occupancy_png(grid) -> bytes:
-    """Render nav_msgs/OccupancyGrid as a PNG image.
+    """Решётка - PNG: серое - неизвестно (-1), светлое - свободно (0), тёмное - занято (100), между ними - оттенки.
 
-    Color scheme:
-        gray  — unknown (-1)
-        white — free (0)
-        black — occupied (100)
-    """
-    h = grid.info.height
-    w = grid.info.width
+    В ROS ось y смотрит вверх - картинку переворачиваем. Маленькую карту увеличиваем, большую уменьшаем:
+    «пиксель» карты остаётся квадратом. Размеры не сходятся с данными - ``ValueError``."""
+    h, w = grid.info.height, grid.info.width
     data = np.array(grid.data, dtype=np.int8).reshape(h, w)
-
-    rgb = np.full((h, w, 3), 128, dtype=np.uint8)  # unknown = gray
-    rgb[data == 0] = [235, 235, 235]  # free = light
-    rgb[data == 100] = [20, 20, 20]  # occupied = dark
-    # Partial occupancy gradient
+    rgb = np.full((h, w, 3), 128, dtype=np.uint8)
+    rgb[data == 0] = (235, 235, 235)
+    rgb[data == 100] = (20, 20, 20)
     mask = (data > 0) & (data < 100)
     if mask.any():
-        vals = data[mask].astype(np.float32)
-        col = (235 - vals * 2.1).clip(0, 235).astype(np.uint8)
-        rgb[mask] = np.stack([col, col, col], axis=-1)
+        shade = (235 - data[mask].astype(np.float32) * 2.1).clip(0, 235).astype(np.uint8)
+        rgb[mask] = np.stack([shade, shade, shade], axis=-1)
+    return _png(_scaled(np.flipud(rgb)))
 
-    # ROS maps are y-up, flip for correct display
-    rgb = np.flipud(rgb)
 
-    img = Image.fromarray(rgb, mode="RGB")
-    # Scale: min 400px on the short side, max 1200px on the long side
-    min_dim, max_dim = 400, 1200
-    scale = max(min_dim / max(w, h, 1), 1.0)
-    scale = min(scale, max_dim / max(w, h, 1))
-    if abs(scale - 1.0) > 0.05:
-        img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.NEAREST)
+def _scaled(rgb: np.ndarray) -> np.ndarray:
+    """Без сглаживания: увеличить в целое число раз до ``MIN_SIDE`` по длинной стороне или прорядить до ``MAX_SIDE``."""
+    longest = max(rgb.shape[0], rgb.shape[1], 1)
+    if longest > MAX_SIDE:
+        step = math.ceil(longest / MAX_SIDE)
+        return rgb[::step, ::step]
+    times = max(1, min(MIN_SIDE // longest, MAX_SIDE // longest))
+    return rgb.repeat(times, axis=0).repeat(times, axis=1) if times > 1 else rgb
 
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    return buf.getvalue()
+
+def _png(rgb: np.ndarray) -> bytes:
+    """RGB 8 бит без фильтров строк: заголовок, сжатые строки, конец."""
+    h, w = rgb.shape[0], rgb.shape[1]
+    rows = np.concatenate([np.zeros((h, 1), dtype=np.uint8), np.ascontiguousarray(rgb).reshape(h, w * 3)], axis=1)
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
+
+    head = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    body = zlib.compress(rows.tobytes(), 6)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", body) + chunk(b"IEND", b"")
