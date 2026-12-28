@@ -151,6 +151,34 @@ def test_silence_is_counted_by_the_clock_of_the_board(monkeypatch):
     assert stand.busy(6)
 
 
+def test_a_broken_run_does_not_look_like_a_success():
+    """28.12.2026: связь оборвалась до первой проверки, а в verdict.txt стояло «Итог: FAIL — 0»."""
+    lost = talk.total([], 0, "ros2@10.1.1.22 не отвечает по ssh")
+    assert "Итог" not in lost and "вердикта нет" in lost and "не отвечает по ssh" in lost
+    assert "вердикта нет" in talk.total([], 0, ""), "ни одной проверки - тоже не успех"
+    assert "PASS 1, FAIL 1" in talk.total(["PASS", "FAIL"], 1, "связь")
+    assert talk.total(["PASS", "FAIL"], 1, "") == "Итог: FAIL — 1, PASS — 1"
+
+
+def test_a_run_cut_by_the_link_ends_with_code_two(monkeypatch, tmp_path):
+    class Cut:
+        track = [talk.Place(AT, 0.0, 0.0)]
+        owner_mode = staticmethod(lambda: "")
+        follow = close = staticmethod(lambda: None)
+        give_back = staticmethod(lambda mode: None)
+
+    def cut(stand, scene):
+        raise RuntimeError("ros2@10.1.1.22 не отвечает по ssh")
+
+    for name in ("HIL_SOUND_HOST", "HIL_SANDBOX_HOST", "HIL_SIM_PREFIX"):
+        monkeypatch.setenv(name, "x")
+    monkeypatch.setattr(talk, "Stand", lambda *_: Cut)
+    monkeypatch.setattr(talk, "play", cut)
+    monkeypatch.setattr(talk.time, "sleep", lambda _: None)
+    assert talk.main(["--out", str(tmp_path), "--scene", "стоп"]) == 2
+    assert "вердикта нет" in (tmp_path / "verdict.txt").read_text(encoding="utf-8")
+
+
 def _board(monkeypatch, *answers):
     """Плата, которая отвечает по списку: (код ssh, вывод) или исключение; возвращает число заходов."""
     calls, left = [], list(answers)
