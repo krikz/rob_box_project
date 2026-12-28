@@ -1,12 +1,17 @@
 {
-  "version": "chimera-1",
-  "sha256": "d5fc6beecb28c9bc1f70112be17e46e2cfbd5f27e55b69627d736351232f3c12",
-  "note": "Крики режима «отвечай звуками» (ADR-0175 §1.2): файлы — sound_pack/sound_answer, каталог задаёт sound_answer_clip_dir. sha256 — канона clips, не файлов.",
+  "version": "chimera-2",
+  "sha256": "630908aa006672e51d0639de277f9ca6b030147462e2e6c9419aada43574e0ef",
+  "note": "Крики режима «отвечай звуками» (ADR-0175 §1.2): файлы — sound_pack/sound_answer, каталог задаёт sound_answer_clip_dir. На ответ (role) — по два зверя. sha256 — канона clips, не файлов.",
   "clips": [
-    {"id": "bird", "file": "bird.wav", "role": "greeting"},
-    {"id": "seal", "file": "seal.wav", "role": "surprise"},
-    {"id": "elephant", "file": "elephant.wav", "role": "confirm"},
-    {"id": "alligator", "file": "alligator.wav", "role": "question"},
-    {"id": "growl", "file": "growl.wav", "role": "refuse"}
+    {"id": "bird_hello", "file": "bird_hello.wav", "role": "greeting"},
+    {"id": "bird_trill_hello", "file": "bird_trill_hello.wav", "role": "greeting"},
+    {"id": "owl_wow", "file": "owl_wow.wav", "role": "surprise"},
+    {"id": "wolf_wow", "file": "wolf_wow.wav", "role": "surprise"},
+    {"id": "dog_yes", "file": "dog_yes.wav", "role": "confirm"},
+    {"id": "goose_yes", "file": "goose_yes.wav", "role": "confirm"},
+    {"id": "cat_asks", "file": "cat_asks.wav", "role": "question"},
+    {"id": "cow_asks", "file": "cow_asks.wav", "role": "question"},
+    {"id": "bear_no", "file": "bear_no.wav", "role": "refuse"},
+    {"id": "goat_no", "file": "goat_no.wav", "role": "refuse"}
   ]
 }

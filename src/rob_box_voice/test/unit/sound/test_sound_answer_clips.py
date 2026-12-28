@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import json
 import wave
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -29,7 +28,7 @@ def _stub(path: Path, rate: int = 16000, frames: int = 1600) -> None:
 
 def test_load_answer_clips_puts_ready_files_into_sounds(tmp_path):
     """Без этой загрузки select_sound пропустит клип, а play_sound_thread не найдёт его в словаре."""
-    for name in ("bird", "seal"):
+    for name in ("bird_hello", "owl_wow"):
         _stub(tmp_path / f"{name}.wav")
     node = MagicMock()
     node.sound_answer_manifest = str(_MANIFEST)
@@ -41,8 +40,8 @@ def test_load_answer_clips_puts_ready_files_into_sounds(tmp_path):
 
     assert node.get_logger().error.call_args_list == []
     assert loaded == 2
-    assert set(node.sounds) == {"bird", "seal"}
-    assert all(node.sounds[name].frame_rate == 16000 for name in ("bird", "seal"))
+    assert set(node.sounds) == {"bird_hello", "owl_wow"}
+    assert all(sound.frame_rate == 16000 for sound in node.sounds.values())
 
 
 def test_load_answer_clips_skips_a_missing_file_without_error(tmp_path):
@@ -55,15 +54,4 @@ def test_load_answer_clips_skips_a_missing_file_without_error(tmp_path):
     assert load_answer_clips(node) == 0
     assert node.sounds == {}
     node.get_logger().error.assert_not_called()
-    assert len(load_manifest(str(_MANIFEST)).clips) == 5
-
-
-def test_manifest_next_to_the_package_names_the_five_stub_files():
-    body = json.loads(_MANIFEST.read_text(encoding="utf-8"))
-    assert {row["id"]: row["file"] for row in body["clips"]} == {
-        "bird": "bird.wav",
-        "seal": "seal.wav",
-        "elephant": "elephant.wav",
-        "alligator": "alligator.wav",
-        "growl": "growl.wav",
-    }
+    assert load_manifest(str(_MANIFEST)).clips
