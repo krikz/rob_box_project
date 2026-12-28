@@ -935,7 +935,9 @@ class MCPServer(Node):
 
         # Perception tools
         # «пришли фото», «сфотографируй нас»: живой снимок с камеры - в чат или хозяину; ядро знает тул с 0.7.345
-        self.registry.register(CameraPhotoTool(self, say=_speech_teller(self), post=_chat_post(self)))
+        self.registry.register(
+            CameraPhotoTool(self, say=_speech_teller(self), post=_chat_post(self), pose=self.map_pose_source)
+        )
         self.perception_context_tool = GetPerceptionContextTool(self)
         self.battery_tool = GetBatteryLevelTool(self)
         self.registry.register(self.perception_context_tool)

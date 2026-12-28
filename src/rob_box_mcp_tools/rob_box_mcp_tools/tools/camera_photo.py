@@ -53,10 +53,12 @@ class CameraPhotoTool(MCPTool):
         say: Optional[Callable[[str], Any]] = None,
         post: Optional[Callable[..., None]] = None,
         sleep: Callable[[float], None] = time.sleep,
+        pose: Optional[Callable[[], Any]] = None,
     ) -> None:
-        """``say`` - сказать вслух и узнать, договорено ли (``set_intro.Spoken``), ``post(чат, текст, вид)`` - в чат."""
+        """``say`` - сказать вслух и узнать, договорено ли (``set_intro.Spoken``), ``post(чат, текст, вид)`` - в чат,
+        ``pose`` - где робот на карте (``map_pose.MapPoseSource``): её бот отметит на карте."""
         super().__init__(node)
-        self._say, self._post, self._sleep = say, post, sleep
+        self._say, self._post, self._sleep, self._pose = say, post, sleep, pose
 
     @property
     def telegram_visible(self) -> bool:
@@ -114,7 +116,7 @@ class CameraPhotoTool(MCPTool):
         """``chat`` - скрытый аргумент хода: чат, откуда просят; просят вслух - пусто."""
         data = {"status": "done", "id": camera}
         if chat:  # «отправил» здесь не говорим: кадра ещё нет (как у ``person_photo``, ADR-0148)
-            data.update(photo_id=camera, photo_kind=kn.CAMERA_PHOTO_KIND, caption=CAPTIONS[camera])
+            data.update(photo_id=self._photo_id(camera), photo_kind=kn.CAMERA_PHOTO_KIND, caption=CAPTIONS[camera])
             return MCPToolResult(success=True, message="", data=data)
         if not self._bot_hears():
             refused = {"status": "rejected", "reason": NO_BOT, "summary": NO_BOT_SAID}
@@ -126,7 +128,7 @@ class CameraPhotoTool(MCPTool):
     def shoot(self, camera: str, people: bool) -> None:
         """Сняли вслух: счёт, вспышка, просьба боту. Карта - не снимок: ни счёта, ни вспышки."""
         if camera == MAP:
-            self._ask_bot(camera, caption=f"{CAPTIONS[camera]} — попросили вслух", aloud=True)
+            self._ask_bot(self._photo_id(camera), caption=f"{CAPTIONS[camera]} — попросили вслух", aloud=True)
             self.log_info("🗺 карта - хозяину")
             return
         if people:
@@ -143,6 +145,17 @@ class CameraPhotoTool(MCPTool):
                 self._ask_bot(camera, warm=True)
             self._sleep(POLL_S)
             polls += 1
+
+    def _photo_id(self, camera: str) -> str:
+        """Что просить у бота: камеру; у карты - ещё и где на ней робот, ``map:x:y:курс`` (метры и радианы
+        в кадре ``map``). Позы нет (tf не ответил) - просто карта: отметки не будет, а не будет и неправды."""
+        if camera != MAP or self._pose is None:
+            return camera
+        where = self._pose()
+        if not getattr(where, "ok", False):
+            self.log_info(f"🗺 карта без отметки: {getattr(where, 'reason', '') or 'позы нет'}")
+            return camera
+        return f"{MAP}:{where.x:.2f}:{where.y:.2f}:{where.theta:.3f}"
 
     def _ask_bot(self, camera: str, **how: Any) -> None:
         body = {"id": camera, "kind": kn.CAMERA_PHOTO_KIND, **how}
