@@ -186,7 +186,13 @@ class SoundRequestsMixin:
         self.expression_event_pub.publish(event)
 
     def _skip(self, request_id: str, trigger: str, reason: str) -> str:
-        self.get_logger().warning(f'⚠️ Звук "{trigger}" пропущен: {reason} (играет: {self.current_sound})')
+        # Канал занят - обычное дело: на ответ кодом «сделал» приходит через 30 мс после «услышал» (28.12.2026, 23 раза
+        # за пять часов). Предупреждение - когда звука нет или он сломан
+        line = f'Звук "{trigger}" пропущен: {reason} (играет: {self.current_sound})'
+        if reason in (SKIP_NOT_FOUND, SKIP_ERROR):
+            self.get_logger().warning(f"⚠️ {line}")
+        else:
+            self.get_logger().info(f"⏭️ {line}")
         self.publish_sound_event(request_id, SoundEvent.KIND_SKIPPED, trigger, reason)
         return reason
 
