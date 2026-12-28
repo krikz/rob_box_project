@@ -107,6 +107,8 @@ async def attachment_message_handler(update: Update, context: ContextTypes.DEFAU
     file = await stash_attachment(context.bot, update.message, chat_id)
     caption = (update.message.caption or "").strip()
     log_incoming(_node(context), chat_id, caption or "[вложение]", reply_to=quote_of(update.message), file=file)
+    # 👀 - как на текст: владелец видит, что вложение дошло. 28.12.2026 ролик пропал, и об этом не знал никто.
+    await _react_eyes(update)
 
 
 # ─── Text messages → forward to /voice/stt/utterance ─────────────────────────

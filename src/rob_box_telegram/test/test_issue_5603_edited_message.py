@@ -13,6 +13,7 @@ import ast
 import asyncio
 import inspect
 import unittest
+import unittest.mock
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -194,6 +195,23 @@ class _HandlerCase(unittest.TestCase):
 
     def _logged(self) -> list:
         return [call.args[0] for call in self.node.get_logger.return_value.info.call_args_list]
+
+
+class TestAttachmentHandler(_HandlerCase):
+    """Видео владельца: файл в контейнер, строка координатору с подписью, 👀 владельцу."""
+
+    def test_owner_video_reaches_the_coordinator_and_the_owner_sees_it_arrived(self) -> None:
+        stash = AsyncMock(return_value="/tmp/tg_inbox/1_10.mp4")
+        react = AsyncMock()
+        with unittest.mock.patch.object(messages, "stash_attachment", stash), \
+                unittest.mock.patch.object(messages, "_react_eyes", react):
+            asyncio.run(messages.attachment_message_handler(_update("message", **VIDEO), self.context))
+        self.assertEqual(
+            self._logged(),
+            ["📨 [tg-in] chat_id=42 coordinator=true file=/tmp/tg_inbox/1_10.mp4 "
+             "text=Клод Вектор собери из этого видео ролик"],
+        )
+        react.assert_awaited_once()
 
 
 class TestEditedMessageHandler(_HandlerCase):
