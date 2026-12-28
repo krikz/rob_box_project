@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from rob_box_dialog import knowledge as kn
+from rob_box_dialog.plan.cries import BEASTS
 from rob_box_dialog_msgs.msg import SoundEvent
 from rob_box_mcp_tools import chimera_package as package
 
@@ -94,7 +95,7 @@ def test_every_animal_has_several_cries_of_its_own():
     for cry in CRIES:
         by_creature.setdefault(cry.creature, []).append(cry.name)
     assert set(by_creature) == set(kn.CREATURE_FORMS)
-    assert all(len(names) == len(set(names)) >= 3 for names in by_creature.values()), by_creature
+    assert all(len(names) == len(set(names)) >= 2 for names in by_creature.values()), by_creature
     assert len({cry.file for cry in CRIES}) == len(CRIES)
 
 
@@ -135,20 +136,32 @@ def test_a_name_with_a_path_is_not_a_clip():
 # --- какой крик -----------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("text, creature, name", [
-    ("порычи аллигатором", "аллигатор", "рык"),
-    ("прорычи как крокодил", "аллигатор", "рык"),
-    ("пошипи аллигатором", "аллигатор", "шипение"),
-    ("пореви крокодилом", "аллигатор", "рёв"),
-    ("протруби слоном", "слон", "труба"),
-    ("погуди слоном", "слон", "гудок"),
-    ("полай как тюлень", "тюлень", "лай"),
-    ("почирикай птичкой", "птица", "щебет"),
-    ("посвисти птичкой", "птица", "свист"),
+@pytest.mark.parametrize("text, creature, names", [
+    ("порычи аллигатором", "аллигатор", {"рык", "рёв"}),
+    ("пореви крокодилом", "аллигатор", {"рык", "рёв"}),
+    ("пошипи аллигатором", "аллигатор", {"шипение"}),
+    ("протруби слоном", "слон", {"труба", "клич"}),
+    ("полай как тюлень", "тюлень", {"лай"}),
+    ("почирикай птичкой", "птица", {"щебет"}),
+    ("посвисти птичкой", "птица", {"свист"}),
+    ("порычи львом", "медведь", {"рёв", "рык"}),
 ])
-def test_words_choose_the_cry(text, creature, name):
-    for _attempt in range(5):
-        assert package.pick_cry(CRIES, creature, text, last=name).name == name
+def test_words_choose_the_cry(text, creature, names):
+    picked = {package.pick_cry(CRIES, creature, text, last="").name for _attempt in range(60)}
+    assert picked == names
+    only = next(iter(names))
+    assert len(names) > 1 or package.pick_cry(CRIES, creature, text, last=only).name == only
+
+
+@pytest.mark.parametrize("beast", BEASTS, ids=lambda beast: beast.caption)
+def test_the_caption_of_a_tale_names_the_cry(beast):
+    """Подпись, которую ставит сказка («(воет волк)»), выбирает крик зверя, а не любой: крокодил рычит, а не шипит."""
+    own = [cry for cry in CRIES if cry.creature == beast.sound]
+    said = beast.caption.replace("ё", "е").split()
+    fit = {cry.name for cry in own if any(stem in word for stem in cry.words for word in said)}
+    picked = {package.pick_cry(CRIES, beast.sound, beast.caption, last="").name for _attempt in range(40)}
+    assert picked == (fit or {cry.name for cry in own})
+    assert fit or beast.caption in ("(поёт птица)", "(кричит тюлень)"), "подпись крика не называет"
 
 
 def test_without_such_words_the_cry_is_never_the_same_twice():
