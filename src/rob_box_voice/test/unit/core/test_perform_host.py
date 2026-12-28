@@ -8,6 +8,7 @@ import asyncio
 import threading
 import time
 import types
+from pathlib import Path
 from typing import Any, Dict, List
 
 import pytest
@@ -17,7 +18,7 @@ from rob_box_dialog import knowledge as kn
 from rob_box_dialog import phrases
 from rob_box_dialog.command import Performance
 from rob_box_llm.provider import ToolResult
-from rob_box_voice.core.perform_host import RECITED_S, PerformHost, recited
+from rob_box_voice.core.perform_host import RECITED_S, PerformHost, heard, recited
 
 M = install_dialog_msgs_stub()
 #: Тип ``builtin_interfaces/Time`` той сборки сообщений, что под рукой (rosidl в CI, заглушка без ROS).
@@ -626,3 +627,40 @@ def test_a_reading_cut_short_is_still_this_song(loop):
     host.start(VERSES, "t1")
     assert host.halt() and host.block.ended
     assert recited(host) == LINES
+
+
+# --- звери в сказке подают голос: крики - из поставки робота (ADR-0175 §1.1) --------------------------------------------
+
+TALE = Performance(kind="tale", segments=("Жил-был слон Тоша.", "Пришёл к нему енот.", "И стали они дружить.", "Вот и всё."),
+                   backing="none")
+
+
+@pytest.fixture
+def cries(monkeypatch):
+    monkeypatch.setenv("CHIMERA_PACKAGE_DIR", str(Path(__file__).resolve().parents[5] / "sound_pack" / "chimera"))
+
+
+def test_the_elephant_of_the_tale_trumpets_after_its_paragraph(cries, loop):
+    host, node, _, _ = _host(loop, {})
+    host.start(TALE, "t1")
+    _read_to_the_end(host, node)
+    said = [(r.voice, r.text) for r in node.requests() if r.commit]
+    assert said == [("", TALE.segments[0]), ("крик:слон", "(трубит слон)"), *(("", line) for line in TALE.segments[1:])]
+
+
+def test_a_robot_without_cries_tells_the_tale_as_before(monkeypatch, tmp_path, loop):
+    monkeypatch.setenv("CHIMERA_PACKAGE_DIR", str(tmp_path))
+    host, node, _, _ = _host(loop, {})
+    host.start(TALE, "t1")
+    _read_to_the_end(host, node)
+    assert [r.text for r in node.requests() if r.commit] == list(TALE.segments)
+
+
+def test_a_cry_does_not_get_into_what_the_robot_said(cries, loop):
+    """«Повтори» читает сказанное вслух: подпись «(трубит слон)» в него не идёт, и песней по ней не споют."""
+    host, node, _, _ = _host(loop, {})
+    host.start(TALE, "t1")
+    _read_to_the_end(host, node)
+    told = {r.text: heard(host, r.speech_id, 99) for r in node.requests() if r.commit}
+    assert told.pop("(трубит слон)") is None and all(told.values())
+    assert recited(host) == "\n".join(TALE.segments)
