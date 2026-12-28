@@ -193,6 +193,16 @@ graph LR
 
 <!-- /services -->
 
+На той же машине стоит дверь в Telegram для домашней колонки — [`docker/site/compose.telegram-door.yaml`](../../docker/site/compose.telegram-door.yaml):
+
+<!-- services: docker/site/compose.telegram-door.yaml -->
+
+| Служба | Контейнер | Профиль | Что делает |
+|---|---|---|---|
+| `telegram-door` | `telegram-door` | — | Проброс TCP к `api.telegram.org`: из дома он не отвечает. Впускает одну колонку, видит только шифр |
+
+<!-- /services -->
+
 ### 4.5. Мониторинг
 
 [`docker/monitoring/docker-compose.yaml`](../../docker/monitoring/docker-compose.yaml), как пользоваться — [MONITORING_SYSTEM.md](../guides/MONITORING_SYSTEM.md):
