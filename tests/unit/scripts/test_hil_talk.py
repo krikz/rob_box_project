@@ -151,6 +151,44 @@ def test_silence_is_counted_by_the_clock_of_the_board(monkeypatch):
     assert stand.busy(6)
 
 
+def _board(monkeypatch, *answers):
+    """Плата, которая отвечает по списку: (код ssh, вывод) или исключение; возвращает число заходов."""
+    calls, left = [], list(answers)
+
+    def run(command, **_):
+        calls.append(command)
+        answer = left.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return talk.subprocess.CompletedProcess(command, answer[0], answer[1], b"")
+
+    monkeypatch.setattr(talk.subprocess, "run", run)
+    monkeypatch.setattr(talk.time, "sleep", lambda _: None)
+    return calls
+
+
+def test_a_dropped_link_does_not_end_the_run(monkeypatch):
+    """28.12.2026: «ros2@10.1.1.22 не отвечает по ssh» посреди поездки, а через две секунды плата отвечала."""
+    late = talk.subprocess.TimeoutExpired("ssh", 40.0)
+    calls = _board(monkeypatch, (255, b""), late, (0, b"100.5\nok\n"))
+    assert talk.Stand("sound", "sandbox", "gz").say("Робот, стоп")[0] == 100.5
+    assert len(calls) == 3
+
+
+def test_a_phrase_that_may_have_reached_the_robot_is_not_said_twice(monkeypatch):
+    calls = _board(monkeypatch, (255, b"100.5\n"))
+    with pytest.raises(RuntimeError, match="не отвечает по ssh"):
+        talk.Stand("sound", "sandbox", "gz").say("Робот, поезжай в столовую")
+    assert len(calls) == 1
+
+
+def test_a_silent_board_still_stops_the_run(monkeypatch):
+    calls = _board(monkeypatch, *[(255, b"")] * talk.SSH_TRIES)
+    with pytest.raises(RuntimeError, match="не отвечает по ssh"):
+        talk.Stand("sound", "sandbox", "gz").busy(6)
+    assert len(calls) == talk.SSH_TRIES
+
+
 def test_the_mode_of_the_owner_is_given_back(monkeypatch):
     """Утром 27.12 проверка оставила роботу чужой голос: что сцена поменяла, она и возвращает."""
     sent = []

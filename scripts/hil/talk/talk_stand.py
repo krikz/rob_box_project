@@ -59,6 +59,10 @@ HOME_S = 150.0
 QUIET_S = 6
 QUIET_LIMIT_S = 40.0
 POLL_S = 1.0
+#: Сколько раз заходить на плату, если связь оборвалась, и пауза между заходами, с. 28.12.2026 через площадку зависал
+#: примерно один заход из двенадцати, а сцена заходит десятки раз: два прогона из трёх кончились на этом.
+SSH_TRIES = 4
+SSH_PAUSE_S = 3.0
 #: Номер процесса, который читает позу модели в контейнере Gazebo.
 FOLLOWER_PID = "/tmp/hil_talk.pid"
 #: Настройка хозяина, которую меняет сцена «с подтверждением»: стенд работает на памяти робота, а не на своей.
@@ -279,16 +283,27 @@ class Stand:
         self._follower: Optional[subprocess.Popen] = None
 
     def _ssh(self, host: str, script: str, timeout_s: float) -> str:
-        done = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, "bash -s"],
-            input=script.encode("utf-8"),
-            capture_output=True,
-            timeout=timeout_s,
-            check=False,
-        )
-        if done.returncode == 255:
-            raise RuntimeError(f"{host} не отвечает по ssh")
-        return done.stdout.decode("utf-8", "replace")
+        """Сценарий на плате. Связь оборвалась раньше первой строки ответа - сценарий не начинался, заходим ещё раз.
+        Поэтому :meth:`say` первым делом печатает время: дошедшую фразу второй раз не скажем."""
+        for left in reversed(range(SSH_TRIES)):
+            try:
+                done = subprocess.run(
+                    ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, "bash -s"],
+                    input=script.encode("utf-8"),
+                    capture_output=True,
+                    timeout=timeout_s,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired as late:
+                broken, answer = True, late.stdout or b""
+            else:
+                broken, answer = done.returncode == 255, done.stdout
+            if not broken:
+                return answer.decode("utf-8", "replace")
+            if answer or not left:
+                break
+            time.sleep(SSH_PAUSE_S)
+        raise RuntimeError(f"{host} не отвечает по ssh")
 
     def follow(self) -> None:
         """Поза модели - в ``track``, раз в полсекунды, пока идёт прогон."""
