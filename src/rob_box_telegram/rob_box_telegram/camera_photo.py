@@ -16,14 +16,22 @@ from typing import Any, Dict, Optional, Tuple
 from rob_box_dialog.chats import chat_of
 
 from . import item_photo
+from .map_image import occupancy_png
 
 #: Камера тула ``camera_photo`` - параметр ноды с её темой.
 TOPICS: Dict[str, str] = {"front": "camera_topic", "ceiling": "camera_up_topic"}
+#: «Покажи карту»: последняя решётка RTAB-Map, что бот держит для /photo_map (``telegram_node.latest_map_grid``).
+MAP = "map"
+#: Всё, что тул может назвать камерой (``rob_box_mcp_tools.tools.camera_photo``).
+CAMERAS: Tuple[str, ...] = (*TOPICS, MAP)
 #: Чат хозяина в ``DialogOutput.channel_ref`` - зеркало ``rob_box_mcp_tools.tools.camera_photo.OWNER``: номера чата тул не знает.
 OWNER = "telegram:owner"
 #: Почему снимка нет - без точки в конце: её ставит ``item_photo.deliver``.
 NO_FRAME = "Снимка нет: камера не отдаёт кадр"
+NO_MAP = "Карты нет: я её ещё не построил"
+MAP_BROKEN = "Карту не получилось нарисовать"
 SENT_ALOUD = "Готово! Снимок у хозяина в Телеграме."
+SENT_ALOUD_MAP = "Готово! Карта у хозяина в Телеграме."
 
 
 def owner_chat() -> int:
@@ -40,11 +48,24 @@ def ros_fetch(node: Any, wait_s: Optional[float] = None) -> item_photo.Fetch:
     """Свежий кадр камеры; блокирует поток до ``camera_wait_s``: подписка на камеру живёт, только пока просят кадр."""
 
     def fetch(camera: str) -> Tuple[bytes, str]:
+        if camera == MAP:
+            return map_picture(node)
         topic = getattr(node, TOPICS.get(camera, ""), "")
         jpeg = node.camera_subscriptions.request(topic, node.camera_wait_s if wait_s is None else wait_s) if topic else None
         return (jpeg, "") if jpeg else (b"", NO_FRAME)
 
     return fetch
+
+
+def map_picture(node: Any) -> Tuple[bytes, str]:
+    """Карта картинкой; её ещё нет или она битая - почему."""
+    grid = getattr(node, "latest_map_grid", None)
+    if grid is None:
+        return b"", NO_MAP
+    try:
+        return occupancy_png(grid), ""
+    except (ValueError, TypeError, AttributeError):  # решётка не той формы: размеры не сходятся с данными
+        return b"", MAP_BROKEN
 
 
 async def deliver(sender: Any, chat_id: int, payload: str, node: Any) -> None:
@@ -55,4 +76,4 @@ async def deliver(sender: Any, chat_id: int, payload: str, node: Any) -> None:
         return
     trouble = await item_photo.deliver(sender, chat_id, payload, ros_fetch(node))
     if body.get("aloud"):
-        node.publish_tts(trouble or SENT_ALOUD)
+        node.publish_tts(trouble or (SENT_ALOUD_MAP if body.get("id") == MAP else SENT_ALOUD))

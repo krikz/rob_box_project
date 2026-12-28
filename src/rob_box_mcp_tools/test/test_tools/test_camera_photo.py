@@ -54,7 +54,8 @@ class Room:
         self.body = body
 
 
-@pytest.mark.parametrize("args, camera", [({}, "front"), ({"camera": "front"}, "front"), ({"camera": "ceiling"}, "ceiling")])
+@pytest.mark.parametrize("args, camera", [({}, "front"), ({"camera": "front"}, "front"), ({"camera": "ceiling"}, "ceiling"),
+                                          ({"camera": "map"}, "map")])
 def test_the_chat_gets_the_camera_and_the_caption(monkeypatch, args, camera):
     room = Room(monkeypatch)
     result = room.tool.execute(chat="telegram:7", **args)
@@ -84,6 +85,13 @@ def test_a_room_is_shot_without_a_word(monkeypatch):
     room = Room(monkeypatch)
     room.tool.execute(camera="ceiling")
     assert room.log == ["вспышка", (camera_photo.OWNER, "photo", "снимок")] and room.body["id"] == "ceiling"
+
+
+def test_the_map_aloud_is_neither_counted_nor_flashed(monkeypatch):
+    """«Покажи карту» вслух: карта - не снимок, улыбаться и ждать вспышки некому."""
+    room = Room(monkeypatch)
+    room.tool.execute(camera=camera_photo.MAP, people=True)
+    assert room.log == [(camera_photo.OWNER, "photo", "снимок")] and room.body["id"] == "map" and room.body["aloud"] is True
 
 
 def test_the_count_is_not_waited_for_forever(monkeypatch):
