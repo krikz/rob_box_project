@@ -122,6 +122,7 @@ class Ride:
     free_at: float = 0.0
     timers: Dict[str, Tuple[Any, Any]] = field(default_factory=dict)
     book: Any = None
+    plan: Any = None
     deeds: List[Any] = field(default_factory=list)
     words: str = ""
     shots: List[Tuple[str, bool]] = field(default_factory=list)
@@ -228,7 +229,7 @@ class Ride:
         ports.trip_starts = lambda: self.starts  # «поехал», на роботе - та же тема
         ports.trip_confirm = TripConfirmStore()  # спрашивать ли перед поездкой; на роботе - файл
         ports.way_back = WayBack(lambda: SPOTS.get(self.at))  # где робот стоит; на роботе - темой
-        plan = LaterRegistry(robot_zone(), self.hurry)
+        plan = self.plan = LaterRegistry(robot_zone(), self.hurry)
         ports._planned = plan.planned  # noqa: SLF001 - что запланировано, на роботе - темой
         self.book = Later("", self.hurry, robot_zone(), lambda line: self.note("дело", line), self.hurry, plan.feed, people=lambda: PEOPLE,
                           charging=lambda: self.wired, playing=lambda: self.plays)
@@ -471,6 +472,12 @@ SCENES: Mapping[str, Scene] = {
     "left": Scene("«когда все уйдут, поезжай на точку старта»", (
         (0, "Робот, поезжай в холл"), (50, "Робот, когда все уйдут, вернись на точку старта"), (62, "→ никого")),
         told("Пойму это, когда десять минут никого не увижу", came("холл", START))),
+    "word": Scene("«когда я скажу „поехали“…»: без имени стоит, по имени едет", (
+        (0, "Робот, когда я скажу поехали, поезжай в столовую"), (14, "поехали"), (20, "Робот, поехали"), (60, "Робот, забудь слово поехали")),
+        told("Только начни с имени", told("Отменил", came("столовая")))),
+    "word_calm": Scene("«на слово „смирно“ говори…» - и без имени", (
+        (0, "Робот, на слово смирно говори слушаюсь"), (14, "ну и погода сегодня"), (18, "смирно!"), (26, "Робот, отмени слово смирно")),
+        told("Слушаюсь", told("Отменил", lambda ride: not ride.gone))),
     "busy_road": Scene("срок подошёл, а робот в пути", (
         (0, "Робот, через две минуты поезжай на кухню"), (3, "Робот, а сейчас объедь столовую и холл")),
         through("столовая", "холл", "кухня")),
@@ -505,6 +512,7 @@ async def person(stand: DryStand, ride: Ride, text: str) -> None:
     now = time.time()
     heard = heard_from(stand._utterance_msg(text, now - 1.0, now, f"ride-{now:.3f}"), now=now)  # noqa: SLF001
     decision = decide_in_session(heard, stand.backlog, stand.wake, stand.session.snapshot)
+    decision = ride.plan.called(decision, heard, listens=ride.turns.listens())  # «вечеринка!» - условное слово (ADR-0182)
     if isinstance(decision, NotAddressed):
         ride.note("слух", f"не роботу: {decision.reason}")
         return

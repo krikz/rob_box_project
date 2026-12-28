@@ -294,6 +294,76 @@ def test_the_answer_to_the_question_is_told_to_the_owner(robot):
     assert [(seen["name"], seen["said"]) for seen in _met(node)] == [("Степаныч", "ключи у вахтёра")]
 
 
+def _remembers(node, **deed):
+    """В списке владельца - условное слово: диалог узнаёт о нём темой."""
+    book = Later("", tell=lambda deeds: registry_feeds.feeder(node._later_plan)(types.SimpleNamespace(data=deeds)))
+    assert book.call({"do": "act", "when": "когда я скажу «вечеринка»", "what": "включи музыку и танцуй", "promise": "включу музыку", **deed},
+                     deed.pop("chat", "")).done
+
+
+@pytest.mark.parametrize("phrase", ["Робот, вечеринка", "вечеринка!"])
+def test_the_word_brings_the_request_itself(robot, phrase):
+    """«Когда я скажу „вечеринка“, включи музыку и танцуй»: слово сказано - модель и тулы видят саму просьбу, и по имени, и без."""
+    llm = _LLM({"speech": "Лови.", "actions": [{"tool": "play_animation", "args": {"animation": "happy"}}]})
+    node = robot(voice=llm)
+    _remembers(node)
+    _hear(node, phrase)
+    node.last_turn.result(timeout=10)
+    assert "включи музыку и танцуй [сказали условное слово «вечеринка»" in llm.asked[0]
+    assert node.test_tools.calls == [("play_animation", {"heard_text": "включи музыку и танцуй", "chat": None})]
+
+
+def test_the_word_among_other_words_is_a_talk(robot):
+    llm = _LLM({"speech": "Весёлая."})
+    node = robot(voice=llm)
+    _remembers(node)
+    _hear(node, "вчера была вечеринка")
+    assert node.last_turn is None, "не роботу"
+    _hear(node, "Робот, какая была вечеринка?")
+    node.last_turn.result(timeout=10)
+    assert "условное слово" not in llm.asked[0]
+
+
+@pytest.mark.parametrize("phrase, goes", [("поехали", False), ("Робот, поехали", True)])
+def test_the_robot_does_not_move_without_its_name(robot, phrase, goes):
+    """«Поехали!» говорят и друг другу."""
+    llm = _LLM({"speech": "Еду."})
+    node = robot(voice=llm)
+    _remembers(node, when="когда я скажу «поехали»", what="поезжай в столовую")
+    _hear(node, phrase)
+    if goes:
+        node.last_turn.result(timeout=10)
+    assert (node.last_turn is not None) is goes and bool(llm.asked) is goes
+
+
+@pytest.mark.parametrize("scene, sounds", [("Silence", False), ("", True)])
+def test_the_silent_or_speaking_robot_does_not_listen_for_the_word(robot, scene, sounds):
+    """Рот заклеен - молчит; говорит сам - слово может быть его же эхом."""
+    node = robot()
+    _remembers(node)
+    if scene:
+        node._session.push_scene(scene, "user")
+    node._engine.sounding.update({"s1": node._engine._clock()} if sounds else {})
+    _hear(node, "вечеринка")
+    assert node.last_turn is None
+
+
+def test_the_word_in_the_chat_is_done_in_the_chat(robot):
+    node = robot(chat=_LLM({"speech": "Включаю.", "actions": [{"tool": "play_animation", "args": {"animation": "happy"}}]}))
+    _remembers(node)
+    node._on_chat(42, "вечеринка", 1.0, "ref")
+    node.last_chat_turn.result(timeout=10)
+    assert node.test_tools.calls[0][1] == {"heard_text": "включи музыку и танцуй", "chat": "telegram:42"} and _said(node) == []
+
+
+def test_the_chat_that_waits_for_the_word_is_told(robot):
+    """«Когда кто-нибудь скажет „пожар“, пришли мне фото» из чата, а слово прозвучало вслух: весть - владельцу списка, он - в чат."""
+    node = robot()
+    _remembers(node, when="когда кто-нибудь скажет «пожар»", what="пришли фото", chat="telegram:42")
+    _hear(node, "пожар")
+    assert [seen["name"] for seen in _met(node)] == ["*said пожар"] and node.last_turn is None
+
+
 def test_the_request_of_the_checks_does_not_wait_for_the_battle_mode(robot):
     """Со стенда просили поехать, робот был занят, а стенд выключили: настоящий робот этого не сделает."""
     llm = _LLM({"speech": "Лови."})

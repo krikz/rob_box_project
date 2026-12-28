@@ -825,6 +825,7 @@ class DialogNode(Node):
         heard = heard_from(msg, now=now, person_ref=person_ref_from(self._speakers, uid), faces=self._faces)
         snap = self._session.snapshot
         decision = decide_in_session(heard, self._backlog, self._wake, snap, greeting=greeting_window.window(self))
+        decision = meet_feed.by_word(self, decision, heard)  # «когда я скажу „вечеринка“, включи музыку» (ADR-0182)
         if isinstance(decision, NotAddressed) and decision.reason == HELD:
             self.get_logger().info("[hold] оператор держит личность — реплика не слушается")
             return
@@ -852,7 +853,7 @@ class DialogNode(Node):
     def _on_chat(self, chat_id: int, text: str, now: float, ref: str = "") -> None:
         """Реплика чата — ход телеграм-агента этого чата (не Личности); «Клод …» — никому (координатору).
         ``ref`` — ссылка на сообщение человека (``Utterance.utterance_id`` реплики из чата, #4243)."""
-        decision = self._chats.decide(chat_id, text, now)
+        decision = meet_feed.by_word(self, self._chats.decide(chat_id, text, now), chat=channel_ref(chat_id))
         if isinstance(decision, Addressed):
             interrupt_chat(self, chat_id, decision.text)
             end = chat_turn_end(self, chat_id, ref)
