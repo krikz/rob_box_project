@@ -37,6 +37,12 @@ x-container-logs: &container-logs
 # Сторож: tests/unit/docker/test_container_stop.py.
 x-stop-process-group: &stop-process-group "TINI_KILL_PROCESS_GROUP=1"
 
+# Через кого робот зовёт DeepSeek - свой основной мозг (llm_providers в dialog_node.yaml). minimax: та же DeepSeek
+# V4.1 Flash внутри подписки MiniMax, ключ MINIMAX_API_KEY, тратит недельную норму плана (решение Шифу 28.12.2026:
+# счёт DeepSeek опустел посреди дня). Назад на свой счёт DeepSeek - DEEPSEEK_VIA=deepseek в docker/sound/.env.
+# Читает ядро при старте узла (rob_box_llm.providers.deepseek), в health-alert - сторож денег (money_watch.py).
+x-deepseek-via: &deepseek-via "DEEPSEEK_VIA=${DEEPSEEK_VIA:-minimax}"
+
 services:
   # Zenoh Router Sound Pi. Вариант Б (ADR-0159 §2.2, решение Шифу В3): прямой
   # линк на Vision Pi плюс линк на Main Pi — голосовой трафик (/voice/*, TTS,
@@ -226,6 +232,7 @@ services:
       - ROBOT_TIMEZONE=${ROBOT_TIMEZONE:-Europe/Moscow}
       # Город, о котором «какая завтра погода» без места (rob_box_core.web_search); другой - в .env площадки.
       - HOME_PLACE=${HOME_PLACE:-Москва}
+      - *deepseek-via  # мозг: DeepSeek через подписку MiniMax
       # OpenAI SDK logging (set to debug for HTTP traffic dump, info for request-level, off for silent)
       - OPENAI_LOG=info
       # Executor spin diagnostics (mcp_server): logs wakeups + ready-entity distribution every ~10s.
@@ -409,6 +416,7 @@ services:
       # (PR #1618) → включаем active, чтобы супервизор применял voice_input_mode
       # (SetVoiceMode). Teleop-FSM/floors остаются Phase 2 (NOT_IMPLEMENTED).
       - AVATAR_SUPERVISOR_MODE=active
+      - *deepseek-via  # мозг ТАРС - тот же, что у голоса
       # Каталог пресетов стиля - профиль робота рядом с assistant.yaml (ADR-0167 Ш1а-2): белый список моста и промпты
       # пайплайна грипа (grip_pipeline). Без env стилей нет: грип говорит дословно.
       - ROB_BOX_VOICE_PRESETS_YAML=/config/voice_presets.yaml
@@ -763,6 +771,7 @@ services:
       # Чат владельца. Пусто — сторож красный: сообщать некому.
       - HEALTH_ALERT_CHAT_ID=${HEALTH_ALERT_CHAT_ID:-495039871}
       - HEALTH_ALERT_STATE=/state/alert_state.json
+      - *deepseek-via  # чей счёт кормит мозг: счёт DeepSeek не нужен - сторож о нём молчит
     env_file:
       - .env.secrets  # TELEGRAM_BOT_TOKEN и ключи сервисов, у которых сторож спрашивает остаток
     volumes:

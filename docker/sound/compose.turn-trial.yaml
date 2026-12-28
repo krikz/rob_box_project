@@ -59,6 +59,7 @@ x-trial-keys: &trial-keys
   DEEPSEEK_API_KEY: sk-turn-trial-not-a-key
   MINIMAX_API_KEY: turn-trial-not-a-key
   MINIMAX_GROUP_ID: turn-trial
+  DEEPSEEK_VIA: minimax  # как у робота (docker-compose.yaml)
   YANDEX_API_KEY: turn-trial-not-a-key
   YANDEX_FOLDER_ID: turn-trial
 

@@ -10,7 +10,8 @@ DeepSeek. Сторож контейнеров (``container_alert.py``) раз в
 пополнение расчёта не портит. Норма подписки обновляется сама: о ней речь, только если до обновления её не хватит.
 Расхода ещё не видно — по порогу :attr:`Service.low`. Ночью сторож ждёт утра: чинить счёт в три часа некому.
 
-Яндекса здесь нет: ключ распознавания речи счёта не видит.
+Яндекса здесь нет: ключ распознавания речи счёта не видит. Счёт DeepSeek нужен, пока робот зовёт его напрямую; через
+подписку MiniMax (``DEEPSEEK_VIA=minimax``, docker-compose.yaml) робот тратит её норму, и о DeepSeek сторож молчит.
 
     docker exec health-alert python3 /ros_scripts/health/money_watch.py     # сколько осталось сейчас
 
@@ -119,16 +120,22 @@ SERVICES: Tuple[Service, ...] = (
         "minimax", "MiniMax", "MINIMAX_API_KEY",
         "https://api.minimax.io/backend/account/token_plan/remains_percent", _week,
         lambda value: f"{value:.0f} % недельной нормы", 10.0,
-        "Это голос и мозг робота; без него он говорит голосом Яндекса.",
+        "Это голос и мозг робота; без него он говорит голосом Яндекса и понимает только простые команды.",
         "Раньше — только сменой подписки: https://platform.minimax.io",
     ),
 )
 
 
+def _spent(service: Service) -> bool:
+    """Тратит ли робот этот счёт. DeepSeek через подписку MiniMax свой счёт не трогает."""
+    return service.key != "deepseek" or os.environ.get("DEEPSEEK_VIA", "").strip().lower() != "minimax"
+
+
 def ask(service: Service, timeout: float = HTTP_TIMEOUT_S) -> Optional[Left]:
-    """Остаток сервиса; ``None`` — ключа нет, сервис не ответил или ответил непонятно. Ключ — только в заголовке."""
+    """Остаток сервиса; ``None`` — ключа нет, счёт роботу не нужен, сервис не ответил или ответил непонятно.
+    Ключ — только в заголовке."""
     key = os.environ.get(service.env, "")
-    if not key:
+    if not key or not _spent(service):
         return None
     request = urllib.request.Request(service.url, headers={
         "Authorization": f"Bearer {key}", "Accept": "application/json", "User-Agent": "rob-box-health-alert"})
