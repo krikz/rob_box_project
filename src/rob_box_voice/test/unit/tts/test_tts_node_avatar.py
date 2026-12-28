@@ -1,4 +1,4 @@
-"""Unit-тесты обратного канала ТАРС в шлем (ADR-0055, issue #1993).
+"""Unit-тесты обратного канала ТАРС в шлем (ADR-0078, issue #1993).
 
 Покрывает commit C2 из impl-плана 0055:
 
@@ -414,7 +414,7 @@ def test_tts_node_declares_avatar_topics_as_parameters():
     assert 'declare_parameter("avatar_request_topic"' in src
     assert 'declare_parameter("avatar_error_topic"' in src
     assert 'declare_parameter("avatar_control_topic"' not in src
-    # Дефолты — ровно те, что в ADR-0055 §tts_node.
+    # Дефолты — ровно те, что в ADR-0078 §2.
     assert '"/avatar/tts/audio"' in src
     assert '"/avatar/tts/request"' in src
     assert '"/avatar/tts/error"' in src

@@ -1,4 +1,4 @@
-"""ADR-0055 / issue #1993, #4252 — реплики ТАРС в шлем: ``SpeechRequest`` владельцу речи с ``sink=headset``.
+"""ADR-0078 / issue #1993, #4252 — реплики ТАРС в шлем: ``SpeechRequest`` владельцу речи с ``sink=headset``.
 
 До #4252 собственные реплики супервизора шли String JSON в ``/avatar/tts/request`` мимо владельца речи
 (``speech_owner`` отвечал ``sink_unsupported``), и конец реплики знал только старый ``/voice/tts/finished``.

@@ -1216,7 +1216,7 @@ export function bootstrap(opts: BootstrapOptions): {
       sendCmd({ cmd: "voice_mode", mode: voiceModeForToggles(), ts_ms: Date.now() });
     }
     sendCmd({ cmd: "voice_ptt_start", mode: next, ts_ms: Date.now() });
-    // ADR-0055 / issue #1993 — локальный barge-in: обрываем проигрывание
+    // ADR-0078 / issue #1993 — локальный barge-in: обрываем проигрывание
     // ТАРС в шлем ДО отправки команды на сервер. Оператор должен услышать
     // тишину раньше, чем сервер обработает STOP и перестанет слать чанки
     // в /avatar/tts/audio → ws_server.deliver_audio(stream="operator_tts").
@@ -1255,7 +1255,7 @@ export function bootstrap(opts: BootstrapOptions): {
 
   let ttsState: TtsPickerState = INITIAL_TTS_PICKER_STATE;
   const previewSink: PreviewAudioSink = createPreviewAudioSink();
-  // ADR-0055 / issue #1993 — обратный канал ТАРС в шлем. Симметричен
+  // ADR-0078 / issue #1993 — обратный канал ТАРС в шлем. Симметричен
   // previewSink, но БЕЗ UI-стейта (речь в шлем, не picker). Barge-in:
   // ``stop()`` зовётся на voice_ptt_start ДО отправки на сервер
   // (оператор должен услышать тишину раньше, чем сервер обработает STOP).
@@ -1796,7 +1796,7 @@ export function bootstrap(opts: BootstrapOptions): {
         dispatchTts({ kind: "preview_error", requestId: e.request_id, reason: e.reason });
         return true;
       }
-      // ADR-0055 / issue #1993 + ADR-0078 — обратный канал ТАРС в шлем.
+      // ADR-0078, issue #1993 — обратный канал ТАРС в шлем.
       // Каждый чанк operator_tts_audio САМОДОСТАТОЧНЫЙ: играется сразу по
       // приходу байт (ставя в очередь), НЕ ждём operator_tts_done.
       // sample_rate нужен ручной сборке AudioBuffer из int16-LE PCM.
@@ -2258,7 +2258,7 @@ export function bootstrap(opts: BootstrapOptions): {
           // AV-27: preview-аудио приходит с stream_id = 0 (control), у него
           // нет topic'а в subscribe_ack — маршрутизируем в preview-sink по
           // последней пришедшей мете preview_voice_audio.
-          // ADR-0055: оператор-канал ТАРС идёт через тот же stream_id=0;
+          // ADR-0078: оператор-канал ТАРС идёт через тот же stream_id=0;
           // каждый sink знает свой currentRequestId, поэтому «чужие»
           // чанки просто отбрасываются (sink.onChunk вернёт false).
           if (streamId === 0) {

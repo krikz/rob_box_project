@@ -1,4 +1,4 @@
-"""Unit-тесты quest_node маршрута /avatar/tts/* (ADR-0055, issue #1993).
+"""Unit-тесты quest_node маршрута /avatar/tts/* (ADR-0078, issue #1993).
 
 Покрывает commit C3 из impl-плана 0055:
 
@@ -76,7 +76,7 @@ def _make_host(*, active_sessions_count: int = 1, ws_for_session: dict | None = 
     * ``host._current_avatar_ws`` → ``None`` до первой ``request_meta``.
     * ``host._pick_active_operator_ws()`` → ``None`` если ``active_sessions_count==0``,
       иначе первый ws из ``_ws_by_session`` (имитация выбора единственной
-      активной сессии из ADR-0055 §quest_node).
+      активной сессии из ADR-0078 §2).
     * ``host.ws_server._sessions`` / ``_ws_by_session`` — dict-семантика
       (вставка, итерация по insertion order, ``list(.keys())``).
     * ``host.ws_server.get_active_sessions()`` — int.
@@ -88,7 +88,7 @@ def _make_host(*, active_sessions_count: int = 1, ws_for_session: dict | None = 
     host.ws_server._sessions = dict(sessions)
     host.ws_server._ws_by_session = {k: MagicMock(name=f"ws:{k}") for k in sessions}
     host.ws_server.get_active_sessions = MagicMock(return_value=active_sessions_count)
-    # ADR-0055 §quest_node: handler ставит request_id только после
+    # ADR-0078 §2: handler ставит request_id только после
     # удачного register_audio_session. До этого — None.
     host._current_avatar_request_id = None
     host._current_avatar_ws = None
@@ -198,7 +198,7 @@ class TestOnAvatarTtsAudio(unittest.TestCase):
         self.assertEqual(kwargs["content_type"], "audio/pcm")
         self.assertEqual(kwargs["seq"], 0)
         self.assertEqual(kwargs["total"], 0)
-        # ws передан явно (ADR-0055 §quest_node).
+        # ws передан явно (ADR-0078 §2).
         self.assertIs(kwargs["ws"], host._current_avatar_ws)
 
     def test_without_preregistration_drops(self):
