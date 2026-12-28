@@ -61,6 +61,10 @@ Parameters:
     name_tie_gap               (float) — #4156: второй профиль отстал меньше чем
                                         на столько — голос между двумя людьми не
                                         выбирает, имени нет [0.05]
+    recent_voice_window_sec    (float) — #4156: столько секунд после уверенного
+                                        узнавания короткой фразе того же человека
+                                        хватает growth_owner_min_score
+                                        (core/recent_voice.py); 0 — выключить [120.0]
     voice_model_profile        (str)   — #3999: JSON с моделью голоса и её шкалой;
                                         пусто или не открылся — resemblyzer [""]
     register_match_threshold   (float) — порог слияния при регистрации (issue
@@ -133,8 +137,8 @@ from rob_box_voice.observability import (
     start_metrics_server,
 )
 
-from .core import (addressed_voice, echo_window, epithet_exchange, forget_voice, unnamed_voice, voice_epithet,
-                   voice_model)
+from .core import (addressed_voice, echo_window, epithet_exchange, forget_voice, recent_voice, unnamed_voice,
+                   voice_epithet, voice_model)
 from .core.utterance_id import compute_utterance_id
 from .utils import speaker_embeddings as _se_mod
 from .utils.speaker_embeddings import SpeakerDatabase, SpeakerMatch
@@ -187,12 +191,7 @@ NAME_TIE_GAP: float = 0.05
 
 def _near_tie(best: SpeakerMatch, candidates: Sequence[SpeakerMatch], tie_gap: float) -> bool:
     """Есть ли профиль ДРУГОГО человека вплотную к лучшему. Безымянный считается: кто он, неизвестно; тёзка — нет."""
-    best_name = (best.name or "").strip().casefold()
-    return any(
-        best.confidence - other.confidence < tie_gap
-        for other in candidates
-        if other.speaker_id != best.speaker_id and (other.name or "").strip().casefold() != best_name
-    )
+    return best.confidence - recent_voice.rival_score(best, candidates) < tie_gap
 
 
 # Issue #2809 (продолжение) — три исхода "зоны сомнения", а не просто
@@ -448,8 +447,18 @@ def _publish_identified(
     utterance_id: Optional[str],
     elapsed: float,
 ) -> None:
-    """Результат опознания фразы (кто говорит; профилей не меняет) и вердикт в лог."""
+    """Результат опознания фразы (кто говорит; профилей не меняет) и вердикт в лог.
+
+    Имя не набрало уверенного счёта, а фраза короткая и человека узнали только что — имя подтверждает
+    ``core/recent_voice.py`` (#4156).
+    """
     name_decision = _name_decision(node, embedding, match)
+    if name_decision == NAME_CONFIDENT:
+        recent_voice.remember(node, match)
+    else:
+        familiar = recent_voice.confirmed(node, embedding, best, duration_sec)
+        if familiar is not None:
+            match, name_decision = familiar, NAME_CONFIDENT
     # Issue #3858 -- вердикт в логе строится ПОСЛЕ решения об имени и совпадает с опубликованным: харнесс
     # (must_not_identify_as, ADR-0134) читает эту строку как «кого робот опознал». Раньше строка печатала лучшего
     # кандидата до решения, и незнакомец в полосе сомнения значился «Борисом» в логе при name=None в результате.
@@ -802,6 +811,7 @@ def _persist_registration(
     self_match = node._db.identify(embedding, threshold=0.0)
     if self_match is not None:
         node._publish_result(self_match, source="register", utterance_id=utterance_id)
+        recent_voice.remember(node, self_match)
         # Issue #2747 — открываем growth-сессию: следующие реплики,
         # идущие подряд без большого разрыва (см.
         # _apply_growth_session), будут считаться принадлежащими
@@ -975,9 +985,9 @@ def _rename_by_voice(
             "utterance_id": utterance_id,
         },
     )
-    node._publish_result(
-        replace(owner, name=clean), source="register", utterance_id=utterance_id
-    )
+    renamed = replace(owner, name=clean)
+    node._publish_result(renamed, source="register", utterance_id=utterance_id)
+    recent_voice.remember(node, renamed)
     node._open_growth_session(owner.speaker_id, clean)
     node._growth_session["name"] = clean  # сессия могла быть открыта под старым именем
     return True
@@ -1120,6 +1130,7 @@ class SpeakerIdNode(Node):
         self.declare_parameter("name_confidence_band_high", 0.80)
         self.declare_parameter("name_confidence_min_gap", 0.15)
         self.declare_parameter("name_tie_gap", NAME_TIE_GAP)
+        self.declare_parameter("recent_voice_window_sec", recent_voice.WINDOW_SEC)
         self.declare_parameter("voice_model_profile", "")
         # Issue #2829 (ADR-0131 PR-2, координатор-ревью) -- нижний порог
         # для решения "эта реплика похожа на владельца growth-сессии
@@ -1241,6 +1252,9 @@ class SpeakerIdNode(Node):
             self.get_parameter("name_confidence_min_gap").value
         )
         self._name_tie_gap: float = float(self.get_parameter("name_tie_gap").value)
+        self._recent_voice_window_sec: float = float(
+            self.get_parameter("recent_voice_window_sec").value
+        )
         # Issue #2829 -- см. declare_parameter выше.
         self._growth_owner_min_score: float = float(
             self.get_parameter("growth_owner_min_score").value
@@ -2351,6 +2365,7 @@ class SpeakerIdNode(Node):
         "name_confidence_band_high": "_name_confidence_band_high",
         "name_confidence_min_gap": "_name_confidence_min_gap",
         "name_tie_gap": "_name_tie_gap",
+        "recent_voice_window_sec": "_recent_voice_window_sec",
         "register_match_threshold": None,
         # Issue #2829 -- growth-гейт форсируется на время E2E-акта тем же
         # путём (ros2 param set), что остальные калибровки этой семьи.
@@ -2608,6 +2623,7 @@ class SpeakerIdNode(Node):
                 "utterance_id": utterance_id,
             },
         )
+        recent_voice.remember(self, known)
         self._open_growth_session(known.speaker_id, known.name)
 
     def _open_growth_session(self, speaker_id: str, name: str) -> None:
