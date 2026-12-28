@@ -274,6 +274,9 @@ class TelegramNode(Node):
         self.move_duration = float(p("move_duration").value)
         self.camera_cache = CameraCache(ttl=p("camera_cache_ttl").value)
         self.latest_map_grid = self._telegram_app = None
+        #: Точки маршрута активной карты (JSON темы ``/navigation/waypoints``): их номера бот ставит
+        #: на карте («покажи карту»).
+        self.latest_waypoints = None
         # Issue #1195 — echo path (LLM replies back into the chat).
         # ``_telegram_loop`` is the asyncio loop owned by the telegram
         # thread; ``_response_queue`` is consumed by ``_chat_echo_worker``
@@ -302,6 +305,7 @@ class TelegramNode(Node):
         self.create_subscription(
             OccupancyGrid, "/rtabmap/grid_prob_map", self._on_map, _TL, callback_group=g
         )
+        self.create_subscription(String, "/navigation/waypoints", self._on_waypoints, _TL, callback_group=g)
         # ADR-0150 PR-2: тот же типизированный топик, что у stt_node; источник
         # (telegram/operator) и chat_id - поля, а не префикс "[TG:id]" в тексте.
         self._stt_pub = self.create_publisher(UtteranceMsg, "/voice/stt/utterance", _RE)
@@ -396,6 +400,9 @@ class TelegramNode(Node):
 
     def _on_map(self, m):
         self.latest_map_grid = m
+
+    def _on_waypoints(self, m):
+        self.latest_waypoints = m.data
 
     def request_chat_stop(self, chat_id: int) -> None:
         """Человек нажал «стоп» (#4243): индикатор хода снять, хост диалога попросить отменить ход этого чата.

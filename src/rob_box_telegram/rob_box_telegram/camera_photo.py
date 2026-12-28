@@ -17,7 +17,7 @@ from typing import Any, Dict, Optional, Tuple
 from rob_box_dialog.chats import chat_of
 
 from . import item_photo
-from .map_image import Pose, marked_png
+from .map_image import Picture, Point, Pose, marked_png
 
 #: Камера тула ``camera_photo`` - параметр ноды с её темой.
 TOPICS: Dict[str, str] = {"front": "camera_topic", "ceiling": "camera_up_topic"}
@@ -52,7 +52,8 @@ def ros_fetch(node: Any, wait_s: Optional[float] = None) -> item_photo.Fetch:
 
     def fetch(camera: str) -> Tuple[bytes, str]:
         if is_map(camera):
-            return map_picture(node, pose_of(camera))[:2]
+            picture, trouble = map_picture(node, pose_of(camera))
+            return (picture.png if picture else b""), trouble
         topic = getattr(node, TOPICS.get(camera, ""), "")
         jpeg = node.camera_subscriptions.request(topic, node.camera_wait_s if wait_s is None else wait_s) if topic else None
         return (jpeg, "") if jpeg else (b"", NO_FRAME)
@@ -79,16 +80,33 @@ def pose_of(photo_id: str) -> Optional[Pose]:
         return None
 
 
-def map_picture(node: Any, pose: Optional[Pose] = None) -> Tuple[bytes, str, bool]:
-    """Карта картинкой и отмечен ли на ней робот; её ещё нет или она битая - почему."""
+def points_of(text: Any) -> Tuple[Point, ...]:
+    """Точки маршрута из темы ``/navigation/waypoints`` (JSON ``{map, waypoints: [{name, x, y, yaw}]}``);
+    карты нет или не разобрать - ни одной."""
+    try:
+        data = json.loads(text)
+        rows = data["waypoints"] if isinstance(data, dict) and data.get("map") else []
+        named = [row for row in rows if str(row.get("name") or "")]
+        return tuple(Point(str(row["name"]), float(row["x"]), float(row["y"])) for row in named)
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return ()
+
+
+def map_picture(node: Any, pose: Optional[Pose] = None) -> Tuple[Optional[Picture], str]:
+    """Карта картинкой: робот и точки маршрута на ней; её ещё нет или она битая - почему."""
     grid = getattr(node, "latest_map_grid", None)
     if grid is None:
-        return b"", NO_MAP, False
+        return None, NO_MAP
     try:
-        picture, marked = marked_png(grid, pose)
-        return picture, "", marked
+        return marked_png(grid, pose, points_of(getattr(node, "latest_waypoints", None))), ""
     except (ValueError, TypeError, AttributeError):  # решётка не той формы: размеры не сходятся с данными
-        return b"", MAP_BROKEN, False
+        return None, MAP_BROKEN
+
+
+def legend(picture: Picture) -> str:
+    """К подписи: где робот - если отмечен, и что за номера: «Точки: 1 — кухня, 2 — холл»."""
+    names = ", ".join(f"{number} — {name}" for number, name in enumerate(picture.points, 1))
+    return f"{MARKED if picture.marked else ''}{f'. Точки: {names}' if names else ''}"
 
 
 async def deliver(sender: Any, chat_id: int, payload: str, node: Any) -> None:
@@ -107,8 +125,9 @@ async def deliver(sender: Any, chat_id: int, payload: str, node: Any) -> None:
 
 
 async def deliver_map(sender: Any, chat_id: int, body: Dict[str, Any], node: Any) -> str:
-    """Карта в чат: подпись говорит, что робот на ней отмечен, - только если он и правда отмечен."""
-    picture, trouble, marked = map_picture(node, pose_of(str(body.get("id") or "")))
-    caption = f"{body.get('caption') or ''}{MARKED if marked else ''}"
+    """Карта в чат: подпись говорит, что робот и точки на ней отмечены, - только если они и правда отмечены."""
+    picture, trouble = map_picture(node, pose_of(str(body.get("id") or "")))
+    caption = f"{body.get('caption') or ''}{legend(picture) if picture else ''}"
     payload = json.dumps({**body, "caption": caption}, ensure_ascii=False)
-    return await item_photo.deliver(sender, chat_id, payload, lambda _shot: (picture, trouble))
+    png = picture.png if picture else b""
+    return await item_photo.deliver(sender, chat_id, payload, lambda _shot: (png, trouble))

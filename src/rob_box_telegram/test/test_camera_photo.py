@@ -211,3 +211,32 @@ def test_no_dot_where_it_would_be_a_lie(photo_id, turn):
     [photo] = sent(robot, photo_id, "🗺 Карта").photos
     colours = {pixel for row in pixels(photo["photo"]) for pixel in row}
     assert photo["caption"] == "🗺 Карта" and (220, 40, 40) not in colours
+
+
+WAYPOINTS = json.dumps({"map": "дом", "frame_id": "map", "waypoints": [
+    {"name": "кухня", "x": 0.5, "y": 0.5, "yaw": 0.0},
+    {"name": "холл", "x": 1.5, "y": 1.0, "yaw": 1.0},
+    {"name": "балкон", "x": 9.0, "y": 9.0, "yaw": 0.0},
+]}, ensure_ascii=False)
+
+
+def test_the_points_of_the_route_are_numbered_and_named_in_the_caption():
+    """Шифу 13.12: «выводить на карте эти точки, чтобы можно было говорить, куда ехать».
+
+    Точка вне карты не рисуется и не называется."""
+    robot = node()
+    robot.latest_map_grid, robot.latest_waypoints = placed(), WAYPOINTS
+    [photo] = sent(robot, "map:1.00:0.50:0.000", "🗺 Карта").photos
+    assert photo["caption"] == "🗺 Карта" + camera_photo.MARKED + ". Точки: 1 — кухня, 2 — холл"
+    picture = pixels(photo["photo"])
+    scale = len(picture[0]) // 40
+    kitchen = picture[int((30 - 1 - 10 + 0.5) * scale)][int((10 + 0.5) * scale)]
+    assert kitchen == (30, 90, 200)
+
+
+NO_MAP_POINTS = json.dumps({"map": "", "waypoints": [{"name": "кухня", "x": 0.5, "y": 0.5}]})
+
+
+@pytest.mark.parametrize("text", [None, "", "не json", NO_MAP_POINTS])
+def test_without_an_active_map_there_are_no_points(text):
+    assert camera_photo.points_of(text) == ()

@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 import struct
 import zlib
-from typing import NamedTuple, Optional, Tuple
+from typing import List, NamedTuple, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -18,6 +18,21 @@ MIN_SIDE, MAX_SIDE = 400, 1200
 #: Робот на карте: круг такого радиуса, м (не меньше :data:`MIN_DOT_PX`), стрелка курса - вдвое длиннее.
 DOT_M, MIN_DOT_PX = 0.18, 4
 ROBOT, HEADING = (220, 40, 40), (120, 0, 0)
+#: Точка маршрута: синий кружок и номер рядом на белом; сколько точек рисовать, не больше.
+POINT, POINT_PX, LABEL_INK, LABEL_PAPER, MOST_POINTS = (30, 90, 200), 4, (20, 40, 110), (255, 255, 255), 12
+#: Цифры 3×5 точек: номера точек без шрифтов (Pillow в окружении тестов бота нет).
+_DIGITS = {
+    "0": ("111", "101", "101", "101", "111"),
+    "1": ("010", "110", "010", "010", "111"),
+    "2": ("111", "001", "111", "100", "111"),
+    "3": ("111", "001", "111", "001", "111"),
+    "4": ("101", "101", "111", "001", "001"),
+    "5": ("111", "100", "111", "001", "111"),
+    "6": ("111", "100", "111", "101", "111"),
+    "7": ("111", "001", "001", "001", "001"),
+    "8": ("111", "101", "111", "101", "111"),
+    "9": ("111", "101", "111", "001", "111"),
+}
 
 
 class Pose(NamedTuple):
@@ -28,12 +43,28 @@ class Pose(NamedTuple):
     theta: float
 
 
+class Point(NamedTuple):
+    """Точка маршрута в кадре карты (тема ``/navigation/waypoints``): имя и метры."""
+
+    name: str
+    x: float
+    y: float
+
+
+class Picture(NamedTuple):
+    """Карта картинкой: PNG, отмечен ли робот и какие точки пронумерованы - по порядку, с единицы."""
+
+    png: bytes
+    marked: bool
+    points: Tuple[str, ...] = ()
+
+
 def occupancy_png(grid) -> bytes:
-    """Решётка - PNG без отметки (/photo_map)."""
-    return marked_png(grid, None)[0]
+    """Решётка - PNG без отметок (/photo_map)."""
+    return marked_png(grid, None).png
 
 
-def marked_png(grid, pose: Optional[Pose]) -> Tuple[bytes, bool]:
+def marked_png(grid, pose: Optional[Pose], points: Sequence[Point] = ()) -> Picture:
     """Решётка - PNG: серое - неизвестно (-1), светлое - свободно (0), тёмное - занято (100), между ними - оттенки;
     и отмечен ли робот. Отметки нет, если позы нет, робот вне карты или карта повёрнута (``origin`` с поворотом:
     где он, не посчитать честно).
@@ -50,10 +81,41 @@ def marked_png(grid, pose: Optional[Pose]) -> Tuple[bytes, bool]:
         shade = (235 - data[mask].astype(np.float32) * 2.1).clip(0, 235).astype(np.uint8)
         rgb[mask] = np.stack([shade, shade, shade], axis=-1)
     picture, scale = _scaled(np.flipud(rgb))
+    named = _named(picture, grid, points, scale)
     spot = _spot(grid, pose, scale)
     if spot is not None:
         _mark(picture, *spot)
-    return _png(picture), spot is not None
+    return Picture(_png(picture), spot is not None, named)
+
+
+def _named(picture: np.ndarray, grid, points: Sequence[Point], scale: float) -> Tuple[str, ...]:
+    """Точки маршрута - синие кружки с номерами; какие нарисованы. Вне карты или карта повёрнута - не рисуются."""
+    drawn: List[str] = []
+    for point in points:
+        spot = _spot(grid, Pose(point.x, point.y, 0.0), scale)
+        if spot is None or len(drawn) >= MOST_POINTS:
+            continue
+        row, col = spot[0], spot[1]
+        rows, cols = np.ogrid[: picture.shape[0], : picture.shape[1]]
+        picture[(rows - row) ** 2 + (cols - col) ** 2 <= POINT_PX**2] = POINT
+        drawn.append(point.name)
+        _number(picture, len(drawn), int(round(row)) - 5, int(round(col)) + POINT_PX + 2)
+    return tuple(drawn)
+
+
+def _number(picture: np.ndarray, number: int, top: int, left: int, size: int = 2) -> None:
+    """Номер цифрами 3×5, каждая точка - ``size``×``size`` пикселей, на белой подложке; что не влезло
+    в картинку - обрезано."""
+    text = str(number)
+    height, width = 5 * size + 2, (4 * len(text) - 1) * size + 2
+    top, left = max(0, min(top, picture.shape[0] - height)), max(0, min(left, picture.shape[1] - width))
+    picture[top : top + height, left : left + width] = LABEL_PAPER
+    for place, digit in enumerate(text):
+        for y, line in enumerate(_DIGITS[digit]):
+            for x, ink in enumerate(line):
+                if ink == "1":
+                    r, c = top + 1 + y * size, left + 1 + (place * 4 + x) * size
+                    picture[r : r + size, c : c + size] = LABEL_INK
 
 
 def _spot(grid, pose: Optional[Pose], scale: float) -> Optional[Tuple[float, float, float, float]]:
