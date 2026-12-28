@@ -403,9 +403,17 @@ def _stage_backing(request: RequestMusicTool, mood: str) -> Dict[str, Any]:
 def _attach_later(node: Any) -> Any:
     """ADR-0182 - ``later``: таймер, напоминание, «через пять минут поезжай в столовую», «когда придёт Маша, передай ей…». Раз в
     секунду тул смотрит, чей срок подошёл, и отдаёт дело диалогу; кто пришёл, говорит ему диалог. На проводе ли робот - по напряжению
-    тула батареи."""
-    later = LaterTool(node, str(node.get_parameter("later_file").value or ""),
-                      charging=lambda: on_charger(node.battery_tool.volts))
+    тула батареи, играет ли музыка - по деке плеера; батарея молчит или деки нет - ``None``, не известно."""
+
+    def charging() -> Optional[bool]:
+        volts = node.battery_tool.volts
+        return None if volts is None else on_charger(volts)
+
+    def playing() -> Optional[bool]:
+        owner = getattr(node, "_player_owner", None)
+        return None if owner is None else owner.is_playing()
+
+    later = LaterTool(node, str(node.get_parameter("later_file").value or ""), charging=charging, playing=playing)
     node.registry.register(later)
     node.create_timer(later.tick_s, later.tick)
     later.listen()
