@@ -62,10 +62,10 @@ def _hours_ago(stamp: Optional[str], now: datetime) -> Optional[float]:
     return max(0.0, (now - then).total_seconds() / 3600.0)
 
 
-def in_mood(ask: SourceAsk, ctx: SourceContext, mood: str) -> Tuple[SourceAsk, SourceContext]:
+def in_mood(ask: SourceAsk, ctx: SourceContext, mood: Optional[str]) -> Tuple[SourceAsk, SourceContext]:
     """Просьба без жанра, пути и движка («что-нибудь спокойное») играет сочинённое раньше в стиле настроения. Нет
     такого в кэше - просьба как была: синт этот стиль не играет (``synth_fit``), а платить за новое не просили."""
-    style = MOOD_STYLES.get(mood, "")
+    style = MOOD_STYLES.get(mood or "", "")
     if not style or not ask.plain or ask.engine or ask.tweak:
         return ask, ctx
     calm = replace(ask, genre=style)
@@ -211,7 +211,7 @@ class SourceRouter:
         return replace(work, material="")
 
     def route(self, ask: SourceAsk, piece: bool = False, work: Optional[CoverWork] = None,
-              gen_failed: str = "", for_set: bool = False, mood: str = "") -> Route:
+              gen_failed: str = "", for_set: bool = False, mood: Optional[str] = None) -> Route:
         """``gen_failed`` — выбор заново без ``generate:*`` (В3): песня упала или ещё пишется (``pending``);
         ``for_set`` — путь сета (PR-8): недостающее заказывает сам сет; ``mood`` — настроение заказа без жанра
         (:func:`in_mood`)."""
