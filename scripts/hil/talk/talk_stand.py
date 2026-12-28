@@ -423,6 +423,15 @@ def play(stand: Stand, scene: Scene) -> List[Check]:
     return checks + judge_end(scene, [place for place in stand.track if place.at >= began])
 
 
+def total(rows: Sequence[str], failed: int, broken: str) -> str:
+    """Последняя строка вердикта. Оборванный прогон на успех не похож: 28.12.2026 связь пропала до первой проверки, а в
+    ``verdict.txt`` стояло «Итог: FAIL — 0»."""
+    passed = len(rows) - failed
+    if broken or not rows:
+        return f"Прогон оборван, вердикта нет: {broken or 'ни одной проверки'} (до обрыва PASS {passed}, FAIL {failed})"
+    return f"Итог: FAIL — {failed}, PASS — {passed}"
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--scene", action="append", choices=[scene.name for scene in SCENES], help="только эти сцены")
@@ -438,7 +447,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     arguments.out.mkdir(parents=True, exist_ok=True)
     rows: List[str] = []
-    failed, mode = 0, stand.owner_mode()
+    failed, broken, mode = 0, "", stand.owner_mode()
     stand.follow()
     try:
         if not wait_for(lambda: bool(stand.track), 30.0):
@@ -454,8 +463,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     )
                     print(rows[-1], flush=True)
     except (RuntimeError, subprocess.TimeoutExpired) as error:
-        print(f"стенд: {error}", file=sys.stderr)
-        return 2
+        broken = str(error)
     finally:
         stand.give_back(mode)
         stand.close()
@@ -463,8 +471,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "t,x,y\n" + "".join(f"{place.at:.1f},{place.x:.3f},{place.y:.3f}\n" for place in stand.track),
             encoding="utf-8",
         )
-        (arguments.out / "verdict.txt").write_text("\n".join([*rows, f"Итог: FAIL — {failed}", ""]), encoding="utf-8")
-    print(f"Итог: FAIL — {failed}")
+        verdict = "\n".join([*rows, total(rows, failed, broken), ""])
+        (arguments.out / "verdict.txt").write_text(verdict, encoding="utf-8")
+    print(total(rows, failed, broken), file=sys.stderr if broken else sys.stdout)
+    if broken or not rows:
+        return 2
     return 1 if failed else 0
 
 
