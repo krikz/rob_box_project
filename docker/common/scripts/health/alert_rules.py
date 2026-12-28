@@ -93,6 +93,7 @@ def new_state() -> Dict[str, Any]:
         "last_red_message": None,
         "last_green_message": None,
         "saved_at": None,
+        "money": {},  # остатки на счетах сервисов: раздел ведёт ``money_watch.py``
     }
 
 

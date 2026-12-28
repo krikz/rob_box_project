@@ -740,7 +740,8 @@ services:
 
   # Сторож контейнеров (#5261): раз в 30 с опрашивает агентов здоровья трёх Pi и площадки, пишет владельцу в Telegram,
   # когда контейнер красный дольше пяти минут, и когда он вернулся. Пороги и правила «без спама» —
-  # docker/common/scripts/health/alert_rules.py. Пишет напрямую в Bot API, не через telegram-bot:
+  # docker/common/scripts/health/alert_rules.py. Заодно раз в полчаса спрашивает остатки у DeepSeek, KIE и MiniMax и
+  # предупреждает, пока они не кончились (money_watch.py). Пишет напрямую в Bot API, не через telegram-bot:
   # сообщение о красном telegram-bot должно уйти и тогда, когда красный он сам.
   # non-ROS service: ROS и Zenoh не использует, depends_on: zenoh-router не требуется.
   health-alert:
@@ -763,7 +764,7 @@ services:
       - HEALTH_ALERT_CHAT_ID=${HEALTH_ALERT_CHAT_ID:-495039871}
       - HEALTH_ALERT_STATE=/state/alert_state.json
     env_file:
-      - .env.secrets  # TELEGRAM_BOT_TOKEN
+      - .env.secrets  # TELEGRAM_BOT_TOKEN и ключи сервисов, у которых сторож спрашивает остаток
     volumes:
       - ../common/scripts:/ros_scripts:ro
       # Состояние сторожа: перезапуск посреди случая не должен давать второе сообщение.
