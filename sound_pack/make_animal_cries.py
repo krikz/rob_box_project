@@ -10,6 +10,9 @@ scipy. Случайности нет: повторный запуск даёт �
 Ручки подобраны перебором: движок кричал тысячи раз, распознаватель звуков YAMNet говорил, кого он слышит, а слона и
 аллигатора ещё сравнивали с настоящей записью. Рык хаотичен: третий знак ручки меняет его до неузнаваемости, поэтому
 после правки слушай заново.
+
+Звери сказок (``tale_beasts.json``) найдены так же, но судей двое — YAMNet и EfficientAT, а третий, AST, проверял
+готовое. Тело у них чужое: волк и кошка — это тюлень с другой глоткой, медведь — аллигатор.
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ RATE = 48000  # движок пишет 48 кГц
 PLAYED = 16000  # sound_node играет 16 кГц
 LOUD = 0.17  # громкость для уха: вровень с громкими звуками набора
 ANSWERS = Path(__file__).with_name("sound_answer")
+TALE = Path(__file__).with_name("tale_beasts.json")
 CRIES = Path(__file__).with_name("chimera")
 
 
@@ -40,7 +44,8 @@ class Cry(NamedTuple):
     ``pace`` — во сколько раз быстрее играть, точками «секунда, скорость». Быстрее — выше: так аллигатор звучит мельче,
     а слон берёт ноты — сам он гудит на одной, как бы ни складывал губы. ``shake`` — дрожь этой скорости: доля и сколько
     раз в секунду. ``throats`` голосов звучат сразу, каждый следующий быстрее на ``apart``: отсюда хрип. ``dull`` —
-    срез, Гц, и сколько раз по 6 дБ на октаву: рык из закрытой пасти глухой.
+    срез, Гц, и сколько раз по 6 дБ на октаву: рык из закрытой пасти глухой. ``echo`` — отзвук леса: доля и за сколько
+    секунд гаснет.
     """
 
     score: dict
@@ -49,6 +54,7 @@ class Cry(NamedTuple):
     throats: int = 1
     apart: float = 0.0
     dull: tuple = (0, 0)
+    echo: tuple = (0.0, 0.0)
 
 
 def glide(knob, start, stop, low, high, bend=1.0, steps=12):
@@ -181,58 +187,7 @@ def seal_grunt():
     return Cry(score("seal", 1.2, body, [(start, start + 0.214) for start in starts], *moves))
 
 
-def elephant_trumpet():
-    """Трубный клич: нота взлетает и дрожит."""
-    body = {"mode": 1.0, "lipPitch": 725.0, "pressure": 43.0, "chaos": 0.0, "trunk": 0.98}
-    arch = ((0.0, 0.455), (0.405, 0.902), (0.588, 0.839), (0.874, 0.721))
-    return Cry(score("elephant", 0.863, body, [(0.04, 0.603)]), arch, shake=(0.044, 22.3))
-
-
-def elephant_toot():
-    """Два гудка: короткий и длинный."""
-    body = {"mode": 1.0, "lipPitch": 758.0, "pressure": 42.3, "chaos": 0.0, "trunk": 0.964}
-    arch = ((0.0, 0.462), (0.345, 0.861), (0.659, 0.801), (1.0, 0.625))
-    return Cry(score("elephant", 0.946, body, [(0.04, 0.198), (0.251, 0.686)]), arch, shake=(0.018, 16.8), throats=3,
-               apart=0.021)
-
-
-def elephant_squeal():
-    """Визг: в полтора раза выше трубы."""
-    body = {"mode": 1.0, "lipPitch": 746.0, "pressure": 45.3, "chaos": 0.0, "trunk": 0.988}
-    arch = ((0.0, 1.089), (0.278, 1.308), (0.497, 1.216), (0.704, 0.856))
-    return Cry(score("elephant", 0.894, body, [(0.04, 0.634)]), arch, shake=(0.021, 61.6), dull=(3900, 1))
-
-
-def throat(rise, hold, low, high, body):
-    """Голос аллигатора: от ``low`` к ``high`` и обратно, пасть приоткрывается в начале."""
-    moves = (
-        glide("pitch", 0.04, 0.04 + rise, low, high),
-        glide("pitch", 0.1 + rise, 0.1 + rise + hold, high, low),
-        glide("mouth", 0.04, 0.3, body["mouth"] * 0.4 + 0.01, body["mouth"]),
-    )
-    return score("alligator", hold + rise + 0.6, body, [(0.04, 0.1 + rise + hold)], *moves)
-
-
-def alligator_growl():
-    """Глухой рык из закрытой пасти."""
-    body = {"pressure": 30.8, "mouth": 0.09, "chaos": 0.34, "nostrils": 0.21, "hiss": 0.007}
-    return Cry(throat(0.206, 0.874, 39.0, 35.4, body), ((0.0, 1.264),), throats=3, apart=0.031, dull=(570, 1))
-
-
-def alligator_roar():
-    """Рёв: громче рыка и дольше."""
-    body = {"pressure": 32.1, "mouth": 0.228, "chaos": 0.666, "nostrils": 0.536, "hiss": 0.068}
-    return Cry(throat(0.17, 1.273, 46.1, 53.0, body), ((0.0, 1.216),), throats=2, apart=0.035, dull=(613, 1))
-
-
-def alligator_hiss():
-    """Шипение: воздух сквозь почти закрытую пасть."""
-    body = {"hiss": 0.94, "mouth": 0.12, "nostrils": 0.1, "chaos": 0.19, "pitch": 26.5}
-    moves = glide("pressure", 0.04, 0.354, 4, 38), glide("pressure", 0.414, 1.513, 38, 23)
-    return Cry(score("alligator", 1.913, body, [(0.04, 1.513)], *moves), ((0.0, 0.958),))
-
-
-#: Крики по просьбе: кто, как называется крик и началами каких слов просят именно его («порычи» — рык).
+#: Крики по просьбе: кто, как называется крик и началами каких слов просят именно его («пошипи» — шипение).
 ON_REQUEST = (
     (bird_chirp, "птица", "щебет", ("щебе", "чирик")),
     (bird_whistle, "птица", "свист", ("свист",)),
@@ -240,13 +195,47 @@ ON_REQUEST = (
     (seal_bark, "тюлень", "лай", ("полай", "полая", "лает", "лаят", "гавк")),
     (seal_howl, "тюлень", "вой", ("повой", "завой", "воет", "выть")),
     (seal_grunt, "тюлень", "хрюк", ("хрюк",)),
-    (elephant_trumpet, "слон", "труба", ("труб",)),
-    (elephant_toot, "слон", "гудок", ("гуд",)),
-    (elephant_squeal, "слон", "визг", ("визг", "визж")),
-    (alligator_growl, "аллигатор", "рык", ("рыч", "рык")),
-    (alligator_hiss, "аллигатор", "шипение", ("шип",)),
-    (alligator_roar, "аллигатор", "рёв", ("рев",)),
 )
+
+
+# --- звери сказок ----------------------------------------------------------------------------------------------------
+
+
+def way(knob, start, long, points, bend):
+    """Ручка идёт по трём точкам за ``long`` секунд: начало, вершина на доле ``bend``, конец."""
+    first, top, last = points
+    for step in range(13):
+        share = step / 12
+        if share <= bend:
+            value = first * (top / first) ** (share / bend)
+        else:
+            value = top * (last / top) ** ((share - bend) / (1 - bend))
+        yield round(start + share * long, 4), {knob: round(value, 4)}
+
+
+def told(recipe):
+    """Рецепт перебора → крик: ``count`` похожих звуков по ``long`` секунд через ``gap``, каждый следующий выше в
+    ``each`` раз (или по мелодии ``tune``), последний длиннее в ``last`` раз."""
+    events, at = {0.0: {**recipe["body"], "gate": 0.0}}, 0.04
+
+    def put(moment, knobs):
+        events.setdefault(round(moment, 4), {}).update(knobs)
+
+    for number in range(recipe["count"]):
+        long = recipe["long"] * (recipe["last"] if number == recipe["count"] - 1 else 1.0)
+        height = recipe["each"] ** number * [*recipe.get("tune", ()), *[1.0] * recipe["count"]][number]
+        for knob, (points, bend) in recipe["ways"].items():
+            scale = height if knob in ("pitch", "lipPitch") else 1.0
+            for moment, knobs in way(knob, at, long, [value * scale for value in points], bend):
+                put(moment, knobs)
+        put(at, {"gate": 1.0})
+        put(at + long, {"gate": 0.0})
+        at += long + recipe["gap"]
+    spec = {"creature": recipe["creature"], "seconds": round(at - recipe["gap"] + 0.35, 3),
+            "events": [{"t": t, "set": events[t]} for t in sorted(events)]}
+    pace = recipe["pace"] if isinstance(recipe["pace"], list) else [[0.0, recipe["pace"]]]
+    return Cry(spec, tuple(map(tuple, pace)), tuple(recipe["shake"]), recipe["throats"], recipe["apart"],
+               tuple(recipe["dull"]), tuple(recipe["echo"]))
 
 
 # --- запись ----------------------------------------------------------------------------------------------------------
@@ -273,6 +262,17 @@ def dulled(sound, cut, times):
     return np.fft.irfft(spectrum / np.sqrt(1 + (freq / cut) ** 2) ** times, len(sound))
 
 
+def echoed(sound, wet, tail):
+    """Отзвук: шум, который гаснет на 60 дБ за ``tail`` секунд. Зерно постоянное — файл выходит тот же."""
+    count = int(tail * RATE)
+    room = np.random.default_rng(7).normal(0, 1, count) * 10 ** (-3 * np.arange(count) / count)
+    room = dulled(room, 2500, 1)
+    room[: int(0.012 * RATE)] = 0
+    room /= np.sqrt(np.sum(room**2))
+    size = len(sound) + count
+    return np.pad(sound, (0, count)) + wet * np.fft.irfft(np.fft.rfft(sound, size) * np.fft.rfft(room, size), size)
+
+
 def recorded(engine, cry):
     """Крик целиком: одна запись, сыгранная столькими голосами, сколько просят."""
     raw = sung(engine, cry.score)
@@ -280,7 +280,8 @@ def recorded(engine, cry):
              for throat in range(cry.throats)]
     longest = max(map(len, takes))
     sound = sum(np.pad(take, (0, longest - len(take))) for take in takes)
-    return finished(dulled(sound, *cry.dull) if cry.dull[1] else sound)
+    sound = dulled(sound, *cry.dull) if cry.dull[1] else sound
+    return finished(echoed(sound, *cry.echo) if cry.echo[0] >= 0.02 else sound)
 
 
 def heard(sound):
@@ -325,14 +326,17 @@ def main(engine):
         write_wav(ANSWERS / f"{make.__name__}.wav", sound)
         print(f"sound_answer/{make.__name__}.wav: {len(sound) / PLAYED:.2f} с, {make.__doc__.splitlines()[0]}")
     calls = []
-    for make, creature, call, words in ON_REQUEST:
-        path, sound = CRIES / f"{make.__name__}.wav", recorded(engine, make())
+    found = [(make.__name__, make(), creature, call, words) for make, creature, call, words in ON_REQUEST]
+    found += [(row["file"], told(row["recipe"]), row["creature"], row["call"], row["words"])
+              for row in json.loads(TALE.read_text(encoding="utf-8"))]
+    for name, cry, creature, call, words in found:
+        path, sound = CRIES / f"{name}.wav", recorded(engine, cry)
         write_wav(path, sound)
         calls.append({"creature": creature, "call": call, "words": words, "file": path.name,
                       "sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "frames": len(sound),
                       "duration_s": round(len(sound) / PLAYED, 3)})
-        print(f"chimera/{path.name}: {len(sound) / PLAYED:.2f} с, {make.__doc__.splitlines()[0]}")
-    profile = {"package": "chimera-calls", "version": "0.3.0", "rate_hz": PLAYED, "channels": 1, "sample_width": 2,
+        print(f"chimera/{path.name}: {len(sound) / PLAYED:.2f} с, {creature}: {call}")
+    profile = {"package": "chimera-calls", "version": "0.4.0", "rate_hz": PLAYED, "channels": 1, "sample_width": 2,
                "calls": calls}
     (CRIES / "profile.json").write_text(json.dumps(profile, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
