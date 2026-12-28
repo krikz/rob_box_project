@@ -34,7 +34,7 @@ NO_PHOTO = "Снимок получить не удалось"
 Fetch = Callable[[str], Tuple[bytes, str]]
 
 
-def _body(payload: str) -> Dict[str, Any]:
+def body_of(payload: str) -> Dict[str, Any]:
     """JSON из ``DialogOutput``; не объект - пусто."""
     try:
         body = json.loads(payload)
@@ -43,34 +43,38 @@ def _body(payload: str) -> Dict[str, Any]:
     return body if isinstance(body, dict) else {}
 
 
-def is_item(payload: str) -> bool:
-    """Просят снимок предмета карты, а не лица."""
-    return _body(payload).get("kind") == kn.ITEM_PHOTO_KIND
+def kind_of(payload: str) -> str:
+    """Чей снимок просят (``knowledge.PHOTO_KINDS``); у снимка лица вида нет - пусто."""
+    return str(body_of(payload).get("kind") or "")
 
 
-async def deliver(sender: Any, chat_id: int, payload: str, fetch: Fetch) -> None:
-    """Снимок предмета в чат через отправщик чата (``ChatSender``); снимка нет - слова слоя, почему.
+async def deliver(sender: Any, chat_id: int, payload: str, fetch: Fetch) -> str:
+    """Снимок предмета или живой кадр (``camera_photo``) в чат через отправщик чата (``ChatSender``). Возвращает, что не так:
+    снимка нет - слова ``fetch``, почему; ушёл - пусто.
 
     Снимок с подписью и есть ответ, фразы следом нет. Отдельной функцией, а не методом ``ChatSender``: класс у предела
     размера (ADR-0145).
     """
-    await sender._end(chat_id)
-    body = _body(payload)
+    body = body_of(payload)
     jpeg, trouble = await asyncio.to_thread(fetch, str(body.get("id") or ""))
+    await sender._end(chat_id)  # пока снимка нет, «печатает» горит: первый кадр камеры ждём до пяти секунд
     if not jpeg:
-        sender._log.warning("снимок предмета не отправлен chat=%s: %s", chat_id, trouble or "пустой ответ")
-        await sender._say_plain(chat_id, f"{trouble or NO_PHOTO}.")
-        return
+        sender._log.warning("снимок %s не отправлен chat=%s: %s", kind_of(payload), chat_id, trouble or "пустой ответ")
+        said = f"{trouble or NO_PHOTO}."
+        await sender._say_plain(chat_id, said)
+        return said
     caption = str(body.get("caption") or "")[:CAPTION_MAX] or None
 
     def send() -> Any:
         return sender.bot.send_photo(chat_id=chat_id, photo=jpeg, caption=caption)
 
     try:
-        await sender._retry("send_photo(предмет)", send)
+        await sender._retry(f"send_photo({kind_of(payload)})", send)
     except Exception as exc:  # noqa: BLE001 - отказ Bot API не «отправил»
-        sender._log.warning("снимок предмета chat=%s не ушёл: %r", chat_id, exc)
+        sender._log.warning("снимок %s chat=%s не ушёл: %r", kind_of(payload), chat_id, exc)
         await sender._say_plain(chat_id, person_photo.failed_phrase())
+        return person_photo.failed_phrase()
+    return ""
 
 
 def ros_fetch(node: Any) -> Fetch:

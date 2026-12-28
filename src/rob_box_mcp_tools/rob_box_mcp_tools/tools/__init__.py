@@ -15,6 +15,7 @@ tools - Коллекция MCP инструментов для Rob Box
 
 from .animation import *
 from .approach import ApproachPersonTool  # #6035: подъехать к человеку в кадре
+from .camera_photo import CameraPhotoTool  # «пришли фото»: живой снимок с камеры - в чат
 from .find_person import FindPersonTool  # найти человека по журналу встреч (#6146)
 from .observe import ObserveTool  # #6158: «понаблюдай» - вопрос по серии кадров
 from .follow import FollowPersonTool  # #6036: ехать за человеком
@@ -81,6 +82,7 @@ __all__ = [
     "GetCurrentTimeTool",
     "PowerOffTool",  # «робот, выключайся»
     # Perception tools
+    "CameraPhotoTool",  # «пришли фото»
     "GetPerceptionContextTool",
     "GetBatteryLevelTool",
     # Mapping tools

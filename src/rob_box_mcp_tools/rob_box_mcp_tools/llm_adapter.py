@@ -69,6 +69,8 @@ TURN_CONTEXT_ARGS: Mapping[str, Tuple[str, ...]] = {
     "edit_music": ("turn_id", "heard_text"),
     # ADR-0182: дело из чата вернётся в тот же чат; кого звать по имени и что отменить («отмени таймер») — по словам хода.
     "later": ("chat", "heard_text", "known_speaker_name"),
+    # снимок по просьбе из чата придёт в тот же чат, вслух - хозяину
+    "camera_photo": ("chat",),
 }
 
 TurnContextProvider = Callable[[], Mapping[str, Any]]

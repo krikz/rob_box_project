@@ -35,6 +35,7 @@ import sys
 
 import pytest
 
+from rob_box_core.tool_catalog import operator_visible_tools, telegram_visible_tools
 from rob_box_mcp_tools.slice_authority import load_default_authority
 
 # test/unit/test_x.py -> parents[2] == src/rob_box_mcp_tools, its parent's
@@ -113,3 +114,12 @@ def test_intentional_exceptions_are_still_real_skill_tools(skill_tools):
         f"_INTENTIONAL_EXCEPTIONS lists tools no longer in SKILL_TOOLS: {stale} "
         "— remove them, they are not exempting anything anymore"
     )
+
+
+@pytest.mark.parametrize("sender, shown", [("telegram_agent", telegram_visible_tools), ("avatar_supervisor", operator_visible_tools)])
+def test_every_tool_shown_to_the_chat_and_to_tars_may_be_called(sender, shown):
+    """То же для чата и ТАРС: каталог показывал чату ``camera_photo``, строки в политике не было, и вместо снимка пришёл бы
+    отказ. Сухой стенд этого не видит - тулы там подставные (28.12.2026)."""
+    authority = load_default_authority()
+    refused = {entry.name for entry in shown() if not authority.is_allowed(sender, entry.name).allowed}
+    assert refused <= authority.slice_tools("voice"), "срез voice - только голосом, человеку рядом с роботом"

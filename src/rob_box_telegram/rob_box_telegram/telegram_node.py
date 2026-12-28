@@ -8,6 +8,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CompressedImage
 from nav_msgs.msg import OccupancyGrid
+from rob_box_dialog import knowledge as kn
 from rob_box_dialog.address import is_coordinator_call
 from rob_box_dialog.chats import ASK_KIND, PHOTO_KIND, PROGRESS_KIND, chat_of
 from rob_box_dialog_msgs.msg import DialogOutput, SpeechEvent
@@ -55,7 +56,7 @@ from .update_routing import register_handlers
 
 # AV-23 (issue #1915, P8): per-chat /radio mode — голосовые из Telegram
 # как рация → /avatar/voice_in. См. radio.py + voice_transcode.py.
-from . import chat_refs, item_photo, observe_video, person_photo, route_ask, song_file
+from . import camera_photo, chat_refs, item_photo, observe_video, person_photo, route_ask, song_file
 from .chat_sender import KIND_BEGIN, KIND_STOP, ChatSender
 from .radio import RadioPublisher
 from .speech_receipts import SpeechReceipts
@@ -125,7 +126,7 @@ def _send_chat_text(node, chat_id: int, text: str, role: str = "", kind: str = "
 
 def _tell_owner(node, msg) -> None:
     """``/battery/notice``: робот сам пишет хозяину - в тот же чат, что и сторож здоровья (``health-alert``)."""
-    _send_chat_text(node, int(os.environ.get("HEALTH_ALERT_CHAT_ID") or 0), msg.data)
+    _send_chat_text(node, camera_photo.owner_chat(), msg.data)
 
 
 def _begin_chat_turn(node, chat_id: int, text: str, ref: str) -> None:
@@ -144,7 +145,7 @@ def _on_speech_event(receipts, send, msg) -> None:
 
 def _on_dialog_output(send, msg) -> None:
     """``/dialog/output`` (v2): ответ телеграм-агента своему чату (ADR-0150 §9.2, PR-12a); чужой канал — мимо."""
-    chat_id = chat_of(msg.channel_ref)
+    chat_id = camera_photo.chat_for(msg.channel_ref)
     if msg.agent != "telegram" or chat_id is None:
         return
     role, kind = str(getattr(msg, "role", "") or ""), str(getattr(msg, "kind", "") or "")
@@ -188,11 +189,12 @@ def _sender_of(app, sender, last_incoming=None):
 
 async def _dispatch(
     sender, chat_id: int, text: str, role: str, kind: str, fetch=None, ref: str = "", clip_fetch=None, asks=None,
-    item_fetch=None,
+    photos=None,
 ) -> None:
     """Начало, конец и остановка хода и подпись шага - в индикатор процесса, остальное - ответ в чат с оформлением.
     Фраза «остановил» (``kind=stopped``) - обычная реплика. ``asks`` - вопросы о маршруте (:mod:`.route_ask`):
-    новая реплика человека и «стоп» снимают их кнопки."""
+    новая реплика человека и «стоп» снимают их кнопки. ``photos`` - кто пришлёт снимок этого вида (``knowledge.PHOTO_KINDS``);
+    остальные - владелец лиц (``fetch``)."""
     asks = asks or route_ask.RouteAsks()
     if kind == KIND_BEGIN:
         sender.begin(chat_id, ref) if ref else sender.begin(chat_id)
@@ -204,8 +206,8 @@ async def _dispatch(
         await sender.turn_ended(chat_id, ref)
     elif kind == PROGRESS_KIND:
         sender.set_progress(chat_id, text)
-    elif kind == PHOTO_KIND and item_photo.is_item(text):  # #4369: снимок предмета - байты у слоя карты на Main
-        await item_photo.deliver(sender, chat_id, text, item_fetch)
+    elif kind == PHOTO_KIND and item_photo.kind_of(text) in (photos or {}):
+        await photos[item_photo.kind_of(text)](sender, chat_id, text)
     elif kind == PHOTO_KIND:
         await sender.send_person_photo(chat_id, text, fetch)
     elif kind == observe_video.VIDEO_KIND:  # #6158: ролик наблюдения - байты у узла наблюдения на Vision
@@ -584,7 +586,11 @@ class TelegramNode(Node):
                         ref,
                         clip_fetch=observe_video.ros_fetch(self),
                         asks=self.route_asks,
-                        item_fetch=item_photo.ros_fetch(self),
+                        photos={
+                            # #4369: снимок предмета - байты у слоя карты на Main; «пришли фото» - кадр этой ноды
+                            kn.ITEM_PHOTO_KIND: functools.partial(item_photo.deliver, fetch=item_photo.ros_fetch(self)),
+                            kn.CAMERA_PHOTO_KIND: functools.partial(camera_photo.deliver, node=self),
+                        },
                     )
                 except Exception as exc:  # noqa: BLE001
                     self.get_logger().warning(f"Failed to echo LLM reply to chat {chat_id}: {exc!r}")
