@@ -41,6 +41,7 @@ from env_files import load_env_files  # noqa: E402
 from rob_box_dialog import knowledge as kn  # noqa: E402
 from rob_box_dialog.address import ASK_REPLY, Addressed, NotAddressed, decide_in_session, heard_from  # noqa: E402
 from rob_box_dialog.later import Later  # noqa: E402
+from rob_box_dialog.later_events import LEFT, LEFT_S  # noqa: E402
 from rob_box_dialog.later_wait import Seen  # noqa: E402
 from rob_box_dialog.way_back import WayBack  # noqa: E402
 from rob_box_dialog_host import later_turns  # noqa: E402
@@ -76,6 +77,8 @@ HURRY = 6.0
 COMES, PEOPLE = "→ ", ("Маша", "Саша")
 #: «→ кошка» - кошка перед камерой; «⚙ без провода» - переменилось у самого робота: провод зарядки и музыка (``later_events.OwnState``).
 SEES: Mapping[str, str] = {"кошка": "*cat", "собака": "*dog"}
+#: «→ никого» - все ушли: столько секунд рядом ни души (``later_events.LEFT_S``), часы дел за это время бегут вперёд.
+NOBODY = "никого"
 TURNS = "⚙ "
 STATES: Mapping[str, Tuple[str, bool]] = {
     "провод": ("wired", True), "без провода": ("wired", False), "музыка": ("plays", True), "тишина": ("plays", False)}
@@ -124,6 +127,7 @@ class Ride:
     shots: List[Tuple[str, bool]] = field(default_factory=list)
     wired: Optional[bool] = None
     plays: Optional[bool] = None
+    skipped: float = 0.0
 
     def note(self, who: str, text: str) -> None:
         self.lines.append(f"{time.time() - self.began:6.1f}  {who:8} {text}")
@@ -234,7 +238,7 @@ class Ride:
 
     def hurry(self) -> float:
         """Часы дел на потом: начали со стеной и бегут в :data:`HURRY` раз быстрее."""
-        return self.began + (time.time() - self.began) * HURRY
+        return self.began + (time.time() - self.began) * HURRY + self.skipped
 
     async def watch(self) -> None:
         """Чей срок подошёл - ходом, как ``mcp_server`` и ``dialog_node`` на роботе."""
@@ -243,9 +247,11 @@ class Ride:
             await asyncio.sleep(0.2)
 
     def comes(self, name: str) -> None:
-        """Человек, которого давно не было, подошёл к роботу - или кошка: дела «когда придёт…» дождались."""
-        self.note("ПРИШЁЛ", name)
-        self.deeds += [asyncio.ensure_future(self.turns.work(due)) for due in self.book.met(Seen(SEES.get(name, name), (), 86400.0, 0.0))]
+        """Человек, которого давно не было, подошёл к роботу - или кошка: дела «когда придёт…» дождались. :data:`NOBODY` - все ушли."""
+        self.note("ПРИШЁЛ" if name != NOBODY else "РЯДОМ", name)
+        self.skipped += LEFT_S if name == NOBODY else 0.0
+        seen = Seen(LEFT, here=LEFT_S) if name == NOBODY else Seen(SEES.get(name, name), (), 86400.0, 0.0)
+        self.deeds += [asyncio.ensure_future(self.turns.work(due)) for due in self.book.met(seen)]
 
     def turn(self, state: str) -> None:
         """Вставили провод, кончилась музыка (:data:`STATES`)."""
@@ -462,6 +468,9 @@ SCENES: Mapping[str, Scene] = {
     "free": Scene("«когда освободишься, поезжай в столовую» в дороге", (
         (0, "Робот, поезжай в холл"), (8, "Робот, когда освободишься, поезжай в столовую")),
         told("Когда освобожусь", came("холл", "столовая"))),
+    "left": Scene("«когда все уйдут, поезжай на точку старта»", (
+        (0, "Робот, поезжай в холл"), (50, "Робот, когда все уйдут, вернись на точку старта"), (62, "→ никого")),
+        told("Пойму это, когда десять минут никого не увижу", came("холл", START))),
     "busy_road": Scene("срок подошёл, а робот в пути", (
         (0, "Робот, через две минуты поезжай на кухню"), (3, "Робот, а сейчас объедь столовую и холл")),
         through("столовая", "холл", "кухня")),

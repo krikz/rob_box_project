@@ -199,7 +199,7 @@ def test_the_plug_is_watched_by_the_tool_itself(module):
 @pytest.mark.unit
 def test_a_refusal_is_a_phrase_not_an_error(robot):
     _, tool = robot
-    reply = tool.execute(do="act", when="когда Маша уйдёт", what="выключи музыку", promise="выключу музыку")
+    reply = tool.execute(do="act", when="когда Маша уснёт", what="выключи музыку", promise="выключу музыку")
     assert (reply.success, reply.error) == (False, "later_event") and reply.data["summary"].startswith("Такого я не замечу")
 
 

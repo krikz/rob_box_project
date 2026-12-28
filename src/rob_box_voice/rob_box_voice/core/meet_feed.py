@@ -1,15 +1,19 @@
-"""Кого робот видит и слышит - делам «когда придёт Маша…», «когда увидишь кошку…» (ADR-0182).
+"""Кого робот видит и слышит - делам «когда придёт Маша…», «когда увидишь кошку…», «когда все уйдут…» (ADR-0182).
 
 События лица, человека и предмета в кадре и узнанный голос - в ``MeetWatch`` ядра; он решает, кто пришёл, и пока в списке есть дело до
 встречи, говорит об этом тулу ``later`` темой ``meet_watch.TOPIC``. Молчит, когда самому заговорить нельзя: робот занят, рот заклеен, руль у
 оператора или только что был тихий старт (#5725) - человек ещё здесь, скажет через несколько секунд.
+
+Все ушли - десять минут ни человека в кадре, ни слова рядом. Что камера при этом жива, говорит она сама темой :data:`CLEAR_TOPIC`: кадр
+прогнан, и людей в нём нет (ADR-0174).
 """
 
 from __future__ import annotations
 
+import json
 from typing import Any, Optional
 
-from rob_box_dialog.address import ASK_REPLY, Addressed
+from rob_box_dialog.address import ASK_REPLY, SOURCE_OPERATOR, SOURCE_RESPEAKER, Addressed
 from rob_box_dialog.later_meet import ANYONE
 from rob_box_dialog.later_wait import Seen
 from rob_box_dialog.meeting import MeetingMarker
@@ -19,6 +23,8 @@ from . import quiet_start
 
 #: Как часто смотреть, не освободился ли робот, с.
 TICK_S = 1.0
+#: «В кадре никого»: ``std_msgs/String``, JSON ``vision_hailo_loader.empty_frame_event``; ``absent`` - кого искали и не нашли.
+CLEAR_TOPIC, NO_PERSON = "/vision/frame_clear", "person"
 
 
 def watch(node: Any) -> MeetWatch:
@@ -35,7 +41,18 @@ def watch(node: Any) -> MeetWatch:
 
     meets = MeetWatch(tell, node._later_plan.waiting, lambda: node._later.ready() and not quiet_start.read().quiet, node._people.called)
     node.create_timer(TICK_S, meets.tick)
+    node.create_subscription(String, CLEAR_TOPIC, lambda message: on_clear(meets, message.data), 10)
     return meets
+
+
+def on_clear(meets: MeetWatch, line: Any) -> None:
+    """Кадр, в котором людей нет. Детектор лиц пишет ту же тему, но о людях он не знает: спиной к камере - тоже человек."""
+    try:
+        absent = json.loads(line).get("absent")
+    except (AttributeError, TypeError, ValueError):
+        return
+    if absent == NO_PERSON:
+        meets.nobody()
 
 
 def on_event(meets: MeetWatch, msg: Any, marker: Optional[MeetingMarker]) -> None:
@@ -51,11 +68,21 @@ def on_event(meets: MeetWatch, msg: Any, marker: Optional[MeetingMarker]) -> Non
         meets.thing(getattr(msg, "class_name", ""), sure)
 
 
+def overheard(node: Any, heard: Any) -> None:
+    """Фраза рядом, но не роботу: «спасибо» на напоминание, а ещё - кто-то здесь. Под музыку робота - не знак: петь может он сам."""
+    node._later.overheard(heard.text)
+    if heard.source == SOURCE_RESPEAKER and not node._session.snapshot.music_playing:
+        node._meets.heard()
+
+
 def on_reply(node: Any, decision: Addressed) -> None:
-    """«Спроси у Степаныча, где ключи» - «у вахтёра»: ответ без имени робота в окне после вопроса - тому, кто просил."""
+    """«Спроси у Степаныча, где ключи» - «у вахтёра»: ответ без имени робота в окне после вопроса - тому, кто просил. Любая фраза роботу
+    - кто-то рядом; оператор в шлеме - далеко."""
+    if decision.source != SOURCE_OPERATOR:
+        node._meets.heard()
     due = node._later.answered(decision.text, node._wake) if decision.source == ASK_REPLY else None
     if due is not None:
         node._meets.tell(Seen("" if due.met == ANYONE else due.met, said=decision.text))
 
 
-__all__ = ["TICK_S", "on_event", "on_reply", "watch"]
+__all__ = ["CLEAR_TOPIC", "TICK_S", "on_clear", "on_event", "on_reply", "overheard", "watch"]

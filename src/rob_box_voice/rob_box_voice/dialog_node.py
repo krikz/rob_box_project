@@ -830,7 +830,7 @@ class DialogNode(Node):
             return
         if isinstance(decision, NotAddressed):
             greeting_window.not_a_reply(self, heard)  # окно после приветствия открыто, а фраза не ответ (#3776)
-            self._later.overheard(heard.text)  # «спасибо» на напоминание: повторять его не нужно (ADR-0182)
+            meet_feed.overheard(self, heard)  # «спасибо» на напоминание: повторять его не нужно (ADR-0182)
             self._backlog.add(heard)
             self._mind.heard(heard.text, decision.reason)  # #5895: услышано, но не роботу
             voice = self._speakers.peek(uid) if uid else None
