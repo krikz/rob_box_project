@@ -11,10 +11,11 @@ import pytest
 from rob_box_mcp_tools.base import MCPToolResult
 from rob_box_mcp_tools.engine.gen.library import GeneratedMusicLibrary
 from rob_box_mcp_tools.engine.search import ThemeHits
-from rob_box_mcp_tools.engine.source_route import cache_track, cache_tracks
+from rob_box_mcp_tools.engine.source_route import cache_track, cache_tracks, in_mood
 from rob_box_mcp_tools.engine.engine_tools import (SOURCE_DECLINED, DjSetTool, GenerateMusicTool,
                                                    RequestMusicTool)
 from rob_box_dialog_host.media_phrases import SOURCE_DECLINED_REASON, launch_text, source_phrase
+from rob_box_music.source import SourceAsk, SourceContext, source_ask, source_candidates
 
 from .test_engine_session import _rig
 
@@ -92,6 +93,40 @@ def test_plain_club_order_is_unchanged_synth(library):
     result = req.execute(intent="track", text="поставь клубный трек")
     assert result.success and result.data["track_id"].startswith("req00777:") and played == []
     assert "source_note" not in result.data
+
+
+def _with_a_calm_track(library):
+    library.save_track(b"ID3calm", prompt="lofi", title="Ночной спокойный лаунж", kind="instrumental", style_key="lofi",
+                       is_instrumental=True, task_id="calm", variant=0)
+    return SourceContext(cache=cache_tracks(library), gen_ready=True, balance=100.0, day_left=100.0)
+
+
+def test_calm_music_is_the_calm_track_made_before_not_a_club(library):
+    """Робот, 28.12.2026: «включи что-нибудь спокойное» заиграло клубом на 122 удара, а в кэше лежал спокойный лаунж."""
+    _with_a_calm_track(library)
+    rig, played = _rig(), []
+    req, _gen = _tools(rig, library, played)
+    result = req.execute(intent="track", text="что нибудь спокойное", mood="calm",
+                         heard_text="Робот, включи что нибудь спокойное")
+    assert result.success and result.data["title"] == "Ночной спокойный лаунж" and len(played) == 1
+    ask, ctx = in_mood(SourceAsk(), _with_a_calm_track(library), "calm")
+    paths = {option.id.split(":")[0] for option in source_candidates(ask, ctx)[0]}
+    assert ask.genre == "lofi" and paths == {"cache"}, "за «что-нибудь спокойное» платить не просили"
+
+
+@pytest.mark.parametrize("text, mood", [
+    ("включи что нибудь весёлое", "bright"), ("включи музыку", ""), ("включи спокойный рок", "calm"),
+    ("сгенерируй спокойную музыку", "calm"), ("поставь спокойный ритм на ренардо", "calm"), ("сделай спокойнее", "calm"),
+])
+def test_what_the_person_named_is_stronger_than_the_mood(library, text, mood):
+    ask, ctx = source_ask(text), _with_a_calm_track(library)
+    assert in_mood(ask, ctx, mood) == (ask, ctx)
+
+
+def test_without_a_calm_track_the_order_stays_as_it_was(library):
+    """Синт лоуфай не играет, а новая генерация - деньги: просьба идёт прежним путём, без отказа."""
+    ctx = SourceContext(cache=cache_tracks(library), gen_ready=True, balance=100.0, day_left=100.0)
+    assert in_mood(SourceAsk(), ctx, "calm") == (SourceAsk(), ctx)
 
 
 def test_generation_ask_without_cache_plays_synth_and_says_so():
