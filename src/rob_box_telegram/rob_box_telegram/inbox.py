@@ -153,6 +153,21 @@ def attachment_of(message: Any) -> Optional[tuple]:
     return None
 
 
+def _too_large(obj: Any) -> bool:
+    size = getattr(obj, "file_size", None)
+    return isinstance(size, int) and size > MAX_FILE_BYTES
+
+
+def attachment_error(message: Any, chat_id: int) -> str:
+    """Объяснение владельцу, если файла нет. В других чатах вложения по правилам не сохраняем."""
+    if int(chat_id) not in SAVE_ATTACHMENTS_FOR:
+        return ""
+    found = attachment_of(message)
+    if found is not None and _too_large(found[0]):
+        return "Telegram не отдаёт боту файлы больше 20 МБ. Пришлите файл поменьше или разбейте его на части."
+    return "Не удалось скачать или сохранить вложение. Пришлите его ещё раз, пожалуйста."
+
+
 async def stash_attachment(bot: Any, message: Any, chat_id: int, root: str = INBOX_DIR) -> str:
     """Сохранить вложение владельца; путь файла или ``""`` (не владелец, вложения нет, не скачалось)."""
     if int(chat_id) not in SAVE_ATTACHMENTS_FOR:
@@ -161,9 +176,8 @@ async def stash_attachment(bot: Any, message: Any, chat_id: int, root: str = INB
     if found is None:
         return ""
     obj, ext = found
-    size = getattr(obj, "file_size", None)
-    if isinstance(size, int) and size > MAX_FILE_BYTES:
-        _LOG.warning("вложение %.0f МБ: боту Telegram отдаёт файлы до 20 МБ", size / 1024 / 1024)
+    if _too_large(obj):
+        _LOG.warning("вложение не скачано: боту Telegram отдаёт файлы до 20 МБ")
         return ""
     try:
         data = bytes(await (await bot.get_file(obj.file_id)).download_as_bytearray())

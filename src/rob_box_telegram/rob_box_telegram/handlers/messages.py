@@ -20,7 +20,15 @@ from telegram.error import TimedOut, NetworkError
 from telegram.ext import ContextTypes
 
 from ..auth import authorized, is_authorized
-from ..inbox import SAVE_ATTACHMENTS_FOR, log_incoming, quote_of, save_attachment, stash_attachment, stash_secret
+from ..inbox import (
+    SAVE_ATTACHMENTS_FOR,
+    attachment_error,
+    log_incoming,
+    quote_of,
+    save_attachment,
+    stash_attachment,
+    stash_secret,
+)
 from ..radio import get_radio_mode
 from ..voice_processor import transcribe_voice
 
@@ -40,7 +48,7 @@ async def _react_eyes(update: Update) -> None:
     try:
         await update.message.set_reaction("👀")
     except Exception as e:
-        logger.debug("set_reaction(👀) not available or failed: %s", e)
+        logger.debug("set_reaction(👀) not available or failed: %s", type(e).__name__)
 
 
 # ─── Каждое обновление: номер входящего сообщения и «стоп» на черновике (#4243) ─
@@ -107,8 +115,16 @@ async def attachment_message_handler(update: Update, context: ContextTypes.DEFAU
     file = await stash_attachment(context.bot, update.message, chat_id)
     caption = (update.message.caption or "").strip()
     log_incoming(_node(context), chat_id, caption or "[вложение]", reply_to=quote_of(update.message), file=file)
-    # 👀 - как на текст: владелец видит, что вложение дошло. 28.12.2026 ролик пропал, и об этом не знал никто.
-    await _react_eyes(update)
+    # Подтверждаем именно сохранение: если дошла лишь подпись, у владельца не должно быть ложной квитанции.
+    if file:
+        await _react_eyes(update)
+        return
+    reason = attachment_error(update.message, chat_id)
+    if reason:
+        try:
+            await update.message.reply_text(reason)
+        except Exception as exc:  # noqa: BLE001 - подпись уже в журнале, текст ошибки может содержать токен
+            logger.warning("не удалось сообщить об отказе вложения: %s", type(exc).__name__)
 
 
 # ─── Text messages → forward to /voice/stt/utterance ─────────────────────────

@@ -25,6 +25,7 @@ if not hasattr(telegram, "__version__"):  # в процессе подделка
 from telegram import Update  # noqa: E402
 
 import rob_box_telegram.auth as auth_module  # noqa: E402
+import rob_box_telegram.inbox as inbox  # noqa: E402
 from rob_box_telegram.handlers import messages  # noqa: E402
 from rob_box_telegram.update_routing import register_handlers  # noqa: E402
 
@@ -70,7 +71,7 @@ GROUP = {"id": -100500, "type": "supergroup", "title": "мастерская"}
 PHOTO = {"photo": [{"file_id": "f", "file_unique_id": "u", "width": 1, "height": 1}], "caption": "Клод, глянь фото"}
 VOICE = {"voice": {"file_id": "v", "file_unique_id": "w", "duration": 1}}
 _CLIP = {"file_id": "c", "file_unique_id": "d", "width": 480, "height": 852, "duration": 89}
-VIDEO = {"video": _CLIP, "caption": "Клод Вектор собери из этого видео ролик"}
+VIDEO = {"video": _CLIP, "caption": "Клод, проверь подпись тестового видео"}
 VIDEO_NOTE = {"video_note": {"file_id": "n", "file_unique_id": "m", "length": 240, "duration": 5}}
 GIF = {"animation": _CLIP, "document": {"file_id": "c", "file_unique_id": "d"}}
 
@@ -209,9 +210,40 @@ class TestAttachmentHandler(_HandlerCase):
         self.assertEqual(
             self._logged(),
             ["📨 [tg-in] chat_id=42 coordinator=true file=/tmp/tg_inbox/1_10.mp4 "
-             "text=Клод Вектор собери из этого видео ролик"],
+             "text=Клод, проверь подпись тестового видео"],
         )
         react.assert_awaited_once()
+
+    def _failed(self, owners, **clip):
+        update = _update("message", video={**_CLIP, **clip}, caption="Клод, видео")
+        self.context.bot.get_file = AsyncMock(side_effect=TimeoutError("не для журнала"))
+        with unittest.mock.patch.object(inbox, "SAVE_ATTACHMENTS_FOR", owners), \
+                unittest.mock.patch.object(messages, "_react_eyes", AsyncMock()) as react:
+            asyncio.run(messages.attachment_message_handler(update, self.context))
+        self.assertEqual(self._logged(), ["📨 [tg-in] chat_id=42 coordinator=true text=Клод, видео"])
+        react.assert_not_awaited()
+        return update.get_bot().send_message
+
+    def test_too_large_gets_a_size_explanation_but_no_download(self) -> None:
+        reply = self._failed({OWNER_CHAT}, file_size=inbox.MAX_FILE_BYTES + 1)
+        self.context.bot.get_file.assert_not_awaited()
+        reply.assert_awaited_once()
+        self.assertIn("20 МБ", reply.await_args.kwargs["text"])
+
+    def test_unknown_size_and_network_error_do_not_blame_size(self) -> None:
+        with self.assertLogs(inbox.__name__, level="WARNING") as logs:
+            reply = self._failed({OWNER_CHAT})
+        self.context.bot.get_file.assert_awaited_once_with("c")
+        reply.assert_awaited_once()
+        reason = reply.await_args.kwargs["text"]
+        self.assertIn("Не удалось", reason)
+        self.assertNotIn("20 МБ", reason)
+        self.assertNotIn("не для журнала", reason + str(logs.output))
+
+    def test_authorized_non_owner_gets_neither_success_nor_retry(self) -> None:
+        reply = self._failed(set())
+        self.context.bot.get_file.assert_not_awaited()
+        reply.assert_not_awaited()
 
 
 class TestEditedMessageHandler(_HandlerCase):
