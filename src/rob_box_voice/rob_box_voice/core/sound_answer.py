@@ -14,10 +14,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import random
 import unicodedata
 import uuid
 from dataclasses import dataclass
-from typing import Any, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Optional, Sequence, Tuple
 
 #: Имя параметра ноды: каталог файлов манифеста. Пустой — криков нет, робот отвечает словами.
 CLIP_DIR_PARAM = "sound_answer_clip_dir"
@@ -138,6 +139,9 @@ _ERROR_FORMS = frozenset(
     }
 )
 
+#: С этих слов начинается согласие.
+_AGREED = (("да",), ("хорошо",), ("конечно",), ("ладно",), ("готово",), ("договорились",), ("окей",))
+
 _NUMBER_WORDS = frozenset(NUMBER_WORDS)
 
 
@@ -161,8 +165,8 @@ class Manifest:
     def by_id(self, clip_id: str) -> Optional[Clip]:
         return next((c for c in self.clips if c.clip_id == clip_id), None)
 
-    def by_role(self, role: str) -> Optional[Clip]:
-        return next((c for c in self.clips if c.role == role), None)
+    def by_role(self, role: str) -> Tuple[Clip, ...]:
+        return tuple(c for c in self.clips if c.role == role)
 
 
 @dataclass(frozen=True)
@@ -295,15 +299,26 @@ def keeps_precise_text(text: str, known_names: Sequence[str] = ()) -> bool:
     return any(word in known for word in words)
 
 
-def choose(text: str, manifest: Manifest, known_names: Sequence[str] = ()) -> AnswerChoice:
-    """Короткая реакция из набора либо точный текст. Пустой набор — клипа нет, текст остаётся."""
+def choose(
+    text: str,
+    manifest: Manifest,
+    known_names: Sequence[str] = (),
+    ready: Callable[[Clip], bool] = lambda clip: True,
+    last: Sequence[str] = (),
+) -> AnswerChoice:
+    """Короткая реакция из набора либо точный текст. Пустой набор — клипа нет, текст остаётся.
+
+    На один ответ зверей несколько: звучит любой, чей файл готов (``ready``), но не тот, что в прошлый раз (``last``).
+    """
     if keeps_precise_text(text, known_names):
         return AnswerChoice(None, True, "precise")
     if not manifest.clips:
         return AnswerChoice(None, False, "no_catalog")
-    clip = manifest.by_role(_role(text))
-    if clip is None:
+    clips = manifest.by_role(_role(text))
+    if not clips:
         return AnswerChoice(None, False, "no_clip")
+    here = [clip for clip in clips if ready(clip)] or list(clips[:1])
+    clip = random.choice([clip for clip in here if clip.clip_id not in last] or here)
     return AnswerChoice(clip.clip_id, False, clip.role)
 
 
@@ -362,15 +377,17 @@ def _error_reason(words: Sequence[str]) -> bool:
 
 
 def _role(text: str) -> str:
-    words = set(_words(text))
-    if words & {"привет", "здравствуй", "здравствуйте"}:
+    """Что это за ответ. Восклицательный знак — удивление, но «Хорошо!» и «Нет!» остаются согласием и отказом."""
+    words = _words(text)
+    said = set(words)
+    if said & {"привет", "здравствуй", "здравствуйте"}:
         return "greeting"
-    if words & {"ого", "ух"} or "!" in (text or ""):
-        return "surprise"
-    if words & {"нет", "нельзя", "откажу"}:
+    if said & {"нет", "нельзя", "откажу"}:
         return "refuse"
     if (text or "").rstrip().endswith("?"):
         return "question"
+    if words[:1] not in _AGREED and (said & {"ого", "ух"} or "!" in (text or "")):
+        return "surprise"
     return "confirm"
 
 
@@ -406,6 +423,8 @@ class SoundAnswerGate:
         # Вызов без аргументов → имена, известные диалогу сейчас. Статический кортеж его не заменяет.
         self.name_source = name_source
         self.mode = Mode()
+        # Кто отвечал в прошлый раз: ответ → идентификатор клипа.
+        self._last: Dict[str, str] = {}
         # Последний исход, который хост ещё не залогировал. ``None`` — логировать нечего.
         self.last_outcome: Optional[ModeOutcome] = None
 
@@ -445,7 +464,13 @@ class SoundAnswerGate:
         if classify(text):
             return None
         manifest = load_manifest(self.manifest_path)
-        choice = choose(text, manifest, self.names())
+        choice = choose(
+            text,
+            manifest,
+            self.names(),
+            ready=lambda clip: file_ready(self.clip_dir, clip),
+            last=tuple(self._last.values()),
+        )
         if choice.clip_id is None:
             self.last_outcome = ModeOutcome("no_clip", reason=choice.reason)
             return None
@@ -454,6 +479,7 @@ class SoundAnswerGate:
             self.last_outcome = ModeOutcome("no_clip", clip_id=choice.clip_id, reason="no_file")
             return None
         self.last_outcome = ModeOutcome("clip", clip_id=choice.clip_id, reason=choice.reason)
+        self._last[choice.reason] = choice.clip_id
         return choice.clip_id
 
     def take_outcome(self) -> Optional[ModeOutcome]:
