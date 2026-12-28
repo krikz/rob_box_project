@@ -161,6 +161,18 @@ def test_the_one_who_came_is_told_what_was_asked(robot):
 
 
 @pytest.mark.unit
+def test_the_word_is_kept_and_the_chat_is_told_that_it_was_said(robot):
+    """Условное слово узнаёт диалог; тулу он говорит о нём, только если ответа ждут в чате."""
+    node, tool = robot
+    said = tool.execute(do="act", when="когда кто-нибудь скажет «пожар»", what="пришли фото", promise="пришлю фото", chat="telegram:7")
+    assert said.message == "Когда услышу «пожар», пришлю фото. Помню, пока не отменишь."
+    for _ in range(2):
+        node.heard[meet_watch.TOPIC](Seen("*said пожар").wire())
+    dues = [heard(line) for line in node.topics[later_turns.TOPIC].sent]
+    assert [(due.chat, due.text, due.here) for due in dues] == [("telegram:7", "пришли фото", "Сказали «пожар».")] * 2
+
+
+@pytest.mark.unit
 def test_a_stranger_and_a_broken_line_are_not_masha(robot):
     node, tool = robot
     node.heard[people_registry.TOPIC](PEOPLE)

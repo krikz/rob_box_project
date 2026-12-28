@@ -6,6 +6,8 @@
 
 Все ушли - десять минут ни человека в кадре, ни слова рядом. Что камера при этом жива, говорит она сама темой :data:`CLEAR_TOPIC`: кадр
 прогнан, и людей в нём нет (ADR-0174).
+
+Условное слово - «когда я скажу „вечеринка“, включи музыку» - диалог узнаёт сам (:func:`by_word`): тул здесь только хранит список.
 """
 
 from __future__ import annotations
@@ -13,7 +15,7 @@ from __future__ import annotations
 import json
 from typing import Any, Optional
 
-from rob_box_dialog.address import ASK_REPLY, SOURCE_OPERATOR, SOURCE_RESPEAKER, Addressed
+from rob_box_dialog.address import ASK_REPLY, SOURCE_OPERATOR, SOURCE_RESPEAKER, Addressed, Decision
 from rob_box_dialog.later_meet import ANYONE
 from rob_box_dialog.later_wait import Seen
 from rob_box_dialog.meeting import MeetingMarker
@@ -75,6 +77,19 @@ def overheard(node: Any, heard: Any) -> None:
         node._meets.heard()
 
 
+def by_word(node: Any, decision: Decision, heard: Any = None, chat: str = "") -> Decision:
+    """Вместо условного слова ход получает саму просьбу (``LaterRegistry.called``) и идёт той же дорогой, что сказанное вслух. Ответа ждут в
+    чате, откуда просили, - весть туда, а фраза остаётся как есть."""
+    found = node._later_plan.called(decision, heard, chat, node._later.listens())
+    if found is decision:
+        return decision
+    node.get_logger().info(f"🔑 [later] условное слово: {getattr(found, 'text', '') or getattr(found, 'later', '') or 'весть в чат'}")
+    if isinstance(found, Seen):
+        node._meets.tell(found)
+        return decision
+    return found
+
+
 def on_reply(node: Any, decision: Addressed) -> None:
     """«Спроси у Степаныча, где ключи» - «у вахтёра»: ответ без имени робота в окне после вопроса - тому, кто просил. Любая фраза роботу
     - кто-то рядом; оператор в шлеме - далеко."""
@@ -85,4 +100,4 @@ def on_reply(node: Any, decision: Addressed) -> None:
         node._meets.tell(Seen("" if due.met == ANYONE else due.met, said=decision.text))
 
 
-__all__ = ["CLEAR_TOPIC", "TICK_S", "on_clear", "on_event", "on_reply", "overheard", "watch"]
+__all__ = ["CLEAR_TOPIC", "TICK_S", "by_word", "on_clear", "on_event", "on_reply", "overheard", "watch"]
