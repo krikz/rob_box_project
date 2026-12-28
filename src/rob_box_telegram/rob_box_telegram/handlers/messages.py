@@ -20,7 +20,15 @@ from telegram.error import TimedOut, NetworkError
 from telegram.ext import ContextTypes
 
 from ..auth import authorized, is_authorized
-from ..inbox import SAVE_ATTACHMENTS_FOR, log_incoming, quote_of, save_attachment, stash_attachment, stash_secret
+from ..inbox import (
+    SAVE_ATTACHMENTS_FOR,
+    attachment_error,
+    log_incoming,
+    quote_of,
+    save_attachment,
+    stash_attachment,
+    stash_secret,
+)
 from ..radio import get_radio_mode
 from ..voice_processor import transcribe_voice
 
@@ -40,7 +48,7 @@ async def _react_eyes(update: Update) -> None:
     try:
         await update.message.set_reaction("👀")
     except Exception as e:
-        logger.debug("set_reaction(👀) not available or failed: %s", e)
+        logger.debug("set_reaction(👀) not available or failed: %s", type(e).__name__)
 
 
 # ─── Каждое обновление: номер входящего сообщения и «стоп» на черновике (#4243) ─
@@ -95,17 +103,28 @@ async def edited_message_handler(update: Update, context: ContextTypes.DEFAULT_T
     log_incoming(_node(context), chat.id, body, reply_to=quote_of(message), file=file, edited=True)
 
 
-# ─── Photos / documents → строка [tg-in] с файлом для координатора ─────────────
+# ─── Photos / videos / documents → строка [tg-in] с файлом для координатора ─────
 
 
 @authorized
 async def attachment_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Фото и документы: файл владельца сохраняется в контейнере, в лог идёт строка ``[tg-in]`` с ``file=`` и цитатой
-    реплая. Диалогу робота вложение не уходит (картинок он не читает): это канал координатора."""
+    """Фото, видео и документы: файл владельца сохраняется в контейнере, в лог идёт строка ``[tg-in]`` с ``file=`` и
+    цитатой реплая. Видео больше 20 МБ Telegram боту не отдаёт: строка идёт без файла, с подписью. Диалогу робота
+    вложение не уходит (картинок он не читает): это канал координатора."""
     chat_id = update.effective_chat.id
     file = await stash_attachment(context.bot, update.message, chat_id)
     caption = (update.message.caption or "").strip()
     log_incoming(_node(context), chat_id, caption or "[вложение]", reply_to=quote_of(update.message), file=file)
+    # Подтверждаем именно сохранение: если дошла лишь подпись, у владельца не должно быть ложной квитанции.
+    if file:
+        await _react_eyes(update)
+        return
+    reason = attachment_error(update.message, chat_id)
+    if reason:
+        try:
+            await update.message.reply_text(reason)
+        except Exception as exc:  # noqa: BLE001 - подпись уже в журнале, текст ошибки может содержать токен
+            logger.warning("не удалось сообщить об отказе вложения: %s", type(exc).__name__)
 
 
 # ─── Text messages → forward to /voice/stt/utterance ─────────────────────────

@@ -6,9 +6,9 @@
 не попала в канал координатора ``[tg-in]``, а строка ``Traceback`` в журнале сделала деплой красным. Правка команды по
 той же причине исполняла бы команду второй раз.
 
-Правило: команды, текст, голос и вложения получают только новые сообщения. Правка идёт одному обработчику: он пишет
-новый текст в ``[tg-in]`` с пометкой ``edited=true`` и больше ничего не делает. Команда, которой у бота нет, тоже не
-теряется молча: на неё отвечает ``unknown_command`` (#7034).
+Правило: команды, текст, голос и вложения (фото, видео, документ) получают только новые сообщения. Правка идёт одному
+обработчику: он пишет новый текст в ``[tg-in]`` с пометкой ``edited=true`` и больше ничего не делает. Команда, которой
+у бота нет, тоже не теряется молча: на неё отвечает ``unknown_command`` (#7034).
 """
 
 from __future__ import annotations
@@ -44,5 +44,8 @@ def register_handlers(
     app.add_handler(CallbackQueryHandler(callback))
     app.add_handler(MessageHandler(filters.UpdateType.EDITED_MESSAGE, edited))
     app.add_handler(MessageHandler(new_message & filters.VOICE, voice))
-    app.add_handler(MessageHandler(new_message & (filters.PHOTO | filters.Document.ALL), attachment))
+    # Видео без обработчика бот терял молча вместе с подписью: 28.12.2026 владелец прислал ролик с просьбой, и её не
+    # увидел никто. У ``ANIMATION`` (gif) Telegram заодно ставит и ``document`` - обработчик тот же.
+    media = filters.PHOTO | filters.VIDEO | filters.VIDEO_NOTE | filters.ANIMATION | filters.Document.ALL
+    app.add_handler(MessageHandler(new_message & media, attachment))
     app.add_handler(MessageHandler(new_message & filters.TEXT & ~filters.COMMAND, text))
