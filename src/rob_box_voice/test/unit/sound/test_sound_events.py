@@ -179,6 +179,20 @@ def test_sound_missing_from_the_pack_is_skipped_not_found(node):
     assert (skipped.kind, skipped.reason) == (SoundEvent.KIND_SKIPPED, "not_found")
 
 
+def test_only_a_broken_sound_is_a_warning(node):
+    """Робот 28.12.2026: 23 предупреждения за пять часов о том, что «сделал» пришёл через 30 мс после «услышал»."""
+    log = MagicMock()
+    node.get_logger = lambda: log
+    node.expression_callback(_request("heard", "t1"))
+    node.expression_callback(_request("done", "t2"))
+    log.warning.assert_not_called()
+    assert any("пропущен: busy" in call.args[0] for call in log.info.call_args_list)
+    node.is_playing = False
+    node.sounds.pop("ui_confirm")
+    node.expression_callback(_request("done", "t3"))
+    assert "not_found" in log.warning.call_args.args[0]
+
+
 def test_request_without_earcon_is_not_a_sound_request(node):
     node.expression_callback(_request(""))
     assert _sound_events(node) == [] and _expression_events(node) == []
