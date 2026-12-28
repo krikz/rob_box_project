@@ -121,11 +121,14 @@ def test_maker_failure_is_a_reason_not_silence(tmp_path):
 class FakeMaker:
     """Исполнитель кавера без потока: ``start`` запоминает заказ, результат отдаёт тест."""
 
-    def __init__(self, ready=True, balance=900.0):
-        self._ready, self._balance, self.orders = ready, balance, []
+    def __init__(self, ready=True, balance=900.0, refused=False):
+        self._ready, self._balance, self._refused, self.orders = ready, balance, refused, []
 
     def ready(self):
         return self._ready
+
+    def refused(self, _title):
+        return self._refused
 
     def balance(self):
         return self._balance
@@ -207,6 +210,28 @@ def test_instrument_order_bridges_with_our_synth_then_the_cover_takes_the_deck(t
     assert live["track_id"] == req.hold.live_id and live["deck"] == "B" and live["start_beat"] - ready <= 8
     assert bridge["content"] == live["content"] == "piece"  # названная пьеса - и наша версия, и кавер
     assert said == [f"А вот и кавер «{data['title']}» на гитаре."]
+
+
+def test_a_melody_suno_refuses_is_played_without_a_promise(tmp_path):
+    """Живой робот 28.12.2026: «Калинка» на балалайке, гуслях и баяне - трижды «Готовлю кавер - секунд через 50», и через
+    секунду «Кавера «Kalinka» не будет». Suno узнаёт саму мелодию, исходники её уже отклонял."""
+    rig, maker, said = _rig(), FakeMaker(refused=True), []
+    req = _request(rig, maker, [], said, GeneratedMusicLibrary(str(tmp_path / "lib")))
+    data = req.execute(intent="melody", text="сыграй валькирии на гитаре", heard_text="сыграй валькирии на гитаре").data
+    assert data["melody_id"] == "rideofth" and rig.owner.is_playing()
+    assert "авер" not in launch_text("", data) and maker.orders == [] and said == []
+    req.execute(intent="melody", text="сгенерируй валькирии на гитаре", heard_text="сгенерируй валькирии на гитаре")
+    assert len(maker.orders) == 1, "велели сгенерировать - пробуем"
+
+
+def test_suno_refuses_the_melody_when_it_has_turned_down_two_of_its_sources(tmp_path):
+    lib = GeneratedMusicLibrary(str(tmp_path / "lib"))
+    maker = CoverMaker(Kie(), lambda: lib, workdir=str(tmp_path))
+    lib.ledger.record_rejected("sha-1", work_id=SITAR.title)
+    lib.ledger.record_rejected("sha-1", work_id=SITAR.title)
+    assert not maker.refused(SITAR.title), "один исходник - ещё не мелодия"
+    lib.ledger.record_rejected("sha-2", work_id=SITAR.title)
+    assert maker.refused(SITAR.title) and not maker.refused("Kalinka")
 
 
 def test_cover_does_not_barge_in_after_stop_and_failure_is_spoken_only_over_the_bridge(tmp_path):

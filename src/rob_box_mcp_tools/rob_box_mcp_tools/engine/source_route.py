@@ -187,11 +187,21 @@ class SourceRouter:
                        balance=sets.balance() if ready else None,
                        cover_ready=ready and getattr(sets, "cover_ready", lambda: False)())
 
+    def _without_refused(self, ask: SourceAsk, work: Optional[CoverWork]) -> Optional[CoverWork]:
+        """Пьеса, мелодию которой Suno не берёт (``CoverMaker.refused``), идёт своим синтом и без обещаний. На каждую
+        «Калинку» робот говорил «готовлю кавер - секунд через 50», а через секунду «кавера не будет»: исходник он узнавал
+        уже после обещания (28.12.2026). Велел человек («сгенерируй») - пробуем."""
+        if work is None or ask.generated or self._cover is None or not self._cover.refused(work.title):
+            return work
+        self._log().info(f"🎼 [cover] «{work.title}»: Suno мелодию не берёт - кавера не обещаю")
+        return replace(work, material="")
+
     def route(self, ask: SourceAsk, piece: bool = False, work: Optional[CoverWork] = None,
               gen_failed: str = "", for_set: bool = False) -> Route:
         """``gen_failed`` — выбор заново без ``generate:*`` (В3): песня упала или ещё пишется (``pending``);
         ``for_set`` — путь сета (PR-8): недостающее заказывает сам сет."""
         ctx = self.context(ask, for_set)
+        work = self._without_refused(ask, work)
         if gen_failed:
             ctx = ctx.without_generate(gen_failed)
         options, reason = source_candidates(ask, ctx, piece, work)
