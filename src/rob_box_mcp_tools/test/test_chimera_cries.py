@@ -88,11 +88,12 @@ def _tool(answer=_says(SoundEvent.KIND_STARTED), cries=(ROW, TOOT, HISS)):
 
 
 def test_every_animal_has_several_cries_of_its_own():
-    """Один и тот же писк на каждую просьбу надоедает со второго раза."""
+    """Зверя узнаёт ядро: без крика в поставке — отказ на ровном месте. А один и тот же писк на каждую просьбу надоедает
+    со второго раза."""
     by_creature: dict = {}
     for cry in CRIES:
         by_creature.setdefault(cry.creature, []).append(cry.name)
-    assert set(by_creature) == {"птица", "тюлень", "слон", "аллигатор"}
+    assert set(by_creature) == set(kn.CREATURE_FORMS)
     assert all(len(names) == len(set(names)) >= 3 for names in by_creature.values()), by_creature
     assert len({cry.file for cry in CRIES}) == len(CRIES)
 
