@@ -173,6 +173,31 @@ def test_words_after_the_pause_are_the_next_chunk_of_the_same_speech():
     assert [m["index"] for m in marks] == [0, 1, 2] and {m["phrase"] for m in marks} == {marks[0]["id"]}
 
 
+@pytest.mark.parametrize("before", [1.5, 0.1])
+def test_a_short_answer_does_not_wait_for_the_whole_pause(before):
+    """«Да», «нет», «стой» звучат четверть секунды: по мере фразы (полсекунды голоса) паузы рядом с ними не было, и
+    ответ на вопрос робота уходил в распознавание через три секунды (робот, 28.12.2026)."""
+    node = _mic()
+    _hear(node, (before, 40), (0.25, 3000), (1.0, 40))
+    chunk = ss.emit_pause_chunk(node, 1.0)
+    assert chunk is not None and _sent(node) == [chunk]
+    _hear(node, (2.0, 40))
+    ss.finish_phrase(node, 3.0)
+    assert _sent(node) == [chunk] and [m["final"] for m in _marks(node)] == [False, True]
+
+
+def test_a_knock_and_a_word_inside_someones_talk_cost_no_extra_recognition():
+    knock = _mic()
+    _hear(knock, (1.5, 40), (0.1, 9000), (1.0, 40))
+    assert ss.emit_pause_chunk(knock, 1.0) is None, "стук короче слова"
+    talk = _mic()
+    _hear(talk, (1.4, 3000), (1.0, 40))
+    assert ss.emit_pause_chunk(talk, 1.0) is not None
+    ss.emit_running_chunk(talk)
+    _hear(talk, (0.8, 40), (0.25, 3000), (1.0, 40))
+    assert ss.emit_pause_chunk(talk, 1.0) is None, "короткое слово посреди рассказа ждёт его продолжения"
+
+
 def test_a_flickering_vad_or_the_robot_talking_does_not_cut_a_word():
     loud = _mic()
     _hear(loud, (1.4, 3000), (1.0, 2000))
