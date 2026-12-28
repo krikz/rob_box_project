@@ -1,5 +1,4 @@
-"""Звери, чей голос просят у Химеры (``knowledge.CREATURE_FORMS``, rob_box_project#5542), есть в поставке
-``sound_pack/chimera/profile.json``.
+"""Звери поставки ``sound_pack/chimera/profile.json`` известны ядру (``knowledge.CREATURE_FORMS``, #5542).
 
 Лежит здесь, как сверка названий звуков (``test_sound_aliases.py``): в сборке пакета корня репозитория и поставки нет.
 """
@@ -14,9 +13,10 @@ REPO = Path(__file__).resolve().parents[3]
 PROFILE = REPO / "sound_pack" / "chimera" / "profile.json"
 
 
-def test_every_animal_people_ask_for_is_in_the_delivery():
-    """Зверя узнаёт ядро, а крики лежат в поставке: зверь без крика — отказ на ровном месте, крик без имени в ядре —
-    никто его не услышит."""
+def test_every_cry_of_the_delivery_has_a_name_in_the_core():
+    """Крик без имени в ядре — никто его не услышит. Обратное — зверь в ядре без крика — смотрит
+    ``rob_box_mcp_tools/test/test_chimera_cries.py``: его гоняет только робот, на ядре своего пина. Этот файл идёт и в
+    CI ядра, а новый зверь приходит туда раньше, чем записи — в поставку."""
     delivered = {call["creature"] for call in json.loads(PROFILE.read_text(encoding="utf-8"))["calls"]}
     assert delivered, "поставка пуста - тест ничего не проверяет"
-    assert set(kn.CREATURE_FORMS) == delivered
+    assert delivered <= set(kn.CREATURE_FORMS)
