@@ -161,7 +161,7 @@ graph LR
 | `telegram-bot` | `telegram-bot` | — | Пульт оператора в Telegram |
 | `sensor-bridge` | `sensor-bridge` | `sensors` | Мост к плате датчиков по USB; нет платы — ждёт, пока её подключат |
 | `health-agent` | `health-agent-sound` | — | Отдаёт состояние контейнеров платы по HTTP, гасит плату по просьбе; без ROS |
-| `health-alert` | `health-alert` | — | Опрашивает агентов всех плат и площадки; контейнер нездоров дольше пяти минут — пишет владельцу |
+| `health-alert` | `health-alert` | — | Опрашивает агентов всех плат и площадки; контейнер нездоров дольше пяти минут или кончаются деньги у DeepSeek, KIE, MiniMax — пишет владельцу |
 | `cadvisor` | `cadvisor-sound` | `monitoring` | Метрики контейнеров для Prometheus |
 | `promtail` | `promtail-sound` | `monitoring` | Логи контейнеров в Loki |
 

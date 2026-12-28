@@ -9,6 +9,9 @@
 Без спама (решение Шифу 07.12) — пороги и паузы в ``alert_rules.py``: одно сообщение на случай и одно о
 возврате, покрасневшее вместе — одним сообщением, мигающий контейнер замолкает.
 
+Заодно сторож следит за деньгами: раз в полчаса спрашивает остатки у DeepSeek, KIE и MiniMax и предупреждает, пока
+они не кончились (``money_watch.py``).
+
 Часы платы шагают (платы без RTC, #5349), а отсчёты сторожа идут по ним. Поэтому каждый такт сторож
 сверяет ход часов платы с монотонными часами и при шаге сдвигает отметки состояния (#5392).
 
@@ -34,6 +37,7 @@ import urllib.request
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 import alert_rules as rules
+import money_watch as money
 
 #: Агенты трёх Pi в сети робота и площадки на katana (стек `site`, адрес katana в сети площадки — тот же, что
 #: ``LOKI_HOST``). Переопределяется ``HEALTH_AGENTS`` (``узел=url,узел=url``).
@@ -138,6 +142,7 @@ def settle_clock(state: Dict[str, Any], previous: Optional[Tuple[float, float]],
             jump = 0.0
     if jump:
         rules.shift_clock(state, jump)
+        money.shift(state["money"], jump)
     return jump
 
 
@@ -166,7 +171,7 @@ def summary(state: Mapping[str, Any]) -> str:
     red = sorted(key for key, record in state["containers"].items() if record.get("red_since") is not None)
     return (
         f"узлов отвечает {len(hosts) - len(down)} из {len(hosts)}, контейнеров {len(state['containers'])}, "
-        f"красных сейчас {len(red)}{': ' + ', '.join(red) if red else ''}"
+        f"красных сейчас {len(red)}{': ' + ', '.join(red) if red else ''}; {money.summary(state['money'])}"
     )
 
 
@@ -226,11 +231,13 @@ def run(
     sleep: Callable[[float], None] = time.sleep,
     ticks: Optional[int] = None,
     monotonic: Callable[[], float] = time.monotonic,
+    ask_money: Callable[[money.Service], Optional[money.Left]] = money.ask,
 ) -> int:
     """Вечный цикл сторожа; ``ticks`` ограничивает его только в тесте."""
     state = load_state(state_path)
     rules.resume(state)  # время, когда сторож не работал, красным не считается
     saved_steady: Optional[float] = None
+    money_steady: Optional[float] = None
     previous: Optional[Tuple[float, float]] = None
     done = 0
     print(f"container_alert: старт, агенты: {', '.join(f'{h}={u}' for h, u in agents.items())}", flush=True)
@@ -240,11 +247,14 @@ def run(
         previous = (now, steady)
         if jump:
             print(f"container_alert: часы платы шагнули на {jump:+.0f} с — отметки времени сдвинуты", flush=True)
+        sent: List[str] = []
         try:
-            sent = tick(state, agents, now, fetch, send)
+            sent += tick(state, agents, now, fetch, send)
+            if money_steady is None or steady - money_steady >= money.EVERY_S:
+                money_steady = steady
+                sent += money.tick(state["money"], now, send, ask_money)
         except Exception as exc:  # noqa: BLE001 — сторож не должен умереть от одного кривого снимка
             print(f"container_alert: такт упал: {type(exc).__name__}: {exc}", flush=True)
-            sent = []
         for message in sent:
             print(f"container_alert: отправлено:\n{message}", flush=True)
         if sent or saved_steady is None or steady - saved_steady >= SAVE_EVERY_S:
