@@ -227,7 +227,7 @@ class SourceRouter:
         """``gen_failed`` — выбор заново без ``generate:*`` (В3): песня упала или ещё пишется (``pending``);
         ``for_set`` — путь сета (PR-8): недостающее заказывает сам сет; ``mood`` — настроение заказа без жанра
         (:func:`in_mood`)."""
-        ctx = self.context(ask, for_set)
+        said, ctx = ask, self.context(ask, for_set)
         if not (piece or gen_failed or for_set):
             ask, ctx = in_mood(ask, ctx, mood)
         work = self._without_refused(ask, work)
@@ -239,7 +239,8 @@ class SourceRouter:
         listed: List[str] = [o.id for o in options]
         self._log().info(f"🎚️ [source] {ask.describe()} кандидаты={listed} → {route.id} ({route.provider or 'code'}) "
                          f"gen={reason or 'ok'}{_named(work)}")
-        return route
+        # фраза - о том, что сказал человек: лоуфая он не называл, и «лоуфай синтезом не выходит» ему не ответ
+        return replace(route, ask=said)
 
     def route_slots(self, asks: Sequence[SourceAsk], theme_tags: str = "",
                     works: Sequence[CoverWork] = (), seconds: Optional[float] = None,
