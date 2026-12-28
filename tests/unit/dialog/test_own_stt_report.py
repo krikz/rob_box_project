@@ -47,11 +47,42 @@ def test_empty_pairs_give_no_false_agreement():
     assert "Слов у обоих разом нет" in report.render(report.pairs([EMPTY]))
 
 
-def test_loki_requests_only_pairs(monkeypatch):
+def test_loki_requests_only_lines_of_numbers(monkeypatch):
     rows = Mock(return_value=LOG)
     monkeypatch.setitem(sys.modules, "log_watch", SimpleNamespace(fetch_lines=rows))
     assert report.from_loki("2026-12-29T00:00:00Z", "2026-12-30T00:00:00Z") == LOG
-    assert rows.call_args.kwargs["line_filter"] == r"\[own-pair\] cloud_call="
+    assert rows.call_args.kwargs["line_filter"] == r"\[own-(?:pair|name)\] "
+
+
+#: Строки имени знакомого (``core/own_stt.named``): заменено, ничего не подошло, разбор не успел.
+NAMES = [
+    PREFIX + "👂 [own-name] имён от своего распознавания: 1, ждал 120 мс",
+    PREFIX + "👂 [own-name] имён от своего распознавания: 0, ждал 0 мс",
+    PREFIX + "👂 [own-name] слово похоже на имя знакомого, своё не успело: ждал 351 мс",
+]
+
+
+def test_names_count_waits_replacements_and_late_answers():
+    tried = report.names(LOG + NAMES)
+    assert tried == [report.NameTry(1, 120), report.NameTry(0, 0), report.NameTry(None, 351)]
+    text = report.render(report.pairs(LOG + NAMES), tried)
+    assert ("Имя знакомого: ждали своё распознавание 3 раз (медиана 120 мс, дольше всех 351 мс); "
+            "заменено слов — 1 в 1 фразах; не успело — 1.") in text
+    assert "Пар 4," in text
+
+
+def test_without_name_lines_the_report_says_so():
+    assert "Имя знакомого у своего распознавания не спрашивали ни разу." in report.render(report.pairs(LOG), [])
+    assert "не спрашивали ни разу" in report.render([], [])
+
+
+@pytest.mark.parametrize("line", [
+    "👂 [own-name] имён от своего распознавания: 1, ждал 120 мс Лотмана",
+    "👂 [own-name] имён от своего распознавания: один, ждал 120 мс",
+    "✅ ПРИНЯТО (respeaker): 👂 [own-name] имён от своего распознавания: 1, ждал 120 мс",
+])
+def test_name_lines_are_whole_lines_of_numbers(line):
+    assert report.names([PREFIX + line]) == []
 
 
 def test_the_reader_never_prints_transcripts(tmp_path, capsys):
