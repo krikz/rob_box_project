@@ -766,7 +766,7 @@ JSON-обёртка нужна для admin-панели и тестовых к�
 //               listening/speaking/denied, отсутствует в idle.
 //   detail    — человеко-читаемая подсказка для UI. Для state="denied"
 //               всегда имеет формат "busy: <holder_id>".
-// Семантика (см. issue #1912, G8/G19, rob_box_quest/server/voice_floor.py):
+// Семантика (см. issue #1912, G8/G19, rob_box_quest/core/avatar_arbiter.py):
 //   idle      → floor свободен (никто не говорит).
 //   listening → клиент-держатель нажал PTT (push-to-talk активен).
 //   speaking  → робот озвучивает ответ (TTS фаза).

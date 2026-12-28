@@ -376,12 +376,8 @@ class ArbiterFloorView:
 
 
 # === Voice floor (read-only cache) =============================================
-# Раньше жил в ``server/voice_floor.py`` вместе с mutex-логикой. После
-# ADR-0051 §2.2 muteх ушёл в avatar_arbiter, и ``VoiceFloorCache``
-# переехал в ``core/floor.py`` — чтобы ``LocalAvatarArbiterClient``
-# (тоже в core/) мог импортировать ``FloorHolder`` без циркулярной
-# зависимости через ``server/__init__.py`` → ``ws_server`` →
-# ``core.avatar_arbiter`` → ``server.voice_floor``.
+# Кому говорить, решает ``core/avatar_arbiter.py`` (ADR-0051 §2.2), здесь — что он решил. Лежит в core/, а не
+# в server/: ``FloorHolder`` нужен и арбитру, а он не должен тянуть за собой сервер.
 
 class FloorState(str, Enum):
     """Состояния voice floor.

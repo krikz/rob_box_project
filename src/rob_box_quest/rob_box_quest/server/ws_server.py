@@ -28,7 +28,15 @@ from ..core.avatar_arbiter import (
     AcquireResult,
     LocalAvatarArbiterClient,
 )
-from ..core.floor import ArbiterFloorView, AvatarFloorSnapshot, AvatarStateFloorCache, FloorViewUpdate
+from ..core.floor import (
+    ArbiterFloorView,
+    AvatarFloorSnapshot,
+    AvatarStateFloorCache,
+    FloorHolder,
+    FloorState,
+    FloorViewUpdate,
+    VoiceFloorCache,
+)
 from ..core.nav_goal import (
     NACK_FLOOR_HELD,
     NACK_NAV2_UNAVAILABLE,
@@ -66,7 +74,6 @@ from .static_build import normalize_build, welcome_build_note, with_client_build
 from .stream_rate import StreamRateLimiter, parse_max_hz
 from .stream_size import DEFAULT_RESIZE_JPEG_QUALITY, StreamSizer
 from .stream_sources import no_source_nack, with_sources
-from .voice_floor import FloorHolder, FloorState, VoiceFloorCache
 
 # AV-28 §P7 (issue #1920): whitelist voice-preset ID и языков вывода.
 # Single source of truth — ``rob_box_core.bridge_protocol`` (туда же
