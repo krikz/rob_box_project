@@ -13,8 +13,11 @@ from typing import List, NamedTuple, Optional, Sequence, Tuple
 
 import numpy as np
 
-#: Короткая сторона картинки - не меньше, длинная - не больше, пикс.
-MIN_SIDE, MAX_SIDE = 400, 1200
+#: Длинная сторона картинки - не меньше (увеличение в целое число раз) и не больше, пикс. Карта мастерской 28.12.2026 -
+#: 76×88 клеток: при 400 картинка выходила 304×352 и в Телеграме на телефоне была мелкой и мыльной при увеличении.
+MIN_SIDE, MAX_SIDE = 800, 1200
+#: Кружки и цифры точек рисуются в своих пикселях на каждые столько пикселей длинной стороны (на 800 - вдвое крупнее).
+MARK_SIDE = 400
 #: Робот на карте: круг такого радиуса, м (не меньше :data:`MIN_DOT_PX`), стрелка курса - вдвое длиннее.
 DOT_M, MIN_DOT_PX = 0.18, 4
 ROBOT, HEADING = (220, 40, 40), (120, 0, 0)
@@ -91,16 +94,23 @@ def marked_png(grid, pose: Optional[Pose], points: Sequence[Point] = ()) -> Pict
 def _named(picture: np.ndarray, grid, points: Sequence[Point], scale: float) -> Tuple[str, ...]:
     """Точки маршрута - синие кружки с номерами; какие нарисованы. Вне карты или карта повёрнута - не рисуются."""
     drawn: List[str] = []
+    unit = _unit(picture)
+    radius = POINT_PX * unit
     for point in points:
         spot = _spot(grid, Pose(point.x, point.y, 0.0), scale)
         if spot is None or len(drawn) >= MOST_POINTS:
             continue
         row, col = spot[0], spot[1]
         rows, cols = np.ogrid[: picture.shape[0], : picture.shape[1]]
-        picture[(rows - row) ** 2 + (cols - col) ** 2 <= POINT_PX**2] = POINT
+        picture[(rows - row) ** 2 + (cols - col) ** 2 <= radius**2] = POINT
         drawn.append(point.name)
-        _number(picture, len(drawn), int(round(row)) - 5, int(round(col)) + POINT_PX + 2)
+        _number(picture, len(drawn), int(round(row)) - 5 * unit, int(round(col)) + radius + 2 * unit, 2 * unit)
     return tuple(drawn)
+
+
+def _unit(picture: np.ndarray) -> int:
+    """Во сколько раз крупнее рисовать кружки и цифры точек: по пикселю на каждые :data:`MARK_SIDE` длинной стороны."""
+    return max(1, round(max(picture.shape[0], picture.shape[1]) / MARK_SIDE))
 
 
 def _number(picture: np.ndarray, number: int, top: int, left: int, size: int = 2) -> None:
@@ -141,19 +151,20 @@ def _mark(picture: np.ndarray, row: float, col: float, theta: float, radius: flo
     """Красный круг и тёмная стрелка курса от него; ось y карты на картинке смотрит вверх."""
     rows, cols = np.ogrid[: picture.shape[0], : picture.shape[1]]
     picture[(rows - row) ** 2 + (cols - col) ** 2 <= radius**2] = ROBOT
+    half = _unit(picture)  # толщина стрелки растёт с картинкой: 3 пикселя на 400, 5 на 800
     for step in np.linspace(radius, 2.4 * radius, num=int(3 * radius) + 2):  # от края круга наружу
         r, c = int(round(row - step * math.sin(theta))), int(round(col + step * math.cos(theta)))
-        picture[max(0, r - 1) : r + 2, max(0, c - 1) : c + 2] = HEADING
+        picture[max(0, r - half) : r + half + 1, max(0, c - half) : c + half + 1] = HEADING
 
 
 def _scaled(rgb: np.ndarray) -> Tuple[np.ndarray, float]:
-    """Без сглаживания: увеличить в целое число раз до ``MIN_SIDE`` по длинной стороне или прорядить до ``MAX_SIDE``;
-    и во сколько раз изменилась клетка."""
+    """Без сглаживания: увеличить в целое число раз, чтобы длинная сторона была не меньше ``MIN_SIDE`` (и не больше
+    ``MAX_SIDE``), или прорядить до ``MAX_SIDE``; и во сколько раз изменилась клетка."""
     longest = max(rgb.shape[0], rgb.shape[1], 1)
     if longest > MAX_SIDE:
         step = math.ceil(longest / MAX_SIDE)
         return np.ascontiguousarray(rgb[::step, ::step]), 1.0 / step
-    times = max(1, min(MIN_SIDE // longest, MAX_SIDE // longest))
+    times = max(1, min(math.ceil(MIN_SIDE / longest), MAX_SIDE // longest))
     return (rgb.repeat(times, axis=0).repeat(times, axis=1) if times > 1 else rgb.copy()), float(times)
 
 

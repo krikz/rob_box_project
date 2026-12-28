@@ -240,3 +240,25 @@ NO_MAP_POINTS = json.dumps({"map": "", "waypoints": [{"name": "кухня", "x":
 @pytest.mark.parametrize("text", [None, "", "не json", NO_MAP_POINTS])
 def test_without_an_active_map_there_are_no_points(text):
     assert camera_photo.points_of(text) == ()
+
+
+def test_a_small_map_comes_big_enough_to_read_on_a_phone():
+    """Карта мастерской 28.12.2026 - 76×88 клеток: картинка была 304×352, в Телеграме на телефоне мелкая. Теперь длинная
+    сторона - не меньше 800 пикселей, клетка - квадрат в целое число пикселей; огромная карта - не больше 1200."""
+    from rob_box_telegram import map_image
+
+    workshop = pixels(map_image.occupancy_png(grid(76, 88, [0] * (76 * 88))))
+    assert (len(workshop[0]), len(workshop)) == (760, 880)
+    huge = pixels(map_image.occupancy_png(grid(1300, 10, [0] * 13000)))
+    assert len(huge[0]) <= map_image.MAX_SIDE
+
+
+def test_points_grow_with_the_picture():
+    """На картинке в 800 пикселей кружок точки и цифры вдвое крупнее, чем на 400: иначе их не разглядеть."""
+    robot = node()
+    robot.latest_map_grid, robot.latest_waypoints = placed(), WAYPOINTS
+    [photo] = sent(robot, "map", "🗺 Карта").photos
+    picture = pixels(photo["photo"])
+    scale = len(picture[0]) // 40
+    row, col = int((30 - 1 - 10 + 0.5) * scale), int((10 + 0.5) * scale)
+    assert len(picture[0]) == 800 and picture[row][col + 6] == (30, 90, 200)
