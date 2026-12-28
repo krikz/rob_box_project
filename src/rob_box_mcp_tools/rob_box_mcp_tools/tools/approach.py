@@ -30,7 +30,6 @@ from nav2_msgs.action import NavigateToPose
 from rob_box_dialog import knowledge as kn
 from rob_box_dialog.about_only import about_only, nickname_of
 
-from .. import waypoint_names
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType, wait_future
 from ..core import approach as ap
 from ..core import find_person as fp
@@ -619,7 +618,7 @@ class ApproachPersonTool(MCPTool):
         candidates: List[str] = []
         for field in ("name", "epithet"):
             labels = sorted({str(row[field]) for row in rows if row.get(field)})
-            match = waypoint_names.resolve(said, labels)
+            match = people_tools.person_named(said, labels)
             if match.name is not None:
                 ids = [str(row["id"]) for row in rows if row.get(field) == match.name]
                 return person_fields(field, match.name), ids

@@ -20,7 +20,6 @@ from typing import Any, Callable, Dict, List, Optional
 
 from rob_box_dialog.about_only import about_only
 
-from .. import waypoint_names
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
 from . import people as people_tools
 
@@ -218,7 +217,7 @@ class ObserveTool(MCPTool):
         rows = [row for row in people if row.get("id")]
         for field in ("name", "epithet"):
             labels = sorted({str(row[field]) for row in rows if row.get(field)})
-            match = waypoint_names.resolve(said, labels)
+            match = people_tools.person_named(said, labels)
             if match.name is not None:
                 whom = {"who": match.name} if field == "name" else {"who": None, **about_only(match.name)}
                 return match.name, whom, [str(row["id"]) for row in rows if row.get(field) == match.name]

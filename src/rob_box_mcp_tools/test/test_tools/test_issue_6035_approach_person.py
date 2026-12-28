@@ -384,6 +384,25 @@ def test_named_person_in_another_case(approach):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("said, names, who", [
+    ("Степаныч", ["Маша", "Степан Степанович"], "Степан Степанович"), ("Степанычу", ["Степан Степанович"], "Степан Степанович"),
+    ("Саня", ["Александр", "Маша"], "Александр"), ("Пётр Сергеевич", ["Петя", "Сергей"], "Петя"), ("Мария", ["Маша"], "Маша"),
+    ("Сергей Петрович", ["Сергей Иванович"], None),
+    ("Саша", ["Александр", "Александра"], None), ("Саша", ["Саша", "Александр"], "Саша"), ("Вася", ["Маша"], None),
+])
+def test_a_person_is_called_as_people_do(approach, said, names, who):
+    """«Подъедь к Степанычу»: имя искали как точку карты, и «Степана Степановича» робот не знал. Подошли двое - не выбирает."""
+    rows = [{"id": f"{number:08x}", "name": name} for number, name in enumerate(names, 1)]
+    face = _sighting(class_name="face", candidate_id=f"{names.index(who) + 1 if who else 99:08x}0000", base=(2.2, 0.0, 1.6))
+    tool = _tool(approach.approach, _Sensors([face]), people=lambda *_: (True, "", {"people": rows, "total": len(rows)}))
+    res = tool.execute(name=said)
+    if who:
+        assert res.success is True and res.data["name"] == who
+    else:
+        assert res.data["reason"] == approach.approach.APPROACH_UNKNOWN_NAME and tool.nav_client.goals == []
+
+
+@pytest.mark.unit
 def test_unnamed_face_by_its_epithet_in_another_case(approach):
     """Стенд 16.12: у лиц галереи имён нет, только клички - «подъедь к Седому усачу». #3781: подъехал - он перед
     роботом и всё слышит: имени в данных нет, кличка - под ``about_only``, для рассказа о нём другим."""
