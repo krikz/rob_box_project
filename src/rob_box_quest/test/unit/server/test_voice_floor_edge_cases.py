@@ -7,7 +7,7 @@
   - повторный PTT после denied без явного stop между;
   - неизвестное состояние из recon (новый HELLO после разрыва).
 
-Эти три кейса НЕ покрыты ни voice_floor.py unit'ами (чистая логика,
+Эти три кейса НЕ покрыты ни unit'ами кэша из core/floor.py (чистая логика,
 без WS / aiohttp), ни test_ws_server_voice.py (там есть только
 test_voice_floor_disconnect_releases_floor, и тот — про явный ws.close()).
 Здесь — именно edge'ы.
@@ -372,13 +372,11 @@ async def test_unknown_voice_state_value_in_msgpack_normalized_to_idle():
     любой «новый» клиент, который приходит с неизвестным state, получает
     idle-семантику (state не null, не error, не crash).
     """
-    from rob_box_quest.server.voice_floor import FloorState, VoiceFloorCache
+    from rob_box_quest.core.floor import FloorHolder, FloorState, VoiceFloorCache
 
     floor = VoiceFloorCache()
     # Нормальное состояние: avatar_arbiter пушит LISTENING + holder —
     # кэш это отражает (mirror-only API после ADR-0051 §2.2).
-    from rob_box_quest.server.voice_floor import FloorHolder
-
     floor.update(FloorState.LISTENING, FloorHolder(session_id="s1", client_id="operator"))
     assert floor.state == FloorState.LISTENING
 
