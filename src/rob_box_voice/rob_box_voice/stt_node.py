@@ -718,7 +718,7 @@ class STTNode(Node):
         operator_wake.watch_alone_mode(self)
         # #6125: куски одной длинной речи (метки audio_node) уходят в диалог одной репликой после последнего
         speech_chunks.watch(self, String)
-        self._own_stt = own_stt.start(self)  # распознавание на плате: рядом с облаком и вместо него (#7419)
+        self._own_stt = own_stt.start(self, String)  # распознавание на плате: рядом с облаком и вместо него (#7419)
         self.state_pub = self.create_publisher(String, "/voice/stt/state", 10)
         # Issue #1077 — speaker_tag Yandex едет полем Utterance.speaker_tag; отдельный топик
         # /voice/stt/speaker читал только dialog_node v1 — снят (#4354 A2).
@@ -1055,6 +1055,8 @@ class STTNode(Node):
             return
 
         own_stt.compare(self, source == _SRC_RESPEAKER, self._active_utterance_id, attempts)
+        # имя знакомого, которое облако услышало другим словом, - от своего распознавания (#7419)
+        text = own_stt.named(self, source == _SRC_RESPEAKER, self._active_utterance_id, attempts, text)
 
         # Публикация результата по источнику (wake-роутер, #1990)
         if text and not is_short_phrase(text, min_chars=self.min_text_chars):

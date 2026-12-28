@@ -211,3 +211,84 @@ def test_the_node_does_not_wait_for_the_model(monkeypatch):
     finally:
         gate.set()
         own._pool.shutdown(wait=True)
+
+
+# --- имя знакомого от своего распознавания (core/own_names.py) ---
+
+#: Слова записи из ролика владельца 28.12.2026: облако - «лейтенанта», GigaAM - «литвина».
+CLIP_OWN = "робот когда увидишь литвина передай привет"
+CLIP_CLOUD = "робот когда увидишь лейтенанта передай привет"
+PEOPLE = '{"version": 1, "stamp": 0, "people": [{"name": "Литвин", "aliases": []}, {"name": "Денчик"}]}'
+
+
+def _named(own, robot, text):
+    answer = SimpleNamespace(provider="yandex", reason="ok", text=text)
+    return own_stt.named(robot, True, own_stt.compute_utterance_id(CLOCK), [answer], text)
+
+
+def _name_lines(robot):
+    return [call.args[0] for call in robot.get_logger().info.call_args_list if "[own-name]" in call.args[0]]
+
+
+def test_a_known_name_comes_from_the_own_recognizer_and_only_counts_reach_the_journal(heard):
+    own = heard(Model({16000: CLIP_OWN}))
+    own.people.feed(PEOPLE)
+    robot = node(own)
+    beside(robot, CLOCK)
+    assert _named(own, robot, CLIP_CLOUD) == "робот когда увидишь Литвина передай привет"
+    [line] = _name_lines(robot)
+    assert line.startswith("👂 [own-name] имён от своего распознавания: 1, ждал ") and line.endswith(" мс")
+    assert all(word not in str(robot.get_logger().mock_calls) for word in ("литвин", "Литвин", "лейтенант"))
+
+
+def test_the_own_recognizer_is_awaited_no_longer_than_the_limit(heard, monkeypatch):
+    monkeypatch.setattr(own_stt, "NAME_WAIT_S", 0.05)
+    model = Model({16000: CLIP_OWN})
+    model.gate.clear()
+    own = heard(model)
+    own.people.feed(PEOPLE)
+    robot = node(own)
+    beside(robot, CLOCK)
+    try:
+        assert _named(own, robot, CLIP_CLOUD) == CLIP_CLOUD
+        [line] = _name_lines(robot)
+        assert line.startswith("👂 [own-name] слово похоже на имя знакомого, своё не успело: ждал ")
+    finally:
+        model.gate.set()
+
+
+@pytest.mark.parametrize("cloud,people,provider,microphone", [
+    ("робот сколько будет семью восемь", PEOPLE, "yandex", True),  # не о людях
+    (CLIP_CLOUD, None, "yandex", True),                            # галерея лиц молчит - знакомых не знаем
+    (CLIP_CLOUD, PEOPLE, "minimax", True),                         # ответ запасного провайдера
+    (CLIP_CLOUD, PEOPLE, "yandex", False),                         # не микрофон
+])
+def test_others_phrases_are_not_awaited_and_stay_as_they_were(heard, cloud, people, provider, microphone):
+    model = Model({16000: CLIP_OWN})
+    model.gate.clear()  # разбор держим: ждать его тут некому
+    own = heard(model)
+    if people:
+        own.people.feed(people)
+    robot = node(own)
+    beside(robot, CLOCK)
+    answer = SimpleNamespace(provider=provider, reason="ok", text=cloud)
+    try:
+        assert own_stt.named(robot, microphone, own_stt.compute_utterance_id(CLOCK), [answer], cloud) == cloud
+        assert not _name_lines(robot)
+    finally:
+        model.gate.set()
+
+
+def test_the_names_of_known_people_come_from_the_face_gallery_topic(monkeypatch):
+    monkeypatch.setattr(own_stt.registry_feeds, "latched_qos", lambda: "latched")
+    monkeypatch.setattr(OwnStt.__init__, "__defaults__", (lambda: Model(),))
+    robot = MagicMock(spec=["declare_parameter", "get_parameter", "get_logger", "create_subscription"])
+    robot.get_parameter.return_value = SimpleNamespace(value=True)
+    own = start(robot, "String")
+    try:
+        string_type, topic, feed, qos = robot.create_subscription.call_args.args
+        assert (string_type, topic, qos) == ("String", "/perception/people/names", "latched")
+        feed(SimpleNamespace(data=PEOPLE))
+        assert own.people.names() == ("Литвин", "Денчик")
+    finally:
+        own._pool.shutdown(wait=True)
