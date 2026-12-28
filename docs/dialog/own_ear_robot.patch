@@ -1,0 +1,175 @@
+--- a/training/kws/config.yaml
++++ b/training/kws/config.yaml
+@@ -1,38 +1,41 @@
+-# Слово-имя колонки и команды без облака. Другое имя — другие `names` и `near`, затем `./run.sh` на песочнице.
+-# Модель отдаёт хосту классы igorek, stop, louder, quieter.
+-names: [игорёк, "игорёк!", "игорёк?", "игорёк.", игорёчек, игорёша, игорюша, игорёха, игорян, игоряша, ну игорёк, эй игорёк]
++# Слово-имя робота и команды без облака: своё ухо роботу (Refs krikz/rob_box_project#7270). Рецепт колонки, другое имя.
++# Модель отдаёт классы robot, stop, louder, quieter.
++names: [р+обот, робб+окс, "р+обот!", "робб+окс!", р+оббокс, роб+окс, "р+обот?", "р+обот.", "робб+окс?", эй р+обот, эй робб+окс,
++        ну р+обот, а р+обот]
+ words:
+-  stop: [стоп, хватит, замолчи]
++  stop: [стоп, стой, хватит, замолчи]
+   louder: [громче, погромче]
+   quieter: [тише, потише]
+ 
+-# Просьбы: озвучиваются и с именем («игорёк, спой песню»), и без него, и с чужим — узнавать надо имя, а не просьбу.
+ requests:
+-  [который час, сколько времени, какая сегодня погода, спой песню, спой новогоднюю песенку, включи музыку, выключи музыку,
+-   сделай громче, сделай тише, расскажи анекдот, расскажи сказку, поставь таймер на пять минут, разбуди меня в семь утра,
+-   напомни выключить плиту, нарисуй ёлочку, нарисуй на лампе кота, выведи на лампу часы, включи блютуз, обновись,
+-   какой у тебя адрес, ты здесь, привет, как дела, что ты умеешь, что нового, кто ты такой, переведи на английский,
+-   сколько будет семью восемь, подними мне настроение, проверь обновления, запомни мой день рождения, какой сегодня день,
+-   позвони маме, выключи лампу, хватит, стоп, найди рецепт блинов, почему небо синее, а ты нарисовал, давай поиграем,
+-   замолчи пожалуйста]
+-others: [робот, алиса, яндекс, игорь, егор, егорка, серёга, саша, маша, мам, пап, слушай, григорий, гарик, эдик, юрок,
+-         санёк, витёк, толик, сынок, дружок, браток]
++  [который час, который сейчас час, какая погода, какая завтра погода, поезжай в холл, поезжай в столовую, поехали домой,
++   вернись на базу, подъедь ко мне, подойди сюда, иди за мной, остановись, повернись направо, поверни налево, проедь вперёд,
++   спой песню, спой хором новогоднюю песню, включи музыку, включи спокойную музыку, выключи музыку, следующий трек,
++   поставь клубный сет, сделай громче, сделай потише, добавь басов, расскажи сказку, расскажи анекдот, зачитай рэп,
++   что ты видишь, кто я, как меня зовут, запомни меня, забудь меня, как тебя зовут, что ты умеешь, кто ты такой,
++   какой у тебя заряд, проведи экскурсию, что тут написано, посмотри на меня, говори нормально, говори химерой,
++   говори помедленнее, поставь таймер на пять минут, напомни через час позвонить, что нового, привет, здравствуй,
++   добрый вечер, как дела, ты здесь, ты меня слышишь, пока, спасибо, выключайся, стоп, хватит, замолчи пожалуйста]
++others: [алиса, яндекс, игорёк, игорь, саша, маша, серёга, димон, мам, пап, слушай, ребята, друзья, братан, дружок, сынок,
++         маруся, салют, коллеги, девушка, мужики]
+ 
+-# Похожее на имя: на это колонка отзываться не должна. «Игорь» и «Егорка» — обычные имена.
++# Похоже на имя, но не оно. «Робота», «роботы» и «роботом» сюда не идут: имя внутри слышно и правда.
+ near:
+-  [игорь, игоря, игорю, игорем, егор, егорка, егорыч, григорий, горе, горек, горько, горка, город, городок, горошек,
+-   огонёк, уголёк, пенёк, конёк, денёк, зверёк, хорёк, ларёк, пузырёк, паренёк, мотылёк, василёк, кошелёк, намёк, упрёк,
+-   кулёк, огурец, огурчик, игра, игрок, игрушка, игорный, и город, и горе, и говорю, говорю, говорит, и гораздо, порог,
+-   урок, сорок, творог, пирог, пирожок, творожок, сырок, чеснок, кипяток, молоток, сверчок, погоди, дорога, дорогой,
+-   корона, который, горячий, горит, гори, угорел, огород, погорел, иголка, икона, июнь, ирочка, юрочка, сергей, серёжа,
+-   серёга, андрюха, олежек, кирюша, курок, порок, пророк, срок, сурок, экран, экипаж, гараж, горелка]
++  [работа, работу, работы, работал, работает, работаем, рабочий, поработал, заработал, заработок, ребёнок, ребята, ребят,
++   робкий, робко, хобот, хоботок, забота, заботы, суббота, субботу, свобода, болото, бот, боты, ботан, рота, роту, рот, ротор,
++   рубль, рублей, рубашка, рубот, разбой, оборот, обороты, поворот, поворота, ворот, ворота, завод, завода, народ, город,
++   города, огород, бокс, боксёр, коробок, коробка, коробок, короб, гроб, гробок, бобок, лобок, зубок, кубок, клубок, рыбак,
++   рыбок, рыбка, роберт, роба, ропот, топот, шёпот, рокот, компот, капот, копоть, пробок, пробка, глобус, автобус, обморок,
++   рваный, урод, приход, проход, расход, поход, пароход, хоровод, перевод, робинзон, работодатель, борода, бородой, порог,
++   пирог, потолок, молоток, платок, кипяток, росток, рывок, ролик, ролл, рост, розовый, ровно, вот, вот так, работать, раб,
++   рабы, арбат, комбат, обед, ребус, собор, забор, прибор, приборы, собрал, говорю, который, хорошо, здорово, коротко]
+ 
+ voices: 480      # случайных голосов Silero v4_ru; к ним — пять именных
+ 
+ train:
+-  stem: 32       # каналы первого слоя
+-  blocks: [[32, 1, 1], [64, 2, 1], [64, 1, 2], [64, 1, 4]]  # каналы, шаг, размах по времени
+-  steps: 8000    # 17 минут на RTX 3050 Ti
++  stem: 32
++  blocks: [[32, 1, 1], [64, 2, 1], [64, 1, 2], [64, 1, 4]]
++  steps: 8000
+   batch: 448
+   lr: 0.004
+-  real_share: 0.3  # доля живых записей среди примеров имени
++  real_share: 0.15  # доля записей с микрофона робота среди примеров имени
+--- a/training/kws/synth.py
++++ b/training/kws/synth.py
+@@ -43,5 +43,5 @@
+     names, requests = cfg["names"], cfg["requests"]
+     chosen = [("name", text) for text in names[:3] + rnd.sample(names[3:], 3)]
+-    chosen += [("name", f"{names[0]}, {request}") for request in rnd.sample(requests, 5)]
++    chosen += [("name", f"{rnd.choice(names[:2])}, {request}") for request in rnd.sample(requests, 7)]
+     chosen += [(kind, rnd.choice(words)) for kind, words in cfg["words"].items()]
+     chosen += [("near", text) for text in rnd.sample(cfg["near"], 9)]
+--- a/training/kws/train.py
++++ b/training/kws/train.py
+@@ -16,4 +16,5 @@
+ import datetime
+ import json
++import re
+ import struct
+ import time
+@@ -31,5 +32,5 @@
+ RATE = WINDOW = 16000  # окно модели — секунда
+ N_MELS, N_FFT, HOP = 40, 400, 160  # 25 мс окно, 10 мс шаг
+-SILENCE, UNKNOWN, NAME = "_silence_", "_unknown_", "igorek"
++SILENCE, UNKNOWN, NAME = "_silence_", "_unknown_", "robot"
+ DEVICE = "cuda"
+ #: Из чего пачка: имя, тишина и слова команд — остальное чужое; из чего чужое: трудное — всё, что осталось.
+@@ -126,5 +127,5 @@
+         self.labels, self.real_share = labels, real_share
+         said, misses = calls(), sorted((DATA / "miss").glob("*.wav"))
+-        names = sorted((DATA / "real" / NAME).glob("*.wav")) + [path for path in misses if path.name in said]
++        names = sorted((DATA / "real" / NAME).glob("*.wav"))  # промахи колонки (``said``) — про её имя
+         others = sorted((DATA / "real" / UNKNOWN).glob("*.wav"))
+         self.held_names = [read_wav(path) for path in names if recorded(path) >= holdout]
+@@ -132,6 +133,9 @@
+         spoken = [read_wav(path) for path in names if recorded(path) < holdout]
+         spoken = [wave for wave in spoken if len(wave) > RATE // 2]
++        if not spoken:  # живых записей имени ещё нет — вся доля имени из озвучки
++            self.real_share, spoken = 0.0, [np.zeros(RATE, dtype=np.int16)]
+         self.names, self.onset = Clips(spoken), torch.tensor([onset(wave) for wave in spoken], device=DEVICE)
+-        self.others = Clips([read_wav(path) for path in others if recorded(path) < holdout])
++        strange = [read_wav(path) for path in others if recorded(path) < holdout]
++        self.others = Clips(strange) if strange else None
+         room = [read_wav(path) for path in misses if path.name not in said and recorded(path) < holdout]
+         self.room = Clips(room + [read_wav(path) for path in (DATA / "noise").glob("*.wav")])
+@@ -140,8 +144,8 @@
+         self.voiced = {kind: Clips([sound[bounds[i]:bounds[i + 1]] for i in np.flatnonzero(kinds == kind)])
+                        for kind in np.unique(kinds)}
+-        parts = ("far_0", "far_1", "far_2", "far_3", "crowd_0", "sounds")
++        parts = [part for part in ("far_0", "far_1", "far_2", "far_3", "crowd_0", "sounds") if ready(part)]
+         self.speech = Clips([wave for part in parts for wave in corpus(part)] + music())
+         self.hard = None  # (запись, отсчёт) мест корпуса, где модель слышит имя, — кладёт :func:`mine`
+-        print(f"живые: имя {len(self.names)}, чужие {len(self.others)}, шум {len(self.room)}; отложено "
++        print(f"живые: имя {len(self.names)}, чужие {len(strange)}, шум {len(self.room)}; отложено "
+               f"{len(self.held_names)}/{len(self.held_others)}; озвучка {sum(map(len, self.voiced.values()))}; корпус "
+               f"{int(self.speech.length.sum()) / RATE / 3600:.1f} ч", flush=True)
+@@ -176,8 +180,10 @@
+     def strangers(self, count: int) -> torch.Tensor:
+         parts = {kind: int(count * share) for kind, share in STRANGERS.items()}
+-        live = self.others.pick(parts["real"])
+-        x = [self.speech.anywhere(parts["speech"]),
+-             self.others.cut(live, uniform(len(live), -4000, 5000), uniform(len(live), 0.9, 1.12)),
+-             self.said("near", parts["near"]), self.said("other", parts["other"])]
++        x = [self.speech.anywhere(parts["speech"]), self.said("near", parts["near"]), self.said("other", parts["other"])]
++        if self.others is None:  # записей чужих фраз у колонки нет — их доля достаётся корпусу
++            x.append(self.speech.anywhere(parts["real"]))
++        else:
++            live = self.others.pick(parts["real"])
++            x.append(self.others.cut(live, uniform(len(live), -4000, 5000), uniform(len(live), 0.9, 1.12)))
+         rest = count - sum(parts.values())
+         if self.hard is None:
+@@ -203,6 +209,13 @@
+         room, talk, noise = (sound / level(sound) for sound in sounds)
+         noise = torch.where(which < 0.35, room, torch.where((which < 0.5) & ~silence, talk, noise))
+-        x = x + noise * torch.where(silence, 1.0, level(x) * 10 ** (-uniform(size, 4, 34)[:, None] / 20))
++        # Шумодав микрофона робота в паузах отдаёт почти цифровую тишину, а шум оставляет под самим голосом: у трети примеров
++        # шума почти нет, у шестой части он звучит только вместе со словом. Без этого имя среди тишины сеть не узнавала.
++        quiet = torch.where(uniform(size, 0, 1) < 0.34, uniform(size, 34, 78), uniform(size, 4, 34))[:, None]
++        voice = F.avg_pool1d(F.max_pool1d(x[:, None].abs(), 641, 1, 320), 641, 1, 320)[:, 0]
++        gated = noise * (voice / (voice.amax(-1, keepdim=True) + 1e-6)).clamp(0, 1)
++        noise = torch.where((torch.rand(size, 1, device=DEVICE) < 0.17) & ~silence, gated, noise)
++        x = x + noise * torch.where(silence, 1.0, level(x) * 10 ** (-quiet / 20))
+         x = x / (x.abs().amax(-1, keepdim=True) + 1e-6) * 10 ** uniform(size, -2.0, -0.05)[:, None]
++        x = torch.where(silence & (torch.rand(size, 1, device=DEVICE) < 0.3), x * 1e-2, x)  # тишина шумодава - тоже тишина
+         return torch.round(x * 32768).clamp(-32768, 32767) / 32768
+ 
+@@ -214,9 +227,13 @@
+ 
+ 
++def ready(part: str) -> bool:
++    return (DATA / f"corpus_{part}.npz").exists()
++
++
+ def corpus(part: str) -> list:
+     """Фразы корпуса, в которых нет «игор…»."""
+     table = np.load(DATA / f"corpus_{part}.npz")
+     sound, bounds, texts = table["sound"], table["bounds"], table["texts"]
+-    return [sound[bounds[i]:bounds[i + 1]] for i in range(len(texts)) if "игор" not in str(texts[i]).lower()]
++    return [sound[bounds[i]:bounds[i + 1]] for i in range(len(texts)) if not re.search("робот|робб?о", str(texts[i]).lower())]
+ 
+ 
+@@ -363,5 +380,6 @@
+     torch.manual_seed(0)
+     mixer = Mixer(labels, t["real_share"], since.timestamp())
+-    tests = {"просьб": corpus("far_test"), "чтения": corpus("crowd_test"), "звуков": corpus("sounds_test")}
++    tests = {title: corpus(part) for title, part in (("просьб", "far_test"), ("чтения", "crowd_test"), ("звуков", "sounds_test"))
++             if ready(part)}
+     feats = Features().to(DEVICE)
+     model, smooth = (DSCNN(len(labels), t["stem"], t["blocks"]).to(DEVICE) for _ in range(2))

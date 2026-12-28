@@ -283,6 +283,7 @@ _SRC_WAKE = "wake"  # /audio/quest_wake → /avatar/stt/result (агент оп�
 from rob_box_dialog import address  # noqa: E402 — как соседние импорты после констант
 from rob_box_dialog import knowledge as kn  # noqa: E402
 from rob_box_voice.core import operator_wake  # noqa: E402 — #5891, фраза шлема → ТАРС
+from rob_box_voice.core import own_ear  # noqa: E402 — #7419, имя робота без облака
 from rob_box_voice.core import password_stt  # noqa: E402 — #6706, «emerge» ещё раз по-английски
 from rob_box_voice.core import speech_chunks  # noqa: E402 — #6125, длинная речь — одной репликой
 from rob_box_voice.core import yandex_phases  # noqa: E402 — #6702, порядок проходов Yandex
@@ -717,6 +718,7 @@ class STTNode(Node):
         operator_wake.watch_alone_mode(self)
         # #6125: куски одной длинной речи (метки audio_node) уходят в диалог одной репликой после последнего
         speech_chunks.watch(self, String)
+        self._own_ear = own_ear.watch(self, AudioData, audio_qos)  # имя робота без облака, пока в тени (#7419)
         self.state_pub = self.create_publisher(String, "/voice/stt/state", 10)
         # Issue #1077 — speaker_tag Yandex едет полем Utterance.speaker_tag; отдельный топик
         # /voice/stt/speaker читал только dialog_node v1 — снят (#4354 A2).
@@ -962,7 +964,10 @@ class STTNode(Node):
             return
         self._admission = admission  # промежуточные результаты STT идут в диалог только через него (_offer_interrupt)
 
-        self.get_logger().info(f"🎤 Получена фраза: {duration:.2f}с ({len(audio_bytes)} bytes)")
+        self._active_utterance_id = compute_utterance_id(audio_bytes)
+        self.get_logger().info(
+            f"🎤 Получена фраза: {duration:.2f}с ({len(audio_bytes)} bytes) id={self._active_utterance_id}"
+        )
         # Issue 1076 (телеметрия): фиксируем момент получения фразы, чтобы
         # замерить честный «фраза → ПРИНЯТО». Полный «замолчал → акцепт» =
         # silence_to_phrase_s (audio_node, включает speech_continuation)
@@ -970,9 +975,8 @@ class STTNode(Node):
         _phrase_received_at = time.monotonic()
         # #1990 — источник активной фразы (перебивание гейтится по respeaker).
         self._active_source = source
-        # ADR-0150 PR-5: id фразы (хеш PCM) и окно её звучания известны до STT — partial с вейком уже
+        # ADR-0150 PR-5: id фразы (хеш PCM, выше) и окно её звучания известны до STT — partial с вейком уже
         # несёт их в /dialog/interrupt_request. Окно с запасом на хвост VAD audio_node.
-        self._active_utterance_id = compute_utterance_id(audio_bytes)
         self._phrase_window = (time.time() - duration - address.VAD_TAIL_S, time.time())
         # wake-поток — фоновый слушатель: стейт /voice/stt/state не дёргаем
         # (иначе спамили бы recognizing/ready на каждый VAD-сегмент).

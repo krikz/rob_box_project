@@ -19,9 +19,9 @@ setup(
     name=package_name,
     version='0.1.0',
     packages=find_packages(exclude=['test']) + ['scripts'],
-    # Модель губ (core/lips.py) читается через importlib.resources: образ собирают без --symlink-install, и без этой
-    # строки файл в install не попадёт.
-    package_data={'rob_box_voice.core': ['data/*.json']},
+    # Модель губ (core/lips.py) и веса своего уха (core/own_ear.py) читаются через importlib.resources: образ собирают
+    # без --symlink-install, и без этой строки файлы в install не попадут.
+    package_data={'rob_box_voice.core': ['data/*.json', 'data/*.bin']},
     data_files=[
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),

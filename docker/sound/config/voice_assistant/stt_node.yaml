@@ -66,6 +66,9 @@ stt_node:
     # /data — тот же том, что у tts_provider_state.json (issue #1229):
     # рестарт ноды не должен заново платить таймаут мёртвому облаку.
     provider_state_file: /data/stt_provider_state.json
+    # #7419: своё ухо (core/own_ear.py) — слышно ли в фразе имя робота, без облака. Пока в тени: только строки «👂 [ear]» в
+    # журнал, счёт — scripts/dialog/ear_report.py. Фраза в 5 с — 0,4 с одного ядра Sound Pi.
+    own_ear: true
     unclear_phrase: Не расслышал, скажи ещё раз
     unclear_cooldown_s: 5.0
     # tts_grace_s (эхо-окно после речи робота, #989/#4072): дефолт — knowledge.IDENTITY_MIC_GRACE_S, здесь не дублируется.
