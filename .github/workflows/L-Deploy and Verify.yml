@@ -828,7 +828,7 @@ jobs:
           # старый пак поверх нового — её сняли руками через минуту. Недоставленный пак без маркера `.complete`
           # ставится следующей выкаткой заново.
           ssh -tt $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
-            "sudo -n bash $RESOURCE_PACK --only vosk-ru-small,silero-tts-v5-ru,voice-id-campplus-zh-en < /dev/null" || rp_rc=$?
+            "sudo -n bash $RESOURCE_PACK --only vosk-ru-small,silero-tts-v5-ru,voice-id-campplus-zh-en,gigaam-v3-ctc,gigaam-v3-ctc-tokens < /dev/null" || rp_rc=$?
 
           # Проверяем ФАКТ наличия, а не только код возврата (§11.5 плана):
           # sentinel-файлы те же, что проверял Dockerfile до переезда.
@@ -851,6 +851,17 @@ jobs:
           else
             echo "::warning title=Voice ID model missing::$VOICE_ID_MODEL не встал на Sound Pi — голоса узнаёт resemblyzer"
           fi
+
+          # Своё распознавание (#7419) — тоже soft: без него робот слышит через облако, как прежде.
+          for probe in \
+            "/opt/rob_box/models/gigaam-v3-ctc/model.int8.onnx" \
+            "/opt/rob_box/models/gigaam-v3-ctc/tokens.txt"; do
+            if ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} "test -f $probe"; then
+              echo "✅ $probe на месте"
+            else
+              echo "::warning title=Own STT model missing::$probe не встал на Sound Pi — робот слышит только через облако"
+            fi
+          done
 
           if [ "$rp_rc" -ne 0 ] || [ -n "$MODELS_MISSING" ]; then
             echo "::error title=Resource pack failed::STT/TTS модели не разложены (exit=$rp_rc, missing:$MODELS_MISSING)"

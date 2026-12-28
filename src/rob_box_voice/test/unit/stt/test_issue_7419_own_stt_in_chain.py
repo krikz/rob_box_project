@@ -1,0 +1,139 @@
+"""#7419 — своё распознавание в цепочке ``stt_node``: слушает фразу рядом с облаком и отдаёт её, когда облако молчит.
+
+Настоящие ``_recognize_for_source``, ``_build_provider_chain``, ``_provider_policies`` и ``select_recognition``;
+подменены модель и ответ Yandex. Без ROS: заглушки те же, что в ``test_issue_6702_yandex_phase_order.py``.
+"""
+
+from __future__ import annotations
+
+import importlib
+import logging
+import sys
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+from rob_box_core.msg_stub import install_dialog_msgs_stub
+
+install_dialog_msgs_stub()
+
+AUDIO = b"\x10\x00" * 16000
+
+
+class _RosNode:
+    def __init__(self, *a, **kw):
+        pass
+
+
+def _forget_stt_node() -> None:
+    import rob_box_voice
+
+    sys.modules.pop("rob_box_voice.stt_node", None)
+    if hasattr(rob_box_voice, "stt_node"):
+        delattr(rob_box_voice, "stt_node")
+
+
+@pytest.fixture
+def module(monkeypatch):
+    grpc_stub = MagicMock()
+    grpc_stub.RpcError = type("RpcError", (Exception,), {})
+    stubs = {
+        "rclpy": SimpleNamespace(init=None, shutdown=None, spin=None, ok=lambda: False),
+        "rclpy.node": SimpleNamespace(Node=_RosNode),
+        "grpc": grpc_stub,
+    }
+    for name in ("rclpy.qos", "std_msgs", "std_msgs.msg", "audio_common_msgs", "audio_common_msgs.msg", "vosk"):
+        stubs[name] = MagicMock()
+    for name, stub in stubs.items():
+        monkeypatch.setitem(sys.modules, name, stub)
+    _forget_stt_node()
+    yield importlib.import_module("rob_box_voice.stt_node")
+    _forget_stt_node()
+
+
+class Model:
+    """Вместо GigaAM: одни и те же слова на любую фразу."""
+
+    def __init__(self, words):
+        self.words, self.counted = words, 0
+
+    def create_stream(self):
+        return SimpleNamespace(result=SimpleNamespace(text=""), accept_waveform=lambda rate, wave: None)
+
+    def decode_stream(self, stream):
+        self.counted += 1
+        stream.result.text = self.words
+
+
+@pytest.fixture
+def robot(module, monkeypatch):
+    """Узел из ``__new__``: порядок и повторы - как у робота, облако отвечает ``cloud()``."""
+    from rob_box_voice.stt_hang_guard import HangGuard
+
+    made = []
+
+    def make(cloud, model):
+        node = module.STTNode.__new__(module.STTNode)
+        log = logging.getLogger("test_issue_7419")
+        node.get_logger = lambda: log
+        node.provider_chain = list(module.DEFAULT_STT_PROVIDER_CHAIN)
+        node.sample_rate, node.yandex_language, node.yandex_stub = 16000, "ru-RU", object()
+        node.yandex_timeout_s, node.yandex_max_retries, node.retry_backoff_s = 5.0, 0, 0.0
+        node.min_text_chars, node.stt_phrase_budget_s, node.stt_fallback_on_empty = 3, 20.0, False
+        node.minimax_stt_enabled, node.minimax_stt_api_key = False, ""
+        node.minimax_stt_timeout_s, node.minimax_stt_max_retries = 5.0, 0
+        node.recognizer, node._vosk_available = None, False
+        node._provider_dead_cache, node._hang_guard = None, HangGuard()
+        node._log_provider_state = lambda *a, **kw: None
+        node._echo = SimpleNamespace(quiet_s=lambda: 1.0, reply_open=lambda: False)
+        node._recognize_yandex = lambda audio: cloud()
+        node._own_stt = module.own_stt.OwnStt(MagicMock(), lambda: model)
+        monkeypatch.setattr(module.password_stt, "recognize", lambda node, audio: node._recognize_with_fallback(audio))
+        made.append(node._own_stt)
+        return node
+
+    yield make
+    for own in made:
+        own._pool.shutdown(wait=True)
+
+
+def _answers(attempts):
+    return [(attempt.provider, attempt.reason) for attempt in attempts]
+
+
+def test_silent_cloud_costs_no_phrase(module, robot):
+    model = Model("робот который час")
+
+    def cloud():
+        raise module.STTTimeoutError("срок вышел")
+
+    text, attempts = module._recognize_for_source(robot(cloud, model), AUDIO, module._SRC_RESPEAKER)
+    assert text == "робот который час" and _answers(attempts) == [("yandex", "timeout"), ("gigaam", "ok")]
+    assert model.counted == 1  # рядом с облаком и для цепочки фраза разобрана один раз
+
+
+def test_the_answer_is_still_the_one_of_the_cloud_and_own_words_go_to_the_journal(module, robot):
+    model = Model("робот который пас")
+    node = robot(lambda: "робот который час", model)
+    text, attempts = module._recognize_for_source(node, AUDIO, module._SRC_RESPEAKER)
+    assert text == "робот который час" and _answers(attempts) == [("yandex", "ok")]
+    assert node._own_stt.text(AUDIO) == "робот который пас" and model.counted == 1
+
+
+def test_the_cloud_that_heard_nothing_is_not_corrected(module, robot):
+    """Пустой ответ - не отказ (ADR-0124 §2.5): что услышало своё распознавание, видно в журнале, робот молчит."""
+    text, attempts = module._recognize_for_source(robot(lambda: "", Model("да")), AUDIO, module._SRC_RESPEAKER)
+    assert not text and _answers(attempts) == [("yandex", "empty")]
+
+
+def test_a_robot_without_the_model_hears_as_before(module, robot):
+    def cloud():
+        raise module.STTTimeoutError("срок вышел")
+
+    node = robot(cloud, None)
+    node._own_stt = module.own_stt.OwnStt(MagicMock(), MagicMock(side_effect=FileNotFoundError("нет файла")))
+    assert not node._own_stt.loaded()
+    assert [provider.name for provider in node._build_provider_chain()] == ["yandex"]
+    text, attempts = module._recognize_for_source(node, AUDIO, module._SRC_RESPEAKER)
+    assert text is None and _answers(attempts) == [("yandex", "timeout")]

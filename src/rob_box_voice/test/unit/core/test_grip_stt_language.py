@@ -66,9 +66,9 @@ def test_unsupported_grip_language_refuses_instead_of_empty_or_russian():
     )
 
 
-def test_hi_needs_minimax_vosk_is_not_a_foreign_recognizer():
-    assert grip_providers(
-        "hi", ["yandex", "minimax", "vosk"], yandex=True, minimax=True
-    ) == ["minimax"]
-    assert grip_providers("hi", ["yandex", "vosk"], yandex=True, minimax=False) == []
+def test_hi_needs_minimax_and_the_board_knows_only_russian():
+    chain = ["yandex", "gigaam", "minimax", "vosk"]
+    assert grip_providers("hi", chain, yandex=True, minimax=True) == ["minimax"]
+    assert grip_providers("hi", chain, yandex=True, minimax=False) == []
+    assert grip_providers("ru", chain, yandex=True, minimax=True) == chain
     assert "хинди" in refusal("hi")
