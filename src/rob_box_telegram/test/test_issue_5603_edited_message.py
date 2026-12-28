@@ -68,6 +68,10 @@ UNKNOWN_COMMAND = _command("/repl", " p1 >> pluck([0, 2])")
 GROUP = {"id": -100500, "type": "supergroup", "title": "мастерская"}
 PHOTO = {"photo": [{"file_id": "f", "file_unique_id": "u", "width": 1, "height": 1}], "caption": "Клод, глянь фото"}
 VOICE = {"voice": {"file_id": "v", "file_unique_id": "w", "duration": 1}}
+_CLIP = {"file_id": "c", "file_unique_id": "d", "width": 480, "height": 852, "duration": 89}
+VIDEO = {"video": _CLIP, "caption": "Клод Вектор собери из этого видео ролик"}
+VIDEO_NOTE = {"video_note": {"file_id": "n", "file_unique_id": "m", "length": 240, "duration": 5}}
+GIF = {"animation": _CLIP, "document": {"file_id": "c", "file_unique_id": "d"}}
 
 
 class _App:
@@ -126,6 +130,12 @@ class TestUpdateRouting(unittest.TestCase):
         self.assertEqual(self.app.routed_to(_update("message", **COMMAND))[0], "status_command")
         self.assertEqual(self.app.routed_to(_update("message", **PHOTO))[0], "attachment")
         self.assertEqual(self.app.routed_to(_update("message", **VOICE))[0], "voice")
+
+    def test_video_is_not_lost(self) -> None:
+        """28.12.2026: ролик владельца с просьбой в подписи не взял ни один обработчик - ни ответа, ни строки."""
+        for media in (VIDEO, VIDEO_NOTE, GIF):
+            self.assertEqual(self.app.routed_to(_update("message", **media))[0], "attachment", media)
+        self.assertEqual(self.app.routed_to(_update("edited_message", **VIDEO))[0], "edited")
 
     def test_edited_text_goes_to_the_edit_handler_not_to_the_text_handler(self) -> None:
         """Робот, 12.12.2026 22:32Z: правка текста пришла в ``text_message_handler`` и уронила его."""

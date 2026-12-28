@@ -9,10 +9,11 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
-from rob_box_telegram.inbox import (KEEP_FILES, TG_IN_MARK, hide_secrets, log_incoming, quote_of, save_attachment,
-                                    stash_attachment, stash_secret, tg_in_line)
+from rob_box_telegram.inbox import (KEEP_FILES, MAX_FILE_BYTES, TG_IN_MARK, attachment_of, hide_secrets, log_incoming,
+                                    quote_of, save_attachment, stash_attachment, stash_secret, tg_in_line)
 
 
 class TestTgInLine(unittest.TestCase):
@@ -173,6 +174,21 @@ class TestAttachments(unittest.TestCase):
             path = asyncio.run(stash_attachment(bot, message, 495039871, root))
             self.assertTrue(path.startswith(root) and path.endswith("_9.jpg"))
             self.assertEqual(open(path, "rb").read(), b"jpegbytes")
+
+    def test_video_and_gif_are_mp4_and_a_gif_is_not_taken_twice(self):
+        video, gif = SimpleNamespace(file_id="v"), SimpleNamespace(file_id="g")
+        self.assertEqual(attachment_of(SimpleNamespace(video=video)), (video, "mp4"))
+        both = SimpleNamespace(animation=gif, document=SimpleNamespace(file_name="x.mp4"))
+        self.assertEqual(attachment_of(both), (gif, "mp4"))
+
+    def test_too_big_video_is_told_without_a_download(self):
+        bot = MagicMock()
+        bot.get_file = AsyncMock()
+        clip = SimpleNamespace(file_id="v", file_size=MAX_FILE_BYTES + 1)
+        with self.assertLogs("rob_box_telegram.inbox", level=logging.WARNING) as logs:
+            self.assertEqual(asyncio.run(stash_attachment(bot, SimpleNamespace(video=clip), 495039871)), "")
+        self.assertIn("до 20 МБ", logs.output[0])
+        bot.get_file.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -95,13 +95,14 @@ async def edited_message_handler(update: Update, context: ContextTypes.DEFAULT_T
     log_incoming(_node(context), chat.id, body, reply_to=quote_of(message), file=file, edited=True)
 
 
-# ─── Photos / documents → строка [tg-in] с файлом для координатора ─────────────
+# ─── Photos / videos / documents → строка [tg-in] с файлом для координатора ─────
 
 
 @authorized
 async def attachment_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Фото и документы: файл владельца сохраняется в контейнере, в лог идёт строка ``[tg-in]`` с ``file=`` и цитатой
-    реплая. Диалогу робота вложение не уходит (картинок он не читает): это канал координатора."""
+    """Фото, видео и документы: файл владельца сохраняется в контейнере, в лог идёт строка ``[tg-in]`` с ``file=`` и
+    цитатой реплая. Видео больше 20 МБ Telegram боту не отдаёт: строка идёт без файла, с подписью. Диалогу робота
+    вложение не уходит (картинок он не читает): это канал координатора."""
     chat_id = update.effective_chat.id
     file = await stash_attachment(context.bot, update.message, chat_id)
     caption = (update.message.caption or "").strip()

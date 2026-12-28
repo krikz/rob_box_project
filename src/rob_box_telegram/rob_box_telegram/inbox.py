@@ -7,9 +7,9 @@
 Строка: ``chat_id=<id> coordinator=<bool> [edited=true] [file=<путь>] [reply_to=<цитата>] text=<текст>``. ``text`` -
 последним (в нём бывают пробелы), необязательные поля - перед ним и только когда они есть. ``edited=true`` - человек
 поправил уже отправленное сообщение: ``text`` - новый текст целиком, он заменяет прежнюю строку этого сообщения (#5603).
-``reply_to`` - текст сообщения, на которое человек ответил реплаем (до 200 знаков). ``file`` - вложение (фото, документ,
-голосовое) владельца, сохранённое в контейнере: координатор забирает его ``docker cp telegram-bot:<путь> .`` (токена
-бота в пути и в логе нет).
+``reply_to`` - текст сообщения, на которое человек ответил реплаем (до 200 знаков). ``file`` - вложение (фото, видео,
+документ, голосовое) владельца, сохранённое в контейнере: координатор забирает его
+``docker cp telegram-bot:<путь> .`` (токена бота в пути и в логе нет).
 
 Ключи доступа прячет :func:`hide_secrets`: в логе и в диалоге от ключа остаётся начало и ``***``, а сообщение
 владельца целиком лежит файлом (``file=``). 27.12.2026 ключ Tailscale из чата лёг открытым текстом в журналы трёх
@@ -137,12 +137,14 @@ def stash_secret(text: str, message_id: int, chat_id: int, root: str = INBOX_DIR
 
 
 def attachment_of(message: Any) -> Optional[tuple]:
-    """``(объект файла Bot API, расширение)`` вложения сообщения: фото (самый крупный размер), документ, голосовое,
-    аудио, кружок; вложения нет - ``None``."""
+    """``(объект файла Bot API, расширение)`` вложения сообщения: фото (самый крупный размер), видео, кружок, gif,
+    документ, голосовое, аудио; вложения нет - ``None``. gif Telegram дублирует документом - берём gif."""
     photos = getattr(message, "photo", None)
     if photos:
         return photos[-1], "jpg"
-    for name, ext in (("voice", "ogg"), ("audio", "mp3"), ("video_note", "mp4"), ("document", "")):
+    kinds = (("voice", "ogg"), ("audio", "mp3"), ("video", "mp4"), ("video_note", "mp4"), ("animation", "mp4"),
+             ("document", ""))
+    for name, ext in kinds:
         obj = getattr(message, name, None)
         if obj is not None:
             if not ext:
@@ -159,6 +161,10 @@ async def stash_attachment(bot: Any, message: Any, chat_id: int, root: str = INB
     if found is None:
         return ""
     obj, ext = found
+    size = getattr(obj, "file_size", None)
+    if isinstance(size, int) and size > MAX_FILE_BYTES:
+        _LOG.warning("вложение %.0f МБ: боту Telegram отдаёт файлы до 20 МБ", size / 1024 / 1024)
+        return ""
     try:
         data = bytes(await (await bot.get_file(obj.file_id)).download_as_bytearray())
     except Exception as exc:  # noqa: BLE001 - токен в тексте ошибки не печатаем: тип исключения достаточно
