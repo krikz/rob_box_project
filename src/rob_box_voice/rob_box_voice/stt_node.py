@@ -108,21 +108,20 @@ except ImportError:  # pragma: no cover — модуль всегда есть �
 
 # Issue #2365 Phase 2 — цепочка STT-провайдеров по приоритету.
 #
-# Порядок yandex → minimax → vosk — issue #2866 (23.09.2026): товарищ
-# Шифу пополнил счёт Yandex SpeechKit и поставил его primary. До этого
-# (21.09, ADR-0124 §2.1) первым был MiniMax; ADR-0124 в свою очередь
-# заменил vosk → minimax → yandex из ADR-0091 §2.2. Принцип прежний:
-# облака вперёд за качеством, локальная модель — последний рубеж,
-# который работает всегда. Значение обязано совпадать с
+# Yandex первым — issue #2866 (23.09.2026): товарищ Шифу пополнил счёт
+# Yandex SpeechKit и поставил его primary. Не ответил — фразу отдаёт
+# своё распознавание на плате (``gigaam``, core/own_stt.py): на экзамене
+# 28.12.2026 оно ошибается реже облака, и текст к этому времени уже готов.
+# Vosk — последний рубеж. Значение обязано совпадать с
 # ``stt_provider_chain`` в stt_node.yaml робота
 # (docker/sound/config/voice_assistant, после #6650 копия одна; гард:
 # test/unit/core/test_yaml_param_consistency.py) — YAML перекрывает дефолт
 # ``declare_parameter``, и рассинхрон молча врал бы в dev-окружении.
-DEFAULT_STT_PROVIDER_CHAIN = ["yandex", "minimax", "vosk"]
+DEFAULT_STT_PROVIDER_CHAIN = ["yandex", "gigaam", "minimax", "vosk"]
 
 # Провайдеры, которые нода умеет собирать. Всё остальное в
 # ``stt_provider_chain`` — опечатка оператора, молча игнорируем с warning.
-KNOWN_STT_PROVIDERS = frozenset({"minimax", "yandex", "vosk"})
+KNOWN_STT_PROVIDERS = frozenset({"minimax", "yandex", "gigaam", "vosk"})
 
 # Vosk — офлайновый последний рубеж: он единственный работает без сети и
 # без денег на счету. Инвариант «vosk всегда последний» — прямой аналог
@@ -283,7 +282,7 @@ _SRC_WAKE = "wake"  # /audio/quest_wake → /avatar/stt/result (агент оп�
 from rob_box_dialog import address  # noqa: E402 — как соседние импорты после констант
 from rob_box_dialog import knowledge as kn  # noqa: E402
 from rob_box_voice.core import operator_wake  # noqa: E402 — #5891, фраза шлема → ТАРС
-from rob_box_voice.core import own_ear  # noqa: E402 — #7419, имя робота без облака
+from rob_box_voice.core import own_stt  # noqa: E402 — #7419, своё распознавание на плате
 from rob_box_voice.core import password_stt  # noqa: E402 — #6706, «emerge» ещё раз по-английски
 from rob_box_voice.core import speech_chunks  # noqa: E402 — #6125, длинная речь — одной репликой
 from rob_box_voice.core import yandex_phases  # noqa: E402 — #6702, порядок проходов Yandex
@@ -338,6 +337,7 @@ def _recognize_for_source(node, audio_bytes: bytes, source: str):
     if source == _SRC_PTT and grip is not None:
         return grip.recognize(audio_bytes, source)
     if source == _SRC_RESPEAKER:
+        own_stt.beside(node, audio_bytes)
         with yandex_phases.second_pass_only_in_talk(node):
             return password_stt.recognize(node, audio_bytes)
     return node._recognize_with_fallback(audio_bytes)
@@ -718,7 +718,7 @@ class STTNode(Node):
         operator_wake.watch_alone_mode(self)
         # #6125: куски одной длинной речи (метки audio_node) уходят в диалог одной репликой после последнего
         speech_chunks.watch(self, String)
-        self._own_ear = own_ear.watch(self, AudioData, audio_qos)  # имя робота без облака, пока в тени (#7419)
+        self._own_stt = own_stt.start(self)  # распознавание на плате: рядом с облаком и вместо него (#7419)
         self.state_pub = self.create_publisher(String, "/voice/stt/state", 10)
         # Issue #1077 — speaker_tag Yandex едет полем Utterance.speaker_tag; отдельный топик
         # /voice/stt/speaker читал только dialog_node v1 — снят (#4354 A2).
@@ -1371,6 +1371,7 @@ class STTNode(Node):
         builders = {
             "minimax": self._minimax_adapter,
             "yandex": self._yandex_adapter,
+            own_stt.NAME: lambda: own_stt.adapter(self, _NodeSTTAdapter),
             "vosk": self._vosk_adapter,
         }
         providers: list = []
@@ -1411,11 +1412,15 @@ class STTNode(Node):
 
         До Phase 2 бюджет был один на всех, и retry доставались только
         первому в цепочке. С тремя провайдерами это неверно: у MiniMax
-        свой таймаут (5с), у Yandex свой (12с, issue #1477), а Vosk
-        офлайновый — ему ни таймаут, ни повтор не нужны.
+        свой таймаут (5с), у Yandex свой (12с, issue #1477), а Vosk и своё
+        распознавание офлайновые — им ни таймаут, ни повтор не нужны.
         """
         if ProviderPolicy is None:  # pragma: no cover — без stt_fallback
             return {}
+        # На плате: повтор той же фразы даст тот же текст. Таймаут берём с запасом — холодный прогон на Pi бывает ~2-4с.
+        on_board = ProviderPolicy(
+            timeout_s=max(self.yandex_timeout_s, 10.0), max_retries=0, retry_backoff_s=self.retry_backoff_s
+        )
         return {
             # Предел сторожа попытки (#4135, ревью PR #4140) - худший случай вызова по СВОИМ таймаутам провайдера
             # (``call_limit_s``) + запас: MiniMax ограничен HTTP-стадиями, Yandex делает до двух
@@ -1437,20 +1442,15 @@ class STTNode(Node):
                 timeout_margin_s=self.yandex_timeout_margin_s,
                 accept_late=True,
             ),
-            # Vosk: повтор мусора даст тот же мусор. Таймаут берём
-            # с запасом — на Pi холодный прогон бывает ~2-4с.
-            "vosk": ProviderPolicy(
-                timeout_s=max(self.yandex_timeout_s, 10.0),
-                max_retries=0,
-                retry_backoff_s=self.retry_backoff_s,
-            ),
+            own_stt.NAME: on_board,
+            "vosk": on_board,
         }
 
     def _recognize_with_fallback(self, audio_bytes: bytes) -> "tuple[Optional[str], list]":
         """Прогнать фразу по цепочке провайдеров (ADR-0124).
 
-        Порядок — из ``stt_provider_chain`` (дефолт yandex → minimax →
-        vosk, issue #2866), бюджеты — из ``_provider_policies``, пропуск лежащих
+        Порядок — из ``stt_provider_chain`` (:data:`DEFAULT_STT_PROVIDER_CHAIN`),
+        бюджеты — из ``_provider_policies``, пропуск лежащих
         облаков — через кэш «мёртвых».
 
         Пустой ответ провайдера фолбеку не отдаётся, если ``stt_fallback_on_empty`` выключен (по умолчанию).

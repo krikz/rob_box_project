@@ -242,6 +242,38 @@ resources:
     consumers:
       - "speaker_id_node (voice_model_profile, docker/sound/config/voice_assistant/voice_model_campplus_zh_en.json)"
 
+  # Своё распознавание речи: GigaAM-v3 CTC, int8 (Сбер, MIT; перевод в ONNX - k2-fsa/sherpa-onnx). Как выбрано и чем
+  # проверено - docs/dialog/own_stt.md (#7419). Адрес закреплён за коммитом: файл по нему не сменится.
+  - name: gigaam-v3-ctc
+    type: open
+    kind: model-file
+    url: https://huggingface.co/csukuangfj/sherpa-onnx-nemo-ctc-giga-am-v3-russian-2025-12-16/resolve/32a4c7cc81809bd132e2d935ab99e9e6ab47fbec/model.int8.onnx
+    # Снято 28.12.2026 с файла, на котором сделан экзамен; Hugging Face отдаёт ту же сумму в x-linked-etag.
+    sha256: "f86ebfa0429ced91be6054fc344827e9c6c2572f3c318416cd974b06f66437ec"
+    size_bytes: 224721476
+    unpack: none
+    target: /opt/rob_box/models/gigaam-v3-ctc/model.int8.onnx
+    required: soft
+    on_missing: degrade
+    degrade_note: >
+      Робот слышит только через облако: не ответило оно - фразу берут MiniMax и Vosk, как до #7419.
+    consumers:
+      - "stt_node (own_stt, src/rob_box_voice/rob_box_voice/core/own_stt.py)"
+
+  - name: gigaam-v3-ctc-tokens
+    type: open
+    kind: model-file
+    url: https://huggingface.co/csukuangfj/sherpa-onnx-nemo-ctc-giga-am-v3-russian-2025-12-16/resolve/32a4c7cc81809bd132e2d935ab99e9e6ab47fbec/tokens.txt
+    sha256: "17cc514451bcceac9c280068c71502f8448f99e9fb1456b8d0761651fd0392f2"
+    size_bytes: 196
+    unpack: none
+    target: /opt/rob_box/models/gigaam-v3-ctc/tokens.txt
+    required: soft
+    on_missing: degrade
+    degrade_note: "Без алфавита модель gigaam-v3-ctc не открыть: последствия те же, что без неё самой."
+    consumers:
+      - "stt_node (own_stt, src/rob_box_voice/rob_box_voice/core/own_stt.py)"
+
   # ---------- открытые: Renardo/FoxDot сэмплы (через хук-фетчер) ----------
   # До этой записи сэмплы доставлялись ОТДЕЛЬНЫМ образом voice-resources:
   # Dockerfile качал их на этапе сборки, init-контейнер voice-resources-init
