@@ -31,9 +31,6 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from rob_box_dialog.person_names import same_person
-
-from .. import waypoint_names
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType, wait_future
 
 #: Сервис владельца (``vision_face_node``) и значения ``People.srv`` ``op``.
@@ -98,17 +95,6 @@ def all_people(call: PeopleCall) -> Tuple[bool, str, List[Dict[str, Any]]]:
         if not chunk or len(rows) >= int((data or {}).get("total") or 0):
             break
     return True, "", rows
-
-
-def person_named(said: str, labels: Sequence[str]) -> waypoint_names.Match:
-    """Кого из знакомых ``labels`` назвали. Сначала - по форме слова, как точку карты: «Маше», «Седому усачу». Не вышло - как зовут людей:
-    «Степаныча» - «Степан Степанович», «Сане» - «Александр» (``person_names``: тот же разбор, что у «когда встретишь Степаныча…», ADR-0182).
-    Подошли несколько - не выбран никто, а в ``candidates`` все они."""
-    match = waypoint_names.resolve(said, labels)
-    if match.name is not None or match.candidates:
-        return match
-    same = tuple(label for label in labels if same_person(said, label))
-    return waypoint_names.Match(same[0]) if len(same) == 1 else waypoint_names.Match(None, same)
 
 
 def person_of_face(rows: Sequence[Dict[str, Any]], face_id: str) -> Optional[Dict[str, Any]]:
@@ -719,5 +705,5 @@ class MergePeopleTool(_CollageCalls, MCPTool):
 
 
 __all__ = ["COLLAGES", "CollageMemory", "FindSimilarTool", "MergePeopleTool", "NamePersonTool", "PeopleListTool",
-           "PersonPhotoTool", "choose_ids", "list_message", "merge_question", "merge_summary", "person_named", "ros_people_call",
+           "PersonPhotoTool", "choose_ids", "list_message", "merge_question", "merge_summary", "ros_people_call",
            "similar_message"]

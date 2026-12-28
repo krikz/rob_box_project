@@ -33,6 +33,7 @@ from rob_box_dialog.about_only import about_only, nickname_of
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType, wait_future
 from ..core import approach as ap
 from ..core import find_person as fp
+from ..core import known_person
 from ..core.action_outcome import GOAL_STATUS_SUCCEEDED
 from ..localization_watch import LocalizationWatch
 from ..map_pose import BASE_FRAME, MapPose, MapPoseSource, OnDemandTf
@@ -618,7 +619,7 @@ class ApproachPersonTool(MCPTool):
         candidates: List[str] = []
         for field in ("name", "epithet"):
             labels = sorted({str(row[field]) for row in rows if row.get(field)})
-            match = people_tools.person_named(said, labels)
+            match = known_person.named(said, labels)
             if match.name is not None:
                 ids = [str(row["id"]) for row in rows if row.get(field) == match.name]
                 return person_fields(field, match.name), ids
