@@ -1053,7 +1053,7 @@ class RequestMusicTool(MCPTool):
         joint = _cover_and_vocal(ask, work)
         if joint is not None:  # и кавер, и вокал (#4014): отказ до маршрута, ни кавер, ни песня не стартуют
             return joint
-        route = self._source.route(ask, piece=classic, work=work, gen_failed=gen_failed)
+        route = self._source.route(ask, piece=classic, work=work, gen_failed=gen_failed, mood=mood or "")
         bridge = is_bridge(route, self._cover)
         if route.kind != SYNTH and not bridge:
             return self._off_synth(route, what, ask, said, gen_failed == "pending", seconds)

@@ -22,7 +22,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 from dataclasses import replace
-from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from rob_box_music import knowledge as kn
 from rob_box_music.choice import Choice, Chooser, ChoiceQuestion, DeterministicChooser
@@ -45,6 +45,10 @@ STYLE_CACHE = "style_cache"
 #: тысячи треков), а не это число. Было 200 «с запасом» при девяти треках 13.10; 11.12 в кэше 267, каверы от 13.10 в
 #: двести последних по дате создания не попали - и путь заказал лежащий на диске кавер заново за 12 кредитов.
 CACHE_LIMIT = 100000
+#: Настроение заказа -> стиль, когда жанр не назван. «Включи что-нибудь спокойное» играло клуб на 122 удара в минуту
+#: (робот, 28.12.2026): настроение меняло только энергию трека, а в кэше лежал «Ночной спокойный лаунж». Спокойный
+#: стиль - тот же, в который уходит сет по просьбе «помягче».
+MOOD_STYLES: Mapping[str, str] = {"calm": kn.SET_VIBES["softer"].style}
 
 
 def _hours_ago(stamp: Optional[str], now: datetime) -> Optional[float]:
@@ -56,6 +60,16 @@ def _hours_ago(stamp: Optional[str], now: datetime) -> Optional[float]:
         return None
     then = then if then.tzinfo else then.replace(tzinfo=timezone.utc)
     return max(0.0, (now - then).total_seconds() / 3600.0)
+
+
+def in_mood(ask: SourceAsk, ctx: SourceContext, mood: str) -> Tuple[SourceAsk, SourceContext]:
+    """Просьба без жанра, пути и движка («что-нибудь спокойное») играет сочинённое раньше в стиле настроения. Нет
+    такого в кэше - просьба как была: синт этот стиль не играет (``synth_fit``), а платить за новое не просили."""
+    style = MOOD_STYLES.get(mood, "")
+    if not style or not ask.plain or ask.engine or ask.tweak:
+        return ask, ctx
+    calm = replace(ask, genre=style)
+    return (calm, ctx.without_generate(THEME_CACHE)) if set_cache(calm, ctx) else (ask, ctx)
 
 
 def cache_track(row: Any, now: datetime) -> CacheTrack:
@@ -197,10 +211,13 @@ class SourceRouter:
         return replace(work, material="")
 
     def route(self, ask: SourceAsk, piece: bool = False, work: Optional[CoverWork] = None,
-              gen_failed: str = "", for_set: bool = False) -> Route:
+              gen_failed: str = "", for_set: bool = False, mood: str = "") -> Route:
         """``gen_failed`` — выбор заново без ``generate:*`` (В3): песня упала или ещё пишется (``pending``);
-        ``for_set`` — путь сета (PR-8): недостающее заказывает сам сет."""
+        ``for_set`` — путь сета (PR-8): недостающее заказывает сам сет; ``mood`` — настроение заказа без жанра
+        (:func:`in_mood`)."""
         ctx = self.context(ask, for_set)
+        if not (piece or gen_failed or for_set):
+            ask, ctx = in_mood(ask, ctx, mood)
         work = self._without_refused(ask, work)
         if gen_failed:
             ctx = ctx.without_generate(gen_failed)
