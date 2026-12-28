@@ -287,7 +287,7 @@ def test_single_timeout_is_not_announced_and_a_repeat_in_a_row_is_announced_once
     record_tts_death(node, "minimax", error, False)
     spoken = announcer.observe(tts_provider_states(node), priority, 41.0)
     assert len(spoken) == 1
-    assert "minimax (озвучка) не отвечает" in spoken[0].lower() and "yandex" in spoken[0].lower()
+    assert spoken[0] == "Голос подвис, договорю запасным.", "слово Шифу 28.12.2026: без имён провайдеров"
     assert announcer.observe(tts_provider_states(node), priority, 43.0) == [], "фраза одна, не на каждый тик"
 
 
