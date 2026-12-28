@@ -6,6 +6,9 @@
 
 Одна строка на пару, после отсева эха. Только микрофон и один ответ Яндекса, включая пустой. В журнале нет эталона:
 расхождения не говорят, кто прав. Точность оценивается на записях с известным текстом (``docs/dialog/own_stt.md``).
+
+Отдельной строкой - имя знакомого от своего распознавания (``core/own_names.py``, строки ``[own-name]``): сколько раз
+ждали разбор, сколько слов заменили и сколько раз он не успел. Тоже только числа.
 """
 
 from __future__ import annotations
@@ -16,16 +19,22 @@ import statistics
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Optional, Sequence
+from typing import Iterable, List, Optional, Sequence
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(REPO / "scripts" / "dialog"), str(REPO / "scripts" / "observability")]
 from ride_report import moment  # noqa: E402
 
 LINES = r"\[own-pair\] cloud_call="
+#: Строки, которые отчёт берёт из Loki: пары и имена знакомых.
+WANTED = r"\[own-(?:pair|name)\] "
+_NODE = r"(?:\[stt_node[-\d]*\] \[INFO\] \[[\d.]+\] \[[^\]]+\]: )?👂 "
 PAIR = re.compile(
-    r"(?:\[stt_node[-\d]*\] \[INFO\] \[[\d.]+\] \[[^\]]+\]: )?👂 "
-    + LINES + r"([01]) own_call=([01]) cloud_words=(\d+) own_words=(\d+) edits=(\d+) ms=(\d+)"
+    _NODE + LINES + r"([01]) own_call=([01]) cloud_words=(\d+) own_words=(\d+) edits=(\d+) ms=(\d+)"
+)
+NAME = re.compile(
+    _NODE + r"\[own-name\] (?:имён от своего распознавания: (\d+), ждал (\d+) мс"
+    r"|слово похоже на имя знакомого, своё не успело: ждал (\d+) мс)"
 )
 
 
@@ -49,9 +58,40 @@ def pairs(lines: Iterable[str]) -> list[Pair]:
     return heard
 
 
-def render(heard: Sequence[Pair]) -> str:
+@dataclass(frozen=True)
+class NameTry:
+    """Ожидание своего разбора ради имени знакомого: ``changed`` - заменено слов, ``None`` - разбор не успел."""
+
+    changed: Optional[int]
+    waited_ms: int
+
+
+def names(lines: Iterable[str]) -> List[NameTry]:
+    """Целые строки ``[own-name]``: числа, без слов."""
+    tried = []
+    for line in lines:
+        match = NAME.fullmatch(line.strip())
+        if match:
+            changed, waited, late = match.groups()
+            tried.append(NameTry(int(changed), int(waited)) if late is None else NameTry(None, int(late)))
+    return tried
+
+
+def render_names(tried: Sequence[NameTry]) -> str:
+    if not tried:
+        return "Имя знакомого у своего распознавания не спрашивали ни разу."
+    waited = sorted(item.waited_ms for item in tried)
+    done = [item for item in tried if item.changed is not None]
+    return (
+        f"Имя знакомого: ждали своё распознавание {len(tried)} раз (медиана {statistics.median(waited):.0f} мс, "
+        f"дольше всех {waited[-1]} мс); заменено слов — {sum(item.changed or 0 for item in done)} "
+        f"в {sum(bool(item.changed) for item in done)} фразах; не успело — {len(tried) - len(done)}."
+    )
+
+
+def render(heard: Sequence[Pair], tried: Sequence[NameTry] = ()) -> str:
     if not heard:
-        return "Пар ответов Яндекса и своего распознавания в журнале нет."
+        return "Пар ответов Яндекса и своего распознавания в журнале нет.\n" + render_names(tried)
     both = sum(item.cloud_call and item.own_call for item in heard)
     lost = sum(item.cloud_call and not item.own_call for item in heard)
     found = sum(item.own_call and not item.cloud_call for item in heard)
@@ -75,6 +115,8 @@ def render(heard: Sequence[Pair]) -> str:
         f"Время декодирования на плате: медиана {statistics.median(spent):.0f} мс, "
         f"девять из десяти — до {spent[(len(spent) * 9 - 1) // 10]} мс.",
         "Это расхождения, не ошибки: эталона нет.",
+        "",
+        render_names(tried),
     ]
     return "\n".join(out)
 
@@ -82,7 +124,7 @@ def render(heard: Sequence[Pair]) -> str:
 def from_loki(since: str, until: str) -> list[str]:
     import log_watch  # noqa: PLC0415 - сеть нужна только здесь
 
-    return log_watch.fetch_lines(moment(since), moment(until), line_filter=LINES)
+    return log_watch.fetch_lines(moment(since), moment(until), line_filter=WANTED)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -95,11 +137,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ap.error("нужен файл журнала или --since и --until")
     sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
     if args.log is not None:
-        with args.log.open(encoding="utf-8", errors="replace") as lines:
-            heard = pairs(lines)
+        with args.log.open(encoding="utf-8", errors="replace") as stream:
+            lines = list(stream)
     else:
-        heard = pairs(from_loki(args.since, args.until))
-    print(render(heard))
+        lines = from_loki(args.since, args.until)
+    print(render(pairs(lines), names(lines)))
     return 0
 
 
