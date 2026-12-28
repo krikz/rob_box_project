@@ -1766,7 +1766,7 @@ class QuestNode(Node):
         self._preview_error_sub = self.create_subscription(
             String, "/avatar/preview_voice/error", self._on_preview_error, 10
         )
-        # ADR-0055 / issue #1993 — обратный канал ТАРС в шлем (шаг 5б):
+        # ADR-0078 / issue #1993 — обратный канал ТАРС в шлем (шаг 5б):
         # /avatar/tts/audio (AudioData int16 LE PCM) → ws_server.deliver_audio(
         # stream="operator_tts", ...) для воспроизведения в шлеме. Тот же
         # формат и QoS, что у /voice/audio/speech (см. tts_node audio_qos).
@@ -1787,7 +1787,7 @@ class QuestNode(Node):
             depth=10,
             durability=_Durability.VOLATILE,
         )
-        # Параметры: ADR-0055 §quest_node.
+        # Параметры: ADR-0078 §2.
         self.declare_parameter("avatar_tts_audio_topic", "/avatar/tts/audio")
         # ADR-0078 §4 follow-up (issue #2162) — side-channel sample_rate
         # (String JSON от tts_node). Параметризован для тестов.
@@ -2658,7 +2658,7 @@ class QuestNode(Node):
         except Exception as exc:  # noqa: BLE001
             self.get_logger().warning(f"preview_error deliver failed: {exc}")
 
-    # ── ADR-0055 / issue #1993 — обратный канал ТАРС в шлем ────────────
+    # ── ADR-0078 / issue #1993 — обратный канал ТАРС в шлем ────────────
 
     def _on_headset_speech_request(self, msg: SpeechRequest) -> None:
         """Side-channel: ``SpeechRequest(sink=headset)`` → register ws (#4252).
@@ -2680,23 +2680,23 @@ class QuestNode(Node):
             return
 
         # Определяем целевой ws (детерминированная привязка).
-        # ADR-0055 §quest_node: на Quest один оператор → активная WS-сессия
+        # ADR-0078 §2: на Quest один оператор → активная WS-сессия
         # единственная; выбираем её (или самую свежую при >1).
         ws = self._pick_active_operator_ws()
         if ws is None:
             self.get_logger().warning(
-                "🎧 [ADR-0055] avatar TTS request, но нет активной WS-сессии — "
+                "🎧 [ADR-0078] avatar TTS request, но нет активной WS-сессии — "
                 f"DROP (request_id={request_id[:8]})"
             )
             return
 
-        # Регистрируем request_id → ws в ws_server (per-stream, ADR-0055 C1).
+        # Регистрируем request_id → ws в ws_server (per-stream, ADR-0078 §2).
         ok = self.ws_server.register_audio_session(
             "operator_tts", request_id, ws,
         )
         if not ok:
             self.get_logger().warning(
-                "🎧 [ADR-0055] register_audio_session(operator_tts) вернул False "
+                "🎧 [ADR-0078] register_audio_session(operator_tts) вернул False "
                 f"(лимит/UNKNOWN_STREAM), request_id={request_id[:8]} — "
                 "реплика ТАРС потеряется"
             )
@@ -2707,7 +2707,7 @@ class QuestNode(Node):
         # issue #3253 (Ш2), #4252: speech_id связывает реплику с её SpeechEvent.
         self._tars_relay.on_request(request_id, request_id)
         self.get_logger().debug(
-            f"🎧 [ADR-0055] avatar TTS request зарегистрирован: "
+            f"🎧 [ADR-0078] avatar TTS request зарегистрирован: "
             f"request_id={request_id[:8]}, ws={id(ws)}"
         )
 
@@ -2735,7 +2735,7 @@ class QuestNode(Node):
             # + warning; supervisor увидит finished(Fail) и не будет
             # переспрашивать.
             self.get_logger().warning(
-                "🎧 [ADR-0055] /avatar/tts/audio без предрегистрации "
+                "🎧 [ADR-0078] /avatar/tts/audio без предрегистрации "
                 "(request_id/ws None) — DROP"
             )
             return
@@ -2747,7 +2747,7 @@ class QuestNode(Node):
             # (НЕ ``bytes``/``bytearray``). Прежний isinstance-guard
             # ``isinstance(msg.data, (bytes, bytearray))`` ловил ТОЛЬКО эти
             # типы, а ``array.array`` пропускал → audio_bytes = b"" → оператор
-            # слышал тишину (issue #2136, ADR-0055 §quest_node).
+            # слышал тишину (issue #2136, ADR-0078 §2).
             #
             # ``bytes(msg.data)`` корректно работает для ``array.array``,
             # ``bytes``, ``bytearray`` и любой iterable-of-int (см. образец
@@ -2774,19 +2774,19 @@ class QuestNode(Node):
             # Факт доставки в WS — оставляем info-лог, чтобы было видно
             # прохождение чанка до оператора (issue #2136 DoD).
             self.get_logger().info(
-                f"🎧 [ADR-0055] deliver_audio(operator_tts) ok: "
+                f"🎧 [ADR-0078] deliver_audio(operator_tts) ok: "
                 f"{len(audio_bytes)}B, sample_rate={cached_sample_rate}, "
                 f"request_id={request_id[:8]}"
             )
         except Exception as exc:  # noqa: BLE001
             self.get_logger().warning(
-                f"🎧 [ADR-0055] deliver_audio(operator_tts) failed: {exc}"
+                f"🎧 [ADR-0078] deliver_audio(operator_tts) failed: {exc}"
             )
 
     def _pick_active_operator_ws(self) -> Optional[Any]:
         """Возвращает ws текущей активной операторской WS-сессии.
 
-        ADR-0055 §quest_node: на Quest один оператор → активная WS-сессия
+        ADR-0078 §2: на Quest один оператор → активная WS-сессия
         единственная. ``ws_server.get_active_sessions() == 1`` → этот ws.
         Иначе (теоретический случай: >1 сессии) — самая свежая
         (последняя в ``ws_server._sessions`` по insertion order).

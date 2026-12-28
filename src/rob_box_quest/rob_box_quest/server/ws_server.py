@@ -889,7 +889,7 @@ VOICE_SET_MIN_INTERVAL_S: float = 2.0
 VOICE_PREVIEW_MIN_INTERVAL_S: float = 5.0
 VOICE_PREVIEW_MAX_CONCURRENT: int = 3
 
-# ADR-0055 / issue #1993 — два стрима аудио-WS-канала делят один приватный
+# ADR-0078 / issue #1993 — два стрима аудио-WS-канала делят один приватный
 # канал сессии, но считают слоты НЕЗАВИСИМО (preview и operator_tts). Whitelist
 # в deliver_audio() / register_audio_session() статичный — расширение = правка
 # тут, ADR и ws_server-тестов; «широким швом» канал делать нельзя.
@@ -962,7 +962,7 @@ class WSSServer:
         # панель занимает в кадре, а не весь 1280×720.
         self._stream_sizer = StreamSizer(quality=resize_jpeg_quality, emit=log.info)
         # AV-27 / issue #1919 — state для preview_voice + rate-limit.
-        # ADR-0055 / issue #1993: общий per-stream реестр активных audio-запросов.
+        # ADR-0078 / issue #1993: общий per-stream реестр активных audio-запросов.
         # Внутри: stream → {request_id: (ws, opened_at)}. Два стрима
         # (``preview`` и ``operator_tts``) считают слоты НЕЗАВИСИМО — голос
         # оператора в шлем не должен конкурировать с превью в picker'е.
@@ -1188,7 +1188,7 @@ class WSSServer:
         sample_rate: Optional[int] = None,
         ws: Optional[Any] = None,
     ) -> bool:
-        """Обобщённая доставка аудио в WS клиента (ADR-0055, issue #1993).
+        """Обобщённая доставка аудио в WS клиента (ADR-0078, issue #1993).
 
         Контракт сообщения:
           * ``meta["type"]`` — ``preview_voice_audio`` для ``stream="preview"``,
@@ -1271,7 +1271,7 @@ class WSSServer:
 
         Реализация — ``deliver_audio(stream="preview", ...)``. Сигнатура
         и поведение НЕ меняются (тесты AV-19/AV-27 остаются зелёными без
-        правок); ADR-0055 ввёл обобщённый канал, а preview — первый стрим
+        правок); ADR-0078 ввёл обобщённый канал, а preview — первый стрим
         на нём.
 
         ``sample_rate`` принят для симметрии сигнатуры, но НЕ попадает в
@@ -1336,7 +1336,7 @@ class WSSServer:
         шлём ``{type, request_id, ts_ms}`` и чистим pending.
 
         Для preview (``type="preview_voice_done"``) — финал синтеза.
-        Для operator_tts (``type="operator_tts_done"``, ADR-0055 — пока
+        Для operator_tts (``type="operator_tts_done"``, ADR-0078 — пока
         не шлётся сервером, но метод готов для follow-up) — финал
         реплики ТАРС в шлем. Неизвестный stream → False.
         """
@@ -1371,7 +1371,7 @@ class WSSServer:
 
         Используется и для ``preview_voice_error`` (синтез preview'а упал),
         и для ``operator_tts_error`` (синтез реплики ТАРС упал;
-        ADR-0055 — пока не шлётся сервером, но метод готов).
+        ADR-0078 — пока не шлётся сервером, но метод готов).
         """
         if stream not in _AUDIO_STREAMS:
             log.warning(

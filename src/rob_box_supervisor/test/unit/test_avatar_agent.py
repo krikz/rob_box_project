@@ -760,7 +760,7 @@ def _published_avatar_tts(node: AvatarSupervisor) -> list[dict]:
 class TestAgentReplyIsSpoken(unittest.TestCase):
     """Регресс #2116: ТАРС думал и молчал.
 
-    ``_publish_avatar_tts`` был написан по ADR-0055 («все supervisor-ответы
+    ``_publish_avatar_tts`` был написан по ADR-0078 («все supervisor-ответы
     строго в /avatar/tts/request»), покрыт целым файлом тестов — и не имел
     НИ ОДНОГО вызова в проде. Замер на роботе 2026-09-08: агент вернул
     ``content='ТАРС, агент оператора.'``, а ``/avatar/tts/request`` остался

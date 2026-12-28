@@ -1,4 +1,4 @@
-"""Unit-тесты обобщённого audio-канала ws_server (ADR-0055, issue #1993).
+"""Unit-тесты обобщённого audio-канала ws_server (ADR-0078, issue #1993).
 
 Покрывает commit C1 из impl-плана 0055:
 
@@ -153,7 +153,7 @@ async def _authenticate(client, pin):
     return ws, body["session_id"]
 
 
-# ── тесты обобщённого deliver_audio (ADR-0055) ────────────────────────
+# ── тесты обобщённого deliver_audio (ADR-0078) ────────────────────────
 
 
 @pytest.mark.asyncio
@@ -254,7 +254,7 @@ async def test_deliver_audio_unknown_stream_is_dropped(fixed_pin):
 async def test_register_audio_session_too_many(fixed_pin):
     """Per-stream лимит: заполнить operator_tts до VOICE_PREVIEW_MAX_CONCURRENT.
 
-    Реестр — per-stream (ADR-0055 §quest_node): заполненный operator_tts
+    Реестр — per-stream (ADR-0078 §2): заполненный operator_tts
     НЕ мешает preview.
     """
     server = WSSServer(bridge=NoOpBridge(), pin=fixed_pin)
@@ -427,7 +427,7 @@ def test_register_audio_session_rejects_unknown_stream(fixed_pin):
 async def test_deliver_audio_uses_explicit_ws_param_when_provided(fixed_pin):
     """deliver_audio(ws=...) берёт переданный ws, не из реестра.
 
-    Это path для ADR-0055 §quest_node: ``register_audio_session`` хранит
+    Это path для ADR-0078 §2: ``register_audio_session`` хранит
     request_id → ws (сессионная привязка делается через side-channel
     ``/avatar/tts/request`` подписку в quest_node). После — ROS-callback
     ``_on_avatar_tts_audio`` зовёт ``deliver_audio(stream="operator_tts",
@@ -699,7 +699,7 @@ async def test_deliver_operator_tts_done_flushes_pending(fixed_pin):
     """ADR-0078 §3.1: ``deliver_operator_tts_done`` — flush/сброс.
 
     Когда-нибудь сервер начнёт публиковать done (например, при
-    supervised shutdown или при error-stream). Метод уже готов (ADR-0055
+    supervised shutdown или при error-stream). Метод уже готов (ADR-0078
     §ws_server), просто зарезервирован. Тест — контракт: после done
     реестр чист, и второй done по тому же request_id возвращает False.
     """

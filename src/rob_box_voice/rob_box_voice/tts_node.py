@@ -1058,7 +1058,7 @@ class TTSNode(Node):
         self.declare_parameter("audio_output_sample_rate", 16000)
         self.declare_parameter("audio_qos_reliability", "best_effort")
         self.declare_parameter("audio_qos_depth", 10)
-        # ADR-0055 / issue #1993 — обратный канал ТАРС в шлем.
+        # ADR-0078 / issue #1993 — обратный канал ТАРС в шлем.
         # Параметризуем имя топика для тестов и чтобы шов с ``audio_topic``
         # остался единственной параметризацией.
         self.declare_parameter("headset_audio_topic", "/avatar/tts/audio")
@@ -1314,7 +1314,7 @@ class TTSNode(Node):
         ).lower()
         self.audio_qos_depth = max(1, int(self.get_parameter("audio_qos_depth").value))
         self.audio_channels = 1
-        # ADR-0055 / issue #1993 — параметры обратного канала ТАРС в шлем.
+        # ADR-0078 / issue #1993 — параметры обратного канала ТАРС в шлем.
         # Те же параметры, что у audio_topic/... — единственный шов в одном
         # месте для forward-compat тестов и override'ов через launch-файлы.
         self.headset_audio_topic = str(self.get_parameter("headset_audio_topic").value)
@@ -1589,7 +1589,7 @@ class TTSNode(Node):
             durability=DurabilityPolicy.VOLATILE,
         )
         self.audio_pub = self.create_publisher(AudioData, self.audio_topic, audio_qos)
-        # ADR-0055 / issue #1993 — обратный канал ТАРС в шлем.
+        # ADR-0078 / issue #1993 — обратный канал ТАРС в шлем.
         # Тот же формат (int16 LE PCM), та же QoS, что у ``audio_topic``
         # (см. meta spec). Подписчик (quest_node) ожидает эти параметры
         # байт-в-байт, иначе не сможет декодировать чанк.
@@ -2174,7 +2174,7 @@ class TTSNode(Node):
         """Чанк реплики от владельца речи (``SpeechOwner.on_request``) — ЕДИНЫЙ вход синтезатора.
 
         Приёмник задаёт поле ``sink``: ``"speaker"`` (по умолчанию) — динамики робота через
-        ``_synthesize_and_play``; ``"headset"`` — шлем оператора, :meth:`_on_headset_chunk` (ADR-0055, #4252);
+        ``_synthesize_and_play``; ``"headset"`` — шлем оператора, :meth:`_on_headset_chunk` (ADR-0078, #4252);
         ``"preview"`` — образец голоса (ADR-0079), :meth:`_on_avatar_tts_request_preview`.
         Любой другой ``sink`` — warning + DROP.
         """
@@ -2397,14 +2397,14 @@ class TTSNode(Node):
         self._publish_avatar_tts_error(request_id=chunk_data.get("request_id", ""), error="invalid_sink")
 
     def _on_headset_chunk(self, chunk_data: dict) -> None:
-        """ADR-0055 / #4252 — реплика ТАРС в шлем оператора (чанк ``sink="headset"`` от владельца речи).
+        """ADR-0078 / #4252 — реплика ТАРС в шлем оператора (чанк ``sink="headset"`` от владельца речи).
 
         Синтез в тот же пул слотов, что и динамики, но звук — в ``/avatar/tts/audio`` (ALSA-skip),
         текст — зеркалом в ``/tars1/text``. Пустой текст и неподдерживаемая письменность — честный
         финал (``rejected`` в SpeechEvent) плюс ``/avatar/tts/error``, чтобы шлем не ждал реплику.
         """
         if "text" not in chunk_data:
-            self.get_logger().warning("⚠️ [ADR-0055] avatar chunk без текста")
+            self.get_logger().warning("⚠️ [ADR-0078] avatar chunk без текста")
             return
 
         import uuid as _uuid
@@ -2414,7 +2414,7 @@ class TTSNode(Node):
         dialogue_id = chunk_data.get("dialogue_id", None)
 
         # Issue #2096 — guard пустого text/ssml для /avatar/tts/request
-        # (ADR-0055, sink="headset"). По образцу dialogue_callback (line 2063-2069):
+        # (ADR-0078, sink="headset"). По образцу dialogue_callback (line 2063-2069):
         # _on_avatar_tts_request НЕ имел защиты, и пустой SSML/text уходил в
         # _synthesize_minimax_with_retry → MiniMax райзил TTSBadRequestError
         # "text is empty" → CRITICAL в deploy-логе. Защищаемся:
@@ -2425,7 +2425,7 @@ class TTSNode(Node):
         avatar_text = speech_text(chunk_data.get("text", ""))
         if not avatar_text.strip():
             self.get_logger().warning(
-                f"⚠️ [ADR-0055] /avatar/tts/request: empty text/ssml, "
+                f"⚠️ [ADR-0078] /avatar/tts/request: empty text/ssml, "
                 f"DROP request_id={chunk_data.get('request_id', '')[:8]}"
             )
             self._publish_avatar_tts_error(
@@ -2447,7 +2447,7 @@ class TTSNode(Node):
         if _tts_guard_should_skip(avatar_text, provider=self._effective_provider()):
             _report = _tts_guard_analyze(avatar_text, self._effective_provider())
             self.get_logger().warning(
-                f"🚫 [ADR-0055] avatar TTS пропущен — неподдерж. письменность: "
+                f"🚫 [ADR-0078] avatar TTS пропущен — неподдерж. письменность: "
                 f"{_tts_guard_describe(_report)}, request_id="
                 f"{chunk_data.get('request_id', '')[:8]}"
             )
@@ -2473,7 +2473,7 @@ class TTSNode(Node):
         language = chunk_data.get("language")
 
         self.get_logger().info(
-            f"🎧 [ADR-0055] avatar TTS request: request_id="
+            f"🎧 [ADR-0078] avatar TTS request: request_id="
             f"{(chunk_data.get('request_id', '') or '')[:8]}, "
             f"speech_id={speech_id[:8]}, voice={voice or 'default'}, "
             f"text={avatar_text!r}"
@@ -2509,7 +2509,7 @@ class TTSNode(Node):
         )
 
     def _publish_avatar_tts_error(self, request_id: str, error: str) -> None:
-        """ADR-0055 / issue #1993 — публикация ошибки в ``/avatar/tts/error``.
+        """ADR-0078 / issue #1993 — публикация ошибки в ``/avatar/tts/error``.
 
         Вызывается из ``_on_avatar_tts_request`` / ``_on_headset_chunk`` при DROP'е (invalid_sink,
         empty_text, unsupported_script). Формат — String JSON ``{request_id, error}``.
@@ -2523,7 +2523,7 @@ class TTSNode(Node):
             self._avatar_tts_error_pub.publish(err_msg)
         except Exception as exc:  # noqa: BLE001 — диагностика не должна падать
             self.get_logger().warning(
-                f"⚠️ [ADR-0055] /avatar/tts/error publish failed: {exc}"
+                f"⚠️ [ADR-0078] /avatar/tts/error publish failed: {exc}"
             )
 
     # ── Preview-канал (ADR-0079 / issue #2138.A.3) ─────────────────────
@@ -2955,7 +2955,7 @@ class TTSNode(Node):
         # AV-28 — язык произношения (тем же путём, что voice: через kwargs,
         # чтобы канонический positional arity остался прежним).
         language = kwargs.get("language", None)
-        # ADR-0055 / issue #1993 — sink маршрут аудио. "speaker" → ALSA-
+        # ADR-0078 / issue #1993 — sink маршрут аудио. "speaker" → ALSA-
         # воспроизведение + /voice/audio/speech (старый путь, по умолчанию).
         # "headset" → без ALSA, без /voice/audio/speech, только
         # /avatar/tts/audio (ТАРС в шлем). Ключевое слово передаётся через
@@ -3499,7 +3499,7 @@ class TTSNode(Node):
         play_seq: int = None,  # FIFO-gate slot, keyword-only at the call site
         voice: str = None,  # Issue #1219 — запрошенный LLM голос (Q6)
         language: str = None,  # AV-28 — язык произношения этой реплики
-        sink: str = "speaker",  # ADR-0055 / issue #1993 — "speaker"|"headset"
+        sink: str = "speaker",  # ADR-0078 / issue #1993 — "speaker"|"headset"
         prebaked_audio: Optional[Dict[str, Any]] = None,  # ADR-0150 PR-3 — пред-синтез commit=false
         beat_s: float = 0.0,  # #4241 — такт рэпа из реплики: паузы строк ставит адаптер провайдера
     ):
@@ -4212,7 +4212,7 @@ class TTSNode(Node):
     ) -> None:
         """Публикация аудио в ROS-топик + provider_state.
 
-        ADR-0055 / issue #1993 — sink="headset" → ``/avatar/tts/audio`` (ТАРС
+        ADR-0078 / issue #1993 — sink="headset" → ``/avatar/tts/audio`` (ТАРС
         в шлем), без публикации в ``/voice/audio/speech``: реплика уходит кусками
         по паузам речи и с темпом (``core/headset_audio``, #5688), ``speech_id`` —
         ключ кусков и признак отмены.  Иначе — старый
@@ -4289,13 +4289,13 @@ class TTSNode(Node):
         used_provider: Optional[str],
         play_seq,
     ) -> None:
-        """ADR-0055 / issue #1993 — sink="headset" пропускает локальное
+        """ADR-0078 / issue #1993 — sink="headset" пропускает локальное
         ALSA-воспроизведение: оператор слышит аудио через шлем по
         ``/avatar/tts/audio``.  Финал реплики (SpeechEvent ``finished``) всё равно
         закрываем: тот же speech_id, закрытие батча.
         """
         self.get_logger().info(
-            f"🎧 [ADR-0055] headset: TTS chunk готов "
+            f"🎧 [ADR-0078] headset: TTS chunk готов "
             f"(оператор услышит через шлем), "
             f"speech_id={(speech_id or '')[:8]}, "
             f"duration={raw_duration_sec}s"
@@ -4969,7 +4969,7 @@ class TTSNode(Node):
         *,
         request_id: Optional[str] = None,
     ):
-        """ADR-0055 / issue #1993 — публикация одного куска реплики ТАРС
+        """ADR-0078 / issue #1993 — публикация одного куска реплики ТАРС
         в ``/avatar/tts/audio`` (int16 LE PCM, тот же SR, что ``/voice/audio/speech``).
         Реплику на куски режет ``core/headset_audio.publish_reply`` (#5688).
 
@@ -5041,7 +5041,7 @@ class TTSNode(Node):
     # picker'а оператора. ws_server/клиент preview'а ждут закодированный
     # контейнер (mp3/wav/opus) — см. preview_audio_sink.ts §1: WebAudio
     # ``decodeAudioData`` сам декодирует mp3/wav. Сырой PCM туда НЕ идёт
-    # (это грабли канала ТАРС, см. ADR-0055 §грабли).
+    # (его шлем собирает сам только для канала ТАРС, ADR-0078 §3.2).
 
     def synthesize_preview(  # noqa: C901 — readable linear flow, not complex
         self,

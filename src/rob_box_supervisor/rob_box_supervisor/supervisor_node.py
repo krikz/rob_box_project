@@ -401,7 +401,7 @@ GRIP_PTT_RESULT_TOPIC: str = "/avatar/ptt/result"
 GRIP_VOICE_PIPELINE_TOPIC: str = "/avatar/voice_pipeline"
 # Выход пайплайна — динамики робота: SpeechRequest клиентом речи ``speech_client`` (ADR-0150 PR-3), агент
 # ``operator`` — как у инструмента say. Своего имени топика у супервизора нет (PR-13).
-# ADR-0055 / issue #1993 — обратный канал ТАРС в шлем: собственные реплики
+# ADR-0078 / issue #1993 — обратный канал ТАРС в шлем: собственные реплики
 # avatar_supervisor'а идут владельцу речи SpeechRequest-ом с sink="headset" (#4252), tts_node
 # шлёт синтез в /avatar/tts/audio, quest_node доставляет в шлем. Грип и
 # инструмент ``say`` говорят в динамики робота SpeechRequest-ом (ADR-0150 PR-3).
@@ -2038,7 +2038,7 @@ class AvatarSupervisor(Node):
         )
         # issue #2116 — ТАРС обязан ОТВЕЧАТЬ ГОЛОСОМ В ШЛЕМ, а не только
         # класть текст в /avatar/command_result. Это решение владельца №12
-        # хендоффа и ADR-0055: «все supervisor-ответы строго в
+        # хендоффа и ADR-0078: «все supervisor-ответы строго в
         # шлем, sink=headset» (с #4252 — SpeechRequest владельцу речи).
         #
         # Публикатор в шлем тогда существовал, был покрыт целым файлом тестов

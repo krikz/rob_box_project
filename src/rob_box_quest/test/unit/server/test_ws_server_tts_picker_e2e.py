@@ -205,7 +205,7 @@ class StubTtsBridge(NoOpBridge):
 
         Тест должен быть **детерминирован** — иначе flakiness под нагрузкой
         CI. Делим на 2 чанка примерно пополам, padding до 16 байт каждый
-        (минимум, чтобы BINARY_FRAME имел смысл; см. ADR-0055 §3.2).
+        (минимум, чтобы BINARY_FRAME имел смысл; см. ADR-0078 §2).
         """
         mid = max(1, len(text) // 2)
         chunk1_text = text[:mid].encode("utf-8") or b"stub"

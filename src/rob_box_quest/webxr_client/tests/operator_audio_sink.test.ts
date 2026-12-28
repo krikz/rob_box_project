@@ -1,4 +1,4 @@
-// ADR-0055 / issue #1993 — проигрыватель обратного аудио ТАРС в шлем
+// ADR-0078 / issue #1993 — проигрыватель обратного аудио ТАРС в шлем
 // (src/ui/operator_audio_sink.ts).
 //
 // Контракт симметричен preview_audio_sink.test.ts: те же проверки
@@ -9,7 +9,7 @@
 //      и логирует reason. Сервер сейчас его не шлёт, но тип заведён
 //      для forward-compat.
 //   2. Barge-in: ``stop()`` ДОЛЖЕН быть достаточен для тишины в шлеме
-//      (preview-sink тоже это умеет, но тут это контракт по ADR-0055
+//      (preview-sink тоже это умеет, но тут это контракт по ADR-0078
 //      §webxr_client).
 
 import { describe, it, expect, vi } from "vitest";
@@ -89,7 +89,7 @@ function sinkWithFake() {
   return { sink, fake };
 }
 
-describe("operator audio sink — приём чанков (ADR-0055 §webxr_client)", () => {
+describe("operator audio sink — приём чанков (ADR-0078 §2)", () => {
   it("байты без меты отбрасываются (не играем мусор)", () => {
     const { sink } = sinkWithFake();
     expect(sink.onChunk(new Uint8Array([1, 2, 3]))).toBe(false);
@@ -151,7 +151,7 @@ describe("operator audio sink — приём чанков (ADR-0055 §webxr_clie
   });
 });
 
-describe("operator audio sink — проигрывание и barge-in (ADR-0055 §barge-in)", () => {
+describe("operator audio sink — проигрывание и barge-in (ADR-0078 §3.4)", () => {
   it("play склеивает чанки по порядку и запускает source", async () => {
     const { sink, fake } = sinkWithFake();
     sink.onMeta("op1", "audio/pcm", 0, 2, 16000);
