@@ -30,6 +30,7 @@ import json  # noqa: E402
 import threading  # noqa: E402
 import time  # noqa: E402
 
+from rob_box_dialog import later_events  # noqa: E402
 from rob_box_dialog.address import ASK_REPLY, VOICE, Addressed  # noqa: E402
 from rob_box_dialog.command import parse  # noqa: E402
 from rob_box_dialog.later import Due, Later  # noqa: E402
@@ -214,6 +215,38 @@ def test_the_cat_that_is_waited_for_is_told_to_the_owner(robot):
     for thing in ("chair", "cat", "chair", "cat", "cat"):
         _sees(node, event_type="object", class_name=thing)
     assert [seen["name"] for seen in _met(node)] == ["*cat"]
+
+
+def _empty_room(node, absent="person"):
+    """Кадр без людей: тема детектора, которую слушает диалог."""
+    parity.meet_feed.on_clear(node._meets, json.dumps({"absent": absent, "event_type": "empty_frame"}))
+    node._meets.tick()
+
+
+def test_everybody_has_left(robot):
+    """«Когда все уйдут, выключи музыку»: десять минут ни человека, ни слова - и камера жива."""
+    node = robot()
+    _waits_for(node, "когда все уйдут")
+    clock = [node._meets._clock()]
+    node._meets._clock = lambda: clock[0]
+    clock[0] += later_events.LEFT_S - 60
+    parity.meet_feed.overheard(node, types.SimpleNamespace(text="а вчера была такая метель", source="respeaker"))
+    clock[0] += 120
+    _empty_room(node)
+    assert _met(node) == [], "рядом говорили минуту назад"
+    clock[0] += later_events.LEFT_S
+    _empty_room(node, absent="face")
+    assert _met(node) == [], "лица не видно, а человек, может быть, спиной"
+    _empty_room(node)
+    [seen] = _met(node)
+    assert seen["name"] == later_events.LEFT and seen["here"] >= later_events.LEFT_S
+
+
+@pytest.mark.parametrize("line", ["", "не JSON", "[]", "{}", None])
+def test_a_broken_frame_is_not_an_empty_room(robot, line):
+    node = robot()
+    parity.meet_feed.on_clear(node._meets, line)
+    assert node._meets._empty < 0
 
 
 def test_the_stub_camera_meets_nobody(robot):
