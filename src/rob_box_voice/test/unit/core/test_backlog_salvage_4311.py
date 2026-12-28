@@ -37,7 +37,7 @@ def _tool(name: str) -> Mapping[str, Any]:
 
 
 TOOLS = [_tool(n) for n in ("memory_save", "memory_search", "get_current_time", "search_web", "play_animation",
-                            "play_sound", "get_sound_info", "stop_music", "set_music_volume")]
+                            "play_sound", "get_sound_info", "stop_music", "set_music_volume", "set_volume")]
 
 
 class _Inner:
@@ -99,15 +99,16 @@ def test_n903_retry_with_empty_arguments_runs_the_first_answers_actions_without_
     """Повтор отдал пустые аргументы (``bad_json``) — ход получает действия первого ответа, речи нет.
 
     С #5020 первый ответ n903 (речь + ``play_sound`` + мигалка) уже валиден и повтора не просит.
-    Подхват salvage проверяем на громком ``stop_music``: речь рядом с ним по-прежнему нарушение,
-    пустой повтор отдаёт его действие без речи.
+    Подхват salvage проверяем на громком ``set_music_volume``: речь рядом с ним по-прежнему нарушение,
+    пустой повтор отдаёт его действие без речи. (``stop_music`` с ядра 0.7.364 не годится: о его исходе говорит
+    код, и слова рядом с ним уходят в ``dropped`` без повтора — ``knowledge.SPOKEN_OUTCOME_TOOLS``.)
     """
-    loud = {"actions": [{"tool": "stop_music", "args": {}}], "speech": "Останавливаю."}
+    loud = {"actions": [{"tool": "set_music_volume", "args": {"action": "quieter"}}], "speech": "Делаю тише."}
     out, requests, log = _answer(_reply(loud), _reply({}))
     assert len(requests) == 2 and isinstance(out.command, Invalid) and out.command.reason == "bad_json"
-    assert _actions(out) == ["stop_music"]
+    assert _actions(out) == ["set_music_volume"]
     assert any("retry=1 violations=['speech_with_actions'] → verdict=invalid:bad_json" in line
-               and "salvage=['stop_music']" in line for line in log)
+               and "salvage=['set_music_volume']" in line for line in log)
 
 
 def test_n903_retry_parsed_as_whole_object_is_a_valid_command_with_the_actions():
@@ -121,15 +122,15 @@ def test_n903_retry_parsed_as_whole_object_is_a_valid_command_with_the_actions()
 def test_retry_with_its_own_valid_actions_keeps_them_not_the_first_ones():
     """Повтор невалиден, но со своими допустимыми действиями — исполняются его, а не первого ответа.
 
-    Оба действия громкие (#5020: ``play_sound`` рядом с речью больше не нарушение) и разные:
-    ``stop_music`` у первого ответа, ``set_music_volume`` у повтора. Имя в salvage — доказательство,
-    что взяты действия повтора, а не первого.
+    Оба действия громкие (#5020: ``play_sound`` рядом с речью больше не нарушение; с ядра 0.7.364 и речь рядом
+    со ``stop_music`` уходит в ``dropped`` без повтора) и разные: ``set_music_volume`` у первого ответа,
+    ``set_volume`` у повтора. Имя в salvage — доказательство, что взяты действия повтора, а не первого.
     """
-    first = {"actions": [{"tool": "stop_music", "args": {}}], "speech": "Стою."}
-    own = {"actions": [{"tool": "set_music_volume", "args": {"action": "louder"}}], "speech": "Вот!"}
+    first = {"actions": [{"tool": "set_music_volume", "args": {"action": "quieter"}}], "speech": "Стою."}
+    own = {"actions": [{"tool": "set_volume", "args": {"action": "louder"}}], "speech": "Вот!"}
     out, _, _ = _answer(_reply(first), _reply(own))
     assert isinstance(out.command, Invalid) and out.command.reason == kn.VIOLATION_SPEECH_WITH_ACTIONS
-    assert _actions(out) == ["set_music_volume"]
+    assert _actions(out) == ["set_volume"]
 
 
 def test_first_answer_without_valid_actions_still_closes_invalid_with_nothing_to_run():
