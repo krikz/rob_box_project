@@ -284,6 +284,7 @@ map ──(rtabmap)──► icp_odom ──(odom_tf_ahead)──► odom ──
 | `/navigation/trip_left` | Поездка началась и сколько метров пути осталось | `mcp_server` в `voice-assistant` | `dialog_node` в `voice-assistant` |
 | `/dialog/later` | Подошёл срок дела на потом: таймер, напоминание, отложенная просьба ([ADR-0182](../adr/0182-later-deeds.md)) | `mcp_server` в `voice-assistant` | `dialog_node` в `voice-assistant` |
 | `/dialog/later/list` | Всё, что запланировано на потом | `mcp_server` в `voice-assistant` | `dialog_node` в `voice-assistant` |
+| `/dialog/met` | Кто рядом с роботом, пока он ждёт встречи: «когда придёт Маша…» | `dialog_node` в `voice-assistant` | `mcp_server` в `voice-assistant` |
 | `/perception/context_update` | Сводка обстановки для диалога | `perception` | `mcp_server` в `voice-assistant` |
 | `/sensors/data` | Показания платы датчиков, JSON раз в секунду | `sensor-bridge` | — |
 | `/tof/points` | Низкие препятствия от дальномеров у пола; пока выключены | `sensor-bridge` | `nav2`, `proximity-guard` |

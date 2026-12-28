@@ -283,6 +283,10 @@ def test_deeds_for_later_live_in_a_file_and_the_clock_of_the_node_checks_them(mo
         def tick(self):
             """Чей срок подошёл."""
 
+        def listen(self):
+            """Кто пришёл: без подписки «когда придёт Маша…» ждало бы вечно."""
+            self.listens = True
+
     module.LaterTool = _Later
     node = types.SimpleNamespace(
         registry=_FakeRegistry(),
@@ -291,7 +295,7 @@ def test_deeds_for_later_live_in_a_file_and_the_clock_of_the_node_checks_them(mo
         battery_tool=types.SimpleNamespace(volts=None),
     )
     later = module._attach_later(node)
-    assert (node.registry.tools, paths, timers) == (["later"], ["/data/later.json"], [(1.0, later.tick)])
+    assert (node.registry.tools, paths, timers) == (["later"], ["/data/later.json"], [(1.0, later.tick)]) and later.listens
     told = []
     for node.battery_tool.volts in (None, 38.4, 41.1):
         told.append(later.charging())
