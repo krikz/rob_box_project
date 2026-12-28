@@ -16,7 +16,7 @@ from typing import List
 import pytest
 
 from rob_box_voice.core import early_answer, speech_chunks as sc, speech_split as ss
-from rob_box_voice.core.phrase_end import is_finished
+from rob_box_voice.core.phrase_end import is_finished, is_reply
 
 WAKE = ["робот", "робокс", "роббокс"]
 SR = 16000
@@ -66,6 +66,22 @@ def test_a_whole_request_is_finished(text):
 )
 def test_a_call_a_torn_request_and_talk_beside_the_robot_wait(text):
     assert not is_finished(text, WAKE)
+
+
+# --- «да» и «нет» на вопрос робота ---------------------------------------------------------------------------------
+
+POWER = "Выключиться совсем? Потом меня включит только кнопка питания. Скажи «да» — выключусь."
+
+
+@pytest.mark.parametrize("text", ["да", "нет", "нет не надо", "да давай", "робот да", "давай поехали", "конечно"])
+def test_yes_and_no_to_the_robots_question_need_no_name(text):
+    assert is_reply(text, POWER, WAKE)
+    assert not is_reply(text, "Хорошо, остаюсь.", WAKE), "робот ни о чём не спрашивал"
+
+
+@pytest.mark.parametrize("text", ["", "робот", "да но", "нет поезжай в холл", "это надо", "а что будет потом"])
+def test_other_words_after_the_question_wait_for_the_end(text):
+    assert not is_reply(text, POWER, WAKE)
 
 
 # --- микрофон: кусок на паузе ---------------------------------------------------------------------------------------
@@ -249,6 +265,32 @@ def test_a_call_waits_for_the_words_after_it():
     assert node.published == [("робокс включи рок", "c1", "yandex")]
     node.end(2)
     assert len(node.published) == 1
+
+
+def _asked(node: "_Stt", *lines: str) -> "_Stt":
+    node._echo = SimpleNamespace(journal=SimpleNamespace(sounded=lambda s: [SimpleNamespace(text=t) for t in lines]))
+    return node
+
+
+def test_the_answer_to_the_robots_question_goes_on_the_pause():
+    """28.12.2026: «нет, не надо» на «Выключиться совсем?» ждало конца речи ещё 1,6 с."""
+    node = _asked(_Stt(), "Выключаю музыку.", POWER)
+    node.chunk("c0", 0, "нет не надо")
+    assert node.published == [("нет не надо", "c0", "yandex")]
+    node.end(1)
+    assert len(node.published) == 1
+
+
+def test_yes_in_someone_elses_talk_is_not_the_answer():
+    node = _asked(_Stt(), POWER)
+    node.chunk("c0", 0, "мы вчера ездили на дачу")
+    node.chunk("c1", 1, "да")
+    assert node.published == []
+    node.end(2)
+    assert [row[0] for row in node.published] == ["мы вчера ездили на дачу да"]
+    silent = _asked(_Stt())
+    silent.chunk("c0", 0, "да")
+    assert silent.published == [], "робот молчал: ждём конца речи, как раньше"
 
 
 def test_talk_beside_the_robot_comes_whole_at_the_end_with_its_voice():

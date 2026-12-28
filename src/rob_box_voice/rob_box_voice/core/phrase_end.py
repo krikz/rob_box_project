@@ -11,6 +11,9 @@
 Зов здесь строже, чем у хода (``words.wake_addresses``): имя — в начале фразы или последним словом. Кусок чужого
 рассказа короток, и правило хода «в короткой фразе имя где угодно» приняло бы «…и робот впервые испытал одиночество»
 за просьбу (#6124); целиком рассказ длинный, и ход отличает его сам.
+
+«Да» и «нет» на вопрос самого робота (:func:`is_reply`) — тоже законченная фраза, хотя имени в ней нет: 28.12.2026 на
+«Выключиться совсем?» ответ «нет, не надо» был распознан через 1,2 с, а в диалог ушёл через 2,8 с.
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ from __future__ import annotations
 import re
 from typing import FrozenSet, Sequence, Tuple
 
+from rob_box_dialog import knowledge as kn
 from rob_box_dialog.words import has_wake_word, strip_wake_word
 
 _WORD = re.compile(r"[\w-]+")
@@ -67,6 +71,10 @@ NUMERALS = _words(
     "тридцать сорок пятьдесят шестьдесят сто полтора"
 )
 
+#: Чем отвечают на вопрос робота: «да», «ага», «нет, не надо», «давай, поехали». Первые - сам ответ, вторые - при нём.
+REPLIES = frozenset(kn.TOOL_ANSWER_YES + kn.TOOL_ANSWER_NO + ("давай", "поехали", "конечно"))
+REPLY_FILLERS = frozenset(kn.TOOL_ANSWER_FILLER)
+
 
 def _tokens(text: str, wake_words: Sequence[str]) -> Tuple[str, ...]:
     """Слова просьбы без зова; зов в конце фразы («выключи музыку, робокс») тоже снят."""
@@ -104,3 +112,12 @@ def is_finished(text: str, wake_words: Sequence[str]) -> bool:
     if not tokens or _dangles(tokens):
         return False
     return len(tokens) > 1 or tokens[0] not in OPENERS
+
+
+def is_reply(text: str, question: str, wake_words: Sequence[str]) -> bool:
+    """Ответ «да» или «нет» целиком на ``question`` — последнюю реплику робота. Ответ ли это, решает диалог, а здесь
+    только «ждать больше нечего». «Да, но…» и ответ с делом («нет, поезжай в холл») ждут полную паузу."""
+    tokens = _tokens(text, wake_words)
+    if "?" not in question or not tokens or tokens[-1] in JOINTS:
+        return False
+    return not REPLIES.isdisjoint(tokens) and (REPLIES | REPLY_FILLERS).issuperset(tokens)

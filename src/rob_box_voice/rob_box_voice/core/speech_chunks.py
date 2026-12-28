@@ -24,6 +24,9 @@
 остановки, и его зовут посреди чужого разговора. В диалог уходят только слова просьбы; остальное — в конце речи, само
 по себе. Договорить («робокс, включи музыку… погромче») может тот, кто просил: коротко, сразу следом и с той же
 стороны. Проба 26.12 17:15Z: без этого робот принял за продолжение просьбы подкаст с колонки рядом и отвечал ему.
+
+Робот спросил сам («Выключиться совсем?», «Поехать: холл?») — ответ «да» или «нет» уходит на той же паузе и без имени,
+если кроме него человек ничего не сказал: «да» посреди чужого разговора ответом не становится.
 """
 
 from __future__ import annotations
@@ -34,9 +37,10 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
+from rob_box_dialog import knowledge as kn
 from rob_box_dialog.backlog import same_direction
 
-from rob_box_voice.core.phrase_end import is_finished
+from rob_box_voice.core.phrase_end import is_finished, is_reply
 from rob_box_voice.core.speech_split import CHUNK_MARK_TOPIC
 
 #: Последний кусок речи не пришёл за столько секунд после прошлого куска — отдать накопленное. Кусок идущей речи
@@ -53,6 +57,8 @@ REQUEST_CHUNKS_MAX = 3
 #: паузы, сами слова, секунда тишины и распознавание.
 ADDED_WORDS_MAX = 6
 ADDED_WITHIN_S = 6.0
+#: Сколько секунд после вопроса робота «да» и «нет» — ответ на него: столько же ждёт ответа диалог.
+QUESTION_S = kn.TOOL_ASK_TTL_S
 #: Текст идущей длинной речи с её начала (``std_msgs/String``, JSON :func:`partial_payload`): после каждого куска,
 #: за которым речь продолжается. Читает ``dialog_node`` (``core.long_speech_face``, #6125 шаг 5).
 PARTIAL_TOPIC = "/voice/stt/partial"
@@ -292,12 +298,21 @@ def _answer_now(node: Any, mark: ChunkMark, chunks: SpeechChunks) -> str:
     """Пауза посреди речи: просьба уже сказана целиком — её слова; нет — пусто, ждать конца."""
     doa = getattr(node, "_doa", None)
     deg = doa.during(*node._phrase_window).usable_deg if doa is not None else None
-    text = chunks.answer(mark, lambda words: is_finished(words, node.wake_words), deg)
+    whole = chunks.so_far(mark.phrase)
+    reply = is_reply(whole, _last_line(node), node.wake_words)
+    text = chunks.answer(mark, lambda words: is_finished(words, node.wake_words) or (reply and words == whole), deg)
     if text:
         node.get_logger().info(f"⏩ [#6125] просьба сказана целиком — отвечаю на паузе ({len(text)} знаков)")
     else:
         node.get_logger().info("⏸️ [#6125] пауза, просьбы пока нет — жду конец речи")
     return text
+
+
+def _last_line(node: Any) -> str:
+    """Последняя реплика робота за :data:`QUESTION_S` (журнал эхо-окна); молчал или узел из тестов — пусто."""
+    echo = getattr(node, "_echo", None)
+    lines = echo.journal.sounded(QUESTION_S) if echo is not None else ()
+    return lines[-1].text if lines else ""
 
 
 def _send_partial(node: Any, mark: Optional[ChunkMark], chunks: SpeechChunks) -> None:
