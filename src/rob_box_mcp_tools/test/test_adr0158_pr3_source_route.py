@@ -110,6 +110,8 @@ def test_calm_music_is_the_calm_track_made_before_not_a_club(library):
     result = req.execute(intent="track", text="что нибудь спокойное", mood="calm",
                          heard_text="Робот, включи что нибудь спокойное")
     assert result.success and result.data["title"] == "Ночной спокойный лаунж" and len(played) == 1
+    assert result.data["source_message"] == "Ставлю сочинённое раньше: «Ночной спокойный лаунж».", (
+        "лоуфай человек не называл: оправдываться за него робот не должен")
     ask, ctx = in_mood(SourceAsk(), _with_a_calm_track(library), "calm")
     paths = {option.id.split(":")[0] for option in source_candidates(ask, ctx)[0]}
     assert ask.genre == "lofi" and paths == {"cache"}, "за «что-нибудь спокойное» платить не просили"
