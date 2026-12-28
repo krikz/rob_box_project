@@ -7,6 +7,9 @@
 Своё распознавание разбирает ту же фразу рядом с Яндексом (:func:`beside`). Если облако не ответило, цепочка
 использует уже начатый разбор (:func:`adapter`). При ответе Яндекса сравниваем слова на самой плате (:func:`compare`).
 В журнал сравнения идут только числа для ``scripts/dialog/own_stt_report.py``, не вторая расшифровка.
+
+Имя знакомого, которое облако услышало другим словом («лейтенанта» вместо «Литвина»), берём у своего распознавания
+(:func:`named`, правило - ``core/own_names.py``). GigaAM ждём только при таком слове и не дольше :data:`NAME_WAIT_S`.
 """
 
 from __future__ import annotations
@@ -21,6 +24,8 @@ from typing import Any, Callable, Optional, Sequence
 import numpy as np
 
 from rob_box_dialog.words import name_tokens
+from rob_box_dialog_host.people_registry import PeopleRegistry
+from rob_box_voice.core import own_names, registry_feeds
 from rob_box_voice.core.phrase_end import is_called
 from rob_box_voice.core.utterance_id import compute_utterance_id
 
@@ -36,6 +41,9 @@ NUM_THREADS = 2
 KEEP = 4
 #: Фраз в очереди больше - распознавание отстало от разговора: рядом с облаком такую пропускаем.
 WAITING_MAX = 2
+#: Сколько ждать своё распознавание ради имени знакомого. Вечер 28.12.2026 на роботе, 56 фраз: к ответу Яндекса
+#: GigaAM готов в 30, девять из десяти - не позже 0,31 с после него, дольше всех - 0,61 с.
+NAME_WAIT_S = 0.35
 
 
 def _open(folder: Path = FOLDER) -> Any:
@@ -77,6 +85,8 @@ class OwnStt:
         self._lock = threading.Lock()
         self._model: Future = self._pool.submit(open_model)
         self._model.add_done_callback(self._opened)
+        #: Имена и клички знакомых (тема ``/perception/people/names``, :func:`start`): по ним правим имя облака.
+        self.people = PeopleRegistry()
 
     def _opened(self, model: Future) -> None:
         trouble = model.exception()
@@ -131,6 +141,17 @@ class OwnStt:
             # Один поток: разбор уже стоит раньше в этой же очереди, даже если Яндекс ответил первым.
             self._pool.submit(self._score, phrase, cloud, tuple(names))
 
+    def waited(self, key: str, wait_s: float) -> Optional[str]:
+        """Слова уже начатого разбора фразы, если он успеет за ``wait_s``; не начат, не успел или упал - ``None``."""
+        with self._lock:
+            phrase = self._heard.get(key)
+        if phrase is None:
+            return None
+        try:
+            return phrase.result(timeout=wait_s)[0]
+        except Exception:  # noqa: BLE001 - не успел (TimeoutError) или упал: о падении уже сказал _listen
+            return None
+
     def _score(self, phrase: Future, cloud: str, names: Sequence[str]) -> None:
         if phrase.exception() is not None:
             return  # о неудаче уже сказал _listen
@@ -148,10 +169,18 @@ class OwnStt:
         return stream.result.text.strip()
 
 
-def start(node: Any) -> Optional[OwnStt]:
-    """``stt_node``: завести распознаватель (параметр ``own_stt``). Модель грузится сама, узел её не ждёт."""
+def start(node: Any, string_type: Any = None) -> Optional[OwnStt]:
+    """``stt_node``: завести распознаватель (параметр ``own_stt``). Модель грузится сама, узел её не ждёт.
+
+    ``string_type`` - ``std_msgs/String`` узла: с ним распознаватель слушает имена знакомых (:func:`named`)."""
     node.declare_parameter("own_stt", False)
-    return OwnStt(node.get_logger()) if node.get_parameter("own_stt").value is True else None
+    if node.get_parameter("own_stt").value is not True:
+        return None
+    own = OwnStt(node.get_logger())
+    if string_type is not None:
+        node.create_subscription(string_type, registry_feeds.PEOPLE_TOPIC, registry_feeds.feeder(own.people),
+                                 registry_feeds.latched_qos())
+    return own
 
 
 def beside(node: Any, pcm: bytes) -> None:
@@ -171,6 +200,28 @@ def compare(node: Any, microphone: bool, key: str, attempts: Sequence[Any]) -> N
         own.compare(key, answer.text or "", node.wake_words)
 
 
+def named(node: Any, microphone: bool, key: str, attempts: Sequence[Any], text: str) -> str:
+    """Текст Яндекса с именами знакомых от своего распознавания (``own_names.fix``); иначе - как был.
+
+    Только микрофон и один ответ Яндекса, как у :func:`compare`. Ждём разбор, только если в ответе облака есть слово,
+    похожее на имя знакомого (``own_names.suspects``), и не дольше :data:`NAME_WAIT_S`. В журнал - только числа."""
+    own = getattr(node, "_own_stt", None)
+    if own is None or not microphone or len(attempts) != 1 or getattr(attempts[0], "provider", "") != "yandex":
+        return text
+    known = own.people.names()
+    if not own_names.suspects(text, known):
+        return text
+    began = time.monotonic()
+    heard = own.waited(key, NAME_WAIT_S)
+    waited_ms = round((time.monotonic() - began) * 1000)
+    if heard is None:
+        node.get_logger().info(f"👂 [own-name] слово похоже на имя знакомого, своё не успело: ждал {waited_ms} мс")
+        return text
+    fixed, changed = own_names.fix(text, heard, known)
+    node.get_logger().info(f"👂 [own-name] имён от своего распознавания: {changed}, ждал {waited_ms} мс")
+    return fixed
+
+
 def active_chain(node: Any, chain: Sequence[str]) -> list[str]:
     """Не обещать запасного распознавателя без загруженной модели."""
     own = getattr(node, "_own_stt", None)
@@ -186,4 +237,4 @@ def adapter(node: Any, make: Callable[..., Any]) -> Any:
     return None if own is None or own.broken else make(NAME, own.text)
 
 
-__all__ = ["NAME", "OwnStt", "active_chain", "adapter", "beside", "compare", "start"]
+__all__ = ["NAME", "NAME_WAIT_S", "OwnStt", "active_chain", "adapter", "beside", "compare", "named", "start"]
