@@ -55,13 +55,15 @@ def heard():
 
 
 def said(own):
-    return [call.args[0] for call in own._log.info.call_args_list if "с звука за" in call.args[0]]
+    own._pool.submit(lambda: None).result(5)  # дождались не только декодера, но и его сравнения
+    return [call.args[0] for call in own._log.info.call_args_list if "[own-pair]" in call.args[0]]
 
 
 def node(own=None, on=True):
     robot = MagicMock(spec=["declare_parameter", "get_parameter", "get_logger"])
     robot.get_parameter.return_value = SimpleNamespace(value=on)
     robot._own_stt = own
+    robot.wake_words = ["робот", "робокс"]
     return robot
 
 
@@ -73,11 +75,64 @@ def test_a_phrase_is_counted_once_for_the_journal_and_for_the_chain(heard):
     assert model.counted == [(16000, 16000, pytest.approx(5 / 32768))]
 
 
-def test_the_journal_line_has_the_id_the_words_and_the_price(heard):
-    own = heard(Model())
-    own.text(CLOCK)
+@pytest.mark.parametrize("own_first", [True, False])
+def test_only_counts_reach_the_journal_and_the_cloud_does_not_wait(heard, own_first):
+    model = Model()
+    own = heard(model)
+    robot = node(own)
+    if not own_first:
+        model.gate.clear()
+    beside(robot, CLOCK)
+    if own_first:
+        assert own.text(CLOCK) == "робот который час"
+    answer = SimpleNamespace(provider="yandex", reason="ok", text="Робот, который пас?")
+    own_stt.compare(robot, True, own_stt.compute_utterance_id(CLOCK), [answer])
+    if not own_first:
+        assert not model.counted
+        model.gate.set()
     [line] = said(own)
-    assert line.startswith(f"👂 [own] {own_stt.compute_utterance_id(CLOCK)} 'робот который час' | 1.00 с звука за ")
+    assert line.startswith("👂 [own-pair] cloud_call=1 own_call=1 cloud_words=3 own_words=3 edits=1 ms=")
+    assert line.split("ms=")[1].isdigit() and len(model.counted) == 1
+    assert all(word not in str(own._log.mock_calls) for word in ("который", "пас", "час"))
+
+
+@pytest.mark.parametrize("reason,cloud,counts", [
+    ("empty", None, "cloud_words=0 own_words=3 edits=3"),
+    ("low_confidence", "да", "cloud_words=1 own_words=3 edits=3"),
+    ("ok", "роботики который час", "cloud_words=3 own_words=3 edits=1"),
+])
+def test_empty_and_short_answers_count_but_name_prefix_is_not_a_call(heard, reason, cloud, counts):
+    own = heard(Model())
+    robot = node(own)
+    beside(robot, CLOCK)
+    answer = SimpleNamespace(provider="yandex", reason=reason, text=cloud)
+    own_stt.compare(robot, True, own_stt.compute_utterance_id(CLOCK), [answer])
+    [line] = said(own)
+    assert f"cloud_call=0 own_call=1 {counts}" in line
+
+
+def test_no_fake_agreement_from_fallback_echo_or_second_language_and_no_second_decode(heard):
+    model = Model()
+    own = heard(model)
+    robot = node(own)
+    beside(robot, CLOCK)
+    key = own_stt.compute_utterance_id(CLOCK)
+    good = SimpleNamespace(provider="yandex", reason="ok", text="робот")
+    bad = SimpleNamespace(provider="yandex", reason="timeout", text=None)
+    local = SimpleNamespace(provider=NAME, reason="ok", text="робот")
+    for attempts in ([], [bad], [local], [bad, local], [good, good]):
+        own_stt.compare(robot, True, key, attempts)
+    own_stt.compare(robot, False, key, [good])
+    own_stt.compare(robot, True, "not-started", [good])
+    assert not said(own) and len(model.counted) == 1
+    assert "который" not in str(own._log.mock_calls)
+
+
+@pytest.mark.parametrize("left,right,apart", [
+    ("робот стоп", "робот стоп", 0), ("робот включи свет", "робот свет", 1), ("", "робот", 1), ("а б в", "г д е", 3),
+])
+def test_distance_counts_words_to_fix(left, right, apart):
+    assert own_stt.distance(left.split(), right.split()) == apart
 
 
 def test_beside_the_cloud_nobody_waits_and_a_long_queue_is_skipped(heard):
@@ -88,7 +143,8 @@ def test_beside_the_cloud_nobody_waits_and_a_long_queue_is_skipped(heard):
         beside(node(own), phrase)
     waiting = own.hear(b"\x01\x00" * 2000)  # облако замолчало: эту фразу ждут, места в очереди хватит всегда
     model.gate.set()
-    assert waiting.result(5) == "г" and [size for _rate, size, _peak in model.counted] == [16000, 8000, 2000]
+    assert waiting.result(5)[0] == "г"
+    assert [size for _rate, size, _peak in model.counted] == [16000, 8000, 2000]
 
 
 def test_old_phrases_are_forgotten(heard):
@@ -113,10 +169,12 @@ def test_a_broken_phrase_is_told_in_the_journal_and_the_next_one_is_heard(heard)
 def test_no_model_is_a_warning_and_the_cloud_hears_alone(heard):
     own = heard(open_model=MagicMock(side_effect=FileNotFoundError("нет файла model.int8.onnx")))
     robot = node(own)
-    assert own.loaded() is False and own.broken
+    assert not said(own) and not own.ready and own.broken
+    assert own_stt.active_chain(robot, ["yandex", NAME, "vosk"]) == ["yandex", "vosk"]
     assert adapter(robot, MagicMock()) is None
     beside(robot, CLOCK)
-    assert not own._heard and "нет файла model.int8.onnx" in own._log.warning.call_args.args[0]
+    assert not own._heard and "FileNotFoundError" in own._log.warning.call_args.args[0]
+    assert "model.int8.onnx" not in str(own._log.mock_calls)
 
 
 def test_missing_files_are_named_before_the_package_is_asked(tmp_path):
@@ -127,11 +185,11 @@ def test_missing_files_are_named_before_the_package_is_asked(tmp_path):
         own_stt._open(tmp_path)
 
 
-def test_the_chain_gets_a_provider_that_waits_for_the_model_outside_the_phrase(heard):
+def test_the_chain_does_not_wait_for_the_model_outside_the_hang_guard(heard):
     own = heard(Model())
     make = MagicMock()
     assert adapter(node(own), make) is make.return_value
-    make.assert_called_once_with(NAME, own.text, own.loaded)
+    make.assert_called_once_with(NAME, own.text)
 
 
 def test_it_is_off_until_the_config_says_so_and_nodes_without_it_live():
@@ -149,6 +207,7 @@ def test_the_node_does_not_wait_for_the_model(monkeypatch):
     own = start(node())
     try:
         assert not own.broken and not own._model.done()
+        assert own_stt.active_chain(node(own), [NAME, "vosk"]) == ["vosk"]
     finally:
         gate.set()
         own._pool.shutdown(wait=True)

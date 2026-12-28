@@ -12,6 +12,7 @@ from typing import Any, List, Tuple
 
 from rob_box_dialog.degrade import ProviderState
 from rob_box_llm.errors import TTSAuthError, TTSConnectionError, TTSRateLimitError, TTSTimeoutError
+from rob_box_voice.core.own_stt import active_chain
 from rob_box_voice.stt_fallback import provider_health_class
 
 #: Признаки пустого счёта/плана в тексте TTS-отказа (402 / 2056 / QUOTA_HINTS).
@@ -113,5 +114,5 @@ def stt_provider_states(node: Any) -> List[ProviderState]:
     guard = getattr(node, "_hang_guard", None)
     return [
         ProviderState(name, "stt", provider_health_class(name, cache, guard))
-        for name in getattr(node, "provider_chain", ())
+        for name in active_chain(node, getattr(node, "provider_chain", ()))
     ]

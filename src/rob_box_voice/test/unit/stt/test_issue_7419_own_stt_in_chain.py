@@ -113,7 +113,7 @@ def test_silent_cloud_costs_no_phrase(module, robot):
     assert model.counted == 1  # рядом с облаком и для цепочки фраза разобрана один раз
 
 
-def test_the_answer_is_still_the_one_of_the_cloud_and_own_words_go_to_the_journal(module, robot):
+def test_the_answer_is_still_the_one_of_the_cloud_and_local_words_stay_local(module, robot):
     model = Model("робот который пас")
     node = robot(lambda: "робот который час", model)
     text, attempts = module._recognize_for_source(node, AUDIO, module._SRC_RESPEAKER)
@@ -122,7 +122,7 @@ def test_the_answer_is_still_the_one_of_the_cloud_and_own_words_go_to_the_journa
 
 
 def test_the_cloud_that_heard_nothing_is_not_corrected(module, robot):
-    """Пустой ответ - не отказ (ADR-0124 §2.5): что услышало своё распознавание, видно в журнале, робот молчит."""
+    """Пустой ответ - не отказ (ADR-0124 §2.5): робот молчит."""
     text, attempts = module._recognize_for_source(robot(lambda: "", Model("да")), AUDIO, module._SRC_RESPEAKER)
     assert not text and _answers(attempts) == [("yandex", "empty")]
 
@@ -133,7 +133,8 @@ def test_a_robot_without_the_model_hears_as_before(module, robot):
 
     node = robot(cloud, None)
     node._own_stt = module.own_stt.OwnStt(MagicMock(), MagicMock(side_effect=FileNotFoundError("нет файла")))
-    assert not node._own_stt.loaded()
+    assert isinstance(node._own_stt._model.exception(5), FileNotFoundError)
+    assert not node._own_stt.ready
     assert [provider.name for provider in node._build_provider_chain()] == ["yandex"]
     text, attempts = module._recognize_for_source(node, AUDIO, module._SRC_RESPEAKER)
     assert text is None and _answers(attempts) == [("yandex", "timeout")]
