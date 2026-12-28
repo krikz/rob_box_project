@@ -654,6 +654,7 @@ jobs:
   integration-tests:
     name: Integration Tests
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     container:
       image: ghcr.io/krikz/rob-box-ci:lyrical
       options: --user root
@@ -951,6 +952,7 @@ jobs:
   test-summary:
     name: Test Summary
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     needs: [unit-tests, mcp-tools-unit-tests, e2e-contract-guards, urdf-sim-arg, controllers-on-mock, integration-tests]
     if: always()
 

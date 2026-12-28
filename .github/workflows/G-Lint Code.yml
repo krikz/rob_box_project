@@ -45,6 +45,7 @@ jobs:
   python-lint:
     name: Python Code Quality
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -148,6 +149,7 @@ jobs:
   unit-offline-tests:
     name: Offline Unit Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -634,6 +636,7 @@ jobs:
   repo-guards:
     name: Repo Guards (lint)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
       pull-requests: read  # сторож свежей работы читает текст PR
@@ -743,6 +746,7 @@ jobs:
   yaml-lint:
     name: YAML/Config Files
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -819,6 +823,7 @@ jobs:
   dockerfile-lint:
     name: Dockerfile Best Practices
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -851,6 +856,7 @@ jobs:
   shellcheck-lint:
     name: Shell Scripts
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -1014,6 +1020,7 @@ jobs:
   lint-summary:
     name: Lint Summary
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     needs: [python-lint, unit-offline-tests, unit-tree-tests, repo-guards, yaml-lint, dockerfile-lint, shellcheck-lint]
     if: always()
     steps:
