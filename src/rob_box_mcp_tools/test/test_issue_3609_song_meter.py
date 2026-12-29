@@ -91,9 +91,9 @@ def test_a_piece_in_three_or_six_is_played_and_not_refused(archive, pieces, text
 
 def test_started_tells_the_bar_of_the_piece():
     """Речь поверх музыки ставится на её такт: у вальса он в три доли."""
-    snap = {"bpm": 120.0, "late_beats": 0.0, "latency_s": 0.0}
-    assert beat_fields({**snap, "bar_beats": 3.0}, 10.0)["bar_beats"] == 3.0
-    assert beat_fields(snap, 10.0)["bar_beats"] == 4.0
+    snap = {"bpm": 120.0, "start_at": 10.0, "latency_s": 0.0}
+    assert beat_fields({**snap, "bar_beats": 3.0})["bar_beats"] == 3.0
+    assert beat_fields(snap)["bar_beats"] == 4.0
 
 
 # ── какую часть симфонии играть ────────────────────────────────────────────────────────────────────────────────

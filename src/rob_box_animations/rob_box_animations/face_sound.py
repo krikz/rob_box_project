@@ -6,7 +6,7 @@ frame is caught up with, not drawn late.
 from __future__ import annotations
 
 import math
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -102,9 +102,9 @@ class MusicLevels:
 
     FRESH_S = 0.6                       # silent for longer: nobody measures, the bars go by the beat
     AVERAGE_S = 6.0
-    USUAL, SWING = 0.42, 0.24           # height of an average band; what its usual swing adds to it
+    USUAL, SWING = 0.28, 0.30           # height of an average band; what its usual swing adds to it
     SWING_DB, LEAST_DB = 5.0, 2.0       # the swing before the track is known; a steadier band is not blown up
-    RISE, FALL = 0.8, 0.26              # shares of the way per 40 ms
+    RISE, FALL = 0.85, 0.34             # shares of the way per 40 ms
 
     _DB = 48.0 / 255.0
 
@@ -145,4 +145,40 @@ class MusicLevels:
         return tuple(float(v) for v in self._shown)
 
 
-__all__ = ['MouthTrack', 'MusicLevels']
+class BeatClock:
+    """Beats of the playing track as they are heard, by the player's snapshot (``dj`` of ``/voice/music/state``).
+
+    A track of the robot's own engine has a steady grid: the moment of its first beat (``beat_at``) and ``bpm``. A
+    recording has a list of its beats (``beats_ms`` from ``beat_at``): nobody knows its tempo, and it drifts; every
+    ``pass_s`` it may play again. A player that says neither (an older one) is counted from the moment it put the track
+    on its clock (``started_at``)."""
+
+    def __init__(self, dj: Optional[Mapping[str, object]] = None) -> None:
+        dj = dj or {}
+        heard, started = _number(dj.get('beat_at')), _number(dj.get('started_at'))
+        self._first, self._pass = started if heard is None else heard, _number(dj.get('pass_s')) or math.inf
+        marks = dj.get('beats_ms')
+        steady = isinstance(marks, list) and len(marks) > 1 and all(_number(at) is not None for at in marks)
+        self._marks = np.array(marks, dtype=float) / 1000.0 if steady else None
+        self.bpm = _number(dj.get('bpm'))
+        if self._marks is not None:
+            self.bpm = 60.0 / max(float(np.median(np.diff(self._marks))), 1e-3)
+
+    def beats(self, now: float, bpm: float) -> Optional[float]:
+        """Beats since the first one, negative before it; ``bpm`` — for a track that has not told its tempo."""
+        if self._first is None:
+            return None
+        gone = now - self._first
+        if self._marks is None:
+            return gone * (self.bpm or bpm) / 60.0
+        gone = gone % self._pass if gone > self._pass else gone
+        at = min(max(int(np.searchsorted(self._marks, gone, side='right')) - 1, 0), self._marks.size - 2)
+        return at + float((gone - self._marks[at]) / max(self._marks[at + 1] - self._marks[at], 1e-3))
+
+
+def _number(value: object) -> Optional[float]:
+    known = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    return float(value) if known else None
+
+
+__all__ = ['BeatClock', 'MouthTrack', 'MusicLevels']

@@ -476,6 +476,11 @@ class RenardoAdapter:
         """Доля клока Renardo сейчас (вход результата по такту поверх моста ожидания)."""
         return float(self._namespace()["Clock"].now())
 
+    def beat_time(self, beat: float) -> float:
+        """Когда по часам машины наступает доля ``beat``. ``Clock.now()`` для этого не годится: это доля прошлого
+        оборота цикла клока, и пока Питон занят стартом трека, она отстаёт (робот 29.12.2026: 1…26 мс)."""
+        return float(self._namespace()["Clock"].get_time_at_beat(beat))
+
     def at(self, beat: float, fn: Callable[[], None]) -> None:
         """Позвать ``fn`` из потока клока на доле ``beat``, если до неё не было start/stop."""
         generation = self._generation
@@ -556,8 +561,9 @@ class RenardoAdapter:
             if arc:
                 _rbx_arc_pass(start_beat)
             beat = float(clock.now())
-            on_started(dict(info, clock_beat=round(beat, 3), late_beats=round(beat - start_beat, 3),
-                            bpm=float(clock.get_bpm()), latency_s=float(clock.latency)))
+            on_started(dict(info, start_at=self.beat_time(start_beat), clock_beat=round(beat, 3),
+                            late_beats=round(beat - start_beat, 3), bpm=float(clock.get_bpm()),
+                            latency_s=float(clock.latency)))
 
         clock.schedule(_rbx_track_started, start_beat)
         return info

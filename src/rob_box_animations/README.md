@@ -39,7 +39,7 @@ rob_box_animations/
 | `/voice/speech/envelope` | губы и игра глаз по огибающей настоящего TTS: громкость и гласная (`vowel_hint`) |
 | `/voice/speech/event` | «говорит», пока звучит реплика любого агента (`started` … `finished`, хвост 0,6 с между репликами); `cancelled` — рот закрыт сразу |
 | `/audio/direction` + `/audio/vad` | взгляд на говорящего, пока VAD слышит речь (+ 8 с) |
-| `/voice/music/state` | сцена музыки по `dj.bpm`, фаза от `dj.started_at`; хор — губы по `dj.choir_levels` и `dj.choir_vowels` |
+| `/voice/music/state` | сцена музыки по темпу; кивок в долю: `dj.beat_at` — когда слышна первая доля, дальше по `dj.bpm`, у записи — по списку `dj.beats_ms`; хор — губы по `dj.choir_levels` и `dj.choir_vowels` |
 | `/voice/music/levels` | столбики эквалайзера: `UInt8MultiArray`, 8 полос от баса к верхам, 0 — −54 дБ, 255 — −6 дБ |
 | `/voice/expression/request` | `ExpressionRequest` (эмоция/жест; `face_json` — PR-3c) |
 | `/voice/expression/event` (публикует) | `ExpressionEvent{executor=face}`: `started` или `skipped{unknown_scene}` на каждый запрос с эмоцией/жестом |

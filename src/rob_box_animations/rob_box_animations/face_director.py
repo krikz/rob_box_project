@@ -43,7 +43,7 @@ from .face.sides import sides_frame
 from .face.states import LISTENING_PERK_S, SCENES, resolve
 from .face.voice import REST_WIDE, VoiceLine, VoiceNow
 from .face_events import EntryPulses, dressed, entry_duration
-from .face_sound import MouthTrack, MusicLevels
+from .face_sound import BeatClock, MouthTrack, MusicLevels
 from .face_theme import ALONE_AFTER_S, ThemeTrack, wave
 from .face_vibe import ACCESSORY, ASK, VIBE_SLOT, accessory_of, animation_of, held_animation, slots_of, worn
 from .outside import BatteryWatch, DriveTracker, calendar_rear, calendar_scene, local_datetime
@@ -92,7 +92,7 @@ class MusicTrack:
 
     def __init__(self) -> None:
         self.playing = False
-        self.bpm: Optional[float] = None
+        self.beat = BeatClock()
         self.started_at: Optional[float] = None
         self.stops_at: Optional[float] = None
         self._expected_end: Optional[float] = None
@@ -112,7 +112,8 @@ class MusicTrack:
             return False
         dj = snap.get('dj') if isinstance(snap.get('dj'), dict) else {}
         self.playing = snap.get('state') == 'playing'
-        self.bpm, self.started_at, self.stops_at = _num(dj.get('bpm')), _num(dj.get('started_at')), _num(snap.get('stops_at'))
+        self.beat = BeatClock(dj)
+        self.started_at, self.stops_at = _num(dj.get('started_at')), _num(snap.get('stops_at'))
         # A finite form's length predicts the last frames, but only the owner stops the track.
         self._expected_end = self.stops_at
         length = _num(dj.get('length_s')) or 0.0
@@ -178,15 +179,15 @@ class MusicTrack:
         """(scene, bpm, beats since start) while a track plays, else None."""
         if not self.playing or (self.stops_at is not None and now > self.stops_at + 1.0):
             return None
-        bpm = self.bpm if self.bpm and self.bpm > 0 else MUSIC_DEFAULT_BPM
-        beats = (now - self.started_at) * bpm / 60.0 if self.started_at is not None else None
+        bpm = self.beat.bpm if self.beat.bpm and self.beat.bpm > 0 else MUSIC_DEFAULT_BPM
+        beats = self.beat.beats(now, bpm)
         if self._choir is not None:
             # Следующий трек наследует выдержку певца с начала хора, без скрытой ротации сцен.
             self._scene = ('music_groove', self._seen_at if self._seen_at is not None else self._choir[0])
             return self._scene[0], bpm, beats
         began = self.started_at if self.started_at is not None else self._seen_at
         elapsed = now - began if began is not None else 0.0
-        wanted = _expression.music_scene(self.bpm, self.track_no, elapsed)
+        wanted = _expression.music_scene(self.beat.bpm, self.track_no, elapsed)
         return self._held(wanted, now, elapsed), bpm, beats
 
     def _held(self, wanted: str, now: float, elapsed: float) -> str:
@@ -381,8 +382,8 @@ class FaceDirector:
     def on_music_state(self, raw: str, now: float) -> bool:
         ok = self.music.on_state(raw, now)
         if ok and self.music.playing:
-            self._vibe_fact('music', _music_style(self.music.bpm), now)
-            self.theme.hold('music', _music_style(self.music.bpm), now)
+            self._vibe_fact('music', _music_style(self.music.beat.bpm), now)
+            self.theme.hold('music', _music_style(self.music.beat.bpm), now)
         elif ok:
             self._vibe_facts.pop('music', None)
             self.theme.drop('music')
