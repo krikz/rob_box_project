@@ -34,9 +34,11 @@ RUN if [ -n "$APT_PROXY" ]; then \
     fi
 
 # Install joy node from ROS 2 packages and Serial dependencies
+# nav2-msgs: отклик сервера стыковки, по нему сторож корпуса не считает стену за станцией преградой (#6302)
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y && apt-get install -y \
     ros-${ROS_DISTRO}-joy \
     ros-${ROS_DISTRO}-joy-linux \
+    ros-${ROS_DISTRO}-nav2-msgs \
     joystick \
     jstest-gtk \
     python3-serial \
@@ -90,7 +92,8 @@ RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
     test -f /workspace/install/setup.bash && \
     test ! -e /ws/install/rob_box_core && \
     . /ws/install/setup.sh && python3 -c \
-        "import rob_box_teleop.joystick_control_node, rob_box_core.speech_client as s; assert '/ws/' not in s.__file__, s.__file__"
+        "import rob_box_teleop.joystick_control_node, rob_box_core.speech_client as s; assert '/ws/' not in s.__file__, s.__file__" && \
+    python3 -c "from nav2_msgs.action import DockRobot; print(DockRobot.Impl.FeedbackMessage)"
 
 WORKDIR /ws
 

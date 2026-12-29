@@ -196,6 +196,9 @@ def _install_ros_mocks():
     tf2_mod.LookupException = _Tf2LookupExc
     tf2_mod.ConnectivityException = _Tf2ConnectivityExc
     tf2_mod.ExtrapolationException = _Tf2ExtrapolationExc
+    # Заданы явно: monkeypatch из pytest 9 удаляет атрибут, которого до него не было, и у MagicMock это навсегда.
+    tf2_mod.Buffer = MagicMock()
+    tf2_mod.TransformListener = MagicMock()
 
     mocks = {
         "rclpy": mock_rclpy,
@@ -217,6 +220,9 @@ def _install_ros_mocks():
         # proximity_guard_node (#6715): своя подписка на /tf_static — только тип сообщения
         "tf2_msgs": MagicMock(),
         "tf2_msgs.msg": MagicMock(),
+        # docking_zone (#6302): тип отклика сервера стыковки
+        "nav2_msgs": MagicMock(),
+        "nav2_msgs.action": MagicMock(),
         # followpath_watchdog_node: статусы action. Числа статусов код не берёт из этого модуля.
         "action_msgs": MagicMock(),
         "action_msgs.msg": MagicMock(),

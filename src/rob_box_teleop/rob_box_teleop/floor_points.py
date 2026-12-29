@@ -121,9 +121,9 @@ class FloorMemory:
         self._frames[sensor] = rows
 
     def points(self) -> np.ndarray:
-        """``(n, 2)`` — всё, что ещё помнится."""
+        """``(n, 3)`` — всё, что ещё помнится."""
         rows = np.vstack((self._gone, *self._frames.values()))
-        return rows[remembered(rows), :2]
+        return rows[remembered(rows), :3]
 
     def _after(self, points: np.ndarray, elapsed: float) -> np.ndarray:
         """Где точки ``(n, 3)`` окажутся через ``elapsed`` с хода; ``elapsed`` < 0 — где они были."""
@@ -147,7 +147,7 @@ class FloorRangefinders:
         self._memory = FloorMemory(body.rotation_center_x)
         self._arrived: Dict[str, Any] = {}
         self._at = math.inf
-        self._points = np.empty((0, 2))
+        self._points = np.empty((0, 3))
         self._sensors = [zones.FRAME_PREFIX + sensor for sensor in sensors]
         self._heard: Set[str] = set(self._sensors)
         self._heard_since = -math.inf
@@ -176,11 +176,16 @@ class FloorRangefinders:
         self._arrived.clear()
         self._tell_silent(now)
         self._points = self._memory.points()
-        return self._points
+        return self._points[:, :2]
+
+    @property
+    def heights(self) -> np.ndarray:
+        """На какой высоте точки последнего ``near``, м, в том же порядке."""
+        return self._points[:, 2]
 
     def saw(self, point: Tuple[float, float]) -> bool:
         """Эта точка последнего ``near`` — от дальномеров, лидар её не видит."""
-        return bool((self._points == point).all(axis=1).any())
+        return bool((self._points[:, :2] == point).all(axis=1).any())
 
     def _on_cloud(self, cloud: Any) -> None:
         self._arrived[cloud.header.frame_id] = cloud

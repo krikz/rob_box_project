@@ -17,6 +17,8 @@
   <!-- proximity_guard_node (#4365): /odom, поза лидара из TF, footprint из nav2_params.yaml -->
   <depend>nav_msgs</depend>
   <depend>tf2_ros</depend>
+  <!-- docking_zone (#6302): отклик сервера стыковки DockRobot -->
+  <exec_depend>nav2_msgs</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
   <!-- proximity: скан и угроза векторно (CPU Main Pi, #4365) -->
   <exec_depend>python3-numpy</exec_depend>

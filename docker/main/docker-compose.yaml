@@ -697,6 +697,8 @@ services:
   # нулевой Twist в cmd_vel_emergency (twist_mux 255) и одним событием мигалка, писк и
   # «Осторожно!» голосом (SpeechRequest). Стоп держится, пока вход twist_mux (список —
   # ./config/twist_mux/twist_mux.yaml) толкает в препятствие (HIL 05.11, #4365).
+  # Пока робота ведёт на станцию сервер стыковки Nav2, стена за местом стоянки не преграда, а всё ближе неё —
+  # преграда, как всегда (rob_box_teleop.docking_zone, #6302).
   # Образ — teleop (rob_box_teleop + сообщения диалога); footprint берётся из
   # ./config/nav2/nav2_params.yaml — тот же, что у Nav2.
   proximity-guard:
