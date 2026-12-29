@@ -1,0 +1,22 @@
+{
+  "board": {
+    "design_settings": {
+      "rules": {}
+    }
+  },
+  "net_settings": {
+    "classes": [
+      {
+        "name": "Default",
+        "clearance": 0.2,
+        "track_width": 0.25,
+        "via_diameter": 0.6,
+        "via_drill": 0.3,
+        "wire_width": 6,
+        "bus_width": 12
+      }
+    ],
+    "netclass_assignments": null,
+    "netclass_patterns": []
+  }
+}
