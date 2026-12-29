@@ -306,8 +306,8 @@
 		<!-- camera_link - основной корпус камеры -->
 		<link name="${name}_link">
 			<visual>
-				<!-- Visual offset из экспорта Fusion (компенсация позиции меша) -->
-				<origin xyz="0.115772 0.000238 -0.4595" rpy="0 0 0"/>
+				<!-- Компенсация позиции меша из экспорта Fusion; по Y — середина корпуса: меш лежит на 15 мм левее оси камеры -->
+				<origin xyz="0.115772 -0.014762 -0.4595" rpy="0 0 0"/>
 				<geometry>
 					<mesh filename="package://rob_box_description/meshes/camera_oak.stl" scale="0.001 0.001 0.001"/>
 				</geometry>
@@ -316,15 +316,15 @@
 				</material>
 			</visual>
 			<collision>
-				<!-- Collision offset из экспорта Fusion -->
-				<origin xyz="0.115772 0.000238 -0.4595" rpy="0 0 0"/>
+				<!-- То же смещение, что у видимого корпуса -->
+				<origin xyz="0.115772 -0.014762 -0.4595" rpy="0 0 0"/>
 				<geometry>
 					<mesh filename="package://rob_box_description/meshes/camera_oak.stl" scale="0.001 0.001 0.001"/>
 				</geometry>
 			</collision>
 			<inertial>
 				<mass value="0.350"/>  <!-- 350g из экспорта Fusion -->
-				<origin xyz="0.00875 0.015 0"/>  <!-- Из экспорта Fusion -->
+				<origin xyz="0.00875 0 0"/>  <!-- середина корпуса -->
 				<inertia ixx="0.000264" ixy="0" ixz="0" iyy="0.000032" iyz="0" izz="0.00025"/>
 			</inertial>
 		</link>
@@ -515,9 +515,11 @@
 	<xacro:property name="lidar_mount_yaw" value="${0.0 if is_sim else radians(float(lidar_mount_yaw_deg))}"/>
 	<xacro:lidar name="lslidar_n10" parent_link="base_link" origin_xyz="-0.170806 -0.000331 0.4765"
 	             origin_rpy="${'0 0 %r' % lidar_mount_yaw}" topic_name="/scan"/>
-	<!-- OAK-D-Lite камера на проставке 15° (#5790, решение владельца 15.12.2026). Проставка — клин под камерой, те же  -->
-	<!-- винты в пазах Body17 головы; xyz и угол из модели переходника OAKD_SPACER (Fusion, vector3). До проставки   -->
-	<!-- было: xyz="-0.115772 -0.000238 0.4595" rpy="0 0 0" (Fusion 360 исправленный экспорт).                        -->
+	<!-- OAK-D-Lite камера на проставке 15° (#5790, решение владельца 15.12.2026, стоит с 17.12.2026). Проставка —     -->
+	<!-- клин под камерой, те же винты в пазах Body17 головы; x и угол из модели переходника OAKD_SPACER (Fusion,     -->
+	<!-- vector3). Высота 0.4413 — по видео владельца 29.12.2026: пластина и проставка из чертежей легли на кадр,     -->
+	<!-- ±1,5 мм; линейкой не мерили. До этого стояло 0.4567: считали от 0.4595 из экспорта Fusion, а там корпус      -->
+	<!-- камеры нарисован на 13 мм выше своих винтов. До проставки было xyz="-0.115772 -0.000238 0.4595" rpy="0 0 0". -->
 	<!-- Наклон вверх в осях ROS — отрицательный pitch; поворачивается сам camera_link, вместе с ним датчик сима и   -->
 	<!-- TF base_link → камера. Меш корпуса (смещение внутри макроса) едет и наклоняется вместе со звеном.           -->
 	<xacro:property name="camera_mount_tilt_deg" value="15"/>
@@ -525,7 +527,7 @@
 	<!-- опытов в симе и на стенде (SIM_CAMERA_TILT_UP_DEG, HIL_CAMERA_TILT_UP_DEG). Робот переменную не получает.    -->
 	<xacro:property name="camera_tilt_up_deg" value="$(optenv CAMERA_TILT_UP_DEG 0)"/>
 	<xacro:property name="camera_pitch" value="${-radians(camera_mount_tilt_deg + float(camera_tilt_up_deg))}"/>
-	<xacro:oak_d_camera name="camera" parent_link="base_link" origin_xyz="-0.1079 -0.0002 0.4567" origin_rpy="${'0 %r 0' % camera_pitch}"/>
+	<xacro:oak_d_camera name="camera" parent_link="base_link" origin_xyz="-0.1079 -0.0002 0.4413" origin_rpy="${'0 %r 0' % camera_pitch}"/>
 	<!-- Потолочная USB камера: Fusion 360 исправленный экспорт xyz="-0.170663 0.065 0.4615" -->
 	<!-- Камера смотрит вертикально вверх (HARDWARE.md §3.3). Линк оставлен как в Fusion   -->
 	<!-- (rpy 0, к нему привязан меш), поворачивается только оптический кадр:               -->

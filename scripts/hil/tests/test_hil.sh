@@ -184,7 +184,7 @@ cat > "$WORK/bin/docker" <<'EOF'
 echo "docker $*" >> "$FAKE_DOCKER_LOG"
 # Камера (#5790): xacro робота (exec в robot-state-publisher) и сима (run образа) печатают camera_joint. FAKE_CAM_MAIN и
 # FAKE_CAM_SIM — origin камеры у каждого (по умолчанию одинаковый, на проставке); __NONE__ — xacro ничего не дал.
-CAM_DEFAULT='rpy="0 -0.2617993877991494 0" xyz="-0.1079 -0.0002 0.4567"'
+CAM_DEFAULT='rpy="0 -0.2617993877991494 0" xyz="-0.1079 -0.0002 0.4413"'
 cam_joint() {
     [ "$1" = __NONE__ ] && exit 1
     printf '  <joint name="camera_joint" type="fixed">\n    <parent link="base_link"/>\n    <child link="camera_link"/>\n    <origin %s/>\n  </joint>\n' "$1"
@@ -580,7 +580,7 @@ check "on: срок сироты FollowPath по умолчанию как на 
 L_CAM_PROBE=$(line_of "docker run --rm -e CAMERA_TILT_UP_DEG=" "$WORK/ssh.log")
 L_LOCK_TAKE=$(line_of "lock-take" "$WORK/ssh.log")
 check "on: камера в URDF робота и сима сверена до замка — camera_joint один, угол 0 в обоих xacro (#5790)" \
-    'grep -qF "камера в URDF робота и сима одна: <origin rpy=\"0 -0.2617993877991494 0\" xyz=\"-0.1079 -0.0002 0.4567\"/> (добавочный наклон 0°)" "$WORK/out.log" && grep -q "^main|docker exec -e CAMERA_TILT_UP_DEG='"'"'0'"'"' robot-state-publisher bash -c " "$WORK/ssh.log" && [ -n "$L_CAM_PROBE" ] && [ -n "$L_LOCK_TAKE" ] && [ "$L_CAM_PROBE" -lt "$L_LOCK_TAKE" ] && ! grep -q "^sbx|grep -q SIM_CAMERA_TILT_UP_DEG" "$WORK/ssh.log"'
+    'grep -qF "камера в URDF робота и сима одна: <origin rpy=\"0 -0.2617993877991494 0\" xyz=\"-0.1079 -0.0002 0.4413\"/> (добавочный наклон 0°)" "$WORK/out.log" && grep -q "^main|docker exec -e CAMERA_TILT_UP_DEG='"'"'0'"'"' robot-state-publisher bash -c " "$WORK/ssh.log" && [ -n "$L_CAM_PROBE" ] && [ -n "$L_LOCK_TAKE" ] && [ "$L_CAM_PROBE" -lt "$L_LOCK_TAKE" ] && ! grep -q "^sbx|grep -q SIM_CAMERA_TILT_UP_DEG" "$WORK/ssh.log"'
 # Лидар в URDF робота и сима сверен до замка (#6715): xacro робота с LIDAR_MOUNT_YAW_DEG из оверлея, origin совпал по числам.
 L_LIDAR_PROBE=$(line_of "docker exec -e LIDAR_MOUNT_YAW_DEG='0' robot-state-publisher" "$WORK/ssh.log")
 check "on: лидар в URDF робота и сима сверен до замка — LIDAR_MOUNT_YAW_DEG=0 из оверлея, «0» и «0.0» равны (#6715)" \
