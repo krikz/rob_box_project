@@ -27,6 +27,7 @@
 - Три платы Raspberry Pi 5 (Main, Vision, Sound), датчики, четыре мотор-колеса, лампы
 - Батареи, преобразователи, реле и кнопка
 - Что на роботе не проверено
+- Сколько это стоит — [HARDWARE_COST.md](HARDWARE_COST.md)
 
 ### [wiring/](wiring/README.md)
 **Схема проводки (KiCad, PDF)**
