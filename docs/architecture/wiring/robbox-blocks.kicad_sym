@@ -413,7 +413,7 @@
 		(property "Description" "2 кулера" (at 0 0 0) (show_name no) (do_not_autoplace yes) (hide yes) (effects (font (size 1.27 1.27))))
 		(symbol "Idle_Fans_0_1"
 			(rectangle (start 0 0) (end 60.96 -17.78) (stroke (width 0.35) (type dash)) (fill (type color) (color 240 240 240 1)))
-			(text "Thermalright TL-B9W, 12 В\nстоят, не подключены" (at 2.54 -7.112 0) (effects (font (size 1.9 1.9)) (justify left top)))
+			(text "Thermalright TL-B6W, 12 В\nстоят, не подключены" (at 2.54 -7.112 0) (effects (font (size 1.9 1.9)) (justify left top)))
 		)
 		(symbol "Idle_Fans_1_1"
 		)
@@ -1334,21 +1334,21 @@
 		)
 		(embedded_fonts no)
 	)
-	(symbol "Fan_TLB9W"
+	(symbol "Fan_TLB6W"
 		(pin_numbers (hide yes))
 		(pin_names (offset 0.8))
 		(exclude_from_sim no) (in_bom yes) (on_board yes) (in_pos_files yes)
 		(duplicate_pin_numbers_are_jumpers no)
 		(property "Reference" "M" (at 0.9 -0.8 0) (show_name no) (do_not_autoplace yes) (effects (font (size 1.4 1.4)) (justify left top)))
-		(property "Value" "Кулер Thermalright TL-B9W" (at 53.34 -3.048 0) (show_name no) (do_not_autoplace yes) (effects (font (size 2.4 2.4) (bold yes))))
+		(property "Value" "Кулер Thermalright TL-B6W" (at 53.34 -3.048 0) (show_name no) (do_not_autoplace yes) (effects (font (size 2.4 2.4) (bold yes))))
 		(property "Footprint" "" (at 0 0 0) (show_name no) (do_not_autoplace yes) (hide yes) (effects (font (size 1.27 1.27))))
 		(property "Datasheet" "" (at 0 0 0) (show_name no) (do_not_autoplace yes) (hide yes) (effects (font (size 1.27 1.27))))
-		(property "Description" "Кулер Thermalright TL-B9W" (at 0 0 0) (show_name no) (do_not_autoplace yes) (hide yes) (effects (font (size 1.27 1.27))))
-		(symbol "Fan_TLB9W_0_1"
+		(property "Description" "Кулер Thermalright TL-B6W" (at 0 0 0) (show_name no) (do_not_autoplace yes) (hide yes) (effects (font (size 1.27 1.27))))
+		(symbol "Fan_TLB6W_0_1"
 			(rectangle (start 0 0) (end 106.68 -20.32) (stroke (width 0.35) (type solid)) (fill (type color) (color 221 234 250 1)))
-			(text "12 В, 0,13 А, 92×92×25 мм; уже стоит\n4 провода: земля, 12 В, обороты, управление" (at 7.62 -8.128 0) (effects (font (size 1.9 1.9)) (justify left top)))
+			(text "12 В, 0,13 А, 60×60×25 мм; уже стоит\n4 провода: земля, 12 В, обороты, управление" (at 7.62 -8.128 0) (effects (font (size 1.9 1.9)) (justify left top)))
 		)
-		(symbol "Fan_TLB9W_1_1"
+		(symbol "Fan_TLB6W_1_1"
 			(pin passive line (at -2.54 -10.16 0) (length 2.54) (name "" (effects (font (size 1.9 1.9)))) (number "1" (effects (font (size 1.27 1.27)))))
 		)
 		(embedded_fonts no)

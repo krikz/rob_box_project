@@ -1080,7 +1080,7 @@
 			)
 			(embedded_fonts no)
 		)
-		(symbol "robbox-blocks:Fan_TLB9W"
+		(symbol "robbox-blocks:Fan_TLB6W"
 			(pin_numbers
 				(hide yes)
 			)
@@ -1103,7 +1103,7 @@
 					(justify left top)
 				)
 			)
-			(property "Value" "Кулер Thermalright TL-B9W"
+			(property "Value" "Кулер Thermalright TL-B6W"
 				(at 53.34 -3.048 0)
 				(show_name no)
 				(do_not_autoplace yes)
@@ -1136,7 +1136,7 @@
 					)
 				)
 			)
-			(property "Description" "Кулер Thermalright TL-B9W"
+			(property "Description" "Кулер Thermalright TL-B6W"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace yes)
@@ -1147,7 +1147,7 @@
 					)
 				)
 			)
-			(symbol "Fan_TLB9W_0_1"
+			(symbol "Fan_TLB6W_0_1"
 				(rectangle
 					(start 0 0)
 					(end 106.68 -20.32)
@@ -1160,7 +1160,7 @@
 						(color 221 234 250 1)
 					)
 				)
-				(text "12 В, 0,13 А, 92×92×25 мм; уже стоит\n4 провода: земля, 12 В, обороты, управление"
+				(text "12 В, 0,13 А, 60×60×25 мм; уже стоит\n4 провода: земля, 12 В, обороты, управление"
 					(at 7.62 -8.128 0)
 					(effects
 						(font
@@ -1170,7 +1170,7 @@
 					)
 				)
 			)
-			(symbol "Fan_TLB9W_1_1"
+			(symbol "Fan_TLB6W_1_1"
 				(pin passive line
 					(at -2.54 -10.16 0)
 					(length 2.54)
@@ -2248,7 +2248,7 @@
 		(uuid "1bb0be30-d59e-449c-bfbe-29b1af6e97c4")
 	)
 	(symbol
-		(lib_id "robbox-blocks:Fan_TLB9W")
+		(lib_id "robbox-blocks:Fan_TLB6W")
 		(at 294.64 27.94 0)
 		(unit 1)
 		(in_bom yes)
@@ -2264,7 +2264,7 @@
 				(justify left top)
 			)
 		)
-		(property "Value" "Кулер Thermalright TL-B9W"
+		(property "Value" "Кулер Thermalright TL-B6W"
 			(at 347.98 30.988 0)
 			(effects
 				(font
@@ -2291,7 +2291,7 @@
 			)
 			(hide yes)
 		)
-		(property "Description" "Кулер Thermalright TL-B9W"
+		(property "Description" "Кулер Thermalright TL-B6W"
 			(at 294.64 27.94 0)
 			(effects
 				(font
@@ -2321,7 +2321,7 @@
 		(uuid "19762552-65e5-4ae4-89cc-a9e2d90cd569")
 	)
 	(symbol
-		(lib_id "robbox-blocks:Fan_TLB9W")
+		(lib_id "robbox-blocks:Fan_TLB6W")
 		(at 294.64 50.8 0)
 		(unit 1)
 		(in_bom yes)
@@ -2337,7 +2337,7 @@
 				(justify left top)
 			)
 		)
-		(property "Value" "Кулер Thermalright TL-B9W"
+		(property "Value" "Кулер Thermalright TL-B6W"
 			(at 347.98 53.848 0)
 			(effects
 				(font
@@ -2364,7 +2364,7 @@
 			)
 			(hide yes)
 		)
-		(property "Description" "Кулер Thermalright TL-B9W"
+		(property "Description" "Кулер Thermalright TL-B6W"
 			(at 294.64 50.8 0)
 			(effects
 				(font
@@ -2831,7 +2831,7 @@
 		)
 		(uuid "8830baaa-aac4-4bde-b306-20a4069db76d")
 	)
-	(text "Кулеры закрутятся сами: с датчиками — по температуре, без них —\nна 60 %. Твои TL-B9W втыкаются в плату без переделки."
+	(text "Кулеры закрутятся сами: с датчиками — по температуре, без них —\nна 60 %. Твои TL-B6W втыкаются в плату без переделки."
 		(exclude_from_sim no)
 		(at 24.384 203.2 0)
 		(effects
