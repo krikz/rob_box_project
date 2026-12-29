@@ -4,6 +4,9 @@
 (``docker logs -f telegram-bot | grep 'tg-in'``, ``docs/process/claude-coordinator-robot-flow.md`` §5): формат строки —
 контракт, его сверяет тест. «Клод …» решает та же таблица, что адресацию (``rob_box_dialog.address``).
 
+Сессии координатора адресованы и сообщения без «Клод» (:func:`for_session`): ответ реплаем на её сообщение и поручение на
+доску сессий. Диалогу робота они не уходят, а в строке стоит ``coordinator=true``.
+
 Строка: ``chat_id=<id> coordinator=<bool> [edited=true] [file=<путь>] [reply_to=<цитата>] text=<текст>``. ``text`` -
 последним (в нём бывают пробелы), необязательные поля - перед ним и только когда они есть. ``edited=true`` - человек
 поправил уже отправленное сообщение: ``text`` - новый текст целиком, он заменяет прежнюю строку этого сообщения (#5603).
@@ -18,12 +21,14 @@
 
 from __future__ import annotations
 
+import functools
 import logging
 import os
 import re
 import time
-from typing import Any, Optional
+from typing import Any, FrozenSet, Optional
 
+from rob_box_dialog import phrases
 from rob_box_dialog.address import is_coordinator_call
 
 #: Метка строки — по ней grep координатора.
@@ -70,11 +75,41 @@ def quote_of(message: Any) -> str:
     return raw if isinstance(raw, str) else ""
 
 
-def tg_in_line(chat_id: int, text: str, reply_to: str = "", file: str = "", edited: bool = False) -> str:
+#: Подпись сессии координатора в начале её сообщения: «Рентген: лампа учится движению…»
+#: (``docs/process/claude-coordinator-robot-flow.md`` §5). Бот у сессий и у робота один, отличает их только подпись.
+_SIGNED_RE = re.compile(r"\s*([А-ЯЁ][а-яё]+): ")
+#: Поручение на доску сессий: «передай в пук, что…», «попроси в кеке…».
+_BOARD_RE = re.compile(r"\bв (?:кек|пук)е?\b", re.IGNORECASE)
+
+
+@functools.lru_cache(maxsize=1)
+def _own_leads() -> FrozenSet[str]:
+    """Слова, с которых через двоеточие начинает сам робот («Маршрут: …. Поехали?», «Отменил: …»): это не подпись сессии."""
+    return frozenset(variant.partition(":")[0] for variants in phrases.catalog().values() for variant in variants)
+
+
+def signed_by_session(text: str) -> bool:
+    """Начинается ли текст с подписи сессии координатора, а не с фразы робота."""
+    signed = _SIGNED_RE.match(text or "")
+    return signed is not None and signed.group(1) not in _own_leads()
+
+
+def for_session(text: str, message: Any = None) -> bool:
+    """Ждёт ли это сообщение сессию координатора, а не робота: «Клод …», ответ реплаем на её сообщение или поручение на
+    доску сессий. 29.12.2026 робот ответил на четыре реплая сессиям и на «ещё передай в пук…», записал его в память и
+    пообещал «передам», а владелец каждый раз писал заново - уже с «Клод Вектор»."""
+    target = getattr(message, "reply_to_message", None)
+    from_bot = getattr(getattr(target, "from_user", None), "is_bot", None) is True
+    return is_coordinator_call(text) or from_bot and signed_by_session(quote_of(message)) or bool(_BOARD_RE.search(text))
+
+
+def tg_in_line(chat_id: int, text: str, reply_to: str = "", file: str = "", edited: bool = False,
+               session: bool = False) -> str:
     """``📨 [tg-in] chat_id=<id> coordinator=<true|false> [edited=true] [file=<путь>] [reply_to=<цитата>] text=<текст>``;
-    переводы строк - `` ⏎ `` (одна строка). Флаг ``coordinator`` смотрит только на текст самого сообщения."""
+    переводы строк - `` ⏎ `` (одна строка). ``coordinator=true`` - «Клод …» в самом тексте или ``session``
+    (:func:`for_session`: ответ на сообщение сессии, поручение на её доску)."""
     body = _one_line(hide_secrets(text))
-    flag = "true" if is_coordinator_call(body) else "false"
+    flag = "true" if session or is_coordinator_call(body) else "false"
     fields = f"chat_id={int(chat_id)} coordinator={flag}"
     if edited:
         fields += " edited=true"
@@ -87,9 +122,10 @@ def tg_in_line(chat_id: int, text: str, reply_to: str = "", file: str = "", edit
     return f"{TG_IN_MARK} {fields} text={body}"
 
 
-def log_incoming(node: Any, chat_id: int, text: str, reply_to: str = "", file: str = "", edited: bool = False) -> None:
+def log_incoming(node: Any, chat_id: int, text: str, reply_to: str = "", file: str = "", edited: bool = False,
+                 session: bool = False) -> None:
     """Строка в лог ноды (ROS-логгер, его видит ``docker logs``); без ноды - в логгер модуля."""
-    line = tg_in_line(chat_id, text, reply_to, file, edited)
+    line = tg_in_line(chat_id, text, reply_to, file, edited, session)
     get_logger = getattr(node, "get_logger", None)
     if callable(get_logger):
         get_logger().info(line)
