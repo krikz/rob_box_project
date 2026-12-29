@@ -19076,7 +19076,7 @@
 			)
 		)
 	)
-	(text "8. Моторы: грибок рвёт катушку; перед реле шина заряжается через R31; выдержка около 1 с"
+	(text "8. Моторы: грибок рвёт катушку; перед реле шина заряжается через R31; выдержка около 0,2 с"
 		(exclude_from_sim no)
 		(at 127.0 172.72 0)
 		(effects
@@ -19933,7 +19933,7 @@
 				(justify left)
 			)
 		)
-		(property "Value" "470k"
+		(property "Value" "100k"
 			(at 180.086 229.87 0)
 			(effects
 				(font
@@ -19969,7 +19969,7 @@
 			)
 			(hide yes)
 		)
-		(property "LCSC" "C2960743"
+		(property "LCSC" "C2907217"
 			(at 177.8 228.6 0)
 			(effects
 				(font
@@ -20164,7 +20164,7 @@
 				(justify left)
 			)
 		)
-		(property "Value" "4,7 мк 25 В"
+		(property "Value" "10 мк 25 В"
 			(at 205.486 229.87 0)
 			(effects
 				(font
@@ -20200,7 +20200,7 @@
 			)
 			(hide yes)
 		)
-		(property "LCSC" "C1872"
+		(property "LCSC" "C9807"
 			(at 203.2 228.6 0)
 			(effects
 				(font
@@ -20306,7 +20306,7 @@
 				(justify right)
 			)
 		)
-		(property "Value" "220k"
+		(property "Value" "22k"
 			(at 200.914 209.55 0)
 			(effects
 				(font
@@ -20342,7 +20342,7 @@
 			)
 			(hide yes)
 		)
-		(property "LCSC" "C2907242"
+		(property "LCSC" "C2907243"
 			(at 203.2 208.28 0)
 			(effects
 				(font
@@ -20927,135 +20927,6 @@
 		)
 		(uuid "d75626d2-ea5d-4c41-8fe1-f566c25bc2e0")
 	)
-	(symbol
-		(lib_id "Device:D")
-		(at 246.38 222.25 90)
-		(unit 1)
-		(in_bom yes)
-		(on_board yes)
-		(dnp no)
-		(uuid "257408b8-9f83-4396-b5fa-a88c7bc96353")
-		(property "Reference" "D10"
-			(at 244.348 220.98 90)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify left)
-			)
-		)
-		(property "Value" "1N4148W"
-			(at 244.348 223.52 90)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(justify left)
-			)
-		)
-		(property "Footprint" "Diode_SMD:D_SOD-123"
-			(at 246.38 222.25 0)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-			(hide yes)
-		)
-		(property "Datasheet" ""
-			(at 246.38 222.25 0)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-			(hide yes)
-		)
-		(property "Description" "Diode"
-			(at 246.38 222.25 0)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-			(hide yes)
-		)
-		(property "Sim.Device" "D"
-			(at 246.38 222.25 0)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-			(hide yes)
-		)
-		(property "Sim.Pins" "1=K 2=A"
-			(at 246.38 222.25 0)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-			(hide yes)
-		)
-		(property "LCSC" "C41371420"
-			(at 246.38 222.25 0)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-			(hide yes)
-		)
-		(instances
-			(project "robbox-power"
-				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
-					(reference "D10")
-					(unit 1)
-				)
-			)
-		)
-	)
-	(wire
-		(pts
-			(xy 246.38 213.36) (xy 246.38 218.44)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "7e5289b5-b324-453b-8258-cea8380d8800")
-	)
-	(wire
-		(pts
-			(xy 246.38 226.06) (xy 246.38 241.3)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "68f8c8dd-8571-4712-8fb5-0260d5c23a7a")
-	)
-	(wire
-		(pts
-			(xy 246.38 241.3) (xy 144.78 241.3)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "f01d6bfd-2e28-46e9-a301-338be8b3140f")
-	)
-	(wire
-		(pts
-			(xy 144.78 241.3) (xy 144.78 213.36)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "2c04b03c-39f5-48a4-9144-48ae18d45a5c")
-	)
 	(wire
 		(pts
 			(xy 256.54 218.44) (xy 254.0 218.44)
@@ -21156,12 +21027,6 @@
 		(uuid "3b5717b3-05d9-44ee-b9fa-af33a5d0e381")
 	)
 	(junction
-		(at 144.78 213.36)
-		(diameter 0)
-		(color 0 0 0 0)
-		(uuid "d1cc8a64-74db-4d23-9f36-032d92d5e52b")
-	)
-	(junction
 		(at 177.8 223.52)
 		(diameter 0)
 		(color 0 0 0 0)
@@ -21196,12 +21061,6 @@
 		(diameter 0)
 		(color 0 0 0 0)
 		(uuid "680a2076-9193-4c18-92ed-9a48bd150ea6")
-	)
-	(junction
-		(at 246.38 213.36)
-		(diameter 0)
-		(color 0 0 0 0)
-		(uuid "36410909-a376-4db8-8b29-37064dd3de19")
 	)
 	(symbol
 		(lib_id "Transistor_FET:Q_PMOS_GDS")
@@ -21399,7 +21258,7 @@
 				(justify right)
 			)
 		)
-		(property "Value" "100k"
+		(property "Value" "22k"
 			(at 290.322 204.47 0)
 			(effects
 				(font
@@ -21435,7 +21294,7 @@
 			)
 			(hide yes)
 		)
-		(property "LCSC" "C2907217"
+		(property "LCSC" "C2907243"
 			(at 292.1 203.2 0)
 			(effects
 				(font
@@ -21579,7 +21438,7 @@
 				)
 			)
 		)
-		(property "Value" "47k"
+		(property "Value" "22k"
 			(at 281.94 215.9 90)
 			(effects
 				(font
@@ -21614,7 +21473,7 @@
 			)
 			(hide yes)
 		)
-		(property "LCSC" "C17713"
+		(property "LCSC" "C2907243"
 			(at 281.94 213.36 0)
 			(effects
 				(font
@@ -21779,7 +21638,7 @@
 				)
 			)
 		)
-		(property "Value" "15 5 Вт"
+		(property "Value" "10 5 Вт"
 			(at 339.09 196.85 90)
 			(effects
 				(font
@@ -21814,7 +21673,7 @@
 			)
 			(hide yes)
 		)
-		(property "LCSC" "C2937347"
+		(property "LCSC" "C1399319"
 			(at 339.09 193.04 0)
 			(effects
 				(font
@@ -22850,7 +22709,7 @@
 				)
 			)
 		)
-		(property "Value" "22k"
+		(property "Value" "10k"
 			(at 308.356 230.886 90)
 			(effects
 				(font
@@ -22885,7 +22744,7 @@
 			)
 			(hide yes)
 		)
-		(property "LCSC" "C2907243"
+		(property "LCSC" "C2907219"
 			(at 304.8 233.68 0)
 			(hide yes)
 			(effects
