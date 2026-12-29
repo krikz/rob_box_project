@@ -369,6 +369,7 @@ def test_a_line_asked_in_the_chimera_voice_is_hers_whoever_is_on_air():
     node._sap_run_provider_chain("chimera_child", None, "Раз.\nДва.", "speaker", ctx)
     assert (ctx["used_provider"], ctx["used_voice"]) == ("chimera", "chimera_child")
     assert chimera.verses == [("<Раз.\nДва.>", 2.0, "chimera_child")] and node.minimax_calls == []
+    assert ctx["result"] == {"downbeat_s": 0.0}  # куплет спет по нотам от начала такта (A19)
     node._sap_run_provider_chain(None, None, "Дальше своим голосом.", "speaker", _ctx())
     assert node.minimax_calls == ["Дальше своим голосом."] and node.provider_chain == DEFAULT
     assert chain_for_line("Russian_ReliableMan", DEFAULT) == chain_for_line(None, DEFAULT) == DEFAULT

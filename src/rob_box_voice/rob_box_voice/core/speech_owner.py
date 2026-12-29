@@ -40,6 +40,7 @@ from rob_box_dialog import knowledge as kn
 from ..tts_normalizer import spell_out
 from .demand_timer import DemandTimer
 from .lips import LOOK_BACK_S, Lips, lip_model
+from .on_bars import downbeat_s
 from .speech_timing import PREFETCH_PROVIDER, Presynth, at_delay_s
 from .voice_owner import agent_voice
 
@@ -163,6 +164,7 @@ class SpeechRecord:
     played_s: float = 0.0  # сколько из этого буфера плеер уже отдал в динамик
     text: str = ""
     provider: str = ""  # кто озвучил: у голоса Химеры своя модель губ
+    downbeat_s: Optional[float] = None  # на какой секунде записи её такт; None — адаптер не сказал, судим по звуку
     lips: Optional[Lips] = None  # губы реплики: следующий кусок потока продолжает прошлый
     sounded: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float32))  # последнее из отданного
     wake: threading.Event = field(default_factory=threading.Event)
@@ -186,6 +188,14 @@ def mouth(rec: SpeechRecord, audio: Any, sample_rate: int,
     before = before[len(before) - size:]
     rec.sounded = np.concatenate([rec.sounded, samples])[-int(LOOK_BACK_S * sample_rate):]
     return envelope_levels(np.concatenate([before, samples]), sample_rate), vowels, again
+
+
+def record_beat_s(rec: SpeechRecord, audio: Any, sample_rate: int, log: Callable[[str], None]) -> float:
+    """На какой секунде записи её такт: на столько раньше ``at`` её пора включить. Говорит адаптер голоса, который сам
+    клал куплет на такты; не сказал — это первый удар голоса: впереди у MiniMax 0,3–0,4 с тишины и согласные."""
+    beat_s = downbeat_s(audio, sample_rate) if rec.downbeat_s is None else rec.downbeat_s
+    log(f"🥁 [at] speech_id={rec.speech_id[:8]}: такт записи — на {beat_s:.2f} с")
+    return beat_s
 
 
 class SpeechLedger:
@@ -409,11 +419,12 @@ class SpeechOwner:
         if rec is None:
             return
         provider, applied = ctx.get("used_provider") or "", ctx.get("used_voice") or ""
-        rec.provider = provider
+        result = ctx.get("result") or {}
+        rec.provider, rec.downbeat_s = provider, result.get("downbeat_s")
         prefetch = bool(ctx.get("prefetch"))  # commit=true взял готовый пред-синтез: подмену голоса сказал он сам
         if prefetch:
             provider = PREFETCH_PROVIDER
-        if (ctx.get("result") or {}).get("stream") is not None:
+        if result.get("stream") is not None:
             duration_s = 0.0  # поток (#3930): длительность неизвестна до конца синтеза - 0 = «не сообщена»
         self._emit("synthesized", rec, duration_ms=int(duration_s * 1000), provider=provider)
         if voice and applied and applied != voice and not prefetch:
@@ -429,16 +440,18 @@ class SpeechOwner:
         rec = self.ledger.get(speech_id)
         if rec is None:
             return True
+        shape = mouth(rec, audio, sample_rate, self._log)  # до ожидания: губы куплета считаются 65 мс, мимо такта
         if rec.meta.at > 0:
+            beat_s = record_beat_s(rec, audio, sample_rate, self._log)
             now_s = self._node.get_clock().now().nanoseconds / 1e9
-            rec.wake.wait(at_delay_s(now_s, rec.meta.at, self.output_latency_ms))
+            rec.wake.wait(at_delay_s(now_s, rec.meta.at - beat_s, self.output_latency_ms))
         if rec.cancelled:
             return False
         if duration_s is None:
             duration_s = len(audio) / sample_rate if sample_rate else 0.0
         self.ledger.mark(rec.speech_id, "playing", duration_s)
         self._ticker.wake()
-        rec.t0_ns = self._publish_envelope(rec, audio, sample_rate)
+        rec.t0_ns = self._publish_envelope(rec, shape)
         self._emit("started", rec, duration_ms=int(duration_s * 1000))
         return True
 
@@ -450,7 +463,7 @@ class SpeechOwner:
         if rec is None or rec.t0_ns is None:
             return
         if audio is not None and len(audio):
-            self._publish_envelope(rec, audio, sample_rate, rec.t0_ns + int(offset_s * 1e9))
+            self._publish_envelope(rec, mouth(rec, audio, sample_rate, self._log), rec.t0_ns + int(offset_s * 1e9))
             rec.heard_s = max(rec.heard_s, offset_s + len(audio) / sample_rate)
             rec.played_s = max(rec.played_s, min(rec.heard_s, self.ledger.elapsed_s(rec)))
         if total_s is not None:
@@ -499,9 +512,11 @@ class SpeechOwner:
 
     # -- публикация ---------------------------------------------------------------
 
-    def _publish_envelope(self, rec: SpeechRecord, audio: Any, sample_rate: int, t0_ns: Optional[int] = None) -> int:
-        """Огибающая с ``t0`` (по умолчанию - сейчас + задержка вывода); возвращает ``t0`` в нс."""
-        levels, vowels, again = mouth(rec, audio, sample_rate, self._log)
+    def _publish_envelope(self, rec: SpeechRecord, shape: Tuple[List[float], List[int], int],
+                          t0_ns: Optional[int] = None) -> int:
+        """Огибающая ``shape`` (:func:`mouth`) с ``t0`` (по умолчанию - сейчас + задержка вывода); возвращает ``t0``,
+        нс."""
+        levels, vowels, again = shape
         env = self._msgs.SpeechEnvelope()
         env.speech_id, env.turn_id, env.frame_ms = rec.speech_id, rec.meta.turn_id, FRAME_MS
         if t0_ns is None:

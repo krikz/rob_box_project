@@ -5,7 +5,8 @@
 (запрос gRPC Yandex, ``apply_tts`` Silero) — в ``tts_engines``, их же зовёт вокал песни ``sing_synth``.
 
 MiniMax — адаптер ``rob_box_llm.providers.minimax_tts.MiniMaxTTSProvider``; паузы такта рэпа для него размечает
-:func:`.beat.minimax_text` (пакеты робота, которых ``rob_box_llm`` не видит), остальным — :func:`.beat.without_beat`.
+:func:`.beat.minimax_text` (пакеты робота, которых ``rob_box_llm`` не видит), а готовый куплет ставит на такты
+:func:`.beat.minimax_sound`; остальным — :func:`.beat.without_beat`.
 
 Химера (#5492) — свой движок на роботе: адаптер запускает закреплённый CLI (``/opt/chimera``) на каждую реплику.
 """
