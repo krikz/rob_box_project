@@ -126,7 +126,7 @@ class FaceNode(Node):
     def __init__(self) -> None:
         super().__init__('face_node')
         p = {
-            'fps': float(FPS), 'thinking_design': 'thinking_teeth',
+            'fps': float(FPS), 'voice_fps': 2.0 * FPS, 'lead_ms': 60.0, 'thinking_design': 'thinking_teeth',
             'idle_bored_every_s': 60.0, 'voice_timeout_s': 7.0, 'test_pattern': False,
             'doa_front_deg': 0.0, 'doa_ccw': True, 'rear_theme': 'default', 'metrics_period_s': 10.0,
             'cmd_vel_topic': '/cmd_vel', 'battery_topic': '/battery_state', 'battery_percent_scale': 100.0,
@@ -142,7 +142,7 @@ class FaceNode(Node):
             idle_bored_every_s=g['idle_bored_every_s'], voice_timeout_s=g['voice_timeout_s'],
             rear_theme=g['rear_theme'], test_pattern=g['test_pattern'],
             gaze=GazeTrack(front_deg=g['doa_front_deg'], ccw=g['doa_ccw']), tz_offset_h=g['tz_offset_h'],
-            themes=bool(g['vibe_themes']))
+            themes=bool(g['vibe_themes']), lead_s=g['lead_ms'] / 1000.0)
         self._battery_scale = g['battery_percent_scale']
         self.panels = PanelPublisher(self)
         self._event_pub = self.create_publisher(ExpressionEvent, '/voice/expression/event', 10)
@@ -155,10 +155,14 @@ class FaceNode(Node):
         self._subscribe(g['cmd_vel_topic'], g['battery_topic'])
         self._metrics_period = g['metrics_period_s']
         self._reset_metrics(time.time())
-        self.create_timer(1.0 / g['fps'], self._on_frame)
+        #: спокойному лицу — каждый такой тик таймера, голосу — все
+        self._calm_every = max(1, round(g['voice_fps'] / g['fps']))
+        self._ticks = 0
+        self.create_timer(1.0 / (g['fps'] * self._calm_every), self._on_tick)
         self.create_timer(1.0, self._check_voice_owner)
         self.get_logger().info(
-            f"face_node: {g['fps']:.0f} fps, thinking={g['thinking_design']}, "
+            f"face_node: {g['fps']:.0f} fps, {g['fps'] * self._calm_every:.0f} with a voice, "
+            f"{g['lead_ms']:.0f} ms ahead of the sound, thinking={g['thinking_design']}, "
             f"test_pattern={g['test_pattern']}, voice_timeout={g['voice_timeout_s']:.0f}s")
 
     def _subscribe(self, cmd_vel_topic: str, battery_topic: str) -> None:
@@ -304,6 +308,12 @@ class FaceNode(Node):
             self.get_logger().info(f'голосовой стек в графе: {"есть" if present else "нет"} {counts}')
 
     # -- output ---------------------------------------------------------------
+    def _on_tick(self) -> None:
+        """Губы быстрее всего остального на лице: пока звучит голос, кадр на каждый тик, иначе — реже."""
+        self._ticks += 1
+        if self.director.voiced or self._ticks % self._calm_every == 0:
+            self._on_frame()
+
     def _on_frame(self) -> None:
         now = time.time()
         t0 = time.perf_counter()

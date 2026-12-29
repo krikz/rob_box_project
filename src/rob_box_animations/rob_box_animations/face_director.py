@@ -41,9 +41,9 @@ from .face.face import Frame, tint_of
 from .face.scene import FaceContext, Scene
 from .face.sides import sides_frame
 from .face.states import LISTENING_PERK_S, SCENES, resolve
-from .face.talk import REST_WIDE
+from .face.voice import REST_WIDE, VoiceLine, VoiceNow
 from .face_events import EntryPulses, dressed, entry_duration
-from .face_sound import Lips, MouthTrack, MusicLevels
+from .face_sound import MouthTrack, MusicLevels
 from .face_theme import ALONE_AFTER_S, ThemeTrack, wave
 from .face_vibe import ACCESSORY, ASK, VIBE_SLOT, accessory_of, animation_of, held_animation, slots_of, worn
 from .outside import BatteryWatch, DriveTracker, calendar_rear, calendar_scene, local_datetime
@@ -52,6 +52,9 @@ from .outside import BatteryWatch, DriveTracker, calendar_rear, calendar_scene, 
 #: face (``talk.TONE_EYES``, ``talk.PICTURE_EYES``; the mouth keeps following the voice).
 MOOD_OF = {'happy': 'happy', 'victory': 'happy', 'wink': 'happy', 'talk_happy': 'happy', 'surprised': 'excited',
            'in_love': 'love', 'blooming': 'bloom', 'sad': 'sad', 'crying': 'cry', 'angry': 'angry', 'sleepy': 'sleepy'}
+#: Scenes of a conversation keep the colour of the vibe; True — its background too. A thinking face has a background
+#: of its own (``face_events.LONG_THINKING``).
+VIBE_IN_TALK = {'listening': True, 'thinking': False}
 #: Requested scene without ``ttl_ms``: the same default as a show asked by a person in the dialogue (#4083).
 REQUEST_DEFAULT_S = FACE_SHOW_DEFAULT_S
 REQUEST_MAX_S = 60.0
@@ -95,7 +98,7 @@ class MusicTrack:
         self._expected_end: Optional[float] = None
         self.track_id: Optional[str] = None
         self._choir: Optional[Tuple[float, str, str]] = None
-        self._lips = Lips()
+        self._song = _song_line(None)
         self.track_no = 0
         self._seen_at: Optional[float] = None
         self._scene: Optional[Tuple[str, float]] = None   # (scene, since) shown now
@@ -115,7 +118,9 @@ class MusicTrack:
         length = _num(dj.get('length_s')) or 0.0
         if self._expected_end is None and self.started_at is not None and length > 0:
             self._expected_end = self.started_at + length
-        self._choir = self._choir_envelope(dj) if self.playing else None
+        choir = self._choir_envelope(dj) if self.playing else None
+        if choir != self._choir:                  # снимок приходит раз в секунды, песня в нём та же
+            self._choir, self._song = choir, _song_line(choir)
         self._follow_track((snap.get('track_id') or '') if self.playing else None, now)
         return True
 
@@ -148,9 +153,7 @@ class MusicTrack:
         index = round((now - at) * 1_000_000) // 40_000
         if not self._sings(vowels, index):
             return None
-        sounds = 0 <= index < len(levels)
-        lips = self._lips.follow(int(levels[index]) / 9.0 if sounds else 0.0,
-                                 int(vowels[index]) if sounds and index < len(vowels) else 0, now)
+        lips = self._song.lips(now)
         if index < 0:
             return *lips, 0.0
         # Форте от 320 мс. Среднее за 200 мс плавно поднимает и отпускает веки даже при пропуске кадров.
@@ -158,6 +161,10 @@ class MusicTrack:
         ends = range(max(hold, index - fade + 1), min(index, len(levels)) + 1)
         squint = sum(min(levels[i - hold:i]) >= '7' for i in ends) / fade
         return *lips, squint
+
+    def choir_voice(self, now: float) -> VoiceNow:
+        """Фраза и ударение песни в этот момент — для глаз."""
+        return self._song.moment(now)
 
     def _follow_track(self, track_id: Optional[str], now: Optional[float]) -> None:
         """A new track id while the music plays is the next track (the circle steps); silence forgets the set."""
@@ -193,6 +200,14 @@ class MusicTrack:
                 return current
         self._scene = (wanted, now)
         return wanted
+
+
+def _song_line(choir: Optional[Tuple[float, str, str]]) -> VoiceLine:
+    """Голос песни целиком: губы знают каждую ноту заранее. Громкость — цифра 0..9, одна на 40 мс."""
+    at, levels, vowels = choir or (0.0, '', '')
+    middles = at + (np.arange(len(levels)) + 0.5) * 0.04
+    hints = vowels[:len(levels)].ljust(len(levels), '0')
+    return VoiceLine(middles, [int(level) / 9.0 for level in levels], [int(hint) for hint in hints], gate=0.1)
 
 
 def _num(v) -> Optional[float]:
@@ -261,13 +276,16 @@ class FaceDirector:
     def __init__(self, now: float, *, thinking_design: str = 'thinking_teeth',
                  idle_bored_every_s: float = 60.0, voice_timeout_s: float = 10.0, crossfade_s: float = 0.12,
                  speaking_hang_s: float = 0.6, rear_theme: str = 'default', test_pattern: bool = False,
-                 gaze: Optional[GazeTrack] = None, tz_offset_h: float = 3.0, themes: bool = True) -> None:
+                 gaze: Optional[GazeTrack] = None, tz_offset_h: float = 3.0, themes: bool = True,
+                 lead_s: float = 0.0) -> None:
         self.thinking_design = thinking_design
         self.idle_bored_every_s, self.voice_timeout_s = idle_bored_every_s, voice_timeout_s
         self.crossfade_s, self.speaking_hang_s = crossfade_s, speaking_hang_s
         self.rear_theme, self.test_pattern = rear_theme, test_pattern
         self.mouth, self.music, self.gaze = MouthTrack(), MusicTrack(), gaze or GazeTrack()
         self.levels = MusicLevels()
+        # Кадр доходит до светодиодов не сразу: голос и такт читаются на столько вперёд, чтобы увиделись вместе со звуком
+        self.lead_s = lead_s
         self.drive, self.battery, self.tz_offset_h = DriveTracker(), BatteryWatch(), tz_offset_h
         self._rear: Optional[Tuple[str, float]] = None
         # «говорит» — пока звучит реплика любого агента (SpeechEvent started ... finished|cancelled|rejected);
@@ -476,6 +494,11 @@ class FaceDirector:
             self._perk_until = -math.inf
         return scene
 
+    @property
+    def voiced(self) -> bool:
+        """The last frame moved its lips by a voice: a reply or a song."""
+        return self._cur is not None and self._cur[2].mouth_level is not None
+
     # -- choice ---------------------------------------------------------------
     def speaking(self, now: float) -> bool:
         self._now = now
@@ -515,12 +538,11 @@ class FaceDirector:
         req = self._request[0] if self._request and now < self._request[1] else None
         if self.speaking(now):
             self._perk_until = -math.inf
-            level, wide = self.mouth.pose(now)
-            return 'talk', FaceContext(
-                gaze_deg=gaze, mouth_level=level, mouth_wide=wide, mood=MOOD_OF.get(req, 'neutral'), rear_theme=rear)
+            return 'talk', self._talking(gaze, rear, MOOD_OF.get(req, 'neutral'), now)
         if req:
             scene = 'listening' if now < self._perk_until else req
-            return scene, FaceContext(gaze_deg=gaze, rear_theme=rear)
+            ctx, backdrop = FaceContext(gaze_deg=gaze, rear_theme=rear), VIBE_IN_TALK.get(SCENES[scene].group)
+            return scene, ctx if backdrop is None else self._with_vibe(ctx, now, backdrop)
         outside = self.drive.scene(now) or calendar_scene(now, self.tz_offset_h) or self.battery.scene(now)
         if outside:
             return outside, base
@@ -528,19 +550,24 @@ class FaceDirector:
             return _expression.silent_face(), FaceContext(gaze_deg=gaze, rear_theme=rear)
         return self._below_silence(gaze, rear, now)
 
+    def _talking(self, gaze: Optional[float], rear: str, mood: str, now: float) -> FaceContext:
+        """A reply: lips and eyes by the voice. A tone has colours of its own; a plain voice speaks in the colour of the
+        vibe the face had a moment before."""
+        heard = now + self.lead_s
+        level, wide = self.mouth.pose(heard)
+        ctx = FaceContext(gaze_deg=gaze, mouth_level=level, mouth_wide=wide, voice=self.mouth.voice(heard), mood=mood,
+                          rear_theme=rear, clear_mouth=True)
+        return self._with_vibe(ctx, now) if mood == 'neutral' else ctx
+
     def _below_silence(self, gaze: Optional[float], rear: str, now: float) -> Tuple[str, FaceContext]:
         """Музыка, аксессуар вайба, обычное лицо. Палитра вайба красится поверх, сцену не подменяет."""
-        music = self.music.scene(now)
+        music = self.music.scene(now + self.lead_s)
         if music:
             name, bpm, beats = music
             ctx = FaceContext(bpm=bpm, beat_phase=beats, bands=self.levels.at(now), rear_theme=rear)
             if self.music.is_song:
-                # Палитра на передних матрицах скрывает артикуляцию; в проигрыше она вспыхивала бы на каждой паузе.
-                pose = self.music.choir_pose(now)
-                if pose is None:
-                    return name, ctx
-                level, wide, squint = pose
-                return name, replace(ctx, mouth_level=level, mouth_wide=wide, choir_squint=squint)
+                # Фон скрывает артикуляцию, а в проигрыше вспыхивал бы на каждой паузе; цвет вайба губам не мешает.
+                return name, self._with_vibe(self._singing(ctx, now + self.lead_s), now, backdrop=False)
         else:
             accessory = self._vibe_accessory(gaze, rear, now) or self._vibe_animation(gaze, rear, now)
             if accessory is not None:
@@ -548,6 +575,14 @@ class FaceDirector:
             ctx = FaceContext(gaze_deg=gaze, rear_theme=rear)
             name = self._idle(now)
         return name, self._with_vibe(ctx, now)
+
+    def _singing(self, ctx: FaceContext, heard: float) -> FaceContext:
+        """Губы и глаза по голосу песни; в проигрыше голоса нет - рот остаётся эквалайзеру."""
+        pose = self.music.choir_pose(heard)
+        if pose is None:
+            return ctx
+        level, wide, squint = pose
+        return replace(ctx, mouth_level=level, mouth_wide=wide, choir_squint=squint, voice=self.music.choir_voice(heard))
 
     def _vibe_animation(self, gaze: Optional[float], rear: str, now: float) -> Optional[Tuple[str, FaceContext]]:
         """Анимация, которую шар держит вайбом (#6099), — сцена покоя, пока шар не вернётся к нейтрали."""
@@ -562,8 +597,10 @@ class FaceDirector:
             return None
         return DSL_KEY, self._dsl_context(slots, gaze, rear, now)
 
-    def _with_vibe(self, ctx: FaceContext, now: float) -> FaceContext:
-        """Auto background only on music and idle. An explicit rear theme keeps its own lights.
+    def _with_vibe(self, ctx: FaceContext, now: float, backdrop: bool = True) -> FaceContext:
+        """Colour of the vibe and, with ``backdrop``, its background: on music, on idle and through a conversation — a
+        face that turned white at every word and blue after it did not look like one robot (29.12.2026). An explicit rear
+        theme keeps its own lights.
 
         Шар (просьба) — полный стиль; нет его — тема обстановки (#6099): палитра растёт с уровнем темы, фон дышит
         волной (``face_theme.wave``) в доле уровня — накатывает и отпускает, а не горит ровно."""
@@ -578,7 +615,7 @@ class FaceDirector:
         if not tint:
             return ctx
         face = ctx.face
-        if 'bg' in style and ctx.rear_theme == 'default' and face is None:
+        if backdrop and 'bg' in style and ctx.rear_theme == 'default' and face is None:
             face = {'bg': style['bg']}
         return replace(ctx, tint=_faded(tint_of(tint, now), level), tint_slot=tint, face=face, bg_gain=gain)
 
@@ -627,9 +664,9 @@ class FaceDirector:
         return True
 
     def _dsl_context(self, slots: Mapping[str, str], gaze: Optional[float], rear: str, now: float) -> FaceContext:
-        level, wide = self.mouth.pose(now) if self.speaking(now) else (None, REST_WIDE)
+        level, wide = self.mouth.pose(now + self.lead_s) if self.speaking(now) else (None, REST_WIDE)
         slot = slots.get('tint')
-        music = self.music.scene(now)
+        music = self.music.scene(now + self.lead_s)
         _, bpm, beats = music or (None, None, None)
         return FaceContext(gaze_deg=gaze, mouth_level=level, mouth_wide=wide, tint=tint_of(slot, now),
                            tint_slot=slot, rear_theme=rear, face=slots, bpm=bpm, beat_phase=beats,

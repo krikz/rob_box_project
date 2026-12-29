@@ -16,7 +16,7 @@ from . import talk as TK
 from .face import (Eye, Frame, Mouth, Track, apply_blink, blink_curve, clamp, col, draw_eye,
                    draw_mouth, gaze_at, gaze_px, schedule_blinks, schedule_saccades)
 from .scene import SceneSpec
-from .states import REST, X_EYE, equalizer
+from .states import CALM, REST, X_EYE, equalizer
 
 DSL_KEY = 'face_dsl'
 #: Слот ``rear`` сцены лица для LLM (``knowledge.FACE_SCENE_SLOTS['rear']``) -> тема ``led_matrix_effects.lamps.THEMES`` (ros2leds).
@@ -46,6 +46,8 @@ MOUTHS = {
     'o': Mouth(open=0.85, wide=0.12, smile=0.0),
     'teeth': Mouth(open=0.8, wide=0.95, smile=-0.1, teeth=True),
 }
+#: Dark glasses are worn with a smirk, not with a straight line.
+COOL = Mouth(wide=0.5, smile=0.4, smirk=0.8, bright=0.85)
 WINK = Track(0.0).hold(0.4).to(0.55, 1.0).hold(1.1).to(1.3, 0.0)
 
 
@@ -77,17 +79,17 @@ def _gaze(slot, ctx, t, sac):
     return gaze_at(sac, t)
 
 
-def _mouth(f, slot, ticks, u, bpm):
+def _mouth(f, slot, eyes, ticks, u, bpm):
     """Рот по слоту ``mouth``; пока робот говорит (``ctx.mouth_level`` есть) - по огибающей речи, какой бы слот ни
     был: сцена команды держится поверх речи (#4225: «Глаза опустил, свечусь синим…» с ``mouth: frown`` - рот
     стоял, а робот говорил), глаза, взгляд и оттенок остаются её, а рот её - после речи."""
     ctx = ticks.ctx
     if ctx.mouth_level is not None:
         slot = 'talk'
-    elif slot is None:
-        slot = 'flat'
-    if slot == 'talk':
-        draw_mouth(f.mouth, REST if ctx.mouth_level is None else TK.lips(ctx.mouth_level, ctx.mouth_wide))
+    if slot is None:
+        draw_mouth(f.mouth, COOL if eyes == 'shades' else CALM)
+    elif slot == 'talk':
+        draw_mouth(f.mouth, CALM if ctx.mouth_level is None else TK.lips(ctx.mouth_level, ctx.mouth_wide))
     elif slot == 'eq':
         equalizer(f, ticks, u, bpm)
     else:
@@ -121,7 +123,7 @@ def face_scene(ticks, seed=21, T=8.0):
         shades_k, glint = clamp(t / 0.7, 0.0, 1.0), (u % 3.0) / 3.0 * 16 - 4
         _eye(f.eye_l, 'l', kind, el, shades_k, glint)
         _eye(f.eye_r, 'r', kind, er, shades_k, glint)
-        _mouth(f, slots.get('mouth'), ticks, u, EQ_BPM * k)
+        _mouth(f, slots.get('mouth'), kind, ticks, u, EQ_BPM * k)
         yield f
 
 

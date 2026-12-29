@@ -176,12 +176,13 @@ def _put_on_shades(out, e: Eye, side: str):
 # ---------------------------------------------------------------- mouth
 @dataclass
 class Mouth:
-    """Lips (``shapes.lips``). At rest — a short calm line; the voice opens and stretches them (``talk.VOWELS``)."""
+    """Lips (``shapes.lips``). At rest — a short calm line; the voice opens and stretches them (``voice.VOWELS``)."""
     open: float = 0.0          # 0 a line .. 1 all five rows
     wide: float = 0.42         # 0 «у» .. 1 a stretched «и»
     smile: float = 0.5         # corners: 1 up, -1 down
     tilt: float = 0.0          # the line slopes up to the viewer's right ("hmm")
     smirk: float = 0.0         # one corner up: >0 the viewer's right, <0 the left
+    jaw: float = 0.0           # 1: opens downwards first, row by row (a talking mouth)
     teeth: bool = False        # bared teeth in the open mouth instead of the tongue
     bright: float = 1.0
     color: np.ndarray = field(default_factory=lambda: EYE.copy())
@@ -192,7 +193,7 @@ _GRILLE = np.where(np.arange(25)[None, :] % 4 == 0, 0.3, 1.0) * np.where(np.aran
 
 
 def draw_mouth(arr, m: Mouth):
-    form = (_step(m.open, 25), _step(m.wide, 25), _step(m.smile, 20), _step(m.tilt, 20), _step(m.smirk, 20))
+    form = (_step(m.open, 25), _step(m.wide, 25), _step(m.smile, 20), _step(m.tilt, 20), _step(m.smirk, 20), m.jaw)
     key = (form, m.teeth, _step(m.bright, 25), np.asarray(m.color, dtype=float).tobytes())
     out = _MOUTH_MEMO.get(key)
     if out is None:

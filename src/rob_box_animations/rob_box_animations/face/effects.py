@@ -199,9 +199,9 @@ def features(f: Frame, t: float, slots: Optional[Mapping[str, str]], beats: Opti
 
 def layers(f: Frame, t: float, slots: Optional[Mapping[str, str]], *,
            beats: Optional[float] = None, level: Optional[float] = None, gain: Optional[float] = None,
-           music: bool = False, bands: Optional[Tuple[float, ...]] = None) -> Frame:
+           music: bool = False, bands: Optional[Tuple[float, ...]] = None, clear_mouth: bool = False) -> Frame:
     """Slots ``bg`` and ``fx`` over a finished (tinted) frame: background under (at ``gain`` of its level), then
-    the pulse."""
+    the pulse. ``clear_mouth``: no background around the lips - a speaking mouth is read on black."""
     slots = slots or {}
     name = slots.get('bg')
     bg = None
@@ -212,6 +212,8 @@ def layers(f: Frame, t: float, slots: Optional[Mapping[str, str]], *,
     elif name in BACKGROUNDS:
         bg = BACKGROUNDS[name](t)
     if bg is not None:
+        if clear_mouth:
+            bg.mouth[:] = 0
         if music:
             # На музыке волна красит черты, оставляя зрачки и просветы эквалайзера чёрными.
             for panel in ('eye_l', 'eye_r', 'mouth'):

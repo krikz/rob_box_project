@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import math
+from dataclasses import replace
 
 import numpy as np
 import pytest
 
+from rob_box_animations.face.voice import VoiceNow
 from rob_box_animations.face_director import FaceDirector, GazeTrack, MusicTrack, parse_animation_request
 from rob_box_animations.face_sound import MouthTrack
 from rob_box_core.msg_stub import build_dialog_msgs_module
@@ -127,10 +129,11 @@ def test_mouth_follows_the_envelope_window_of_real_speech():
     m = MouthTrack()
     # 40 ms windows: loud, silence, loud
     m.add('s1', 100.0, 40, [0.2] * 5 + [0.0] * 5 + [0.2] * 5, [], 100.0)
-    opened = [m.pose(100.0 + 0.04 * i)[0] for i in range(15)]
-    assert max(opened[:5]) > 0.9           # opens with the voice (attack within a couple of frames)
-    assert opened[9] < 0.15                # closes in the pause
-    assert opened[14] > 0.9
+    opened = [m.pose(100.02 + 0.04 * i)[0] for i in range(15)]
+    assert min(opened[1:4]) > 0.9           # open while the voice sounds
+    assert max(opened[6:9]) < 1e-6          # shut in the pause: the end of the word is known ahead, nothing drags behind
+    assert min(opened[11:14]) > 0.9
+    assert m.pose(100.68)[0] == 0.0         # and after the last word
     assert m.until() == pytest.approx(100.6)
 
 
@@ -163,21 +166,22 @@ def _sung(hints, levels=None):
 
 def test_every_vowel_has_its_own_lips():
     """1 «а» wide open, 2 «о» round, 3 «э», 4 «у» a tube, 5 «и» stretched, 6 «м/п/б» shut (Камертон, 26.12.2026)."""
-    shape = {hint: _sung([hint] * 8)[-1] for hint in range(1, 7)}
+    shape = {hint: _sung([hint] * 8)[4] for hint in range(1, 7)}
     assert shape[1][0] > shape[2][0] > shape[3][0] > shape[4][0] > shape[5][0] > shape[6][0] == 0.0     # openness
     assert shape[4][1] < shape[2][1] < shape[1][1] < shape[3][1] < shape[5][1]                          # width
     assert len({tuple(round(v, 2) for v in s) for s in shape.values()}) == 6
 
 
-def test_lips_close_on_m_within_two_windows_and_hold_the_vowel_through_a_consonant():
-    lips = _sung([1, 1, 1, 1, 6, 6, 1, 1, 0, 0, 0, 0])
-    assert lips[3][0] > 0.9 and lips[5][0] < 0.1                       # «ама»: seen shut at 25 frames a second
-    assert lips[7][0] > 0.6
-    assert abs(lips[-1][1] - lips[3][1]) < 0.02                         # no hint — still «а», not a jump to rest
+def test_lips_are_shut_exactly_on_m_and_hold_the_vowel_through_a_consonant():
+    lips = _sung([1, 1, 1, 1, 6, 6, 1, 1, 0, 0, 0, 0, 0])
+    assert lips[2][0] > 0.9 and lips[3][0] > 0.7                       # «ама»: the first «а» is not eaten by the «м»
+    assert max(lips[4][0], lips[5][0]) < 1e-6
+    assert lips[6][0] > 0.7 and lips[7][0] > 0.9
+    assert abs(lips[9][1] - lips[2][1]) < 0.02                          # no hint — still «а», not a jump to rest
 
 
 def test_quiet_vowel_keeps_its_shape_and_only_opens_less():
-    loud, quiet = _sung([2] * 9, [1.0] * 9)[-1], _sung([2] * 9, [1.0] + [0.2] * 8)[-1]
+    loud, quiet = _sung([2] * 9, [1.0] * 9)[5], _sung([2] * 9, [1.0] + [0.2] * 8)[5]
     assert 0.4 < quiet[0] / loud[0] < 0.8 and quiet[1] == pytest.approx(loud[1])
 
 
@@ -521,12 +525,13 @@ def test_choir_uses_the_audible_clock_across_snapshots_and_after_the_last_sample
     start = T0 + 9
     snap = _snap(dj={'started_at': T0, 'bpm': 130, 'choir_at': start, 'choir_levels': '309'})
     d.on_music_state(snap, start - 1)
-    assert d.choose(start - 0.04)[1].mouth_level == 0
-    first = d.choose(start)[1].mouth_level
-    gap = d.choose(start + 0.04)[1].mouth_level
+    assert d.choose(start - 0.25)[1].mouth_level == 0
+    assert 0.1 < d.choose(start - 0.08)[1].mouth_level < 0.3              # вдох перед первой нотой
+    first = d.choose(start + 0.02)[1].mouth_level
+    gap = d.choose(start + 0.06)[1].mouth_level
     d.on_music_state(snap, start + 0.07)
-    second = d.choose(start + 0.08)[1].mouth_level
-    after = d.choose(start + 0.12)[1].mouth_level
+    second = d.choose(start + 0.10)[1].mouth_level
+    after = d.choose(start + 0.14)[1].mouth_level
     assert 0 < gap < first and second > first and after < second
     assert d.choose(start + 0.6)[1].mouth_level < 0.01
 
@@ -550,9 +555,9 @@ def test_choir_sings_with_the_vowels_of_the_song():
 def test_invalid_choir_data_on_the_next_track_restores_ordinary_music(levels, at):
     d = awake()
     d.on_music_state(_snap(dj={'choir_levels': '99', 'choir_at': T0 + 8}), T0 + 8)
-    assert d.choose(T0 + 8)[1].mouth_level > 0.5
-    d.on_music_state(_snap(track_id='next', dj={'choir_levels': levels, 'choir_at': at}), T0 + 8.01)
-    assert d.choose(T0 + 8.02)[1].mouth_level is None
+    assert d.choose(T0 + 8.04)[1].mouth_level > 0.5
+    d.on_music_state(_snap(track_id='next', dj={'choir_levels': levels, 'choir_at': at}), T0 + 8.05)
+    assert d.choose(T0 + 8.06)[1].mouth_level is None
 
 
 @pytest.mark.parametrize('seconds,expected', [(1, 'music_groove'), (91, 'music_vibe')])
@@ -574,10 +579,10 @@ def test_choir_keeps_its_face_across_rotation_but_yields_to_speech_and_explicit_
     d = awake(voice_timeout_s=100)
     start = T0 + 8
     d.on_music_state(_snap(dj={'bpm': 130, 'choir_at': start, 'choir_levels': '9' * 1800}), start)
-    for offset in (0, 31, 61):
+    for offset in (0.1, 31, 61):
         key, ctx = d.choose(start + offset)
         assert key == 'music_groove' and ctx.mouth_level > 0.5
-        assert ctx.face is None and ctx.tint is None
+        assert ctx.face is None                                         # фон не лезет на губы, цвет вайба - можно
     d.apply_face({'eyes': 'wide'}, 1.0, start + 62)
     key, ctx = d.choose(start + 62)
     assert key == 'face_dsl' and ctx.mouth_level is None
@@ -618,8 +623,9 @@ def test_choir_opens_the_lips_by_the_note_and_rests_between_them():
     d.on_music_state(_snap(dj={'choir_at': start, 'choir_levels': '0' * 5 + '3' * 8 + '0' * 12 + '9' * 8}), start - 1)
     d.tick(start - 1)  # входная волна уже прошла к первым нотам
     lit = [int((d.tick(start + i * 0.04).mouth[:, 12].max(axis=1) > 3).sum()) for i in range(33)]
-    assert lit[4] == lit[24] == 1                                      # пауза: одна строка
-    assert 3 <= lit[12] <= 5 and lit[32] == 5                          # громкая нота открывает рот шире
+    assert lit[0] == lit[18] == 1                                      # пауза: одна строка
+    assert lit[23] == 2                                                # вдох перед следующей нотой
+    assert 3 <= lit[9] <= 4 and lit[29] == 5                           # громкая нота открывает рот шире
 
 
 def test_only_sustained_forte_closes_the_eyes_with_pleasure_then_opens_them():
@@ -635,8 +641,8 @@ def test_only_sustained_forte_closes_the_eyes_with_pleasure_then_opens_them():
     lids = []
     for i in range(len(levels)):
         ctx = d.choose(start + i * 0.04)[1]
-        # Одинаковая фаза моргания и взгляда. Меняется только огибающая.
-        eye = scene.frame(0.3, ctx).eye_l
+        # Одинаковая фаза моргания и взгляда, без ударений и цвета вайба. Меняется только прищур.
+        eye = scene.frame(0.3, replace(ctx, voice=VoiceNow(), tint=None)).eye_l
         lids.append(eye.sum())
     assert len(set(lids[:16])) == 1
     assert lids[15] > lids[18] > lids[22]

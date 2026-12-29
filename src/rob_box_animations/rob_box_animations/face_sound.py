@@ -1,18 +1,18 @@
 """What the face hears: a voice becomes the shape of the lips, music — the bars of the equaliser. No ROS.
 
-Time is epoch seconds, as everywhere in ``face_director``. Both followers are tied to the clock, not to the frame
-rate: a dropped frame is caught up with, not drawn late.
+Time is epoch seconds, as everywhere in ``face_director``. Both are tied to the clock, not to the frame rate: a dropped
+frame is caught up with, not drawn late.
 """
 from __future__ import annotations
 
 import math
-from typing import Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from .face.talk import REST_WIDE, VOWEL_OF_HINT, VOWELS, WIDE_STEP
+from .face.voice import VoiceLine, VoiceNow
 
-#: The step the shares below are given for: a window of the envelope and a frame of the face.
+#: The step the shares below are given for: a frame of the face.
 STEP_S = 0.04
 
 
@@ -33,84 +33,64 @@ class _Clock:
         return dt
 
 
-class Lips:
-    """Openness and width of the lips behind a voice.
-
-    The vowel gives the shape (``talk.VOWELS``), loudness — how much of it opens. A window without a vowel keeps the
-    last one, so the mouth does not jump on consonants; «м», «п», «б» close it at once."""
-
-    OPEN, CLOSE, SHUT = 0.6, 0.35, 0.8   # shares of the way per 40 ms
-    QUIET = 0.45                         # a quiet vowel still opens this share of its height
-
-    def __init__(self) -> None:
-        self.open, self.wide = 0.0, REST_WIDE
-        self._vowel = 'A'
-        self._clock = _Clock()
-
-    def shut(self) -> None:
-        self.open = 0.0
-
-    def follow(self, loudness: float, hint: int, now: float) -> Tuple[float, float]:
-        dt = self._clock.tick(now)
-        target, wide, back = 0.0, REST_WIDE, self.CLOSE
-        if loudness > 0.0:
-            self._vowel = VOWEL_OF_HINT.get(hint, self._vowel)
-            height, wide = VOWELS[self._vowel]
-            target = height * min(1.0, self.QUIET + (1.1 - self.QUIET) * loudness)
-            back = self.CLOSE if height else self.SHUT
-        else:
-            self._vowel = 'A'            # a voice without hints speaks with «а» only
-        self.open += (target - self.open) * _share(self.OPEN if target > self.open else back, dt)
-        self.wide += (wide - self.wide) * _share(WIDE_STEP, dt)
-        return self.open, self.wide
-
-
 class MouthTrack:
-    """Mouth by the envelope of the real TTS audio (§5.5.4): window ``(now - t0) / frame``.
+    """Voice of the replies by the envelope of the real TTS audio (§5.5.4): lips, phrases, accents.
 
     A streamed reply (#3930) sends its chunks faster than they sound, each with its own ``t0`` ahead of the clock.
     So the track forgets a chunk by the playback clock ``now`` (it has sounded ``KEEP_S`` ago), never by the ``t0``
     of the newest chunk or by a count: those would throw out the chunks that sound now (#4144)."""
 
-    GATE = 0.12                   # share of the chunk peak below which the mouth is shut
     KEEP_S = 1.0                  # a chunk is kept this long after its end: a late tick still finds its window
     MAX_AHEAD_S = 900.0           # memory guard: a chunk starting later than this ahead of now is no reply (bad t0)
 
     def __init__(self) -> None:
         self._chunks: List[tuple] = []
-        self._lips = Lips()
+        self._loudest: Dict[str, float] = {}
+        self._line = VoiceLine((), (), ())
 
     def add(self, speech_id: str, t0: float, frame_ms: int, levels: Iterable[float], vowels: Iterable[int],
             now: float) -> None:
         """A chunk of a reply sounding from ``t0``; ``now`` is the clock by which sounded chunks are forgotten."""
-        lv = [float(v) for v in levels]
-        if not lv or t0 > now + self.MAX_AHEAD_S:
+        lv = np.fromiter(levels, dtype=float)
+        if not lv.size or t0 > now + self.MAX_AHEAD_S:
             return
         frame_s = max(1, int(frame_ms)) / 1000.0
+        hints = np.zeros(lv.size, dtype=int)
+        known = list(vowels)[:lv.size]
+        hints[:len(known)] = known
         self._chunks = [c for c in self._chunks if c[2] > now - self.KEEP_S]
-        self._chunks.append((speech_id, t0, t0 + len(lv) * frame_s, frame_s, lv, max(max(lv), 1e-3), list(vowels)))
+        self._chunks.append((speech_id, t0, t0 + lv.size * frame_s, t0 + (np.arange(lv.size) + 0.5) * frame_s, lv, hints))
+        self._loudest[speech_id] = max(self._loudest.get(speech_id, 1e-3), float(lv.max()))
+        self._draw()
 
     def cancel(self, speech_id: str = '') -> None:
-        """Speech cancelled: drop its envelope and shut the mouth at once (≤ 80 ms, A25)."""
+        """Speech cancelled: drop its envelope; the mouth is shut at once (≤ 80 ms, A25)."""
         self._chunks = [c for c in self._chunks if speech_id and c[0] != speech_id]
-        self._lips.shut()
+        self._draw()
+
+    def _draw(self) -> None:
+        """One line of the chunks. Where they overlap, the newest is right: a streamed reply hears its last vowels
+        better with the next words. Loudness is counted from the loudest window of the whole reply."""
+        at, share, hint = np.zeros(0), np.zeros(0), np.zeros(0, dtype=int)
+        for speech_id, t0, t1, middles, lv, hints in self._chunks:
+            stays = (at < t0) | (at >= t1)
+            at = np.concatenate([at[stays], middles])
+            share = np.concatenate([share[stays], lv / self._loudest[speech_id]])
+            hint = np.concatenate([hint[stays], hints])
+        self._loudest = {c[0]: self._loudest[c[0]] for c in self._chunks}
+        order = np.argsort(at, kind='stable')
+        self._line = VoiceLine(at[order], share[order], hint[order])
 
     def until(self) -> float:
         return max((c[2] for c in self._chunks), default=-math.inf)
 
-    def _window(self, now: float) -> Tuple[float, int]:
-        """(share of the peak, vowel hint) of the window that sounds now; silence is (0, 0). Where the chunks overlap,
-        the newest is right: a streamed reply hears its last vowels better with the next words."""
-        for _sid, t0, t1, frame_s, lv, peak, vw in reversed(self._chunks):
-            if t0 <= now < t1:
-                i = min(int((now - t0) / frame_s), len(lv) - 1)
-                x = lv[i] / peak
-                return (0.0 if x < self.GATE else min(1.0, x)), (int(vw[i]) if i < len(vw) else 0)
-        return 0.0, 0
-
     def pose(self, now: float) -> Tuple[float, float]:
         """(openness 0..1, width 0..1) of the lips."""
-        return self._lips.follow(*self._window(now), now)
+        return self._line.lips(now)
+
+    def voice(self, now: float) -> VoiceNow:
+        """Phrase and accent of the moment, for the eyes."""
+        return self._line.moment(now)
 
 
 class MusicLevels:
@@ -165,4 +145,4 @@ class MusicLevels:
         return tuple(float(v) for v in self._shown)
 
 
-__all__ = ['Lips', 'MouthTrack', 'MusicLevels']
+__all__ = ['MouthTrack', 'MusicLevels']

@@ -43,13 +43,13 @@ COMPOSITOR = REPO_ROOT / "docker" / "vision" / "config" / "led_matrix" / "led_ma
 ORDER = ("eye_l", "eye_r", "mouth", "rear_l", "rear_r")
 
 GOLDEN = {  # name: (sha1 frame t=1.0 seed default, sha1 whole pass)
-    'idle_stare': ('dbfb5ebec7bc2b307fafd1edf9557ceb7ecdedc0', '9561245397f3355dd3d419bb8588b0d451c413d1'),
+    'idle_stare': ('2218ddaf40a02db050a1d4051b7872853d5f30c1', '7257ba244ade169a8439e18338a4b5e1734d060c'),
     'idle_bored': ('3729ea489d7e544df0a67ebb9f7325a709a6de6c', '50d33948470c43dabf8b2f1bd1ee08abbff5613a'),
-    'listening': ('23d63a5cf6c08af5de51b24e1774c4a9ac3f2830', '9d7ed7283bb453329f7c5bfe9408336f20f45752'),
+    'listening': ('c1ef23feb8b63ac0b830638b05e6eab7addf039d', 'e6c3c5388313529c4fd055b6fa84cb7f53e15640'),
     'thinking_teeth': ('4a31199473108aa81752c124873e91fd74385b83', '7a15b06f4d16909c51ae1fdd4c6b4c42680d75e0'),
     'thinking_orbit': ('6e4779234325cb19e3561e41788baa0f43a65aa0', 'eb078e93901090fdd74bd89675c3d244b3edc610'),
-    'talk': ('3ba850076cfad9b725b8ec31d78f23c3c29d503d', '465a82b546cb2a01f02b0d31039f83bee57acefd'),
-    'talk_happy': ('14fc91ce0504aec316ff2d0e8d26e1313cd2289f', '462693ba834e210e56f87c0567769b90338a6428'),
+    'talk': ('a052fbe505f397d6c057d1708fa7d367717e2b1c', 'd57f53f96bbd96a82830d980f55aa86b7fd942b4'),
+    'talk_happy': ('18f42327a0ec6a41b20d1f4ff64fa687e854f87a', '47a25f793cc8e5a1714218e14c01b11f54ace6e9'),
     'happy': ('92d5766624c86c5428204865958423a622080253', '979d96d6361ac1c8f15b14a1d1e975ed234f2998'),
     'in_love': ('16d07f37795ae0fe0935ba9bcabf8106f490cdaf', 'd4f6d6df21ab2686383386f55b905de555d62722'),
     'blooming': ('47b9739906d68bb4cb5ac6ecb2f59fa99e6eeb03', 'f05c9cdda91cbccad32a9c87007ad796b2e67294'),
