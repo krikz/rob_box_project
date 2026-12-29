@@ -76,7 +76,9 @@ def test_started_event_and_playing_state_come_only_from_the_clock_callback():
     snap = parse_music_state(states[-1])
     assert snap.state == "playing" and snap.track_id == "v2:1:A:aaaa" and snap.dj is True
     # факты сета и время звучания трека (#3613: «что играет» отвечает код по снимку)
-    assert json.loads(states[-1])["dj"] == {"enabled": True, "set_id": "s1", "started_at": 1000.0, "bpm": 132.0}
+    dj = json.loads(states[-1])["dj"]
+    assert dj.pop("beat_at") == pytest.approx(1000.41, abs=0.01)  # доля слышна позже, чем трек встал на клок (#3780)
+    assert dj == {"enabled": True, "set_id": "s1", "started_at": 1000.0, "bpm": 132.0}
 
 
 @pytest.mark.parametrize("dj,content", [

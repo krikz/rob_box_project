@@ -417,12 +417,18 @@ def _singing(t, ctx, singer) -> Frame:
     return f
 
 
+def push_of(beat: float) -> float:
+    """0..1, how hard the beat pushes the face: in full on the beat, a third of it an eighth later."""
+    return math.exp(-4.5 * (beat % 1.0))
+
+
 def _grooving(ticks, tb, bpm) -> Frame:
     """The robot listens: a nod on every beat, a glance from side to side every other one, bars for a mouth."""
     f = Frame()
     beat = tb * bpm / 60.0
     side = 1 if int(beat // 2) % 2 == 0 else -1
-    e = Eye(top=1.6 * math.exp(-(beat % 1.0) * 9), gx=1.6 * side * ease_io((beat % 2.0) / 0.25))
+    push = push_of(beat)
+    e = Eye(top=2.4 * push, gy=push, gx=1.6 * side * ease_io((beat % 2.0) / 0.25))
     put_face(f, e, e)
     equalizer(f, ticks, tb, bpm)
     return f
@@ -457,7 +463,8 @@ def music_shades(ticks, seed=15, T=8.0, bpm=118):
         drop = clamp(t / 0.7, 0, 1)
         bar_ph = (beat % 4) / 4
         glint = bar_ph * 16 - 4 if bar_ph < 0.6 else -1
-        e = Eye(shades=drop, glint=glint if drop >= 1 else -1)
+        worn = drop >= 1
+        e = Eye(shades=drop, glint=glint if worn else -1, lift=push_of(beat) if worn else 0.0)
         f = Frame()
         put_face(f, e, e)
         equalizer(f, ticks, tb, bpm_)
@@ -471,7 +478,8 @@ def music_vibe(ticks, seed=16, T=8.0, bpm=96):
         bpm_, tb = beat_time(ticks, t, bpm)
         beat = tb * bpm_ / 60.0
         peep = ease_io((beat % 8.0 - 6.0) / 0.4) * ease_io((8.0 - beat % 8.0) / 0.4)
-        e = Eye(arc=1.0 - peep, bright=0.86 + 0.14 * math.exp(-(beat % 1.0) * 4))
+        push = push_of(beat)
+        e = Eye(arc=1.0 - peep, lift=push, bright=0.86 + 0.14 * push)
         f = Frame()
         put_face(f, e, e)
         equalizer(f, ticks, tb, bpm_)
@@ -618,8 +626,10 @@ SCENES = {
                     'зрачки меняют форму вразнобой, радужные губы вибрируют на выдохе «бр-р-р»'),
     'victory': _s(V.victory, 6.0, 'emotion', 'Победа', 'глаза ^^, радуга по губам, салют и конфетти сзади'),
     'music_groove': _s(music_groove, 8.0, 'music', 'Музыка · «грув»', 'кивок на долю, эквалайзер от середины рта, кольца-динамики; поёт сам — губы по голосу'),
-    'music_shades': _s(music_shades, 8.0, 'music', 'Музыка · «очки»', 'очки съезжают, блик раз в такт, эквалайзер, диско'),
-    'music_vibe': _s(music_vibe, 8.0, 'music', 'Музыка · «кайф»', 'глаза ^^, раз в восемь долей выглянет, эквалайзер во рту и сзади'),
+    'music_shades': _s(music_shades, 8.0, 'music', 'Музыка · «очки»',
+                       'очки съезжают и подпрыгивают на долю, блик раз в такт, эквалайзер, диско'),
+    'music_vibe': _s(music_vibe, 8.0, 'music', 'Музыка · «кайф»',
+                     'глаза ^^ подпрыгивают на долю, раз в восемь долей выглянет, эквалайзер во рту и сзади'),
     'police_lights': _s(V.police, 7.2, 'emergency', 'Полиция',
                         'робот-патрульный: строгие глаза в отсветах, рот — балка: двойные вспышки, разбег, чередование'),
     'fire_truck': _s(V.fire_truck, 7.0, 'emergency', 'Пожарная', 'глаза — вращающиеся маяки, балка красно-белая, потом «огонь» во рту'),

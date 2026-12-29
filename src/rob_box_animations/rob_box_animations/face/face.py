@@ -89,7 +89,7 @@ class Eye:
     color: np.ndarray = field(default_factory=lambda: EYE.copy())
     bright: float = 1.0
     arc: float = 0.0          # closed to an arc: 1 is «^», -1 is «︶»; between — on the way there
-    lift: float = 0.0         # LEDs a smiling arc «^» jumps up: an accent of the voice
+    lift: float = 0.0         # LEDs a smiling arc «^» or the sunglasses jump up: an accent of the voice, a bass hit
     shades: float = 0.0       # 0..1 sunglasses drop-in
     glint: float = -1.0       # sunglasses glint position (-1 = none)
 
@@ -133,7 +133,7 @@ def _memo_put(memo: dict, key, out):
 def draw_eye(arr, e: Eye, side: str):
     """side: 'l' or 'r' in viewer space; inner corner faces the mouth."""
     lids = tuple(_step(v, 8) for v in (e.top, e.slant, e.bot, e.bot_arc, e.gx, e.gy))
-    lift = _step(e.lift, 8) if e.arc > 0 else 0.0
+    lift = _step(e.lift, 8) if e.arc > 0 or e.shades > 0 else 0.0
     key = (side, lids, e.pupil, np.asarray(e.color, dtype=float).tobytes(), _step(e.bright, 25), _step(e.arc, 16),
            e.shades, e.glint, lift)
     out = _EYE_MEMO.get(key)
@@ -151,12 +151,12 @@ def _draw_eye(e: Eye, side: str, lids, bright: float, arc: float, lift: float):
             k = ease_io(abs(arc))
             light = light * (1.0 - k) + S.eye_arc(math.copysign(1.0, arc), lift) * k
         out = light[..., None] * np.asarray(e.color, dtype=float) * bright
-    return _put_on_shades(out, e, side) if e.shades > 0 else out
+    return _put_on_shades(out, e, side, lift) if e.shades > 0 else out
 
 
-def _put_on_shades(out, e: Eye, side: str):
-    """Sunglasses ("deal with it"): slide down from above, a glint sweeps the lens."""
-    drop = int(round((1 - ease_io(e.shades)) * -7))
+def _put_on_shades(out, e: Eye, side: str, lift: float):
+    """Sunglasses ("deal with it"): slide down from above, a glint sweeps the lens, ``lift`` tosses them up."""
+    drop = int(round((1 - ease_io(e.shades)) * -7 - lift))
     if e.shades < 1:
         out = out * (1 - e.shades)
     for y, x, lens in _SHADES_CELLS[side]:
