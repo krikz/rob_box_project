@@ -44,7 +44,7 @@ LOUD = 0.17  # громкость для уха: вровень с громки�
 ANSWERS = Path(__file__).with_name("sound_answer")
 CRIES = Path(__file__).with_name("chimera")
 RECIPES = Path(__file__).with_name("cry_recipes.json")
-VERSION = "0.5.0"  # набора криков: стоит в profile.json
+VERSION = "0.6.0"  # набора криков: стоит в profile.json
 
 
 # --- партитура -------------------------------------------------------------------------------------------------------
