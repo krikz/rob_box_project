@@ -928,7 +928,8 @@ class MCPServer(Node):
         self.registry.register(SetVolumeTool(self))
         self.registry.register(SetPitchTool(self))
         self.registry.register(SetSpeedTool(self))
-        self.registry.register(GetRobotStatusTool(self))
+        self.robot_status_tool = GetRobotStatusTool(self)
+        self.registry.register(self.robot_status_tool)
         self.registry.register(GetCurrentTimeTool(self))
         # «робот, выключайся»: встать, попрощаться, погасить платы (агент здоровья); ядро знает тул с 0.7.336
         self.registry.register(PowerOffTool(self, stop=lambda: stop_navigation.execute()))
@@ -1468,6 +1469,7 @@ class MCPServer(Node):
             context = project_perception_event(msg)
 
             self.battery_tool.update_battery(context["battery_voltage"])
+            self.robot_status_tool.update_systems(context)
             self.perception_context_tool.update_context(context)
 
         except Exception as e:
