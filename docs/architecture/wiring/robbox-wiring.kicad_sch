@@ -1,0 +1,6981 @@
+(kicad_sch
+	(version 20260306)
+	(generator "vector")
+	(uuid "3fca6817-048f-4468-b525-55772d5f0423")
+	(paper "A3")
+	(title_block
+		(title "Лист 1. Питание — как сейчас")
+		(date "2026-12-29")
+		(rev "1")
+		(company "РОББОКС — krikz/rob_box_project")
+		(comment 1 "Составил Буран по видео товарища Шифу и опросу плат")
+		(comment 2 "Сплошная линия — видно или проверено, пунктир — догадка")
+	)
+	(lib_symbols
+		(symbol "robbox-blocks:Battery_10S2P"
+			(pin_numbers
+				(hide yes)
+			)
+			(pin_names
+				(offset 0.8)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "GB"
+				(at 0.9 -0.8 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 1.4 1.4)
+					)
+					(justify left top)
+				)
+			)
+			(property "Value" "Батарея smartONE"
+				(at 27.94 -3.048 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 2.4 2.4)
+						(bold yes)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "Батарея smartONE"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(symbol "Battery_10S2P_0_1"
+				(rectangle
+					(start 0 0)
+					(end 55.88 -22.86)
+					(stroke
+						(width 0.35)
+						(type solid)
+					)
+					(fill
+						(type color)
+						(color 255 236 200 1)
+					)
+				)
+				(text "10S2P, 36 В\nполная — 42 В\nсвой XT60"
+					(at 2.54 -7.62 0)
+					(effects
+						(font
+							(size 1.9 1.9)
+						)
+						(justify left top)
+					)
+				)
+			)
+			(symbol "Battery_10S2P_1_1"
+				(pin passive line
+					(at 58.42 -8.89 180)
+					(length 2.54)
+					(name "+"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 58.42 -16.51 180)
+					(length 2.54)
+					(name "−"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+			(embedded_fonts no)
+		)
+		(symbol "robbox-blocks:Battery_Holder"
+			(pin_numbers
+				(hide yes)
+			)
+			(pin_names
+				(offset 0.8)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "X"
+				(at 0.9 -0.8 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 1.4 1.4)
+					)
+					(justify left top)
+				)
+			)
+			(property "Value" "Колодка"
+				(at 16.51 -3.048 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 2.4 2.4)
+						(bold yes)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "Колодка"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(symbol "Battery_Holder_0_1"
+				(rectangle
+					(start 0 0)
+					(end 33.02 -53.34)
+					(stroke
+						(width 0.35)
+						(type solid)
+					)
+					(fill
+						(type color)
+						(color 240 240 240 1)
+					)
+				)
+				(text "2 × XT60\n\n\nбатареи\nпросто\nв параллель"
+					(at 16.51 -7.62 0)
+					(effects
+						(font
+							(size 1.9 1.9)
+						)
+						(justify top)
+					)
+				)
+			)
+			(symbol "Battery_Holder_1_1"
+				(pin passive line
+					(at -2.54 -8.89 0)
+					(length 2.54)
+					(name "+"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -2.54 -16.51 0)
+					(length 2.54)
+					(name "−"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -2.54 -39.37 0)
+					(length 2.54)
+					(name "+ "
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "3"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -2.54 -46.99 0)
+					(length 2.54)
+					(name "− "
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "4"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 35.56 -20.32 180)
+					(length 2.54)
+					(name "+36 В"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "5"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 35.56 -33.02 180)
+					(length 2.54)
+					(name "−36 В"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "6"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+			(embedded_fonts no)
+		)
+		(symbol "robbox-blocks:Charge_Socket"
+			(pin_numbers
+				(hide yes)
+			)
+			(pin_names
+				(offset 0.8)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "X"
+				(at 0.9 -0.8 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 1.4 1.4)
+					)
+					(justify left top)
+				)
+			)
+			(property "Value" "Разъём зарядки"
+				(at 25.4 -3.048 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 2.4 2.4)
+						(bold yes)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "Разъём зарядки"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(symbol "Charge_Socket_0_1"
+				(rectangle
+					(start 0 0)
+					(end 50.8 -22.86)
+					(stroke
+						(width 0.35)
+						(type solid)
+					)
+					(fill
+						(type color)
+						(color 255 236 200 1)
+					)
+				)
+				(text "круглый, на борту\nснаружи кабель\nс XT60"
+					(at 2.54 -7.62 0)
+					(effects
+						(font
+							(size 1.9 1.9)
+						)
+						(justify left top)
+					)
+				)
+			)
+			(symbol "Charge_Socket_1_1"
+				(pin passive line
+					(at 53.34 -8.89 180)
+					(length 2.54)
+					(name "+"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 53.34 -15.24 180)
+					(length 2.54)
+					(name "−"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+			(embedded_fonts no)
+		)
+		(symbol "robbox-blocks:Relay_SSR100DD"
+			(pin_numbers
+				(hide yes)
+			)
+			(pin_names
+				(offset 0.8)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "K"
+				(at 0.9 -0.8 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 1.4 1.4)
+					)
+					(justify left top)
+				)
+			)
+			(property "Value" "FOTEK SSR-100 DD"
+				(at 24.638 -3.302 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 2.2 2.2)
+						(bold yes)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "FOTEK SSR-100 DD"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(symbol "Relay_SSR100DD_0_1"
+				(rectangle
+					(start 0 0)
+					(end 45.72 -27.94)
+					(stroke
+						(width 0.35)
+						(type solid)
+					)
+					(fill
+						(type color)
+						(color 238 230 246 1)
+					)
+				)
+				(text "5–60 В, «100 А»\nвход 3–32 В"
+					(at 22.86 -11.684 0)
+					(effects
+						(font
+							(size 1.9 1.9)
+						)
+						(justify top)
+					)
+				)
+			)
+			(symbol "Relay_SSR100DD_1_1"
+				(pin passive line
+					(at -2.54 -7.62 0)
+					(length 2.54)
+					(name "2 +"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 48.26 -7.62 180)
+					(length 2.54)
+					(name "1 −"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 12.7 -30.48 90)
+					(length 2.54)
+					(name "4 −"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "3"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 33.02 -30.48 90)
+					(length 2.54)
+					(name "3 +"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "4"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+			(embedded_fonts no)
+		)
+		(symbol "robbox-blocks:Power_Button"
+			(pin_numbers
+				(hide yes)
+			)
+			(pin_names
+				(offset 0.8)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "SB"
+				(at 0.9 -0.8 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 1.4 1.4)
+					)
+					(justify left top)
+				)
+			)
+			(property "Value" "Кнопка"
+				(at 20.32 -3.048 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 2.4 2.4)
+						(bold yes)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "Кнопка"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(symbol "Power_Button_0_1"
+				(rectangle
+					(start 0 0)
+					(end 40.64 -20.32)
+					(stroke
+						(width 0.35)
+						(type solid)
+					)
+					(fill
+						(type color)
+						(color 238 230 246 1)
+					)
+				)
+				(text "с подсветкой\nна борту"
+					(at 20.32 -11.176 0)
+					(effects
+						(font
+							(size 1.9 1.9)
+						)
+						(justify top)
+					)
+				)
+			)
+			(symbol "Power_Button_1_1"
+				(pin passive line
+					(at -2.54 -8.89 0)
+					(length 2.54)
+					(name "36 В"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 43.18 -8.89 180)
+					(length 2.54)
+					(name "вкл"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+			(embedded_fonts no)
+		)
+		(symbol "robbox-blocks:NSD10_48S12"
+			(pin_numbers
+				(hide yes)
+			)
+			(pin_names
+				(offset 0.8)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "U"
+				(at 0.9 -0.8 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 1.4 1.4)
+					)
+					(justify left top)
+				)
+			)
+			(property "Value" "NSD10-48S12"
+				(at 30.48 -3.048 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 2.4 2.4)
+						(bold yes)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "NSD10-48S12"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(symbol "NSD10_48S12_0_1"
+				(rectangle
+					(start 0 0)
+					(end 60.96 -20.32)
+					(stroke
+						(width 0.35)
+						(type solid)
+					)
+					(fill
+						(type color)
+						(color 255 249 205 1)
+					)
+				)
+				(text "22–72 В → 12 В\n0,83 А (10 Вт)"
+					(at 30.48 -7.62 0)
+					(effects
+						(font
+							(size 1.9 1.9)
+						)
+						(justify top)
+					)
+				)
+			)
+			(symbol "NSD10_48S12_1_1"
+				(pin passive line
+					(at -2.54 -8.89 0)
+					(length 2.54)
+					(name "+36"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -2.54 -15.24 0)
+					(length 2.54)
+					(name "−"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin power_out line
+					(at 63.5 -8.89 180)
+					(length 2.54)
+					(name "+12 В"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "3"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 63.5 -15.24 180)
+					(length 2.54)
+					(name "− "
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "4"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+			(embedded_fonts no)
+		)
+		(symbol "robbox-blocks:Drive_Box"
+			(pin_numbers
+				(hide yes)
+			)
+			(pin_names
+				(offset 0.8)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "A"
+				(at 0.9 -0.8 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 1.4 1.4)
+					)
+					(justify left top)
+				)
+			)
+			(property "Value" "4 × VESC 4.12"
+				(at 35.56 -3.048 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 2.4 2.4)
+						(bold yes)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "4 × VESC 4.12"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(symbol "Drive_Box_0_1"
+				(rectangle
+					(start 0 0)
+					(end 71.12 -45.72)
+					(stroke
+						(width 0.35)
+						(type solid)
+					)
+					(fill
+						(type color)
+						(color 238 230 246 1)
+					)
+				)
+				(text "алюминиевый корпус\nпод днищем\n\nдва ввода XT60\n\nUSB-C под красной\nзаглушкой"
+					(at 16.51 -7.62 0)
+					(effects
+						(font
+							(size 1.9 1.9)
+						)
+						(justify left top)
+					)
+				)
+			)
+			(symbol "Drive_Box_1_1"
+				(pin passive line
+					(at -2.54 -7.62 0)
+					(length 2.54)
+					(name "+"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -2.54 -15.24 0)
+					(length 2.54)
+					(name "−"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -2.54 -25.4 0)
+					(length 2.54)
+					(name "+ "
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "3"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -2.54 -33.02 0)
+					(length 2.54)
+					(name "− "
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "4"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 73.66 -5.08 180)
+					(length 2.54)
+					(name "ID 49"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "5"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 73.66 -16.51 180)
+					(length 2.54)
+					(name "ID 94"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "6"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 73.66 -27.94 180)
+					(length 2.54)
+					(name "ID 81"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "7"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 73.66 -39.37 180)
+					(length 2.54)
+					(name "ID 124"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "8"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+			(embedded_fonts no)
+		)
+		(symbol "robbox-blocks:Wheel_Motor"
+			(pin_numbers
+				(hide yes)
+			)
+			(pin_names
+				(offset 0.8)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "M"
+				(at 0.9 -0.8 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 1.4 1.4)
+					)
+					(justify left top)
+				)
+			)
+			(property "Value" "Мотор-колесо 10″"
+				(at 43.18 -4.445 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 2.1 2.1)
+						(bold yes)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "Мотор-колесо 10″"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(symbol "Wheel_Motor_0_1"
+				(rectangle
+					(start 0 0)
+					(end 71.12 -8.89)
+					(stroke
+						(width 0.35)
+						(type solid)
+					)
+					(fill
+						(type color)
+						(color 221 234 250 1)
+					)
+				)
+			)
+			(symbol "Wheel_Motor_1_1"
+				(pin passive line
+					(at -2.54 -5.08 0)
+					(length 2.54)
+					(name "кабель"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+			(embedded_fonts no)
+		)
+		(symbol "robbox-blocks:Blade_XT"
+			(pin_numbers
+				(hide yes)
+			)
+			(pin_names
+				(offset 0.8)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "X"
+				(at 0.9 -0.8 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 1.4 1.4)
+					)
+					(justify left top)
+				)
+			)
+			(property "Value" "XT"
+				(at 5.08 -8.89 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 1.6 1.6)
+						(bold yes)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "XT"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(symbol "Blade_XT_0_1"
+				(rectangle
+					(start 0 0)
+					(end 10.16 -17.78)
+					(stroke
+						(width 0.35)
+						(type solid)
+					)
+					(fill
+						(type color)
+						(color 255 236 200 1)
+					)
+				)
+			)
+			(symbol "Blade_XT_1_1"
+				(pin passive line
+					(at -2.54 -5.08 0)
+					(length 2.54)
+					(name "+"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -2.54 -12.7 0)
+					(length 2.54)
+					(name "−"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 12.7 -5.08 180)
+					(length 2.54)
+					(name "+ "
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "3"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 12.7 -12.7 180)
+					(length 2.54)
+					(name "− "
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "4"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+			(embedded_fonts no)
+		)
+		(symbol "robbox-blocks:SKMW30G_05"
+			(pin_numbers
+				(hide yes)
+			)
+			(pin_names
+				(offset 0.8)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "U"
+				(at 0.9 -0.8 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 1.4 1.4)
+					)
+					(justify left top)
+				)
+			)
+			(property "Value" "SKMW30G-05"
+				(at 30.48 -3.048 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 2.4 2.4)
+						(bold yes)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "SKMW30G-05"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(symbol "SKMW30G_05_0_1"
+				(rectangle
+					(start 0 0)
+					(end 60.96 -20.32)
+					(stroke
+						(width 0.35)
+						(type solid)
+					)
+					(fill
+						(type color)
+						(color 255 249 205 1)
+					)
+				)
+				(text "18–75 В → 5 В\n6 А (30 Вт)"
+					(at 30.48 -7.62 0)
+					(effects
+						(font
+							(size 1.9 1.9)
+						)
+						(justify top)
+					)
+				)
+			)
+			(symbol "SKMW30G_05_1_1"
+				(pin passive line
+					(at -2.54 -8.89 0)
+					(length 2.54)
+					(name "+36"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -2.54 -15.24 0)
+					(length 2.54)
+					(name "−"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin power_out line
+					(at 63.5 -8.89 180)
+					(length 2.54)
+					(name "+5 В"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "3"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 63.5 -15.24 180)
+					(length 2.54)
+					(name "− "
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "4"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+			(embedded_fonts no)
+		)
+		(symbol "robbox-blocks:Vision_Power"
+			(pin_numbers
+				(hide yes)
+			)
+			(pin_names
+				(offset 0.8)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "A"
+				(at 0.9 -0.8 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 1.4 1.4)
+					)
+					(justify left top)
+				)
+			)
+			(property "Value" "Vision Pi 5"
+				(at 35.56 -3.048 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 2.4 2.4)
+						(bold yes)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "Vision Pi 5"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(symbol "Vision_Power_0_1"
+				(rectangle
+					(start 0 0)
+					(end 71.12 -20.32)
+					(stroke
+						(width 0.35)
+						(type solid)
+					)
+					(fill
+						(type color)
+						(color 222 242 222 1)
+					)
+				)
+				(text "+ AI HAT+ 26 TOPS\nсама плата: 4 Вт,\nпик 6 Вт (замер)"
+					(at 15.748 -7.366 0)
+					(effects
+						(font
+							(size 1.9 1.9)
+						)
+						(justify left top)
+					)
+				)
+			)
+			(symbol "Vision_Power_1_1"
+				(pin power_in line
+					(at -2.54 -8.89 0)
+					(length 2.54)
+					(name "+5 В"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -2.54 -15.24 0)
+					(length 2.54)
+					(name "−"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+			(embedded_fonts no)
+		)
+		(symbol "robbox-blocks:Amp_Power"
+			(pin_numbers
+				(hide yes)
+			)
+			(pin_names
+				(offset 0.8)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "A"
+				(at 0.9 -0.8 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 1.4 1.4)
+					)
+					(justify left top)
+				)
+			)
+			(property "Value" "Усилитель HW-452"
+				(at 35.56 -3.048 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 2.4 2.4)
+						(bold yes)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "Усилитель HW-452"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(symbol "Amp_Power_0_1"
+				(rectangle
+					(start 0 0)
+					(end 71.12 -20.32)
+					(stroke
+						(width 0.35)
+						(type solid)
+					)
+					(fill
+						(type color)
+						(color 222 242 222 1)
+					)
+				)
+				(text "красная плата\nдва динамика"
+					(at 15.748 -7.366 0)
+					(effects
+						(font
+							(size 1.9 1.9)
+						)
+						(justify left top)
+					)
+				)
+			)
+			(symbol "Amp_Power_1_1"
+				(pin power_in line
+					(at -2.54 -8.89 0)
+					(length 2.54)
+					(name "+12 В"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -2.54 -15.24 0)
+					(length 2.54)
+					(name "−"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+			(embedded_fonts no)
+		)
+		(symbol "robbox-blocks:NSD10_48S5"
+			(pin_numbers
+				(hide yes)
+			)
+			(pin_names
+				(offset 0.8)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "U"
+				(at 0.9 -0.8 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 1.4 1.4)
+					)
+					(justify left top)
+				)
+			)
+			(property "Value" "NSD10-48S5"
+				(at 30.48 -3.048 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 2.4 2.4)
+						(bold yes)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "NSD10-48S5"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(symbol "NSD10_48S5_0_1"
+				(rectangle
+					(start 0 0)
+					(end 60.96 -20.32)
+					(stroke
+						(width 0.35)
+						(type solid)
+					)
+					(fill
+						(type color)
+						(color 255 249 205 1)
+					)
+				)
+				(text "22–72 В → 5 В\n2 А (10 Вт)"
+					(at 30.48 -7.62 0)
+					(effects
+						(font
+							(size 1.9 1.9)
+						)
+						(justify top)
+					)
+				)
+			)
+			(symbol "NSD10_48S5_1_1"
+				(pin passive line
+					(at -2.54 -8.89 0)
+					(length 2.54)
+					(name "+36"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -2.54 -15.24 0)
+					(length 2.54)
+					(name "−"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin power_out line
+					(at 63.5 -8.89 180)
+					(length 2.54)
+					(name "+5 В"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "3"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 63.5 -15.24 180)
+					(length 2.54)
+					(name "− "
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "4"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+			(embedded_fonts no)
+		)
+		(symbol "robbox-blocks:Main_Power"
+			(pin_numbers
+				(hide yes)
+			)
+			(pin_names
+				(offset 0.8)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "A"
+				(at 0.9 -0.8 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 1.4 1.4)
+					)
+					(justify left top)
+				)
+			)
+			(property "Value" "Main Pi 5"
+				(at 35.56 -3.048 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 2.4 2.4)
+						(bold yes)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "Main Pi 5"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(symbol "Main_Power_0_1"
+				(rectangle
+					(start 0 0)
+					(end 71.12 -20.32)
+					(stroke
+						(width 0.35)
+						(type solid)
+					)
+					(fill
+						(type color)
+						(color 222 242 222 1)
+					)
+				)
+				(text "+ плата CAN\nсама плата: 3,5 Вт,\nпик 5,6 Вт (замер)"
+					(at 15.748 -7.366 0)
+					(effects
+						(font
+							(size 1.9 1.9)
+						)
+						(justify left top)
+					)
+				)
+			)
+			(symbol "Main_Power_1_1"
+				(pin power_in line
+					(at -2.54 -8.89 0)
+					(length 2.54)
+					(name "+5 В"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -2.54 -15.24 0)
+					(length 2.54)
+					(name "−"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+			(embedded_fonts no)
+		)
+		(symbol "robbox-blocks:Sound_Power"
+			(pin_numbers
+				(hide yes)
+			)
+			(pin_names
+				(offset 0.8)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "A"
+				(at 0.9 -0.8 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 1.4 1.4)
+					)
+					(justify left top)
+				)
+			)
+			(property "Value" "Sound Pi 5"
+				(at 35.56 -3.048 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 2.4 2.4)
+						(bold yes)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "Sound Pi 5"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(symbol "Sound_Power_0_1"
+				(rectangle
+					(start 0 0)
+					(end 71.12 -20.32)
+					(stroke
+						(width 0.35)
+						(type solid)
+					)
+					(fill
+						(type color)
+						(color 222 242 222 1)
+					)
+				)
+				(text "+ PoE HAT\nсама плата: 3,2 Вт,\nпик 5,4 Вт (замер)"
+					(at 15.748 -7.366 0)
+					(effects
+						(font
+							(size 1.9 1.9)
+						)
+						(justify left top)
+					)
+				)
+			)
+			(symbol "Sound_Power_1_1"
+				(pin power_in line
+					(at -2.54 -8.89 0)
+					(length 2.54)
+					(name "+5 В"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -2.54 -15.24 0)
+					(length 2.54)
+					(name "−"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+			(embedded_fonts no)
+		)
+		(symbol "robbox-blocks:Switch_Power"
+			(pin_numbers
+				(hide yes)
+			)
+			(pin_names
+				(offset 0.8)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "A"
+				(at 0.9 -0.8 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 1.4 1.4)
+					)
+					(justify left top)
+				)
+			)
+			(property "Value" "Свитч Tenda SG105"
+				(at 35.56 -3.048 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 2.4 2.4)
+						(bold yes)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "Свитч Tenda SG105"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(symbol "Switch_Power_0_1"
+				(rectangle
+					(start 0 0)
+					(end 71.12 -20.32)
+					(stroke
+						(width 0.35)
+						(type solid)
+					)
+					(fill
+						(type color)
+						(color 222 242 222 1)
+					)
+				)
+				(text "паспорт: 5 В, 0,6 А"
+					(at 15.748 -7.366 0)
+					(effects
+						(font
+							(size 1.9 1.9)
+						)
+						(justify left top)
+					)
+				)
+			)
+			(symbol "Switch_Power_1_1"
+				(pin power_in line
+					(at -2.54 -8.89 0)
+					(length 2.54)
+					(name "+5 В"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -2.54 -15.24 0)
+					(length 2.54)
+					(name "−"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+			(embedded_fonts no)
+		)
+		(symbol "robbox-blocks:Buck_5V_30W"
+			(pin_numbers
+				(hide yes)
+			)
+			(pin_names
+				(offset 0.8)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "U"
+				(at 0.9 -0.8 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 1.4 1.4)
+					)
+					(justify left top)
+				)
+			)
+			(property "Value" "Блок 5 В, 30 Вт"
+				(at 30.48 -3.048 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 2.4 2.4)
+						(bold yes)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "Блок 5 В, 30 Вт"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(symbol "Buck_5V_30W_0_1"
+				(rectangle
+					(start 0 0)
+					(end 60.96 -20.32)
+					(stroke
+						(width 0.35)
+						(type dash)
+					)
+					(fill
+						(type color)
+						(color 255 249 205 1)
+					)
+				)
+				(text "в чёрной коробочке\nпод крышкой"
+					(at 30.48 -7.62 0)
+					(effects
+						(font
+							(size 1.9 1.9)
+						)
+						(justify top)
+					)
+				)
+			)
+			(symbol "Buck_5V_30W_1_1"
+				(pin passive line
+					(at -2.54 -8.89 0)
+					(length 2.54)
+					(name "+36"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -2.54 -15.24 0)
+					(length 2.54)
+					(name "−"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin power_out line
+					(at 63.5 -8.89 180)
+					(length 2.54)
+					(name "+5 В"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "3"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 63.5 -15.24 180)
+					(length 2.54)
+					(name "− "
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "4"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+			(embedded_fonts no)
+		)
+		(symbol "robbox-blocks:Lamps_Power"
+			(pin_numbers
+				(hide yes)
+			)
+			(pin_names
+				(offset 0.8)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "A"
+				(at 0.9 -0.8 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 1.4 1.4)
+					)
+					(justify left top)
+				)
+			)
+			(property "Value" "Лампы: 381 шт."
+				(at 35.56 -3.048 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 2.4 2.4)
+						(bold yes)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "Лампы: 381 шт."
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(symbol "Lamps_Power_0_1"
+				(rectangle
+					(start 0 0)
+					(end 71.12 -20.32)
+					(stroke
+						(width 0.35)
+						(type solid)
+					)
+					(fill
+						(type color)
+						(color 221 234 250 1)
+					)
+				)
+				(text "WS2812B, 5 матриц\nпо расчёту до 1,3 А,\nограничение 4,5 А"
+					(at 15.748 -7.366 0)
+					(effects
+						(font
+							(size 1.9 1.9)
+						)
+						(justify left top)
+					)
+				)
+			)
+			(symbol "Lamps_Power_1_1"
+				(pin power_in line
+					(at -2.54 -8.89 0)
+					(length 2.54)
+					(name "+5 В"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -2.54 -15.24 0)
+					(length 2.54)
+					(name "−"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+			(embedded_fonts no)
+		)
+		(symbol "robbox-blocks:Router_Power"
+			(pin_numbers
+				(hide yes)
+			)
+			(pin_names
+				(offset 0.8)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "A"
+				(at 0.9 -0.8 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 1.4 1.4)
+					)
+					(justify left top)
+				)
+			)
+			(property "Value" "Роутер Cudy WR1200E"
+				(at 35.56 -3.048 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 2.4 2.4)
+						(bold yes)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "Роутер Cudy WR1200E"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(symbol "Router_Power_0_1"
+				(rectangle
+					(start 0 0)
+					(end 71.12 -17.78)
+					(stroke
+						(width 0.35)
+						(type dash)
+					)
+					(fill
+						(type color)
+						(color 255 255 255 1)
+					)
+				)
+				(text "паспорт: 12 В 1 А (v1)\nили 5 В 2 А (v2)"
+					(at 15.748 -6.858 0)
+					(effects
+						(font
+							(size 1.9 1.9)
+						)
+						(justify left top)
+					)
+				)
+			)
+			(symbol "Router_Power_1_1"
+				(pin passive line
+					(at -2.54 -7.62 0)
+					(length 2.54)
+					(name "+"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -2.54 -13.97 0)
+					(length 2.54)
+					(name "−"
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+			(embedded_fonts no)
+		)
+		(symbol "robbox-blocks:Idle_Fans"
+			(pin_numbers
+				(hide yes)
+			)
+			(pin_names
+				(offset 0.8)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "M"
+				(at 0.9 -0.8 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 1.4 1.4)
+					)
+					(justify left top)
+				)
+			)
+			(property "Value" "2 кулера"
+				(at 30.48 -3.048 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 2.4 2.4)
+						(bold yes)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "2 кулера"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(symbol "Idle_Fans_0_1"
+				(rectangle
+					(start 0 0)
+					(end 60.96 -17.78)
+					(stroke
+						(width 0.35)
+						(type dash)
+					)
+					(fill
+						(type color)
+						(color 240 240 240 1)
+					)
+				)
+				(text "Thermalright TL-B9W, 12 В\nстоят, не подключены"
+					(at 2.54 -7.112 0)
+					(effects
+						(font
+							(size 1.9 1.9)
+						)
+						(justify left top)
+					)
+				)
+			)
+			(symbol "Idle_Fans_1_1")
+			(embedded_fonts no)
+		)
+		(symbol "robbox-blocks:Idle_Dock"
+			(pin_numbers
+				(hide yes)
+			)
+			(pin_names
+				(offset 0.8)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "X"
+				(at 0.9 -0.8 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 1.4 1.4)
+					)
+					(justify left top)
+				)
+			)
+			(property "Value" "Контакты док-станции"
+				(at 30.48 -3.048 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 2.4 2.4)
+						(bold yes)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "Контакты док-станции"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(symbol "Idle_Dock_0_1"
+				(rectangle
+					(start 0 0)
+					(end 60.96 -17.78)
+					(stroke
+						(width 0.35)
+						(type dash)
+					)
+					(fill
+						(type color)
+						(color 240 240 240 1)
+					)
+				)
+				(text "два, внизу корпуса\nстоят, не подключены"
+					(at 2.54 -7.112 0)
+					(effects
+						(font
+							(size 1.9 1.9)
+						)
+						(justify left top)
+					)
+				)
+			)
+			(symbol "Idle_Dock_1_1")
+			(embedded_fonts no)
+		)
+	)
+	(text "ПИТАНИЕ — КАК СЕЙЧАС"
+		(exclude_from_sim no)
+		(at 15.24 14.224 0)
+		(effects
+			(font
+				(size 4.2 4.2)
+				(bold yes)
+			)
+			(justify left top)
+		)
+		(uuid "f9103608-c453-4dd9-8c26-b7f7bbc2eaa6")
+	)
+	(symbol
+		(lib_id "robbox-blocks:Battery_10S2P")
+		(at 15.24 27.94 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "9f8bf23c-ed07-42ef-b8bf-3a94d63fd734")
+		(property "Reference" "GB1"
+			(at 16.14 28.74 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "Батарея 1, синяя"
+			(at 43.18 30.988 0)
+			(effects
+				(font
+					(size 2.4 2.4)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 15.24 27.94 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 15.24 27.94 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "Батарея smartONE"
+			(at 15.24 27.94 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "GB1")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "robbox-blocks:Battery_10S2P")
+		(at 15.24 58.42 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "ce3e73ab-d817-4ff9-adef-5ba6bce01ae9")
+		(property "Reference" "GB2"
+			(at 16.14 59.22 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "Батарея 2, серая"
+			(at 43.18 61.468 0)
+			(effects
+				(font
+					(size 2.4 2.4)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 15.24 58.42 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 15.24 58.42 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "Батарея smartONE"
+			(at 15.24 58.42 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "GB2")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "robbox-blocks:Battery_Holder")
+		(at 86.36 27.94 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "561afa17-8577-459f-b70c-7eaa37ee9f56")
+		(property "Reference" "X1"
+			(at 87.26 28.74 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "Колодка"
+			(at 102.87 30.988 0)
+			(effects
+				(font
+					(size 2.4 2.4)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 86.36 27.94 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 86.36 27.94 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "Колодка"
+			(at 86.36 27.94 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "X1")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "robbox-blocks:Charge_Socket")
+		(at 15.24 93.98 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "d9a0a15e-9fc8-4da3-a43e-8e9b9937c786")
+		(property "Reference" "X2"
+			(at 16.14 94.78 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "Разъём зарядки"
+			(at 40.64 97.028 0)
+			(effects
+				(font
+					(size 2.4 2.4)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 15.24 93.98 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 15.24 93.98 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "Разъём зарядки"
+			(at 15.24 93.98 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "X2")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "robbox-blocks:Relay_SSR100DD")
+		(at 144.78 20.32 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "2e3e2c95-85a8-4e44-9408-b40cb8021fdc")
+		(property "Reference" "K1"
+			(at 145.68 21.12 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "FOTEK SSR-100 DD"
+			(at 169.418 23.622 0)
+			(effects
+				(font
+					(size 2.2 2.2)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 144.78 20.32 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 144.78 20.32 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "FOTEK SSR-100 DD"
+			(at 144.78 20.32 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "K1")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "robbox-blocks:Relay_SSR100DD")
+		(at 144.78 66.04 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "cb7fb354-8fee-45c9-ac92-e20a1bbb4d7e")
+		(property "Reference" "K2"
+			(at 145.68 66.84 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "FOTEK SSR-100 DD"
+			(at 169.418 69.342 0)
+			(effects
+				(font
+					(size 2.2 2.2)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 144.78 66.04 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 144.78 66.04 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "FOTEK SSR-100 DD"
+			(at 144.78 66.04 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "K2")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "robbox-blocks:Power_Button")
+		(at 76.2 119.38 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "6ab051f8-0fed-4b7c-bd06-24acb27bdaa3")
+		(property "Reference" "SB1"
+			(at 77.1 120.18 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "Кнопка"
+			(at 96.52 122.428 0)
+			(effects
+				(font
+					(size 2.4 2.4)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 76.2 119.38 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 76.2 119.38 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "Кнопка"
+			(at 76.2 119.38 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "SB1")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "robbox-blocks:NSD10_48S12")
+		(at 127.0 119.38 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "fe25dcec-5a2e-4118-970f-a629e2bc8f5c")
+		(property "Reference" "U1"
+			(at 127.9 120.18 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "NSD10-48S12"
+			(at 157.48 122.428 0)
+			(effects
+				(font
+					(size 2.4 2.4)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 127.0 119.38 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 127.0 119.38 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "NSD10-48S12"
+			(at 127.0 119.38 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "U1")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(wire
+		(pts
+			(xy 73.66 36.83) (xy 83.82 36.83)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "952f902c-3270-4730-b1aa-f76cb6285c76")
+	)
+	(wire
+		(pts
+			(xy 73.66 44.45) (xy 83.82 44.45)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "6de6ba05-d1ca-4f37-adc8-9125ed701904")
+	)
+	(wire
+		(pts
+			(xy 73.66 67.31) (xy 83.82 67.31)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "3947b75f-ddb6-47b4-a665-938fce4287a2")
+	)
+	(wire
+		(pts
+			(xy 73.66 74.93) (xy 83.82 74.93)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "4f5a3647-4806-4a7b-b64a-2ef5e389046a")
+	)
+	(wire
+		(pts
+			(xy 121.92 48.26) (xy 132.08 48.26)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "3ddfbf2f-cc0b-4c94-a0f8-5dfee72e7a5e")
+	)
+	(wire
+		(pts
+			(xy 132.08 27.94) (xy 132.08 48.26)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "3cdd6b1e-f833-49bb-aa5b-d77dabdb0c81")
+	)
+	(wire
+		(pts
+			(xy 132.08 48.26) (xy 132.08 73.66)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "01269b1f-2375-477a-88b9-b69258f3cbc6")
+	)
+	(wire
+		(pts
+			(xy 132.08 73.66) (xy 132.08 102.87)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "f78171f0-1327-4a5e-9439-64316f648325")
+	)
+	(wire
+		(pts
+			(xy 132.08 102.87) (xy 132.08 111.76)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "bac6d908-8d12-4bc8-8e80-e9903ceed629")
+	)
+	(wire
+		(pts
+			(xy 132.08 111.76) (xy 71.12 111.76)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "d798c712-078e-4672-8876-55e84ff17b30")
+	)
+	(wire
+		(pts
+			(xy 71.12 111.76) (xy 71.12 128.27)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "b19805b9-8680-482a-a651-41668681c970")
+	)
+	(wire
+		(pts
+			(xy 71.12 128.27) (xy 73.66 128.27)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "394195b2-5ca1-4685-a6a3-298c0e17315a")
+	)
+	(wire
+		(pts
+			(xy 132.08 27.94) (xy 142.24 27.94)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "e00de289-dc59-4d20-81d0-496d26dc156d")
+	)
+	(wire
+		(pts
+			(xy 132.08 73.66) (xy 142.24 73.66)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "25b4dc49-e7f5-4593-bcb8-984b6d3ef37c")
+	)
+	(junction
+		(at 132.08 48.26)
+		(diameter 1.6)
+		(color 200 0 0 1)
+		(uuid "51b9bf31-9691-4463-a039-443ef316b6a8")
+	)
+	(junction
+		(at 132.08 73.66)
+		(diameter 1.6)
+		(color 200 0 0 1)
+		(uuid "049c9162-5ba6-411e-9643-4602b60dbe99")
+	)
+	(wire
+		(pts
+			(xy 68.58 102.87) (xy 132.08 102.87)
+		)
+		(stroke
+			(width 0.7)
+			(type dash)
+			(color 200 0 0 1)
+		)
+		(uuid "5bca389b-08be-4a75-b72e-62d74e615f90")
+	)
+	(junction
+		(at 132.08 102.87)
+		(diameter 1.6)
+		(color 200 0 0 1)
+		(uuid "c3a8b51b-4c83-4e18-acab-1f1b26f852eb")
+	)
+	(wire
+		(pts
+			(xy 121.92 60.96) (xy 127.0 60.96)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "3061bf37-bf36-46a5-b177-10c610145b97")
+	)
+	(wire
+		(pts
+			(xy 127.0 60.96) (xy 127.0 109.22)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "c0dd10e0-4897-48dc-8742-a6d94d1f12e8")
+	)
+	(wire
+		(pts
+			(xy 127.0 109.22) (xy 127.0 114.3)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "1905544f-e6c9-4026-a695-c0d42970d636")
+	)
+	(wire
+		(pts
+			(xy 127.0 114.3) (xy 215.9 114.3)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "77c16b20-89b3-4c79-8216-753cf6dff916")
+	)
+	(wire
+		(pts
+			(xy 68.58 109.22) (xy 127.0 109.22)
+		)
+		(stroke
+			(width 0.7)
+			(type dash)
+			(color 40 40 40 1)
+		)
+		(uuid "af8dd922-ca48-4e42-a20e-cdc5d13cf878")
+	)
+	(junction
+		(at 127.0 109.22)
+		(diameter 1.6)
+		(color 40 40 40 1)
+		(uuid "2421a147-6eb7-4f79-a2bf-acc01c505368")
+	)
+	(wire
+		(pts
+			(xy 127.0 114.3) (xy 121.92 114.3)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "b5054fe9-98fd-44b8-9872-da13d3276b48")
+	)
+	(wire
+		(pts
+			(xy 121.92 114.3) (xy 121.92 134.62)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "959dd2f2-8e6d-4ae4-9f8c-33ee557a5ea7")
+	)
+	(wire
+		(pts
+			(xy 121.92 134.62) (xy 124.46 134.62)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "3c0eb27d-01f7-45da-a816-c12431d0d412")
+	)
+	(junction
+		(at 127.0 114.3)
+		(diameter 1.6)
+		(color 40 40 40 1)
+		(uuid "5cae6238-138f-4df8-a60a-341fb3cf92e4")
+	)
+	(wire
+		(pts
+			(xy 119.38 128.27) (xy 124.46 128.27)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "433594e8-388d-4332-9d15-45accbc42ba0")
+	)
+	(wire
+		(pts
+			(xy 190.5 128.27) (xy 200.66 128.27)
+		)
+		(stroke
+			(width 0.5)
+			(type solid)
+			(color 150 0 160 1)
+		)
+		(uuid "efba69cf-5958-47c8-b11b-1c20990d00d5")
+	)
+	(wire
+		(pts
+			(xy 200.66 128.27) (xy 200.66 100.33)
+		)
+		(stroke
+			(width 0.5)
+			(type solid)
+			(color 150 0 160 1)
+		)
+		(uuid "5c89174d-d433-4571-b6ea-2afdbd82ef34")
+	)
+	(wire
+		(pts
+			(xy 200.66 100.33) (xy 200.66 54.61)
+		)
+		(stroke
+			(width 0.5)
+			(type solid)
+			(color 150 0 160 1)
+		)
+		(uuid "299d7add-753f-4b84-b6ad-790369fc9fea")
+	)
+	(wire
+		(pts
+			(xy 200.66 54.61) (xy 177.8 54.61)
+		)
+		(stroke
+			(width 0.5)
+			(type solid)
+			(color 150 0 160 1)
+		)
+		(uuid "0e74c5bf-0048-452e-8418-c664791cad8c")
+	)
+	(wire
+		(pts
+			(xy 177.8 54.61) (xy 177.8 50.8)
+		)
+		(stroke
+			(width 0.5)
+			(type solid)
+			(color 150 0 160 1)
+		)
+		(uuid "2e5284b7-8eb1-462f-a1d5-0501327a516e")
+	)
+	(wire
+		(pts
+			(xy 200.66 100.33) (xy 177.8 100.33)
+		)
+		(stroke
+			(width 0.5)
+			(type solid)
+			(color 150 0 160 1)
+		)
+		(uuid "b4187777-d251-400a-9245-9da8d053862f")
+	)
+	(wire
+		(pts
+			(xy 177.8 100.33) (xy 177.8 96.52)
+		)
+		(stroke
+			(width 0.5)
+			(type solid)
+			(color 150 0 160 1)
+		)
+		(uuid "dc4b69d5-a548-4a82-b019-3b8a78a3b841")
+	)
+	(junction
+		(at 200.66 100.33)
+		(diameter 1.6)
+		(color 150 0 160 1)
+		(uuid "ca27f025-e941-44c0-a9b2-c0fbfe46e67b")
+	)
+	(wire
+		(pts
+			(xy 190.5 134.62) (xy 195.58 134.62)
+		)
+		(stroke
+			(width 0.4)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "d359be70-52ea-4e68-8ee1-a3fda9cfb66b")
+	)
+	(wire
+		(pts
+			(xy 195.58 134.62) (xy 195.58 104.14)
+		)
+		(stroke
+			(width 0.4)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "0c672404-717a-4e5c-be37-04e4eb02717d")
+	)
+	(wire
+		(pts
+			(xy 195.58 104.14) (xy 195.58 58.42)
+		)
+		(stroke
+			(width 0.4)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "14fc8fc9-d7d9-4526-8325-9a8a1367f654")
+	)
+	(wire
+		(pts
+			(xy 195.58 58.42) (xy 157.48 58.42)
+		)
+		(stroke
+			(width 0.4)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "573c38ae-c89f-467d-97e6-6d760b8711f1")
+	)
+	(wire
+		(pts
+			(xy 157.48 58.42) (xy 157.48 50.8)
+		)
+		(stroke
+			(width 0.4)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "3d84546d-1471-43d6-93de-85ad7bbabba3")
+	)
+	(wire
+		(pts
+			(xy 195.58 104.14) (xy 157.48 104.14)
+		)
+		(stroke
+			(width 0.4)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "659744d5-b04d-4a6a-aeb8-78f24d491465")
+	)
+	(wire
+		(pts
+			(xy 157.48 104.14) (xy 157.48 96.52)
+		)
+		(stroke
+			(width 0.4)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "7c15061b-c1c2-4bfa-8039-34318361e9a9")
+	)
+	(junction
+		(at 195.58 104.14)
+		(diameter 1.6)
+		(color 40 40 40 1)
+		(uuid "89d55efa-8efe-45ea-b57b-2389dcae855b")
+	)
+	(symbol
+		(lib_id "robbox-blocks:Drive_Box")
+		(at 236.22 20.32 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "86eca2c5-7cb1-4445-9626-b2c3731a0007")
+		(property "Reference" "A1"
+			(at 237.12 21.12 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "4 × VESC 4.12"
+			(at 271.78 23.368 0)
+			(effects
+				(font
+					(size 2.4 2.4)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 236.22 20.32 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 236.22 20.32 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "4 × VESC 4.12"
+			(at 236.22 20.32 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "A1")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(wire
+		(pts
+			(xy 193.04 27.94) (xy 223.52 27.94)
+		)
+		(stroke
+			(width 0.7)
+			(type dash)
+			(color 200 0 0 1)
+		)
+		(uuid "08ee13fe-c76f-4868-9dd2-42f46e448e10")
+	)
+	(wire
+		(pts
+			(xy 223.52 27.94) (xy 233.68 27.94)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "38fe75a3-021c-4f33-90e1-d9fe2e191e5b")
+	)
+	(wire
+		(pts
+			(xy 223.52 27.94) (xy 223.52 45.72)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "8c2aaffb-5014-4ab6-bdf6-343cb1bac912")
+	)
+	(wire
+		(pts
+			(xy 223.52 45.72) (xy 233.68 45.72)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "ded0c520-dca8-4c5a-a0c5-0b74496992e1")
+	)
+	(junction
+		(at 223.52 27.94)
+		(diameter 1.6)
+		(color 200 0 0 1)
+		(uuid "b15b2739-aa49-42d6-9ecb-4e90c984a75b")
+	)
+	(wire
+		(pts
+			(xy 215.9 114.3) (xy 215.9 90.17)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "6c007334-0420-461d-925a-314a155b998d")
+	)
+	(wire
+		(pts
+			(xy 215.9 90.17) (xy 215.9 53.34)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "5e097c26-a86b-4515-bf68-1f8b1728be38")
+	)
+	(wire
+		(pts
+			(xy 215.9 53.34) (xy 215.9 35.56)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "743a520e-8446-4cfa-af76-80ca9d91ba8b")
+	)
+	(wire
+		(pts
+			(xy 215.9 35.56) (xy 233.68 35.56)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "e585eced-b337-4154-adc5-0aa1dbe84cce")
+	)
+	(wire
+		(pts
+			(xy 215.9 53.34) (xy 233.68 53.34)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "137a41d9-d082-4d0a-902e-ae09e9983c8d")
+	)
+	(junction
+		(at 215.9 53.34)
+		(diameter 1.6)
+		(color 40 40 40 1)
+		(uuid "77b89339-90ee-4c96-89de-8472ef36ecba")
+	)
+	(symbol
+		(lib_id "robbox-blocks:Wheel_Motor")
+		(at 332.74 20.32 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "f3250491-1f9e-41af-9366-74f2bd0613ca")
+		(property "Reference" "M1"
+			(at 333.64 21.12 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "левое переднее"
+			(at 375.92 24.765 0)
+			(effects
+				(font
+					(size 2.1 2.1)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 332.74 20.32 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 332.74 20.32 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "Мотор-колесо 10″"
+			(at 332.74 20.32 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "M1")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(wire
+		(pts
+			(xy 309.88 25.4) (xy 330.2 25.4)
+		)
+		(stroke
+			(width 0.6)
+			(type solid)
+			(color 90 90 90 1)
+		)
+		(uuid "3370331d-d33a-452b-9978-744e6108f939")
+	)
+	(symbol
+		(lib_id "robbox-blocks:Wheel_Motor")
+		(at 332.74 31.75 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "86ac570c-bb69-4aa2-984f-4a1c488a0258")
+		(property "Reference" "M2"
+			(at 333.64 32.55 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "правое переднее"
+			(at 375.92 36.195 0)
+			(effects
+				(font
+					(size 2.1 2.1)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 332.74 31.75 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 332.74 31.75 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "Мотор-колесо 10″"
+			(at 332.74 31.75 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "M2")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(wire
+		(pts
+			(xy 309.88 36.83) (xy 330.2 36.83)
+		)
+		(stroke
+			(width 0.6)
+			(type solid)
+			(color 90 90 90 1)
+		)
+		(uuid "d21218c9-ec53-470a-967f-14925cfe6264")
+	)
+	(symbol
+		(lib_id "robbox-blocks:Wheel_Motor")
+		(at 332.74 43.18 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "658b8f78-3cbb-4b2f-80bc-b68b6edbcf0b")
+		(property "Reference" "M3"
+			(at 333.64 43.98 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "левое заднее"
+			(at 375.92 47.625 0)
+			(effects
+				(font
+					(size 2.1 2.1)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 332.74 43.18 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 332.74 43.18 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "Мотор-колесо 10″"
+			(at 332.74 43.18 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "M3")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(wire
+		(pts
+			(xy 309.88 48.26) (xy 330.2 48.26)
+		)
+		(stroke
+			(width 0.6)
+			(type solid)
+			(color 90 90 90 1)
+		)
+		(uuid "2189f76a-add6-43d4-bbdc-6e3b62434106")
+	)
+	(symbol
+		(lib_id "robbox-blocks:Wheel_Motor")
+		(at 332.74 54.61 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "e9a44b37-0aba-4869-bd15-c605c2264e72")
+		(property "Reference" "M4"
+			(at 333.64 55.41 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "правое заднее"
+			(at 375.92 59.055 0)
+			(effects
+				(font
+					(size 2.1 2.1)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 332.74 54.61 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 332.74 54.61 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "Мотор-колесо 10″"
+			(at 332.74 54.61 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "M4")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(wire
+		(pts
+			(xy 309.88 59.69) (xy 330.2 59.69)
+		)
+		(stroke
+			(width 0.6)
+			(type solid)
+			(color 90 90 90 1)
+		)
+		(uuid "9377e592-0b7e-4687-91df-8ebcd2f77247")
+	)
+	(wire
+		(pts
+			(xy 193.04 73.66) (xy 208.28 73.66)
+		)
+		(stroke
+			(width 0.7)
+			(type dash)
+			(color 200 0 0 1)
+		)
+		(uuid "09f4f814-e710-4b5b-a96b-527d840c4327")
+	)
+	(wire
+		(pts
+			(xy 208.28 73.66) (xy 208.28 82.55)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "3fcb8434-b2ab-4ccb-9b6f-d32d27cd0390")
+	)
+	(wire
+		(pts
+			(xy 208.28 82.55) (xy 208.28 190.5)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "67aaedb6-c13a-4614-bd0a-1ade53fd6b55")
+	)
+	(wire
+		(pts
+			(xy 208.28 190.5) (xy 208.28 214.63)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "7e5d6614-ed63-4112-b972-33e8bbec6165")
+	)
+	(wire
+		(pts
+			(xy 215.9 114.3) (xy 215.9 196.85)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "9b780558-532f-4845-a55e-75ce922adc15")
+	)
+	(wire
+		(pts
+			(xy 215.9 196.85) (xy 215.9 220.98)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "61978c95-f38a-4651-8cfa-fde0267f4d60")
+	)
+	(junction
+		(at 215.9 114.3)
+		(diameter 1.6)
+		(color 40 40 40 1)
+		(uuid "be879fa1-f008-4f43-9197-70cddfdf9f2e")
+	)
+	(rectangle
+		(start 218.44 72.39)
+		(end 406.4 121.92)
+		(stroke
+			(width 0.35)
+			(type dash)
+			(color 120 120 120 1)
+		)
+		(fill
+			(type none)
+		)
+		(uuid "32aed715-f5e1-4a3e-901a-12240b874f87")
+	)
+	(text "Лезвие 1"
+		(exclude_from_sim no)
+		(at 231.14 73.406 0)
+		(effects
+			(font
+				(size 2.0 2.0)
+				(bold yes)
+			)
+			(justify left top)
+		)
+		(uuid "3c8362f5-0c08-4780-a2fb-e9824ab5d92b")
+	)
+	(symbol
+		(lib_id "robbox-blocks:Blade_XT")
+		(at 231.14 77.47 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "ab9eaf84-98b8-48b5-985b-c2e75c8d3835")
+		(property "Reference" "X3"
+			(at 232.04 78.27 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "XT"
+			(at 236.22 86.36 0)
+			(effects
+				(font
+					(size 1.6 1.6)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 231.14 77.47 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 231.14 77.47 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "XT"
+			(at 231.14 77.47 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "X3")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "robbox-blocks:Blade_XT")
+		(at 231.14 101.6 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "3376191a-46bf-4df8-bbc7-2aa9025318bc")
+		(property "Reference" "X4"
+			(at 232.04 102.4 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "XT"
+			(at 236.22 110.49 0)
+			(effects
+				(font
+					(size 1.6 1.6)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 231.14 101.6 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 231.14 101.6 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "XT"
+			(at 231.14 101.6 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "X4")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(wire
+		(pts
+			(xy 208.28 82.55) (xy 228.6 82.55)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "d8b46942-ed74-443a-80f2-3edc3847bcf2")
+	)
+	(junction
+		(at 208.28 82.55)
+		(diameter 1.6)
+		(color 200 0 0 1)
+		(uuid "4542a5e5-bfb5-4804-8651-03755533c843")
+	)
+	(wire
+		(pts
+			(xy 215.9 90.17) (xy 228.6 90.17)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "1219c1c8-b956-4346-bf16-5e537d87ffc4")
+	)
+	(junction
+		(at 215.9 90.17)
+		(diameter 1.6)
+		(color 40 40 40 1)
+		(uuid "ed899056-010f-4e9e-aa98-17b43024e4ef")
+	)
+	(symbol
+		(lib_id "robbox-blocks:SKMW30G_05")
+		(at 256.54 77.47 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "12dacf64-825f-47de-aeaf-a2487829775a")
+		(property "Reference" "U2"
+			(at 257.44 78.27 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "SKMW30G-05"
+			(at 287.02 80.518 0)
+			(effects
+				(font
+					(size 2.4 2.4)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 256.54 77.47 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 256.54 77.47 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "SKMW30G-05"
+			(at 256.54 77.47 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "U2")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "robbox-blocks:NSD10_48S12")
+		(at 256.54 100.33 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "9e805067-a6ee-43c9-b2b8-58259f2b184a")
+		(property "Reference" "U3"
+			(at 257.44 101.13 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "NSD10-48S12"
+			(at 287.02 103.378 0)
+			(effects
+				(font
+					(size 2.4 2.4)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 256.54 100.33 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 256.54 100.33 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "NSD10-48S12"
+			(at 256.54 100.33 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "U3")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "robbox-blocks:Vision_Power")
+		(at 332.74 77.47 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "976488b7-3738-42b0-8297-4d81f876ee9c")
+		(property "Reference" "A2"
+			(at 333.64 78.27 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "Vision Pi 5"
+			(at 368.3 80.518 0)
+			(effects
+				(font
+					(size 2.4 2.4)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 332.74 77.47 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 332.74 77.47 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "Vision Pi 5"
+			(at 332.74 77.47 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "A2")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "robbox-blocks:Amp_Power")
+		(at 332.74 100.33 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "d3354bec-b410-4e29-9288-1e34df1f6ae1")
+		(property "Reference" "A3"
+			(at 333.64 101.13 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "Усилитель HW-452"
+			(at 368.3 103.378 0)
+			(effects
+				(font
+					(size 2.4 2.4)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 332.74 100.33 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 332.74 100.33 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "Усилитель HW-452"
+			(at 332.74 100.33 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "A3")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(wire
+		(pts
+			(xy 243.84 82.55) (xy 247.65 82.55)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "c15d5d13-b143-418e-afac-737a0adf4109")
+	)
+	(wire
+		(pts
+			(xy 247.65 82.55) (xy 247.65 86.36)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "9b5e7f54-34d2-4772-b240-3f0c48bb7634")
+	)
+	(wire
+		(pts
+			(xy 247.65 86.36) (xy 254.0 86.36)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "971646ed-3609-4cdb-9bc8-1f3c9d5fb8aa")
+	)
+	(wire
+		(pts
+			(xy 247.65 86.36) (xy 247.65 106.68)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "8501a6c9-b4f7-4243-9d2d-61bf0898b88e")
+	)
+	(wire
+		(pts
+			(xy 247.65 106.68) (xy 247.65 109.22)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "7750fee9-1a8c-480d-9092-627d0c090eb8")
+	)
+	(wire
+		(pts
+			(xy 247.65 109.22) (xy 254.0 109.22)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "c4a3d25c-4501-4aa7-8cbe-6e6d7e149721")
+	)
+	(wire
+		(pts
+			(xy 243.84 106.68) (xy 247.65 106.68)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "141513df-0bd8-4652-bc02-3bdf819eb34a")
+	)
+	(junction
+		(at 247.65 86.36)
+		(diameter 1.6)
+		(color 200 0 0 1)
+		(uuid "dbc8b380-664d-499f-aa4f-9cb3cef03e8a")
+	)
+	(junction
+		(at 247.65 106.68)
+		(diameter 1.6)
+		(color 200 0 0 1)
+		(uuid "f05ff0f6-8056-4b26-99b0-9b1335563b1d")
+	)
+	(wire
+		(pts
+			(xy 243.84 90.17) (xy 251.46 90.17)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "89838b34-512f-415a-9fe3-7601ccf8e749")
+	)
+	(wire
+		(pts
+			(xy 251.46 90.17) (xy 251.46 92.71)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "e1fd6fe4-d8ea-4b9d-9e6c-c6880f4b21ab")
+	)
+	(wire
+		(pts
+			(xy 251.46 92.71) (xy 254.0 92.71)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "3543798b-2e05-40ac-9faf-2854dd3a2545")
+	)
+	(wire
+		(pts
+			(xy 251.46 92.71) (xy 251.46 114.3)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "21d87168-fca6-48eb-b6b0-401603f31ce7")
+	)
+	(wire
+		(pts
+			(xy 251.46 114.3) (xy 251.46 115.57)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "632c01fe-0de4-45da-9b39-22bb51d7ab5b")
+	)
+	(wire
+		(pts
+			(xy 251.46 115.57) (xy 254.0 115.57)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "d445c867-1dec-466e-9fae-50d1c3ed4a46")
+	)
+	(wire
+		(pts
+			(xy 243.84 114.3) (xy 251.46 114.3)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "592903f6-d64b-4362-a078-4b865849d899")
+	)
+	(junction
+		(at 251.46 92.71)
+		(diameter 1.6)
+		(color 40 40 40 1)
+		(uuid "f3a45fe6-82a4-4991-97d6-989c1902229c")
+	)
+	(junction
+		(at 251.46 114.3)
+		(diameter 1.6)
+		(color 40 40 40 1)
+		(uuid "b8939ad7-de5c-46b7-8964-323d1cdf139e")
+	)
+	(wire
+		(pts
+			(xy 320.04 86.36) (xy 330.2 86.36)
+		)
+		(stroke
+			(width 0.5)
+			(type solid)
+			(color 220 110 0 1)
+		)
+		(uuid "cfa2407c-87e9-4e06-811c-6ff034a58314")
+	)
+	(wire
+		(pts
+			(xy 320.04 92.71) (xy 330.2 92.71)
+		)
+		(stroke
+			(width 0.4)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "69488603-d9f1-4214-8c05-d9295c6b9cb9")
+	)
+	(wire
+		(pts
+			(xy 320.04 109.22) (xy 330.2 109.22)
+		)
+		(stroke
+			(width 0.5)
+			(type solid)
+			(color 150 0 160 1)
+		)
+		(uuid "e67e2f27-d4ec-442b-a94a-4cab08d46f8f")
+	)
+	(wire
+		(pts
+			(xy 320.04 115.57) (xy 330.2 115.57)
+		)
+		(stroke
+			(width 0.4)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "003d620b-e059-4e4d-9965-a7a5e6a5dbf7")
+	)
+	(rectangle
+		(start 218.44 127.0)
+		(end 406.4 177.8)
+		(stroke
+			(width 0.35)
+			(type dash)
+			(color 120 120 120 1)
+		)
+		(fill
+			(type none)
+		)
+		(uuid "9b28a3e6-2d32-42bc-bbfc-971353a98dbe")
+	)
+	(text "Лезвие 2"
+		(exclude_from_sim no)
+		(at 231.14 128.524 0)
+		(effects
+			(font
+				(size 2.0 2.0)
+				(bold yes)
+			)
+			(justify left top)
+		)
+		(uuid "633e1370-2a1d-41e1-8072-3aa8a50247d0")
+	)
+	(symbol
+		(lib_id "robbox-blocks:Blade_XT")
+		(at 231.14 139.7 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "3545801f-f6b6-44de-a3e7-df2f5426d680")
+		(property "Reference" "X5"
+			(at 232.04 140.5 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "XT"
+			(at 236.22 148.59 0)
+			(effects
+				(font
+					(size 1.6 1.6)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 231.14 139.7 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 231.14 139.7 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "XT"
+			(at 231.14 139.7 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "X5")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(wire
+		(pts
+			(xy 228.6 106.68) (xy 220.98 106.68)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "60a95f1f-a485-43bd-b4ae-55f70c32e2ef")
+	)
+	(wire
+		(pts
+			(xy 220.98 106.68) (xy 220.98 144.78)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "60c17b53-693f-403d-be18-86939088a10e")
+	)
+	(wire
+		(pts
+			(xy 220.98 144.78) (xy 228.6 144.78)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "5e58a46d-1fc0-4eac-bb6c-06fe07c42e08")
+	)
+	(wire
+		(pts
+			(xy 228.6 114.3) (xy 224.79 114.3)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "10a961da-9274-4fea-a398-1bc65b9b0b7b")
+	)
+	(wire
+		(pts
+			(xy 224.79 114.3) (xy 224.79 152.4)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "57a376df-9e66-4b3b-8e45-4ab060e38ca5")
+	)
+	(wire
+		(pts
+			(xy 224.79 152.4) (xy 228.6 152.4)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "46422bca-cb05-424e-a20d-14a9cd5a082c")
+	)
+	(symbol
+		(lib_id "robbox-blocks:NSD10_48S5")
+		(at 256.54 132.08 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "e67139aa-fdbd-4248-a412-02dca9a3e0c1")
+		(property "Reference" "U4"
+			(at 257.44 132.88 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "NSD10-48S5"
+			(at 287.02 135.128 0)
+			(effects
+				(font
+					(size 2.4 2.4)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 256.54 132.08 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 256.54 132.08 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "NSD10-48S5"
+			(at 256.54 132.08 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "U4")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "robbox-blocks:NSD10_48S5")
+		(at 256.54 156.21 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "bffa02be-f72d-42e0-acfd-f220ab35febb")
+		(property "Reference" "U5"
+			(at 257.44 157.01 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "NSD10-48S5"
+			(at 287.02 159.258 0)
+			(effects
+				(font
+					(size 2.4 2.4)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 256.54 156.21 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 256.54 156.21 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "NSD10-48S5"
+			(at 256.54 156.21 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "U5")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "robbox-blocks:Main_Power")
+		(at 332.74 132.08 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "9d66044f-fe59-41b7-9e49-2ab295b628df")
+		(property "Reference" "A4"
+			(at 333.64 132.88 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "Main Pi 5"
+			(at 368.3 135.128 0)
+			(effects
+				(font
+					(size 2.4 2.4)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 332.74 132.08 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 332.74 132.08 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "Main Pi 5"
+			(at 332.74 132.08 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "A4")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "robbox-blocks:Sound_Power")
+		(at 332.74 156.21 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "f0fb2386-c831-4bcd-bba0-f32edbdaacda")
+		(property "Reference" "A5"
+			(at 333.64 157.01 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "Sound Pi 5"
+			(at 368.3 159.258 0)
+			(effects
+				(font
+					(size 2.4 2.4)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 332.74 156.21 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 332.74 156.21 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "Sound Pi 5"
+			(at 332.74 156.21 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "A5")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(wire
+		(pts
+			(xy 243.84 144.78) (xy 247.65 144.78)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "bab944c0-57b5-43ae-ac3b-9c5021e41793")
+	)
+	(wire
+		(pts
+			(xy 254.0 140.97) (xy 247.65 140.97)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "fd0d5d2a-19b3-446a-ad0f-d3f73856818a")
+	)
+	(wire
+		(pts
+			(xy 247.65 140.97) (xy 247.65 144.78)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "535a9b35-340e-4f93-9c42-a6c4ebdb9ae1")
+	)
+	(wire
+		(pts
+			(xy 247.65 144.78) (xy 247.65 165.1)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "3af3c01c-aac2-49b4-a4c1-f408113ecfc3")
+	)
+	(wire
+		(pts
+			(xy 247.65 165.1) (xy 254.0 165.1)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "a31d1d4e-a3a3-4e78-95e1-9c85e9eecb65")
+	)
+	(junction
+		(at 247.65 144.78)
+		(diameter 1.6)
+		(color 200 0 0 1)
+		(uuid "1ca86785-589c-4a53-a43c-e7b5808723c0")
+	)
+	(wire
+		(pts
+			(xy 243.84 152.4) (xy 251.46 152.4)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "b85d4610-6f8c-4a2a-af8e-38f8474a7f4b")
+	)
+	(wire
+		(pts
+			(xy 254.0 147.32) (xy 251.46 147.32)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "e627efb4-a9ac-44bc-beea-75307991c1c3")
+	)
+	(wire
+		(pts
+			(xy 251.46 147.32) (xy 251.46 152.4)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "88bb72c7-e020-425d-90a5-f5c1f7356c16")
+	)
+	(wire
+		(pts
+			(xy 251.46 152.4) (xy 251.46 171.45)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "6fef1f48-091f-49f4-a7e6-cd02351ac6f2")
+	)
+	(wire
+		(pts
+			(xy 251.46 171.45) (xy 254.0 171.45)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "adce81fc-8901-4b4e-ad39-a563f789b6f5")
+	)
+	(junction
+		(at 251.46 152.4)
+		(diameter 1.6)
+		(color 40 40 40 1)
+		(uuid "30400786-86fc-4f95-b985-fa4f3289fd9b")
+	)
+	(wire
+		(pts
+			(xy 320.04 140.97) (xy 330.2 140.97)
+		)
+		(stroke
+			(width 0.5)
+			(type solid)
+			(color 220 110 0 1)
+		)
+		(uuid "c0d76af1-d3c7-4473-a8b0-e8a8f599f09f")
+	)
+	(wire
+		(pts
+			(xy 320.04 147.32) (xy 330.2 147.32)
+		)
+		(stroke
+			(width 0.4)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "e29a2ca2-c24c-4e67-91ef-36c122483213")
+	)
+	(wire
+		(pts
+			(xy 320.04 165.1) (xy 330.2 165.1)
+		)
+		(stroke
+			(width 0.5)
+			(type solid)
+			(color 220 110 0 1)
+		)
+		(uuid "804ad6e6-19e8-4204-a0a7-9c56ccf6204a")
+	)
+	(wire
+		(pts
+			(xy 320.04 171.45) (xy 330.2 171.45)
+		)
+		(stroke
+			(width 0.4)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "04a8e621-b8a3-4c5a-ad2e-6b375ba743c4")
+	)
+	(symbol
+		(lib_id "robbox-blocks:NSD10_48S5")
+		(at 256.54 181.61 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "92a11efd-5007-499d-9d90-98af84f3958d")
+		(property "Reference" "U6"
+			(at 257.44 182.41 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "NSD10-48S5"
+			(at 287.02 184.658 0)
+			(effects
+				(font
+					(size 2.4 2.4)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 256.54 181.61 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 256.54 181.61 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "NSD10-48S5"
+			(at 256.54 181.61 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "U6")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "robbox-blocks:Switch_Power")
+		(at 332.74 181.61 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "5fbbb535-9005-41c9-9e82-51f2d1ffb8b2")
+		(property "Reference" "A6"
+			(at 333.64 182.41 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "Свитч Tenda SG105"
+			(at 368.3 184.658 0)
+			(effects
+				(font
+					(size 2.4 2.4)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 332.74 181.61 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 332.74 181.61 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "Свитч Tenda SG105"
+			(at 332.74 181.61 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "A6")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(wire
+		(pts
+			(xy 208.28 190.5) (xy 254.0 190.5)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "2e3dd1cb-de0d-4c51-b836-130a05deb340")
+	)
+	(junction
+		(at 208.28 190.5)
+		(diameter 1.6)
+		(color 200 0 0 1)
+		(uuid "03602ad8-1776-450f-8b99-4d2895258944")
+	)
+	(wire
+		(pts
+			(xy 215.9 196.85) (xy 254.0 196.85)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "a030ad0f-b620-45aa-99ec-a73a01ffe564")
+	)
+	(junction
+		(at 215.9 196.85)
+		(diameter 1.6)
+		(color 40 40 40 1)
+		(uuid "1c1c4057-9833-4c3a-9fc7-29c882d64b78")
+	)
+	(wire
+		(pts
+			(xy 320.04 190.5) (xy 330.2 190.5)
+		)
+		(stroke
+			(width 0.5)
+			(type solid)
+			(color 220 110 0 1)
+		)
+		(uuid "ce95a679-7717-49be-ae70-65d1aeb5b8a3")
+	)
+	(wire
+		(pts
+			(xy 320.04 196.85) (xy 330.2 196.85)
+		)
+		(stroke
+			(width 0.4)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "6500811b-55f4-44a7-a0c7-39ede5fbefbc")
+	)
+	(symbol
+		(lib_id "robbox-blocks:Buck_5V_30W")
+		(at 256.54 205.74 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "e8f76519-386b-4108-b1a5-d0772ffe6786")
+		(property "Reference" "U7"
+			(at 257.44 206.54 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "Блок 5 В, 30 Вт"
+			(at 287.02 208.788 0)
+			(effects
+				(font
+					(size 2.4 2.4)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 256.54 205.74 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 256.54 205.74 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "Блок 5 В, 30 Вт"
+			(at 256.54 205.74 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "U7")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "robbox-blocks:Lamps_Power")
+		(at 332.74 205.74 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "68c304cb-e3f3-4c7d-b8c4-f2b3eb731881")
+		(property "Reference" "A7"
+			(at 333.64 206.54 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "Лампы: 381 шт."
+			(at 368.3 208.788 0)
+			(effects
+				(font
+					(size 2.4 2.4)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 332.74 205.74 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 332.74 205.74 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "Лампы: 381 шт."
+			(at 332.74 205.74 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "A7")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(wire
+		(pts
+			(xy 208.28 214.63) (xy 254.0 214.63)
+		)
+		(stroke
+			(width 0.7)
+			(type dash)
+			(color 200 0 0 1)
+		)
+		(uuid "158b3d79-4f1f-4ea5-a8de-a9b1aa4f9131")
+	)
+	(wire
+		(pts
+			(xy 215.9 220.98) (xy 254.0 220.98)
+		)
+		(stroke
+			(width 0.7)
+			(type dash)
+			(color 40 40 40 1)
+		)
+		(uuid "ab493436-1688-41fd-b741-b50295f9a615")
+	)
+	(wire
+		(pts
+			(xy 320.04 214.63) (xy 330.2 214.63)
+		)
+		(stroke
+			(width 0.5)
+			(type solid)
+			(color 220 110 0 1)
+		)
+		(uuid "e685cfa4-9544-43f2-8fa1-4d00fb7c9978")
+	)
+	(wire
+		(pts
+			(xy 320.04 220.98) (xy 330.2 220.98)
+		)
+		(stroke
+			(width 0.4)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "a7bea801-daca-4c93-b807-d3517d39e765")
+	)
+	(symbol
+		(lib_id "robbox-blocks:Router_Power")
+		(at 332.74 231.14 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "a8c82d99-2ab5-4960-91ba-3e9036aa8e09")
+		(property "Reference" "A8"
+			(at 333.64 231.94 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "Роутер Cudy WR1200E"
+			(at 368.3 234.188 0)
+			(effects
+				(font
+					(size 2.4 2.4)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 332.74 231.14 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 332.74 231.14 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "Роутер Cudy WR1200E"
+			(at 332.74 231.14 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "A8")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(no_connect
+		(at 330.2 238.76)
+		(uuid "99cde6f6-dd84-4ca0-99cc-53b85259a10e")
+	)
+	(no_connect
+		(at 330.2 245.11)
+		(uuid "469bce77-c132-478e-855d-d8b44a45e36b")
+	)
+	(symbol
+		(lib_id "robbox-blocks:Idle_Fans")
+		(at 15.24 152.4 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "bc1b4be9-ac0f-4dae-8ba9-4084d1327664")
+		(property "Reference" "M5"
+			(at 16.14 153.2 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "2 кулера"
+			(at 45.72 155.448 0)
+			(effects
+				(font
+					(size 2.4 2.4)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 15.24 152.4 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 15.24 152.4 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "2 кулера"
+			(at 15.24 152.4 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "M5")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "robbox-blocks:Idle_Dock")
+		(at 83.82 152.4 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "b2f8a379-81cf-479a-ac60-d8e252e5b90f")
+		(property "Reference" "X6"
+			(at 84.72 153.2 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "Контакты док-станции"
+			(at 114.3 155.448 0)
+			(effects
+				(font
+					(size 2.4 2.4)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 83.82 152.4 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 83.82 152.4 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "Контакты док-станции"
+			(at 83.82 152.4 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(reference "X6")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(text "XT60"
+		(exclude_from_sim no)
+		(at 226.06 21.844 0)
+		(effects
+			(font
+				(size 1.7 1.7)
+			)
+			(justify left top)
+		)
+		(uuid "53738b5f-ef3b-485f-8a7b-f4fe6dd58894")
+	)
+	(text "+36 В"
+		(exclude_from_sim no)
+		(at 197.104 181.61 0)
+		(effects
+			(font
+				(size 1.9 1.9)
+				(color 200 0 0 1)
+			)
+			(justify left top)
+		)
+		(uuid "b8ef8436-e777-43e9-b29d-f66f8ad9a30e")
+	)
+	(text "минус"
+		(exclude_from_sim no)
+		(at 218.44 181.61 0)
+		(effects
+			(font
+				(size 1.9 1.9)
+			)
+			(justify left top)
+		)
+		(uuid "29e4d5c9-6234-4de1-86d1-81fb7e1bc51e")
+	)
+	(text "перемычка между лезвиями"
+		(exclude_from_sim no)
+		(at 227.076 123.19 0)
+		(effects
+			(font
+				(size 1.6 1.6)
+			)
+			(justify left top)
+		)
+		(uuid "4fe3bf92-13ae-4226-ae01-759d48a057e6")
+	)
+	(text "витая пара"
+		(exclude_from_sim no)
+		(at 220.98 209.804 0)
+		(effects
+			(font
+				(size 1.7 1.7)
+			)
+			(justify left top)
+		)
+		(uuid "d55929dd-6276-4b14-974b-2edb209d91e8")
+	)
+	(circle
+		(center 203.2 21.59)
+		(radius 2.6)
+		(stroke
+			(width 0.4)
+			(type solid)
+			(color 210 0 0 1)
+		)
+		(fill
+			(type color)
+			(color 255 255 255 1)
+		)
+		(uuid "4e6e09bf-0bac-4a41-84df-9f17dd6c8d0d")
+	)
+	(text "1"
+		(exclude_from_sim no)
+		(at 203.2 21.59 0)
+		(effects
+			(font
+				(size 2.6 2.6)
+				(bold yes)
+				(color 210 0 0 1)
+			)
+		)
+		(uuid "3b8ad49c-649a-4ada-88ce-b1000e5ba7ed")
+	)
+	(circle
+		(center 203.2 67.31)
+		(radius 2.6)
+		(stroke
+			(width 0.4)
+			(type solid)
+			(color 210 0 0 1)
+		)
+		(fill
+			(type color)
+			(color 255 255 255 1)
+		)
+		(uuid "c023ee7d-9994-4fcd-8ce3-6e8c71eeb905")
+	)
+	(text "1"
+		(exclude_from_sim no)
+		(at 203.2 67.31 0)
+		(effects
+			(font
+				(size 2.6 2.6)
+				(bold yes)
+				(color 210 0 0 1)
+			)
+		)
+		(uuid "13196357-188b-4580-980a-d6505881cc4e")
+	)
+	(circle
+		(center 106.68 86.36)
+		(radius 2.6)
+		(stroke
+			(width 0.4)
+			(type solid)
+			(color 210 0 0 1)
+		)
+		(fill
+			(type color)
+			(color 255 255 255 1)
+		)
+		(uuid "05920457-e14d-4e43-b689-97fdbcd25d7b")
+	)
+	(text "2"
+		(exclude_from_sim no)
+		(at 106.68 86.36 0)
+		(effects
+			(font
+				(size 2.6 2.6)
+				(bold yes)
+				(color 210 0 0 1)
+			)
+		)
+		(uuid "60640820-ec69-4b9f-b932-e631c7641c8c")
+	)
+	(circle
+		(center 323.85 237.49)
+		(radius 2.6)
+		(stroke
+			(width 0.4)
+			(type solid)
+			(color 210 0 0 1)
+		)
+		(fill
+			(type color)
+			(color 255 255 255 1)
+		)
+		(uuid "4b402830-3db0-4ec6-a9ac-9a51710c04a9")
+	)
+	(text "3"
+		(exclude_from_sim no)
+		(at 323.85 237.49 0)
+		(effects
+			(font
+				(size 2.6 2.6)
+				(bold yes)
+				(color 210 0 0 1)
+			)
+		)
+		(uuid "6f1f101d-838a-47a8-9e57-40171122fbe4")
+	)
+	(circle
+		(center 242.57 208.026)
+		(radius 2.6)
+		(stroke
+			(width 0.4)
+			(type solid)
+			(color 210 0 0 1)
+		)
+		(fill
+			(type color)
+			(color 255 255 255 1)
+		)
+		(uuid "5bf1f160-a69c-4aed-8dc6-d2fbbf514d26")
+	)
+	(text "4"
+		(exclude_from_sim no)
+		(at 242.57 208.026 0)
+		(effects
+			(font
+				(size 2.6 2.6)
+				(bold yes)
+				(color 210 0 0 1)
+			)
+		)
+		(uuid "3c79447f-7f0a-429e-b54b-192b367ad6fb")
+	)
+	(circle
+		(center 91.44 97.028)
+		(radius 2.6)
+		(stroke
+			(width 0.4)
+			(type solid)
+			(color 210 0 0 1)
+		)
+		(fill
+			(type color)
+			(color 255 255 255 1)
+		)
+		(uuid "753e63df-9775-4925-a24c-3a7a27cfb5ec")
+	)
+	(text "5"
+		(exclude_from_sim no)
+		(at 91.44 97.028 0)
+		(effects
+			(font
+				(size 2.6 2.6)
+				(bold yes)
+				(color 210 0 0 1)
+			)
+		)
+		(uuid "6588de06-0b03-4bcc-b57c-45d36c129d28")
+	)
+	(text "ВОПРОСЫ ТОВАРИЩУ ШИФУ"
+		(exclude_from_sim no)
+		(at 15.24 181.61 0)
+		(effects
+			(font
+				(size 2.6 2.6)
+				(bold yes)
+				(color 210 0 0 1)
+			)
+			(justify left top)
+		)
+		(uuid "59540d48-b782-4912-a73a-4609c3c3657f")
+	)
+	(circle
+		(center 18.288 194.056)
+		(radius 2.6)
+		(stroke
+			(width 0.4)
+			(type solid)
+			(color 210 0 0 1)
+		)
+		(fill
+			(type color)
+			(color 255 255 255 1)
+		)
+		(uuid "d2b4ff39-fa6f-4a62-87d1-684e8180411d")
+	)
+	(text "1"
+		(exclude_from_sim no)
+		(at 18.288 194.056 0)
+		(effects
+			(font
+				(size 2.6 2.6)
+				(bold yes)
+				(color 210 0 0 1)
+			)
+		)
+		(uuid "ac936a9f-8afa-4b8b-83e1-e3808b8b52e7")
+	)
+	(text "Какое реле что включает: одно — моторы, другое — электронику?\nИли оба стоят в одну линию?"
+		(exclude_from_sim no)
+		(at 24.384 191.77 0)
+		(effects
+			(font
+				(size 2.2 2.2)
+			)
+			(justify left top)
+		)
+		(uuid "3e56e5e8-30ba-4d05-984d-dc30739fcec1")
+	)
+	(circle
+		(center 18.288 205.994)
+		(radius 2.6)
+		(stroke
+			(width 0.4)
+			(type solid)
+			(color 210 0 0 1)
+		)
+		(fill
+			(type color)
+			(color 255 255 255 1)
+		)
+		(uuid "552cf16d-b4ec-4bc0-bae7-200abddf6fa4")
+	)
+	(text "2"
+		(exclude_from_sim no)
+		(at 18.288 205.994 0)
+		(effects
+			(font
+				(size 2.6 2.6)
+				(bold yes)
+				(color 210 0 0 1)
+			)
+		)
+		(uuid "e4a30d2e-6ab3-4c06-8d23-e3cda74eb527")
+	)
+	(text "Есть ли где-нибудь предохранитель? На видео не нашёл\nни одного — ни у батарей, ни у лезвий."
+		(exclude_from_sim no)
+		(at 24.384 203.708 0)
+		(effects
+			(font
+				(size 2.2 2.2)
+			)
+			(justify left top)
+		)
+		(uuid "0f17f7e2-205a-4b24-9728-1161c08e04aa")
+	)
+	(circle
+		(center 18.288 217.932)
+		(radius 2.6)
+		(stroke
+			(width 0.4)
+			(type solid)
+			(color 210 0 0 1)
+		)
+		(fill
+			(type color)
+			(color 255 255 255 1)
+		)
+		(uuid "c24ebf59-c518-44d2-82f2-ca9b3502c703")
+	)
+	(text "3"
+		(exclude_from_sim no)
+		(at 18.288 217.932 0)
+		(effects
+			(font
+				(size 2.6 2.6)
+				(bold yes)
+				(color 210 0 0 1)
+			)
+		)
+		(uuid "03ae9b4d-9f1b-4970-9832-1494982c7d1c")
+	)
+	(text "Чем питается роутер? По паспорту ему нужны 12 В или 5 В."
+		(exclude_from_sim no)
+		(at 24.384 215.646 0)
+		(effects
+			(font
+				(size 2.2 2.2)
+			)
+			(justify left top)
+		)
+		(uuid "d3c38b14-e208-42c7-b136-b499c518d457")
+	)
+	(circle
+		(center 18.288 226.314)
+		(radius 2.6)
+		(stroke
+			(width 0.4)
+			(type solid)
+			(color 210 0 0 1)
+		)
+		(fill
+			(type color)
+			(color 255 255 255 1)
+		)
+		(uuid "a4aea703-a05f-494b-89c4-f13f5151d590")
+	)
+	(text "4"
+		(exclude_from_sim no)
+		(at 18.288 226.314 0)
+		(effects
+			(font
+				(size 2.6 2.6)
+				(bold yes)
+				(color 210 0 0 1)
+			)
+		)
+		(uuid "a07517ed-9032-47fc-8f0f-35816fcce222")
+	)
+	(text "В чёрной коробочке под крышкой блок 5 В для ламп?\nК нему приходят 36 В?"
+		(exclude_from_sim no)
+		(at 24.384 224.028 0)
+		(effects
+			(font
+				(size 2.2 2.2)
+			)
+			(justify left top)
+		)
+		(uuid "182c09fd-b880-402c-9eb5-b49350df5efc")
+	)
+	(circle
+		(center 18.288 238.252)
+		(radius 2.6)
+		(stroke
+			(width 0.4)
+			(type solid)
+			(color 210 0 0 1)
+		)
+		(fill
+			(type color)
+			(color 255 255 255 1)
+		)
+		(uuid "83ca5d31-0d41-4001-b8da-0e006f933434")
+	)
+	(text "5"
+		(exclude_from_sim no)
+		(at 18.288 238.252 0)
+		(effects
+			(font
+				(size 2.6 2.6)
+				(bold yes)
+				(color 210 0 0 1)
+			)
+		)
+		(uuid "aa58a48f-8375-49e0-b08c-9f9d8239aaa5")
+	)
+	(text "Разъём зарядки соединён с батареями напрямую, мимо реле?"
+		(exclude_from_sim no)
+		(at 24.384 235.966 0)
+		(effects
+			(font
+				(size 2.2 2.2)
+			)
+			(justify left top)
+		)
+		(uuid "c6c9cd73-fd4e-4b84-a018-8108ce05a4ed")
+	)
+	(text "Линии"
+		(exclude_from_sim no)
+		(at 213.36 236.22 0)
+		(effects
+			(font
+				(size 2.2 2.2)
+				(bold yes)
+			)
+			(justify left top)
+		)
+		(uuid "763c5496-c731-49a6-abce-327669089a41")
+	)
+	(polyline
+		(pts
+			(xy 213.36 243.586) (xy 228.6 243.586)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 200 0 0 1)
+		)
+		(uuid "7ed251b7-2d62-4091-8f65-171d92c5369c")
+	)
+	(text "+36 В (батарея, до 42 В)"
+		(exclude_from_sim no)
+		(at 230.632 243.586 0)
+		(effects
+			(font
+				(size 1.9 1.9)
+			)
+			(justify left)
+		)
+		(uuid "057d74d5-53c2-4841-b06d-15ef28868918")
+	)
+	(polyline
+		(pts
+			(xy 213.36 249.428) (xy 228.6 249.428)
+		)
+		(stroke
+			(width 0.7)
+			(type solid)
+			(color 40 40 40 1)
+		)
+		(uuid "4dedd17b-a81d-4941-8bbd-d1e7e5e30d21")
+	)
+	(text "минус батареи"
+		(exclude_from_sim no)
+		(at 230.632 249.428 0)
+		(effects
+			(font
+				(size 1.9 1.9)
+			)
+			(justify left)
+		)
+		(uuid "cacc8a54-cce0-4a68-a84e-4d3723d3d730")
+	)
+	(polyline
+		(pts
+			(xy 213.36 255.27) (xy 228.6 255.27)
+		)
+		(stroke
+			(width 0.5)
+			(type solid)
+			(color 220 110 0 1)
+		)
+		(uuid "ca9c1cdc-d816-4701-b395-9366e4e220ad")
+	)
+	(text "+5 В"
+		(exclude_from_sim no)
+		(at 230.632 255.27 0)
+		(effects
+			(font
+				(size 1.9 1.9)
+			)
+			(justify left)
+		)
+		(uuid "0ce108da-7daf-4e70-aee2-753741b51a23")
+	)
+	(polyline
+		(pts
+			(xy 213.36 261.112) (xy 228.6 261.112)
+		)
+		(stroke
+			(width 0.5)
+			(type solid)
+			(color 150 0 160 1)
+		)
+		(uuid "2e3801d5-37c0-40d4-9ca5-40a82dc3fd58")
+	)
+	(text "+12 В"
+		(exclude_from_sim no)
+		(at 230.632 261.112 0)
+		(effects
+			(font
+				(size 1.9 1.9)
+			)
+			(justify left)
+		)
+		(uuid "4d7c4cf9-7519-4c8b-b255-f9e572c24e2f")
+	)
+	(polyline
+		(pts
+			(xy 213.36 266.954) (xy 228.6 266.954)
+		)
+		(stroke
+			(width 0.6)
+			(type solid)
+			(color 90 90 90 1)
+		)
+		(uuid "466a753e-ecc6-4076-80ae-409ad69457db")
+	)
+	(text "кабель мотор-колеса"
+		(exclude_from_sim no)
+		(at 230.632 266.954 0)
+		(effects
+			(font
+				(size 1.9 1.9)
+			)
+			(justify left)
+		)
+		(uuid "819b6823-99ca-48b0-8b4f-32abd8b384ff")
+	)
+	(polyline
+		(pts
+			(xy 213.36 272.796) (xy 228.6 272.796)
+		)
+		(stroke
+			(width 0.7)
+			(type dash)
+			(color 200 0 0 1)
+		)
+		(uuid "9a56d6fe-a4e7-4162-a2bb-771fda7b5fd8")
+	)
+	(text "догадка: на видео не видно"
+		(exclude_from_sim no)
+		(at 230.632 272.796 0)
+		(effects
+			(font
+				(size 1.9 1.9)
+			)
+			(justify left)
+		)
+		(uuid "df1c5b39-3cd6-444c-994d-ddb6f0d6ac3b")
+	)
+	(sheet
+		(at 152.4 146.05)
+		(size 45.72 7.62)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(stroke
+			(width 0.3)
+			(type solid)
+		)
+		(fill
+			(color 245 250 255 1)
+		)
+		(uuid "20dafdfa-e88f-4d03-a764-74ef831b710b")
+		(property "Sheetname" "Лист 2. Данные и сигналы"
+			(at 152.4 145.35 0)
+			(effects
+				(font
+					(size 1.9 1.9)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Sheetfile" "robbox-wiring-signals.kicad_sch"
+			(at 153.67 147.05 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(page "2")
+				)
+			)
+		)
+	)
+	(sheet
+		(at 152.4 158.75)
+		(size 45.72 7.62)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(stroke
+			(width 0.3)
+			(type solid)
+		)
+		(fill
+			(color 245 250 255 1)
+		)
+		(uuid "7f0a00cf-60eb-46f2-a276-fd15dd5f83b6")
+		(property "Sheetname" "Лист 3. Как предлагаю"
+			(at 152.4 158.05 0)
+			(effects
+				(font
+					(size 1.9 1.9)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Sheetfile" "robbox-wiring-proposal.kicad_sch"
+			(at 153.67 159.75 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(page "3")
+				)
+			)
+		)
+	)
+	(sheet
+		(at 152.4 171.45)
+		(size 45.72 7.62)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(stroke
+			(width 0.3)
+			(type solid)
+		)
+		(fill
+			(color 245 250 255 1)
+		)
+		(uuid "9d2ddd0d-6aa5-4791-847f-24252d01f44a")
+		(property "Sheetname" "Лист 4. Хаб и станция"
+			(at 152.4 170.75 0)
+			(effects
+				(font
+					(size 1.9 1.9)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Sheetfile" "robbox-wiring-hub.kicad_sch"
+			(at 153.67 172.45 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(instances
+			(project "robbox-wiring"
+				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+					(page "4")
+				)
+			)
+		)
+	)
+	(sheet_instances
+		(path "/"
+			(page "1")
+		)
+	)
+)
