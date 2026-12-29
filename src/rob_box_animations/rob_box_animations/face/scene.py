@@ -19,6 +19,7 @@ from led_matrix_effects import lamps as R
 
 from . import effects as E
 from .face import FPS, Frame
+from .voice import VoiceNow
 
 
 @dataclass(frozen=True)
@@ -29,8 +30,10 @@ class FaceContext:
     gaze_deg: Optional[float] = None
     #: mouth openness 0..1 from the speech or choir envelope, the vowel already in it; None = the scene's own animation
     mouth_level: Optional[float] = None
-    #: width of the lips of that vowel, 0 «у» .. 1 «и» (``talk.VOWELS``)
+    #: width of the lips of that vowel, 0 «у» .. 1 «и» (``voice.VOWELS``)
     mouth_wide: float = 0.5
+    #: phrase and accent of the voice at this moment: the eyes of a talking face act by them (``talk.Acting``)
+    voice: VoiceNow = VoiceNow()
     #: levels of the playing music by band, bass first, 0..1; None = nobody measures them
     bands: Optional[Tuple[float, ...]] = None
     #: tempo of the playing track
@@ -50,6 +53,8 @@ class FaceContext:
     face: Optional[Mapping[str, str]] = None
     #: доля уровня фона 0..1 — волна темы вайба (#6099, шаг 3); None — фон в полную силу
     bg_gain: Optional[float] = None
+    #: фон вайба не заходит на рот: губы говорят на чёрном
+    clear_mouth: bool = False
     #: подъём нижних век на протяжной ноте хора, 0..1
     choir_squint: float = 0.0
 
@@ -101,7 +106,8 @@ def finish(f: Frame, t: float, ctx: FaceContext, *, music: bool = False) -> Fram
     if ctx.tint is not None:
         k = np.asarray(ctx.tint, dtype=float)
         f.eye_l, f.eye_r, f.mouth = f.eye_l * k, f.eye_r * k, f.mouth * k
-    return E.layers(f, t, ctx.face, beats=beats, level=ctx.mouth_level, gain=ctx.bg_gain, music=music, bands=ctx.bands)
+    return E.layers(f, t, ctx.face, beats=beats, level=ctx.mouth_level, gain=ctx.bg_gain, music=music, bands=ctx.bands,
+                    clear_mouth=ctx.clear_mouth)
 
 
 class Scene:

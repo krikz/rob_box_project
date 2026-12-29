@@ -23,7 +23,7 @@ T0 = 1_800_000_000.0
 # rob_box_project#4932), а не файл тестов копии ядра в чекауте.
 CASES = json.loads(face_scene.CASES_FILE.read_text(encoding='utf-8'))
 #: Значения слотов, что и есть «как у покоя»: от пустой сцены не отличаются.
-SAME_AS_BASE = {('eyes', 'open'), ('gaze', 'speaker'), ('gaze', 'wander'), ('blink', 'normal'), ('mouth', 'flat'), ('mouth', 'talk'),
+SAME_AS_BASE = {('eyes', 'open'), ('gaze', 'speaker'), ('gaze', 'wander'), ('blink', 'normal'), ('mouth', 'talk'),
                 ('tempo', 'normal'), ('rear', 'markers'), ('bg', 'none')}
 
 
@@ -131,6 +131,25 @@ def test_shades_use_the_one_sunglasses_sprite_not_a_copy():
     d.apply_face({'eyes': 'shades'}, 30.0, T0 + 8.0)
     f = [d.tick(T0 + 8.0 + i / 25.0) for i in range(30)][-1]
     assert (f.eye_l.sum(axis=2) > 0).sum() == sum(ch != '.' for row in SHADES_L for ch in row)
+
+
+def _corners(slots):
+    """Насколько высоко стоят концы линии рта: средняя строка левого и правого края против середины, + это вверх."""
+    d = awake()
+    d.apply_face(slots, 30.0, T0 + 8.0)
+    light = [d.tick(T0 + 8.0 + i / 25.0) for i in range(20)][-1].mouth.max(axis=2)
+    lit = np.flatnonzero(light.max(axis=0) > 5)
+    height = [float((light[:, x] * np.arange(5)).sum() / light[:, x].sum()) for x in (lit[0], 12, lit[-1])]
+    return height[1] - height[0], height[1] - height[2]
+
+
+def test_mouth_at_rest_smiles_a_little_flat_is_straight_and_shades_come_with_a_smirk():
+    """29.12.2026: снятые камерой подряд, лица были весёлые, а покой — строгая черта."""
+    left, right = _corners({'eyes': 'wide'})
+    assert 0.8 < left < 1.2 and 0.8 < right < 1.2                    # оба уголка на светодиод выше
+    assert _corners({'mouth': 'flat'}) == pytest.approx((0.0, 0.0), abs=0.05)
+    left, right = _corners({'eyes': 'shades'})
+    assert abs(left) < 0.2 and right > 0.6                            # один
 
 
 def test_rear_slot_sets_the_rear_theme_for_the_scene_duration_and_names_exist():

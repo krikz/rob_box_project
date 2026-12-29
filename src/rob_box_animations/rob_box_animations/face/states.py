@@ -27,6 +27,8 @@ from .face import (EYE, EYE_MASK, Eye, Frame,
 
 #: Lips at rest: a short calm line, a little dimmer than the eyes.
 REST = Mouth(bright=0.75)
+#: Lips of a robot in a good mood that does nothing: the corners are one LED up, a shade of a smile.
+CALM = Mouth(wide=0.68, smile=1.2, bright=0.75)
 
 
 def put_face(f: Frame, el: Eye, er: Eye, m: Mouth = REST):
@@ -62,7 +64,7 @@ def idle_stare(ticks, seed=1, T=16.0):
             gx = gaze_px(ticks.ctx.gaze_deg) + gx * 0.25
         e = blinked(looking(gx, gy), t, blinks)
         f = Frame()
-        put_face(f, e, e, replace(REST, smirk=smirk(t)))
+        put_face(f, e, e, replace(CALM, smirk=smirk(t)))
         yield f
 
 
@@ -102,7 +104,7 @@ def listening(ticks, seed=3, T=9.0):
         gx = target(t) if ticks.ctx.gaze_deg is None else gaze_px(ticks.ctx.gaze_deg)
         e = blinked(Eye(top=perk(t) + 1.4 * nod, gx=gx + jitter, gy=-0.4), t, blinks)
         f = Frame()
-        put_face(f, e, e)
+        put_face(f, e, e, CALM)
         yield f
 
 
@@ -407,11 +409,10 @@ def equalizer(f, ticks, t, bpm):
     draw_bars(f.mouth, ticks.ctx.bands or imagined_bands(t, bpm))
 
 
-def _singing(t, ctx, blinks, looks) -> Frame:
-    """The robot itself sings: lips by the voice, on a long loud note the eyes close with pleasure."""
+def _singing(t, ctx, singer) -> Frame:
+    """The robot itself sings: lips and eyes by the voice, on a long loud note the eyes close with pleasure."""
     f = Frame()
-    gx, gy = gaze_at(looks, t)
-    e = blinked(looking(gx, gy, arc=ease_io(ctx.choir_squint)), t, blinks)
+    e = singer.eye(t, ctx.voice, ctx.mouth_level or 0.0, Eye(top=TK.LID, arc=ease_io(ctx.choir_squint)))
     put_face(f, e, e, TK.lips(ctx.mouth_level or 0.0, ctx.mouth_wide))
     return f
 
@@ -432,9 +433,7 @@ VOICE_CHANGE_S = 0.24
 
 
 def music_groove(ticks, seed=14, T=8.0, bpm=118):
-    rng = random.Random(seed)
-    blinks = schedule_blinks(rng, T, 3.0, 5.5, 0.0)
-    looks = schedule_saccades(rng, T, every=(1.8, 3.6), rx=1.0, ry=0.5)
+    singer = TK.Acting(random.Random(seed), T)
     voice, last = None, 0.0                 # share of the singing face; None until the first frame
     for t in ticks:
         bpm_, tb = beat_time(ticks, t, bpm)
@@ -442,7 +441,7 @@ def music_groove(ticks, seed=14, T=8.0, bpm=118):
         step = (t - last) / VOICE_CHANGE_S
         voice = float(sings) if voice is None else clamp(voice + (step if sings else -step), 0.0, 1.0)
         last = t
-        f = _singing(t, ticks.ctx, blinks, looks) if voice > 0 else _grooving(ticks, tb, bpm_)
+        f = _singing(t, ticks.ctx, singer) if voice > 0 else _grooving(ticks, tb, bpm_)
         if 0 < voice < 1:
             other = _grooving(ticks, tb, bpm_)
             for panel in ('eye_l', 'eye_r', 'mouth'):
@@ -597,13 +596,14 @@ def _s(fn, period, group, title, note, **kwargs):
 
 #: Every scene the face can show: name -> generator, length of one pass, lab metadata.
 SCENES = {
-    'idle_stare': _s(idle_stare, 16.0, 'idle', 'Покой · «взгляд»', 'моргания 2–6 с, двойные, живой взгляд, осмотр, ухмылка; смотрит на говорящего по DOA'),
+    'idle_stare': _s(idle_stare, 16.0, 'idle', 'Покой · «взгляд»', 'чуть улыбается; моргания 2–6 с, двойные, живой взгляд, осмотр, ухмылка; смотрит на говорящего по DOA'),
     'idle_bored': _s(idle_bored, 14.0, 'idle', 'Покой · «скучно»', 'через минуту тишины: веки ниже, зевок'),
     'listening': _s(listening, 9.0, 'listening', 'Слушает', 'веки поднимаются, зрачки на говорящего (DOA), кивок'),
     'thinking_teeth': _s(thinking_teeth, 8.0, 'thinking', 'Думает · «огонёк»', 'огонёк бежит по губам туда и обратно, прищур'),
     'thinking_orbit': _s(thinking_orbit, 8.0, 'thinking', 'Думает · «орбита»', 'зрачки по кругу, губы наискось «хмм»'),
     'talk': _s(TK.talking, 10.0, 'talking', 'Говорит',
-               'губы по гласным: «а» широко, «о» кругло, «у» трубочкой, «и» растянуто, «м» сомкнуты; глаза на собеседнике'),
+               'губы по гласным: «а» широко, «о» кругло, «у» трубочкой, «и» растянуто, «м» сомкнуты; веки вверх на ударении, '
+               'моргает в конце фразы'),
     'talk_happy': _s(TK.talking, 10.0, 'talking', 'Говорит · радостно', 'глаза ^^, губы улыбаются', mood='happy'),
     'happy': _s(happy, 6.0, 'emotion', 'Радость', 'глаза ^^, смеётся'),
     'in_love': _s(in_love, 6.0, 'emotion', 'Влюблён', 'сердца вместо глаз, бьются в такт треку'),
