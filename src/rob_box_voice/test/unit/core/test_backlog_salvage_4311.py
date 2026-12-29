@@ -99,11 +99,12 @@ def test_n903_retry_with_empty_arguments_runs_the_first_answers_actions_without_
     """Повтор отдал пустые аргументы (``bad_json``) — ход получает действия первого ответа, речи нет.
 
     С #5020 первый ответ n903 (речь + ``play_sound`` + мигалка) уже валиден и повтора не просит.
-    Подхват salvage проверяем на громком ``set_music_volume``: речь рядом с ним по-прежнему нарушение,
+    Подхват salvage проверяем на громком ``set_music_volume``: речь о другом рядом с ним по-прежнему нарушение,
     пустой повтор отдаёт его действие без речи. (``stop_music`` с ядра 0.7.364 не годится: о его исходе говорит
-    код, и слова рядом с ним уходят в ``dropped`` без повтора — ``knowledge.SPOKEN_OUTCOME_TOOLS``.)
+    код, и слова рядом с ним уходят в ``dropped`` без повтора — ``knowledge.SPOKEN_OUTCOME_TOOLS``; с 0.7.378 так же
+    уходят и слова о самой громкости — ``knowledge.KNOB_WORDS``.)
     """
-    loud = {"actions": [{"tool": "set_music_volume", "args": {"action": "quieter"}}], "speech": "Делаю тише."}
+    loud = {"actions": [{"tool": "set_music_volume", "args": {"action": "quieter"}}], "speech": "Стою."}
     out, requests, log = _answer(_reply(loud), _reply({}))
     assert len(requests) == 2 and isinstance(out.command, Invalid) and out.command.reason == "bad_json"
     assert _actions(out) == ["set_music_volume"]

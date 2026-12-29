@@ -179,7 +179,8 @@ class SetVolumeTool(MCPTool):
         data = {"old_volume": current_volume, "new_volume": new_volume, "percent": new_pct}
         if abs(new_volume - current_volume) < 0.1:
             edge = {"louder": "Громкость уже максимальная", "quieter": "Громкость уже минимальная"}
-            return MCPToolResult(success=True, data=data,
+            # причина - диалогу: он скажет «Громче уже некуда», а не «Говорю громче» без перемены
+            return MCPToolResult(success=True, data={**data, "reason": VOICE_STEP_AT_LIMIT},
                                  message=edge.get(action, f"Громкость голоса уже {new_pct}%"))
         error = self._apply_db(new_volume)
         if error is not None:

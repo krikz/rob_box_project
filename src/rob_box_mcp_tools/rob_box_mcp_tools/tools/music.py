@@ -14,7 +14,7 @@ music.py - музыкальные тулы вокруг движка v2 (ADR-014
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
-from rob_box_dialog.knowledge import ORDER_CANCELLED_FIELD
+from rob_box_dialog.knowledge import ORDER_CANCELLED_FIELD, VOICE_STEP_AT_LIMIT
 from rob_box_music.works import key_slot
 
 from ..engine import master_gain as mg
@@ -306,6 +306,10 @@ VOLUME_FAIL_WHY: Dict[str, str] = {
 }
 
 
+#: Уровни фейдера ближе этого - тот же уровень: ручка на пределе или уже так стоит.
+SAME_GAIN = 1e-3
+
+
 def volume_fail_text(outcome: "mg.GainOutcome") -> str:
     """Честная фраза отказа: «Не получилось поменять громкость музыки (причина).» - ни старого, ни нового процента."""
     why = VOLUME_FAIL_WHY.get(outcome.reason, outcome.reason or outcome.status)
@@ -315,7 +319,7 @@ def volume_fail_text(outcome: "mg.GainOutcome") -> str:
 def volume_ok_text(before: float, after: float, max_gain: float) -> str:
     """Фраза подтверждённого уровня: «X% → Y%» или «не изменилась» (предел фейдера / уже такая)."""
     pct = round(after / max_gain * 100)
-    if abs(after - before) < 1e-3:
+    if abs(after - before) < SAME_GAIN:
         edge = "максимальная" if after >= max_gain else "уже такая"
         return f"Громкость музыки не изменилась ({edge}, {pct}%)"
     return f"Громкость музыки: {round(before / max_gain * 100)}% → {pct}%"
@@ -330,6 +334,8 @@ def volume_result(outcome: "mg.GainOutcome", before: float, max_gain: float) -> 
         return MCPToolResult(success=False, data=data, error=text, message=text)
     after = float(outcome.confirmed)  # type: ignore[arg-type]
     data = {**base, "applied": True, "new_gain": round(after, 3), "percent": round(after / max_gain * 100)}
+    if abs(after - before) < SAME_GAIN:  # диалогу: «Громче музыку уже не сделать», а не «Сделал музыку громче»
+        data["reason"] = VOICE_STEP_AT_LIMIT
     return MCPToolResult(success=True, data=data, message=volume_ok_text(before, after, max_gain))
 
 
