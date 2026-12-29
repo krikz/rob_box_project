@@ -15,7 +15,7 @@
 | Студия канала: как устроена и как чинить | [runbooks/channel-studio.md](runbooks/channel-studio.md) — раз в сутки собирает материал, черновики Шифу на кнопку (#4492) |
 | Что за робот, быстрый старт | [README.md](../README.md), [guides/QUICK_START.md](guides/QUICK_START.md) |
 | Как устроена система целиком: платы, службы, топики, потоки данных | [architecture/SYSTEM_OVERVIEW.md](architecture/SYSTEM_OVERVIEW.md) |
-| Железо, батарея, схема проводки, сеть, три узла (Main / Vision / Sound Pi) | [architecture/HARDWARE.md](architecture/HARDWARE.md), [architecture/wiring/](architecture/wiring/README.md), [architecture/NETWORK_TOPOLOGY.md](architecture/NETWORK_TOPOLOGY.md) |
+| Железо, батарея, схема проводки, модель корпуса, сеть, три узла (Main / Vision / Sound Pi) | [architecture/HARDWARE.md](architecture/HARDWARE.md), [architecture/wiring/](architecture/wiring/README.md), [architecture/cad/](architecture/cad/README.md), [architecture/NETWORK_TOPOLOGY.md](architecture/NETWORK_TOPOLOGY.md) |
 | Как устроен диалог v2 целиком: микрофон → адресация → ход → речь → динамик | [architecture/dialog-v2-overview.md](architecture/dialog-v2-overview.md) |
 | Голос и слух робота: кто распознаёт, кто говорит, как добавить голос | [src/rob_box_voice/README.md](../src/rob_box_voice/README.md) |
 | Почему сделано так | [adr/](adr/) — решения |
