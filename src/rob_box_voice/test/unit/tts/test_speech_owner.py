@@ -424,6 +424,54 @@ def test_at_waits_until_moment_minus_output_latency(setup):
     assert "started" in _kinds(node)
 
 
+def _real_clock(node):
+    """Часы ноды идут: проверяем, когда запись включилась на самом деле."""
+    now = types.SimpleNamespace(to_msg=TIME)
+    node.get_clock = lambda: types.SimpleNamespace(
+        now=lambda: types.SimpleNamespace(nanoseconds=time.time_ns(), to_msg=now.to_msg))
+
+
+def _begins(node):
+    """Обещанный ``started`` момент начала записи в колонке."""
+    env = node.pubs["/voice/speech/envelope"].sent[-1]
+    return env.t0.sec + env.t0.nanosec / 1e9
+
+
+def test_the_first_word_falls_on_at_not_the_silence_before_it(setup):
+    """A19, 29.12.2026: впереди у MiniMax 0,3–0,4 с тишины. Начало записи на доле — первое слово позже неё."""
+    node, owner, _ = setup
+    _real_clock(node)
+    tone = np.sin(2 * np.pi * 400 * np.arange(8000) / 16000).astype(np.float32) * 0.3
+    audio = np.concatenate([np.zeros(4800, dtype=np.float32), tone])  # 0,3 с тишины
+    at = time.time() + 0.75
+    owner.admit(_chunk(at=at), "s")
+    assert owner.started("s", np.column_stack([audio, audio]), 16000)
+    assert _begins(node) + 0.3 == pytest.approx(at, abs=0.06)
+
+
+def test_the_adapter_says_where_the_bar_of_its_verse_is(setup):
+    """Куплет Химеры сам стоит на сетке: начало записи — начало такта, даже когда поёт она со второй доли."""
+    node, owner, _ = setup
+    _real_clock(node)
+    late = np.concatenate([np.zeros(8000, dtype=np.float32), np.full(8000, 0.3, dtype=np.float32)])
+    at = time.time() + 0.4
+    owner.admit(_chunk(at=at), "s")
+    owner.synthesized("s", 1.0, {"used_provider": "chimera", "result": {"downbeat_s": 0.0}}, None)
+    assert owner.started("s", late, 16000)
+    assert _begins(node) == pytest.approx(at, abs=0.05)
+
+
+def test_lips_are_counted_before_the_wait_not_instead_of_the_beat(setup, monkeypatch):
+    """Губы куплета на 16 с считаются на плате 65 мс; после ожидания голос опаздывал на такт на столько же."""
+    node, owner, _ = setup
+    _real_clock(node)
+    monkeypatch.setattr(so, "mouth", lambda *_args: (time.sleep(0.2), ([0.1], [1], 0))[1])
+    at = time.time() + 0.6
+    owner.admit(_chunk(at=at), "s")
+    assert owner.started("s", np.zeros((160, 2)), 16000)
+    assert _begins(node) == pytest.approx(at, abs=0.05)
+
+
 def test_cancel_during_wait_for_at_returns_false(setup):
     node, owner, _ = setup
     owner.admit(_chunk(at=node.ros_now_s + 5.0), "s")

@@ -21,15 +21,18 @@ from test.unit.tts.conftest import _install_all_mocks  # noqa: E402
 
 _install_all_mocks()
 
+import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 
 from rob_box_core.msg_stub import install_dialog_msgs_stub  # noqa: E402
 from rob_box_dialog.plan.rap_pauses import markup  # noqa: E402
 from rob_box_llm.providers.minimax_tts import MiniMaxTTSProvider  # noqa: E402
 from rob_box_voice.core.speech_owner import chunk_from_request  # noqa: E402
+from rob_box_voice.core.speech_timing import held_audio  # noqa: E402
 from rob_box_voice.tts_node import TTSNode  # noqa: E402
 from rob_box_voice.tts_providers import SileroTTSProvider, YandexTTSProvider  # noqa: E402
-from rob_box_voice.tts_providers.beat import minimax_text, without_beat  # noqa: E402
+from rob_box_voice.tts_providers import beat  # noqa: E402
+from rob_box_voice.tts_providers.beat import minimax_sound, minimax_text, without_beat  # noqa: E402
 from rob_box_voice.tts_text_clean import speech_text  # noqa: E402
 
 M = install_dialog_msgs_stub()
@@ -74,6 +77,46 @@ def test_minimax_without_beat_or_with_one_line_keeps_the_text():
     assert minimax_text(VERSE, 0.0, log.append) == VERSE and log == []
     assert minimax_text("Я робот Робби, я читаю под бит.", 2.0, log.append) == "Я робот Робби, я читаю под бит."
     assert "одна строка" in log[0]
+
+
+def _lines(*gaps, rate=16000):
+    """Запись: строка в две секунды голоса, тишина из ``gaps``, следующая строка…"""
+    at = np.arange(2 * rate) / rate
+    line = (np.sin(2 * np.pi * 400 * at) * 0.3).astype(np.float32)
+    parts = [np.zeros(int(0.38 * rate), dtype=np.float32), line]
+    for gap in gaps:
+        parts += [np.zeros(int(gap * rate), dtype=np.float32), line]
+    return np.concatenate(parts)
+
+
+def test_verse_from_minimax_is_laid_on_the_bars_and_says_where_its_bar_is():
+    """A19, 29.12.2026: паузы MiniMax держит неточно, строка уходила с такта на секунду и больше."""
+    result, log = {"audio_np": _lines(1.3, 2.4), "sample_rate": 16000}, []
+    sound = minimax_sound(result, minimax_text(VERSE, BAR_S, [].append), BAR_S, log.append)
+    loud = np.flatnonzero(np.abs(sound) > 0.1) / 16000
+    begins = [piece[0] for piece in np.split(loud, np.flatnonzero(np.diff(loud) > 0.3) + 1)]
+    assert np.diff(begins) == pytest.approx([2 * BAR_S, 2 * BAR_S], abs=0.02)
+    assert result["downbeat_s"] == pytest.approx(begins[0], abs=0.04)
+    assert "строки встали на такты (2.0, 2.0, 2.0)" in log[0]
+
+
+def test_plain_reply_and_stream_are_not_touched():
+    audio, stream, log = _lines(1.0), object(), []
+    for sound, beat_s in ((audio, 0.0), (stream, BAR_S)):
+        result = {"audio_np": sound, "sample_rate": 16000}
+        assert minimax_sound(result, VERSE, beat_s, log.append) is sound and "downbeat_s" not in result
+    assert log == []
+
+
+def test_verse_that_cannot_be_laid_still_sounds(monkeypatch):
+    """Строки слитно или сбой раскладки — куплет звучит как пришёл: из-за такта голос не меняют на запасной."""
+    marked, log = minimax_text(VERSE, BAR_S, [].append), []
+    result = {"audio_np": _lines(), "sample_rate": 16000}
+    assert minimax_sound(result, marked, BAR_S, log.append) is result["audio_np"]
+    monkeypatch.setattr(beat, "on_bars", lambda *_args: 1 / 0)
+    assert minimax_sound(result, marked, BAR_S, log.append) is result["audio_np"]
+    assert "downbeat_s" not in result
+    assert "остаётся как есть" in log[0] and "ZeroDivisionError" in log[1]
 
 
 def test_minimax_adapter_flag_is_the_one_that_marks():
@@ -184,3 +227,14 @@ def test_presynth_worker_takes_the_beat_from_the_chunk():
     done = MagicMock()
     Presynth()._worker(node, {"speech_id": "s1", "text": VERSE, "beat_s": BAR_S}, done, lambda _sid: False)
     assert seen == {"beat_s": BAR_S, "text": VERSE} and done.called
+
+
+def test_chain_lays_the_verse_of_minimax_and_keeps_its_bar_for_the_owner_of_speech():
+    node, _got = _chain_node(["minimax", "yandex", "silero"])
+    node._synthesize_minimax = lambda text, **_kwargs: {"audio_np": _lines(1.3, 2.4), "sample_rate": 16000}
+    ctx = {"audio_np": None, "sample_rate": 16000, "used_provider": None, "used_voice": None, "result": {},
+           "beat_s": BAR_S}
+    node._sap_run_provider_chain(None, None, VERSE, "speaker", ctx)
+    assert ctx["used_provider"] == "minimax" and len(ctx["audio_np"]) < len(_lines(1.3, 2.4))
+    held = {"audio_np": ctx["audio_np"], "sample_rate": 16000, "result": ctx["result"]}
+    assert held_audio(held)[2] == {"downbeat_s": ctx["result"]["downbeat_s"]}
