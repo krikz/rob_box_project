@@ -179,13 +179,16 @@ COPY src/rob_box_mcp_tools/package.xml /ws/src/rob_box_mcp_tools/
 #     `pip install --dry-run` в образе dev-d769a04 ставит 12 пакетов и не трогает ни одного
 #     стоящего (grpcio и protobuf уже есть). Список сверяет с requirements.txt
 #     tests/unit/docker/test_voice_image_otel_packages.py.
+#   - нижние версии пакетов этого слоя не ниже, чем в docker/sound/voice_assistant/requirements.txt (его правит
+#     dependabot, а сборка не читает): pyyaml 6.0.3 из системного python3-yaml уже выполнял «>=6.0», и бамп
+#     #7472 до 6.0.5 в образ не дошёл (#7481). Сверяет tests/unit/docker/test_voice_image_requirements_floors.py.
 RUN pip3 install --no-cache-dir --retries 5 --timeout 300 \
-    "aiohttp>=3.9.1,<4.0" \
+    "aiohttp>=3.14.5,<4.0" \
     "prometheus_client>=0.20.0" \
     "resemblyzer" \
-    "coverage>=7.0" \
-    "pyyaml>=6.0" \
-    "ddgs>=9.0.0" \
+    "coverage>=7.18.0" \
+    "pyyaml>=6.0.5" \
+    "ddgs>=9.16.1" \
     "duckduckgo-search>=8.0.0" \
     "opentelemetry-sdk==1.46.1" \
     "opentelemetry-exporter-otlp==1.46.1" \
