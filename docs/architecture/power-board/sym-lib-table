@@ -1,0 +1,4 @@
+(sym_lib_table
+  (version 7)
+  (lib (name "robbox-power")(type "KiCad")(uri "${KIPRJMOD}/robbox-power.kicad_sym")(options "")(descr "Символы этой платы"))
+)
