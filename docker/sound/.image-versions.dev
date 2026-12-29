@@ -8,4 +8,4 @@ VOICE_ASSISTANT_TAG=dev-aef53a2
 TELEGRAM_BOT_TAG=dev-aef53a2
 SUPERVISOR_TAG=dev-aef53a2
 # ↓ пишет Main-сборка (perception), ↑ — Sound-сборка. Строка-разделитель: их параллельные коммиты (Build All) правят этот файл без конфликта rebase.
-PERCEPTION_TAG=dev-aef53a2
+PERCEPTION_TAG=dev-7c11c48
