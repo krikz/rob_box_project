@@ -580,3 +580,70 @@ def test_unknown_layout_of_the_robot_stops_the_build_of_the_urdf():
 
 def test_sim_ignores_the_setting_of_the_robot():
     assert _xacro_env({}, "sim:=true", "tof_sensors:=8") == _xacro_env({}, "sim:=true")
+
+
+# ── Подвеска (SIM_ROCKER): колёса на коромыслах с балкой-дифференциалом. Только сим. ──
+
+WHEEL_JOINTS = [f"{side}_{end}_wheel_joint" for side in ("left", "right") for end in ("front", "rear")]
+
+
+def _joint(urdf: ET.Element, name: str) -> ET.Element:
+    return urdf.find(f"joint[@name='{name}']")
+
+
+def _origin(joint: ET.Element) -> list[float]:
+    return [float(v) for v in joint.find("origin").get("xyz").split()]
+
+
+@pytest.fixture(scope="module")
+def sprung() -> ET.Element:
+    return ET.fromstring(_xacro_env({"SIM_ROCKER": "true"}, "sim:=true"))
+
+
+@pytest.mark.parametrize("env", [{}, {"SIM_ROCKER": "false"}])
+def test_sim_wheels_sit_on_the_hull_by_default(env):
+    urdf = ET.fromstring(_xacro_env(env, "sim:=true"))
+    assert {_joint(urdf, name).find("parent").get("link") for name in WHEEL_JOINTS} == {"base_link"}
+    assert [e.get("name") for e in urdf.iter() if "rocker" in (e.get("name") or "")] == []
+
+
+def test_rockers_leave_the_wheels_where_they_were(sprung):
+    """Ось коромысла плюс плечо - то же место колеса, что на жёстком корпусе: стоя робот тот же."""
+    plain = ET.fromstring(_xacro_env({}, "sim:=true"))
+    for name in WHEEL_JOINTS:
+        rocker = f"{name.split('_')[0]}_rocker"
+        assert _joint(sprung, name).find("parent").get("link") == rocker
+        pivot = _origin(_joint(sprung, f"{rocker}_joint"))
+        place = [a + b for a, b in zip(pivot, _origin(_joint(sprung, name)))]
+        assert place == pytest.approx(_origin(_joint(plain, name)), abs=1e-6), name
+
+
+def test_beam_ties_the_rockers_one_up_other_down(sprung):
+    left, right = _joint(sprung, "left_rocker_joint"), _joint(sprung, "right_rocker_joint")
+    # оси смотрят в одну сторону, поэтому «одно вверх, другое вниз» - множитель -1
+    assert left.find("axis").get("xyz") == right.find("axis").get("xyz") == "0 1 0"
+    assert left.find("mimic") is None
+    beam = right.find("mimic")
+    assert (beam.get("joint"), float(beam.get("multiplier"))) == ("left_rocker_joint", -1.0)
+    # в Gazebo связь держит плагин: имена суставов у него - те же
+    loader = sprung.find("./gazebo/plugin[@filename='gz-sim-python-system-loader-system']")
+    assert loader.findtext("module_name") == "rob_box_sim.rocker_differential"
+    assert [loader.findtext("left_joint"), loader.findtext("right_joint")] == [left.get("name"), right.get("name")]
+
+
+def test_left_rocker_reports_its_angle_and_takes_no_commands(sprung):
+    """Без него в /joint_states TF не дойдёт до колёс; правое robot_state_publisher считает по mimic."""
+    joints = {j.get("name"): j for j in sprung.find("ros2_control").findall("joint")}
+    assert joints["left_rocker_joint"].findall("command_interface") == []
+    assert "position" in [e.get("name") for e in joints["left_rocker_joint"].findall("state_interface")]
+    assert "right_rocker_joint" not in joints
+
+
+def test_rockers_do_not_add_weight(sprung):
+    plain = ET.fromstring(_xacro_env({}, "sim:=true"))
+    weight = [sum(float(m.get("value")) for m in urdf.iter("mass")) for urdf in (plain, sprung)]
+    assert weight[0] == pytest.approx(weight[1])
+
+
+def test_real_robot_urdf_ignores_sim_rocker():
+    assert _xacro_env({"SIM_ROCKER": "true"}) == _strip_banner(GOLDEN.read_text(encoding="utf-8"))
