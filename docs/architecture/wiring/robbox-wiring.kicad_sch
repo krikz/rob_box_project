@@ -1,12 +1,12 @@
 (kicad_sch
 	(version 20260306)
 	(generator "vector")
-	(uuid "3fca6817-048f-4468-b525-55772d5f0423")
+	(uuid "8262d18c-33dd-4f65-8fda-101f6c3e4906")
 	(paper "A3")
 	(title_block
 		(title "Лист 1. Питание — как сейчас")
-		(date "2026-12-29")
-		(rev "1")
+		(date "2026-12-30")
+		(rev "2")
 		(company "РОББОКС — krikz/rob_box_project")
 		(comment 1 "Составил Буран по видео товарища Шифу и опросу плат")
 		(comment 2 "Сплошная линия — видно или проверено, пунктир — догадка")
@@ -959,13 +959,13 @@
 					(justify left top)
 				)
 			)
-			(property "Value" "4 × VESC 4.12"
-				(at 35.56 -3.048 0)
+			(property "Value" "4 × FSESC Mini 6.7 PRO"
+				(at 30.48 -3.302 0)
 				(show_name no)
 				(do_not_autoplace yes)
 				(effects
 					(font
-						(size 2.4 2.4)
+						(size 2.1 2.1)
 						(bold yes)
 					)
 				)
@@ -992,7 +992,7 @@
 					)
 				)
 			)
-			(property "Description" "4 × VESC 4.12"
+			(property "Description" "4 × FSESC Mini 6.7 PRO"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace yes)
@@ -1016,7 +1016,7 @@
 						(color 238 230 246 1)
 					)
 				)
-				(text "алюминиевый корпус\nпод днищем\n\nдва ввода XT60\n\nUSB-C под красной\nзаглушкой"
+				(text "VESC 6, Flipsky\n\nкорпус GAINTA B027MF\nпод днищем\nдва ввода XT60\n\nUSB-C под красной\nзаглушкой"
 					(at 16.51 -7.62 0)
 					(effects
 						(font
@@ -3039,7 +3039,7 @@
 			)
 			(justify left top)
 		)
-		(uuid "f9103608-c453-4dd9-8c26-b7f7bbc2eaa6")
+		(uuid "0295399b-d9c8-4035-8f7d-6cdd51244145")
 	)
 	(symbol
 		(lib_id "robbox-blocks:Battery_10S2P")
@@ -3048,7 +3048,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "9f8bf23c-ed07-42ef-b8bf-3a94d63fd734")
+		(uuid "72819b25-e0ef-42d9-85a1-9cf1385e4d44")
 		(property "Reference" "GB1"
 			(at 16.14 28.74 0)
 			(effects
@@ -3096,7 +3096,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "GB1")
 					(unit 1)
 				)
@@ -3110,7 +3110,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "ce3e73ab-d817-4ff9-adef-5ba6bce01ae9")
+		(uuid "e10c25e3-8c25-4969-9e17-fd87e305be12")
 		(property "Reference" "GB2"
 			(at 16.14 59.22 0)
 			(effects
@@ -3158,7 +3158,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "GB2")
 					(unit 1)
 				)
@@ -3172,7 +3172,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "561afa17-8577-459f-b70c-7eaa37ee9f56")
+		(uuid "8ff36d07-ac0b-4116-adce-11a9daa85955")
 		(property "Reference" "X1"
 			(at 87.26 28.74 0)
 			(effects
@@ -3220,7 +3220,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "X1")
 					(unit 1)
 				)
@@ -3234,7 +3234,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "d9a0a15e-9fc8-4da3-a43e-8e9b9937c786")
+		(uuid "1f1228e8-7bbb-4d8a-ba90-b6ecdb195627")
 		(property "Reference" "X2"
 			(at 16.14 94.78 0)
 			(effects
@@ -3282,7 +3282,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "X2")
 					(unit 1)
 				)
@@ -3296,7 +3296,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "2e3e2c95-85a8-4e44-9408-b40cb8021fdc")
+		(uuid "282df459-f831-471d-8bb7-77a9ea6fc4d9")
 		(property "Reference" "K1"
 			(at 145.68 21.12 0)
 			(effects
@@ -3344,7 +3344,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "K1")
 					(unit 1)
 				)
@@ -3358,7 +3358,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "cb7fb354-8fee-45c9-ac92-e20a1bbb4d7e")
+		(uuid "e9029acd-1ddc-4a88-aaef-9b9069fe57de")
 		(property "Reference" "K2"
 			(at 145.68 66.84 0)
 			(effects
@@ -3406,7 +3406,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "K2")
 					(unit 1)
 				)
@@ -3420,7 +3420,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "6ab051f8-0fed-4b7c-bd06-24acb27bdaa3")
+		(uuid "87b1dd69-10d3-40f4-8a55-0208e4508679")
 		(property "Reference" "SB1"
 			(at 77.1 120.18 0)
 			(effects
@@ -3468,7 +3468,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "SB1")
 					(unit 1)
 				)
@@ -3482,7 +3482,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "fe25dcec-5a2e-4118-970f-a629e2bc8f5c")
+		(uuid "3780ff30-7ff5-430f-9c96-75979a895c58")
 		(property "Reference" "U1"
 			(at 127.9 120.18 0)
 			(effects
@@ -3530,7 +3530,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "U1")
 					(unit 1)
 				)
@@ -3546,7 +3546,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "952f902c-3270-4730-b1aa-f76cb6285c76")
+		(uuid "9098bc9c-61b9-4fc1-bb42-15487eccd390")
 	)
 	(wire
 		(pts
@@ -3557,7 +3557,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "6de6ba05-d1ca-4f37-adc8-9125ed701904")
+		(uuid "d55f23d0-a7de-4f6c-8494-90f4590c8349")
 	)
 	(wire
 		(pts
@@ -3568,7 +3568,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "3947b75f-ddb6-47b4-a665-938fce4287a2")
+		(uuid "c3631dc7-b0a1-4ee1-92ea-fe74415af5df")
 	)
 	(wire
 		(pts
@@ -3579,7 +3579,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "4f5a3647-4806-4a7b-b64a-2ef5e389046a")
+		(uuid "487f76bd-e705-4ed5-938c-5b46ba1256e0")
 	)
 	(wire
 		(pts
@@ -3590,7 +3590,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "3ddfbf2f-cc0b-4c94-a0f8-5dfee72e7a5e")
+		(uuid "ae522275-d8cd-435b-9599-2068ee0a97ad")
 	)
 	(wire
 		(pts
@@ -3601,7 +3601,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "3cdd6b1e-f833-49bb-aa5b-d77dabdb0c81")
+		(uuid "5ed62ad3-3649-4986-9c38-b0bfac5cfc99")
 	)
 	(wire
 		(pts
@@ -3612,7 +3612,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "01269b1f-2375-477a-88b9-b69258f3cbc6")
+		(uuid "b2363cda-6612-4460-a8ba-d77ef3e6a5ac")
 	)
 	(wire
 		(pts
@@ -3623,7 +3623,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "f78171f0-1327-4a5e-9439-64316f648325")
+		(uuid "b6c8051b-d279-4028-b94c-8534344f348d")
 	)
 	(wire
 		(pts
@@ -3634,7 +3634,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "bac6d908-8d12-4bc8-8e80-e9903ceed629")
+		(uuid "f6ae2b90-85fa-40ab-8f43-6240aa2e4440")
 	)
 	(wire
 		(pts
@@ -3645,7 +3645,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "d798c712-078e-4672-8876-55e84ff17b30")
+		(uuid "aef7f3d5-cb58-428a-a6d9-db02b94908c6")
 	)
 	(wire
 		(pts
@@ -3656,7 +3656,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "b19805b9-8680-482a-a651-41668681c970")
+		(uuid "14e78618-71d2-4dff-9e37-0a5b9b31dcbe")
 	)
 	(wire
 		(pts
@@ -3667,7 +3667,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "394195b2-5ca1-4685-a6a3-298c0e17315a")
+		(uuid "47988fd6-c85a-4cf8-9f8a-0c8d3690e6f1")
 	)
 	(wire
 		(pts
@@ -3678,7 +3678,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "e00de289-dc59-4d20-81d0-496d26dc156d")
+		(uuid "ad4ea85a-afe1-4f66-8b07-cb11eafba361")
 	)
 	(wire
 		(pts
@@ -3689,19 +3689,19 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "25b4dc49-e7f5-4593-bcb8-984b6d3ef37c")
+		(uuid "32ec9781-340f-4420-83e8-81e83cfe87ba")
 	)
 	(junction
 		(at 132.08 48.26)
 		(diameter 1.6)
 		(color 200 0 0 1)
-		(uuid "51b9bf31-9691-4463-a039-443ef316b6a8")
+		(uuid "ddd09c53-4626-4a80-9b98-c6c6a2666339")
 	)
 	(junction
 		(at 132.08 73.66)
 		(diameter 1.6)
 		(color 200 0 0 1)
-		(uuid "049c9162-5ba6-411e-9643-4602b60dbe99")
+		(uuid "6994470d-9525-4f5a-bf3a-247f248846cb")
 	)
 	(wire
 		(pts
@@ -3712,13 +3712,13 @@
 			(type dash)
 			(color 200 0 0 1)
 		)
-		(uuid "5bca389b-08be-4a75-b72e-62d74e615f90")
+		(uuid "ba735873-0330-4cc8-b412-6e8948736d95")
 	)
 	(junction
 		(at 132.08 102.87)
 		(diameter 1.6)
 		(color 200 0 0 1)
-		(uuid "c3a8b51b-4c83-4e18-acab-1f1b26f852eb")
+		(uuid "1c7cd0fe-112d-49d7-a180-01366485ec2c")
 	)
 	(wire
 		(pts
@@ -3729,7 +3729,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "3061bf37-bf36-46a5-b177-10c610145b97")
+		(uuid "157a4f6a-c4b2-4e4d-8d21-f7c572519a5b")
 	)
 	(wire
 		(pts
@@ -3740,7 +3740,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "c0dd10e0-4897-48dc-8742-a6d94d1f12e8")
+		(uuid "e709b987-b959-4ed1-990d-097396735734")
 	)
 	(wire
 		(pts
@@ -3751,7 +3751,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "1905544f-e6c9-4026-a695-c0d42970d636")
+		(uuid "043bf92c-54c2-41b2-adf4-00dc0f096bdb")
 	)
 	(wire
 		(pts
@@ -3762,7 +3762,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "77c16b20-89b3-4c79-8216-753cf6dff916")
+		(uuid "d6002817-1d17-4272-a8d9-462f26af7e6f")
 	)
 	(wire
 		(pts
@@ -3773,13 +3773,13 @@
 			(type dash)
 			(color 40 40 40 1)
 		)
-		(uuid "af8dd922-ca48-4e42-a20e-cdc5d13cf878")
+		(uuid "0fcd5942-cb4a-4a1a-9ca2-e4d60c1e3372")
 	)
 	(junction
 		(at 127.0 109.22)
 		(diameter 1.6)
 		(color 40 40 40 1)
-		(uuid "2421a147-6eb7-4f79-a2bf-acc01c505368")
+		(uuid "e6b4f3be-4c07-4ca3-b31c-7860973576ad")
 	)
 	(wire
 		(pts
@@ -3790,7 +3790,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "b5054fe9-98fd-44b8-9872-da13d3276b48")
+		(uuid "9abce7d5-b53a-495b-a4cf-992bf8fe0c21")
 	)
 	(wire
 		(pts
@@ -3801,7 +3801,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "959dd2f2-8e6d-4ae4-9f8c-33ee557a5ea7")
+		(uuid "ad617ad0-dd9c-45ef-b595-114b3f5dc6d3")
 	)
 	(wire
 		(pts
@@ -3812,13 +3812,13 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "3c0eb27d-01f7-45da-a816-c12431d0d412")
+		(uuid "01103c66-cc2d-4f14-ab07-0f8f08ad83ab")
 	)
 	(junction
 		(at 127.0 114.3)
 		(diameter 1.6)
 		(color 40 40 40 1)
-		(uuid "5cae6238-138f-4df8-a60a-341fb3cf92e4")
+		(uuid "7636ced4-794c-479f-bce1-64a17363dee2")
 	)
 	(wire
 		(pts
@@ -3829,7 +3829,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "433594e8-388d-4332-9d15-45accbc42ba0")
+		(uuid "9f61ba42-6d94-49ec-940e-9a51bb8bc340")
 	)
 	(wire
 		(pts
@@ -3840,7 +3840,7 @@
 			(type solid)
 			(color 150 0 160 1)
 		)
-		(uuid "efba69cf-5958-47c8-b11b-1c20990d00d5")
+		(uuid "a841f2a3-8b69-4e32-8059-63a062905a5b")
 	)
 	(wire
 		(pts
@@ -3851,7 +3851,7 @@
 			(type solid)
 			(color 150 0 160 1)
 		)
-		(uuid "5c89174d-d433-4571-b6ea-2afdbd82ef34")
+		(uuid "371bfbdb-cb59-4888-8e7f-c869e0b49055")
 	)
 	(wire
 		(pts
@@ -3862,7 +3862,7 @@
 			(type solid)
 			(color 150 0 160 1)
 		)
-		(uuid "299d7add-753f-4b84-b6ad-790369fc9fea")
+		(uuid "9d24e82b-9433-4c0b-8d87-1137ee97533b")
 	)
 	(wire
 		(pts
@@ -3873,7 +3873,7 @@
 			(type solid)
 			(color 150 0 160 1)
 		)
-		(uuid "0e74c5bf-0048-452e-8418-c664791cad8c")
+		(uuid "f9ad4e59-7c6c-46c5-a73e-8ef3b97a67c4")
 	)
 	(wire
 		(pts
@@ -3884,7 +3884,7 @@
 			(type solid)
 			(color 150 0 160 1)
 		)
-		(uuid "2e5284b7-8eb1-462f-a1d5-0501327a516e")
+		(uuid "de94e24f-5bf7-4245-8dcb-fe9c4e61da23")
 	)
 	(wire
 		(pts
@@ -3895,7 +3895,7 @@
 			(type solid)
 			(color 150 0 160 1)
 		)
-		(uuid "b4187777-d251-400a-9245-9da8d053862f")
+		(uuid "e8903496-c9ec-471d-87de-c7fce23468a0")
 	)
 	(wire
 		(pts
@@ -3906,13 +3906,13 @@
 			(type solid)
 			(color 150 0 160 1)
 		)
-		(uuid "dc4b69d5-a548-4a82-b019-3b8a78a3b841")
+		(uuid "4a0f04a9-3c29-4972-a6fb-ad56ad38f1e8")
 	)
 	(junction
 		(at 200.66 100.33)
 		(diameter 1.6)
 		(color 150 0 160 1)
-		(uuid "ca27f025-e941-44c0-a9b2-c0fbfe46e67b")
+		(uuid "68b664f3-f342-4280-a70b-44df1cce86be")
 	)
 	(wire
 		(pts
@@ -3923,7 +3923,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "d359be70-52ea-4e68-8ee1-a3fda9cfb66b")
+		(uuid "6d34bb61-e8e0-4622-866a-097708ec557e")
 	)
 	(wire
 		(pts
@@ -3934,7 +3934,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "0c672404-717a-4e5c-be37-04e4eb02717d")
+		(uuid "ccaa3164-f712-452f-9c07-783ef32098be")
 	)
 	(wire
 		(pts
@@ -3945,7 +3945,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "14fc8fc9-d7d9-4526-8325-9a8a1367f654")
+		(uuid "8ac8db4d-b17c-4b02-a668-8051c3d9b67a")
 	)
 	(wire
 		(pts
@@ -3956,7 +3956,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "573c38ae-c89f-467d-97e6-6d760b8711f1")
+		(uuid "831629a7-e968-4ea7-8bea-b638d5ed9b3e")
 	)
 	(wire
 		(pts
@@ -3967,7 +3967,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "3d84546d-1471-43d6-93de-85ad7bbabba3")
+		(uuid "91990032-414e-415f-a284-7bcd0cb355d4")
 	)
 	(wire
 		(pts
@@ -3978,7 +3978,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "659744d5-b04d-4a6a-aeb8-78f24d491465")
+		(uuid "e645b52d-5b6f-4dad-8fa5-97fd89d0f15f")
 	)
 	(wire
 		(pts
@@ -3989,13 +3989,13 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "7c15061b-c1c2-4bfa-8039-34318361e9a9")
+		(uuid "37f6514d-b08f-4283-b04b-f493a190bda2")
 	)
 	(junction
 		(at 195.58 104.14)
 		(diameter 1.6)
 		(color 40 40 40 1)
-		(uuid "89d55efa-8efe-45ea-b57b-2389dcae855b")
+		(uuid "929532f5-7db9-4807-8c59-507fac2dafcf")
 	)
 	(symbol
 		(lib_id "robbox-blocks:Drive_Box")
@@ -4004,7 +4004,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "86eca2c5-7cb1-4445-9626-b2c3731a0007")
+		(uuid "3d1cc359-3262-4534-898b-697ebbe03ced")
 		(property "Reference" "A1"
 			(at 237.12 21.12 0)
 			(effects
@@ -4014,11 +4014,11 @@
 				(justify left top)
 			)
 		)
-		(property "Value" "4 × VESC 4.12"
-			(at 271.78 23.368 0)
+		(property "Value" "4 × FSESC Mini 6.7 PRO"
+			(at 266.7 23.622 0)
 			(effects
 				(font
-					(size 2.4 2.4)
+					(size 2.1 2.1)
 					(bold yes)
 				)
 			)
@@ -4041,7 +4041,7 @@
 			)
 			(hide yes)
 		)
-		(property "Description" "4 × VESC 4.12"
+		(property "Description" "4 × FSESC Mini 6.7 PRO"
 			(at 236.22 20.32 0)
 			(effects
 				(font
@@ -4052,7 +4052,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "A1")
 					(unit 1)
 				)
@@ -4068,7 +4068,7 @@
 			(type dash)
 			(color 200 0 0 1)
 		)
-		(uuid "08ee13fe-c76f-4868-9dd2-42f46e448e10")
+		(uuid "1bdeed98-5b5b-401b-a604-dda140058477")
 	)
 	(wire
 		(pts
@@ -4079,7 +4079,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "38fe75a3-021c-4f33-90e1-d9fe2e191e5b")
+		(uuid "793838ec-dd47-4751-bd2a-3370bcd1fa56")
 	)
 	(wire
 		(pts
@@ -4090,7 +4090,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "8c2aaffb-5014-4ab6-bdf6-343cb1bac912")
+		(uuid "25170d47-7189-4704-bb12-50c7ba62481b")
 	)
 	(wire
 		(pts
@@ -4101,13 +4101,13 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "ded0c520-dca8-4c5a-a0c5-0b74496992e1")
+		(uuid "51198419-7403-4efa-a715-65d5040cdec7")
 	)
 	(junction
 		(at 223.52 27.94)
 		(diameter 1.6)
 		(color 200 0 0 1)
-		(uuid "b15b2739-aa49-42d6-9ecb-4e90c984a75b")
+		(uuid "2facb30d-1df5-4ecc-a815-51aa1c79a563")
 	)
 	(wire
 		(pts
@@ -4118,7 +4118,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "6c007334-0420-461d-925a-314a155b998d")
+		(uuid "154e3ae0-30f0-4d77-92a0-fda96926b0f8")
 	)
 	(wire
 		(pts
@@ -4129,7 +4129,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "5e097c26-a86b-4515-bf68-1f8b1728be38")
+		(uuid "badd7b6c-29c3-4cc6-82cd-76ca32476c32")
 	)
 	(wire
 		(pts
@@ -4140,7 +4140,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "743a520e-8446-4cfa-af76-80ca9d91ba8b")
+		(uuid "346e491e-b5d1-4138-a5cf-ca6b5a325ad2")
 	)
 	(wire
 		(pts
@@ -4151,7 +4151,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "e585eced-b337-4154-adc5-0aa1dbe84cce")
+		(uuid "81c86b52-ccbd-49d3-84de-393f5d8cc426")
 	)
 	(wire
 		(pts
@@ -4162,13 +4162,13 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "137a41d9-d082-4d0a-902e-ae09e9983c8d")
+		(uuid "6667e235-e8c1-4e63-aa14-a9363b525420")
 	)
 	(junction
 		(at 215.9 53.34)
 		(diameter 1.6)
 		(color 40 40 40 1)
-		(uuid "77b89339-90ee-4c96-89de-8472ef36ecba")
+		(uuid "8ef6a483-10ca-4f8f-bf9b-f7f74a27b32a")
 	)
 	(symbol
 		(lib_id "robbox-blocks:Wheel_Motor")
@@ -4177,7 +4177,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "f3250491-1f9e-41af-9366-74f2bd0613ca")
+		(uuid "441b35b6-df0f-4ff9-923a-02b06a0124d1")
 		(property "Reference" "M1"
 			(at 333.64 21.12 0)
 			(effects
@@ -4225,7 +4225,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "M1")
 					(unit 1)
 				)
@@ -4241,7 +4241,7 @@
 			(type solid)
 			(color 90 90 90 1)
 		)
-		(uuid "3370331d-d33a-452b-9978-744e6108f939")
+		(uuid "ef53bce9-9a51-483c-911d-aa794b4aef16")
 	)
 	(symbol
 		(lib_id "robbox-blocks:Wheel_Motor")
@@ -4250,7 +4250,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "86ac570c-bb69-4aa2-984f-4a1c488a0258")
+		(uuid "5f78626e-2716-43d5-85ca-2688adf6406f")
 		(property "Reference" "M2"
 			(at 333.64 32.55 0)
 			(effects
@@ -4298,7 +4298,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "M2")
 					(unit 1)
 				)
@@ -4314,7 +4314,7 @@
 			(type solid)
 			(color 90 90 90 1)
 		)
-		(uuid "d21218c9-ec53-470a-967f-14925cfe6264")
+		(uuid "7a87a8f9-8ecb-4d2b-b7ba-e207902d2b58")
 	)
 	(symbol
 		(lib_id "robbox-blocks:Wheel_Motor")
@@ -4323,7 +4323,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "658b8f78-3cbb-4b2f-80bc-b68b6edbcf0b")
+		(uuid "abb80150-4d46-4d0e-bdcc-3ae2931cfceb")
 		(property "Reference" "M3"
 			(at 333.64 43.98 0)
 			(effects
@@ -4371,7 +4371,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "M3")
 					(unit 1)
 				)
@@ -4387,7 +4387,7 @@
 			(type solid)
 			(color 90 90 90 1)
 		)
-		(uuid "2189f76a-add6-43d4-bbdc-6e3b62434106")
+		(uuid "dfecdf87-e102-4a27-91ea-a444cbb8a5e7")
 	)
 	(symbol
 		(lib_id "robbox-blocks:Wheel_Motor")
@@ -4396,7 +4396,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "e9a44b37-0aba-4869-bd15-c605c2264e72")
+		(uuid "77f2ebee-f269-4bef-ba36-3aa0737b9efc")
 		(property "Reference" "M4"
 			(at 333.64 55.41 0)
 			(effects
@@ -4444,7 +4444,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "M4")
 					(unit 1)
 				)
@@ -4460,7 +4460,7 @@
 			(type solid)
 			(color 90 90 90 1)
 		)
-		(uuid "9377e592-0b7e-4687-91df-8ebcd2f77247")
+		(uuid "288df7c6-bf29-4413-b072-f65f8af405ba")
 	)
 	(wire
 		(pts
@@ -4471,7 +4471,7 @@
 			(type dash)
 			(color 200 0 0 1)
 		)
-		(uuid "09f4f814-e710-4b5b-a96b-527d840c4327")
+		(uuid "e24bb72e-666a-4b28-80eb-a13484e49d37")
 	)
 	(wire
 		(pts
@@ -4482,7 +4482,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "3fcb8434-b2ab-4ccb-9b6f-d32d27cd0390")
+		(uuid "a10e22f2-8ad2-44dc-96c4-b2b370da0def")
 	)
 	(wire
 		(pts
@@ -4493,7 +4493,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "67aaedb6-c13a-4614-bd0a-1ade53fd6b55")
+		(uuid "5f3f7832-e483-427f-9630-4fea918ce9fe")
 	)
 	(wire
 		(pts
@@ -4504,7 +4504,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "7e5d6614-ed63-4112-b972-33e8bbec6165")
+		(uuid "1fa84404-6c06-4863-a9a3-29ef59ba9612")
 	)
 	(wire
 		(pts
@@ -4515,7 +4515,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "9b780558-532f-4845-a55e-75ce922adc15")
+		(uuid "ca303141-c396-4063-a2c7-878658d974c8")
 	)
 	(wire
 		(pts
@@ -4526,13 +4526,13 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "61978c95-f38a-4651-8cfa-fde0267f4d60")
+		(uuid "0f2c413f-b9fa-4557-801d-de9740ffbbe4")
 	)
 	(junction
 		(at 215.9 114.3)
 		(diameter 1.6)
 		(color 40 40 40 1)
-		(uuid "be879fa1-f008-4f43-9197-70cddfdf9f2e")
+		(uuid "dd47a9f8-536d-48eb-b8c3-450d50db0f50")
 	)
 	(rectangle
 		(start 218.44 72.39)
@@ -4545,7 +4545,7 @@
 		(fill
 			(type none)
 		)
-		(uuid "32aed715-f5e1-4a3e-901a-12240b874f87")
+		(uuid "90a70698-2ba9-4e79-90f9-d38ceb3f2dc7")
 	)
 	(text "Лезвие 1"
 		(exclude_from_sim no)
@@ -4557,7 +4557,7 @@
 			)
 			(justify left top)
 		)
-		(uuid "3c8362f5-0c08-4780-a2fb-e9824ab5d92b")
+		(uuid "3c01a548-907e-4735-af4b-80462a7d0c90")
 	)
 	(symbol
 		(lib_id "robbox-blocks:Blade_XT")
@@ -4566,7 +4566,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "ab9eaf84-98b8-48b5-985b-c2e75c8d3835")
+		(uuid "6763014a-ed44-40ef-98fd-54c548a73ca2")
 		(property "Reference" "X3"
 			(at 232.04 78.27 0)
 			(effects
@@ -4614,7 +4614,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "X3")
 					(unit 1)
 				)
@@ -4628,7 +4628,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "3376191a-46bf-4df8-bbc7-2aa9025318bc")
+		(uuid "77618db7-6c93-49f9-86f8-a3553d006067")
 		(property "Reference" "X4"
 			(at 232.04 102.4 0)
 			(effects
@@ -4676,7 +4676,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "X4")
 					(unit 1)
 				)
@@ -4692,13 +4692,13 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "d8b46942-ed74-443a-80f2-3edc3847bcf2")
+		(uuid "a3c112eb-f06a-4a86-bb5f-f6fa6a751606")
 	)
 	(junction
 		(at 208.28 82.55)
 		(diameter 1.6)
 		(color 200 0 0 1)
-		(uuid "4542a5e5-bfb5-4804-8651-03755533c843")
+		(uuid "3d890280-ea7a-4f97-a54a-b7d8103222f9")
 	)
 	(wire
 		(pts
@@ -4709,13 +4709,13 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "1219c1c8-b956-4346-bf16-5e537d87ffc4")
+		(uuid "6b8fc49e-b970-4500-9e1c-552d3a28943b")
 	)
 	(junction
 		(at 215.9 90.17)
 		(diameter 1.6)
 		(color 40 40 40 1)
-		(uuid "ed899056-010f-4e9e-aa98-17b43024e4ef")
+		(uuid "7f82ea92-48a8-452a-9b2c-3edc3f57a269")
 	)
 	(symbol
 		(lib_id "robbox-blocks:SKMW30G_05")
@@ -4724,7 +4724,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "12dacf64-825f-47de-aeaf-a2487829775a")
+		(uuid "d3f9a7e6-536e-4547-aec5-eac56e1be5fe")
 		(property "Reference" "U2"
 			(at 257.44 78.27 0)
 			(effects
@@ -4772,7 +4772,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "U2")
 					(unit 1)
 				)
@@ -4786,7 +4786,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "9e805067-a6ee-43c9-b2b8-58259f2b184a")
+		(uuid "f33f37da-5223-4f53-8fdf-2991e60c0d7d")
 		(property "Reference" "U3"
 			(at 257.44 101.13 0)
 			(effects
@@ -4834,7 +4834,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "U3")
 					(unit 1)
 				)
@@ -4848,7 +4848,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "976488b7-3738-42b0-8297-4d81f876ee9c")
+		(uuid "59d29bbd-d7c2-4ac8-b427-8691f3615f06")
 		(property "Reference" "A2"
 			(at 333.64 78.27 0)
 			(effects
@@ -4896,7 +4896,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "A2")
 					(unit 1)
 				)
@@ -4910,7 +4910,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "d3354bec-b410-4e29-9288-1e34df1f6ae1")
+		(uuid "a17fe811-593a-4f7e-bf65-9ad8e7201d21")
 		(property "Reference" "A3"
 			(at 333.64 101.13 0)
 			(effects
@@ -4958,7 +4958,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "A3")
 					(unit 1)
 				)
@@ -4974,7 +4974,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "c15d5d13-b143-418e-afac-737a0adf4109")
+		(uuid "ab5c4423-ee3a-4cb1-b3cf-96a6fc3e3a5c")
 	)
 	(wire
 		(pts
@@ -4985,7 +4985,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "9b5e7f54-34d2-4772-b240-3f0c48bb7634")
+		(uuid "79ff29f6-ac23-4609-a3c6-5f26724b8c8e")
 	)
 	(wire
 		(pts
@@ -4996,7 +4996,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "971646ed-3609-4cdb-9bc8-1f3c9d5fb8aa")
+		(uuid "dfecaafe-31c2-4df4-b228-064c7ea9e93d")
 	)
 	(wire
 		(pts
@@ -5007,7 +5007,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "8501a6c9-b4f7-4243-9d2d-61bf0898b88e")
+		(uuid "9d5f6703-a76d-4d7b-b2d2-6697f42884a0")
 	)
 	(wire
 		(pts
@@ -5018,7 +5018,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "7750fee9-1a8c-480d-9092-627d0c090eb8")
+		(uuid "3863e420-1b3b-4b5d-b2af-c321e01e5455")
 	)
 	(wire
 		(pts
@@ -5029,7 +5029,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "c4a3d25c-4501-4aa7-8cbe-6e6d7e149721")
+		(uuid "8b903e11-64f5-43f5-a237-e93ef818cfcb")
 	)
 	(wire
 		(pts
@@ -5040,19 +5040,19 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "141513df-0bd8-4652-bc02-3bdf819eb34a")
+		(uuid "84d82180-d3fa-4899-ac92-fe0efd8b2182")
 	)
 	(junction
 		(at 247.65 86.36)
 		(diameter 1.6)
 		(color 200 0 0 1)
-		(uuid "dbc8b380-664d-499f-aa4f-9cb3cef03e8a")
+		(uuid "6c709705-d2da-4662-a0a9-2d682a0e0a19")
 	)
 	(junction
 		(at 247.65 106.68)
 		(diameter 1.6)
 		(color 200 0 0 1)
-		(uuid "f05ff0f6-8056-4b26-99b0-9b1335563b1d")
+		(uuid "e9a483af-6bcc-4e56-a66f-609d796ae012")
 	)
 	(wire
 		(pts
@@ -5063,7 +5063,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "89838b34-512f-415a-9fe3-7601ccf8e749")
+		(uuid "b4fb2f03-aa40-4beb-a5a8-ec3696ba01ca")
 	)
 	(wire
 		(pts
@@ -5074,7 +5074,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "e1fd6fe4-d8ea-4b9d-9e6c-c6880f4b21ab")
+		(uuid "629bdb27-2eaa-4d31-be9c-e1965950c93e")
 	)
 	(wire
 		(pts
@@ -5085,7 +5085,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "3543798b-2e05-40ac-9faf-2854dd3a2545")
+		(uuid "d88cbfd0-dcde-465f-9717-9964d52ef923")
 	)
 	(wire
 		(pts
@@ -5096,7 +5096,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "21d87168-fca6-48eb-b6b0-401603f31ce7")
+		(uuid "9a0c2e93-152a-4c7c-bfef-f69f5460e30c")
 	)
 	(wire
 		(pts
@@ -5107,7 +5107,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "632c01fe-0de4-45da-9b39-22bb51d7ab5b")
+		(uuid "b5bab5db-c26a-479f-830c-9bac326128ac")
 	)
 	(wire
 		(pts
@@ -5118,7 +5118,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "d445c867-1dec-466e-9fae-50d1c3ed4a46")
+		(uuid "a4dd0e2e-2aa3-4475-8c37-65371de8a39a")
 	)
 	(wire
 		(pts
@@ -5129,19 +5129,19 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "592903f6-d64b-4362-a078-4b865849d899")
+		(uuid "5184ce8e-c903-4b68-82bd-69a39fc3f481")
 	)
 	(junction
 		(at 251.46 92.71)
 		(diameter 1.6)
 		(color 40 40 40 1)
-		(uuid "f3a45fe6-82a4-4991-97d6-989c1902229c")
+		(uuid "e69ee859-69e2-479b-8d47-552d192eacd7")
 	)
 	(junction
 		(at 251.46 114.3)
 		(diameter 1.6)
 		(color 40 40 40 1)
-		(uuid "b8939ad7-de5c-46b7-8964-323d1cdf139e")
+		(uuid "6a33736e-c88b-4535-bef9-e0cf41160900")
 	)
 	(wire
 		(pts
@@ -5152,7 +5152,7 @@
 			(type solid)
 			(color 220 110 0 1)
 		)
-		(uuid "cfa2407c-87e9-4e06-811c-6ff034a58314")
+		(uuid "3a58cd43-1053-4478-a695-15edb2db6bb2")
 	)
 	(wire
 		(pts
@@ -5163,7 +5163,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "69488603-d9f1-4214-8c05-d9295c6b9cb9")
+		(uuid "ca71ffe7-b055-4690-b204-9d3a4d2a2e48")
 	)
 	(wire
 		(pts
@@ -5174,7 +5174,7 @@
 			(type solid)
 			(color 150 0 160 1)
 		)
-		(uuid "e67e2f27-d4ec-442b-a94a-4cab08d46f8f")
+		(uuid "bc84e8f1-131b-47e7-8087-fa5c8d423755")
 	)
 	(wire
 		(pts
@@ -5185,7 +5185,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "003d620b-e059-4e4d-9965-a7a5e6a5dbf7")
+		(uuid "e8af51b2-08b4-46f1-9433-0c6efc6924a8")
 	)
 	(rectangle
 		(start 218.44 127.0)
@@ -5198,7 +5198,7 @@
 		(fill
 			(type none)
 		)
-		(uuid "9b28a3e6-2d32-42bc-bbfc-971353a98dbe")
+		(uuid "af22cf1b-6dec-46ac-8fda-b47512d986c8")
 	)
 	(text "Лезвие 2"
 		(exclude_from_sim no)
@@ -5210,7 +5210,7 @@
 			)
 			(justify left top)
 		)
-		(uuid "633e1370-2a1d-41e1-8072-3aa8a50247d0")
+		(uuid "9996b132-e52a-4e52-b483-894e7bbf70ac")
 	)
 	(symbol
 		(lib_id "robbox-blocks:Blade_XT")
@@ -5219,7 +5219,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "3545801f-f6b6-44de-a3e7-df2f5426d680")
+		(uuid "e7b2d29c-c8a8-4f77-ad53-4c48bf6f7f58")
 		(property "Reference" "X5"
 			(at 232.04 140.5 0)
 			(effects
@@ -5267,7 +5267,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "X5")
 					(unit 1)
 				)
@@ -5283,7 +5283,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "60a95f1f-a485-43bd-b4ae-55f70c32e2ef")
+		(uuid "4e0028a3-f511-4a47-979a-bdd0202cacc1")
 	)
 	(wire
 		(pts
@@ -5294,7 +5294,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "60c17b53-693f-403d-be18-86939088a10e")
+		(uuid "0b2af8ad-352b-4305-8c7f-0ae31ad316e3")
 	)
 	(wire
 		(pts
@@ -5305,7 +5305,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "5e58a46d-1fc0-4eac-bb6c-06fe07c42e08")
+		(uuid "19d74915-ccf2-4d65-adfc-66eb92588ddf")
 	)
 	(wire
 		(pts
@@ -5316,7 +5316,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "10a961da-9274-4fea-a398-1bc65b9b0b7b")
+		(uuid "1459cbdb-2058-415e-8f58-e74ff7db0690")
 	)
 	(wire
 		(pts
@@ -5327,7 +5327,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "57a376df-9e66-4b3b-8e45-4ab060e38ca5")
+		(uuid "a513ad16-d640-42a9-b940-d28c77aa5d00")
 	)
 	(wire
 		(pts
@@ -5338,7 +5338,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "46422bca-cb05-424e-a20d-14a9cd5a082c")
+		(uuid "31a8f186-d3ed-41e4-ad7e-e3c0a37aca27")
 	)
 	(symbol
 		(lib_id "robbox-blocks:NSD10_48S5")
@@ -5347,7 +5347,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "e67139aa-fdbd-4248-a412-02dca9a3e0c1")
+		(uuid "0d37dec6-266d-4013-8afd-59dac1a5eef1")
 		(property "Reference" "U4"
 			(at 257.44 132.88 0)
 			(effects
@@ -5395,7 +5395,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "U4")
 					(unit 1)
 				)
@@ -5409,7 +5409,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "bffa02be-f72d-42e0-acfd-f220ab35febb")
+		(uuid "8637c4c4-15b9-43d9-ab17-23a5e357d327")
 		(property "Reference" "U5"
 			(at 257.44 157.01 0)
 			(effects
@@ -5457,7 +5457,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "U5")
 					(unit 1)
 				)
@@ -5471,7 +5471,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "9d66044f-fe59-41b7-9e49-2ab295b628df")
+		(uuid "ea0dd53f-6f6f-41e4-95a5-3e72c72020c5")
 		(property "Reference" "A4"
 			(at 333.64 132.88 0)
 			(effects
@@ -5519,7 +5519,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "A4")
 					(unit 1)
 				)
@@ -5533,7 +5533,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "f0fb2386-c831-4bcd-bba0-f32edbdaacda")
+		(uuid "587a323f-fc8c-4b8a-b9ea-003cd6e8945e")
 		(property "Reference" "A5"
 			(at 333.64 157.01 0)
 			(effects
@@ -5581,7 +5581,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "A5")
 					(unit 1)
 				)
@@ -5597,7 +5597,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "bab944c0-57b5-43ae-ac3b-9c5021e41793")
+		(uuid "5fd71282-fc26-4144-8ce9-155ea5b8f7ea")
 	)
 	(wire
 		(pts
@@ -5608,7 +5608,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "fd0d5d2a-19b3-446a-ad0f-d3f73856818a")
+		(uuid "dcdd7146-d233-46f4-8e19-99c97bd1956d")
 	)
 	(wire
 		(pts
@@ -5619,7 +5619,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "535a9b35-340e-4f93-9c42-a6c4ebdb9ae1")
+		(uuid "1b67b7d9-bdca-45d9-b0d8-b2ef3c39108a")
 	)
 	(wire
 		(pts
@@ -5630,7 +5630,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "3af3c01c-aac2-49b4-a4c1-f408113ecfc3")
+		(uuid "2e12df5d-7276-4f9e-b2ba-2d4a6962be0b")
 	)
 	(wire
 		(pts
@@ -5641,13 +5641,13 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "a31d1d4e-a3a3-4e78-95e1-9c85e9eecb65")
+		(uuid "5c78daf9-0d6e-4a71-a4a2-d59bdee539f7")
 	)
 	(junction
 		(at 247.65 144.78)
 		(diameter 1.6)
 		(color 200 0 0 1)
-		(uuid "1ca86785-589c-4a53-a43c-e7b5808723c0")
+		(uuid "aa0fcdcb-a65a-4f0b-8d80-a71bf6c345ed")
 	)
 	(wire
 		(pts
@@ -5658,7 +5658,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "b85d4610-6f8c-4a2a-af8e-38f8474a7f4b")
+		(uuid "e7560703-90e9-4ebf-a432-eead1dc7c2e3")
 	)
 	(wire
 		(pts
@@ -5669,7 +5669,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "e627efb4-a9ac-44bc-beea-75307991c1c3")
+		(uuid "fab02afe-80d5-4ab1-aaf2-94a457340f48")
 	)
 	(wire
 		(pts
@@ -5680,7 +5680,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "88bb72c7-e020-425d-90a5-f5c1f7356c16")
+		(uuid "031f7271-118b-4a2c-9b35-6fd6267cfaf8")
 	)
 	(wire
 		(pts
@@ -5691,7 +5691,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "6fef1f48-091f-49f4-a7e6-cd02351ac6f2")
+		(uuid "8115c104-b8aa-4734-a9b5-535d034ea60d")
 	)
 	(wire
 		(pts
@@ -5702,13 +5702,13 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "adce81fc-8901-4b4e-ad39-a563f789b6f5")
+		(uuid "ba96c76b-3b7b-4bf1-86c3-6c01c356f538")
 	)
 	(junction
 		(at 251.46 152.4)
 		(diameter 1.6)
 		(color 40 40 40 1)
-		(uuid "30400786-86fc-4f95-b985-fa4f3289fd9b")
+		(uuid "546a08b0-e03c-4d16-bd13-a4a8c3d81139")
 	)
 	(wire
 		(pts
@@ -5719,7 +5719,7 @@
 			(type solid)
 			(color 220 110 0 1)
 		)
-		(uuid "c0d76af1-d3c7-4473-a8b0-e8a8f599f09f")
+		(uuid "efb29f88-6363-439f-84a7-7d45eddf8493")
 	)
 	(wire
 		(pts
@@ -5730,7 +5730,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "e29a2ca2-c24c-4e67-91ef-36c122483213")
+		(uuid "f16d8d5f-3ecb-4363-95aa-ddcf0b0a7e3d")
 	)
 	(wire
 		(pts
@@ -5741,7 +5741,7 @@
 			(type solid)
 			(color 220 110 0 1)
 		)
-		(uuid "804ad6e6-19e8-4204-a0a7-9c56ccf6204a")
+		(uuid "b4551877-8c9a-4574-a384-6534c056e463")
 	)
 	(wire
 		(pts
@@ -5752,7 +5752,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "04a8e621-b8a3-4c5a-ad2e-6b375ba743c4")
+		(uuid "085b7e90-ab02-483b-9edb-14efbf1ceab7")
 	)
 	(symbol
 		(lib_id "robbox-blocks:NSD10_48S5")
@@ -5761,7 +5761,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "92a11efd-5007-499d-9d90-98af84f3958d")
+		(uuid "d72f2bf2-8c20-4445-899c-d7bb5537acd3")
 		(property "Reference" "U6"
 			(at 257.44 182.41 0)
 			(effects
@@ -5809,7 +5809,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "U6")
 					(unit 1)
 				)
@@ -5823,7 +5823,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "5fbbb535-9005-41c9-9e82-51f2d1ffb8b2")
+		(uuid "9fe1617f-5b43-4b9b-9d50-9ae8ac41a788")
 		(property "Reference" "A6"
 			(at 333.64 182.41 0)
 			(effects
@@ -5871,7 +5871,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "A6")
 					(unit 1)
 				)
@@ -5887,13 +5887,13 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "2e3dd1cb-de0d-4c51-b836-130a05deb340")
+		(uuid "90140914-2d28-4920-b52f-4b67d77f9e7d")
 	)
 	(junction
 		(at 208.28 190.5)
 		(diameter 1.6)
 		(color 200 0 0 1)
-		(uuid "03602ad8-1776-450f-8b99-4d2895258944")
+		(uuid "140eaa19-f8bf-43af-9fd7-7494509e2bc7")
 	)
 	(wire
 		(pts
@@ -5904,13 +5904,13 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "a030ad0f-b620-45aa-99ec-a73a01ffe564")
+		(uuid "d5267c41-f154-440e-8fea-262616faf085")
 	)
 	(junction
 		(at 215.9 196.85)
 		(diameter 1.6)
 		(color 40 40 40 1)
-		(uuid "1c1c4057-9833-4c3a-9fc7-29c882d64b78")
+		(uuid "3f39a93d-8b96-49fb-855d-704b930b1291")
 	)
 	(wire
 		(pts
@@ -5921,7 +5921,7 @@
 			(type solid)
 			(color 220 110 0 1)
 		)
-		(uuid "ce95a679-7717-49be-ae70-65d1aeb5b8a3")
+		(uuid "cdf4d4d8-6a80-4aae-b199-ae057ac523ec")
 	)
 	(wire
 		(pts
@@ -5932,7 +5932,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "6500811b-55f4-44a7-a0c7-39ede5fbefbc")
+		(uuid "67cadb5a-3a8f-4c42-af16-015bdea7c7c9")
 	)
 	(symbol
 		(lib_id "robbox-blocks:Buck_5V_30W")
@@ -5941,7 +5941,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "e8f76519-386b-4108-b1a5-d0772ffe6786")
+		(uuid "42cb6d45-39c3-4225-b371-d5ae5c496158")
 		(property "Reference" "U7"
 			(at 257.44 206.54 0)
 			(effects
@@ -5989,7 +5989,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "U7")
 					(unit 1)
 				)
@@ -6003,7 +6003,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "68c304cb-e3f3-4c7d-b8c4-f2b3eb731881")
+		(uuid "8f3f60f6-353b-429e-85f1-29068fd35299")
 		(property "Reference" "A7"
 			(at 333.64 206.54 0)
 			(effects
@@ -6051,7 +6051,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "A7")
 					(unit 1)
 				)
@@ -6067,7 +6067,7 @@
 			(type dash)
 			(color 200 0 0 1)
 		)
-		(uuid "158b3d79-4f1f-4ea5-a8de-a9b1aa4f9131")
+		(uuid "08e69dd5-62ed-48d8-b264-355f116dffd4")
 	)
 	(wire
 		(pts
@@ -6078,7 +6078,7 @@
 			(type dash)
 			(color 40 40 40 1)
 		)
-		(uuid "ab493436-1688-41fd-b741-b50295f9a615")
+		(uuid "0f3d76ed-9273-45a3-964a-7e26f232a468")
 	)
 	(wire
 		(pts
@@ -6089,7 +6089,7 @@
 			(type solid)
 			(color 220 110 0 1)
 		)
-		(uuid "e685cfa4-9544-43f2-8fa1-4d00fb7c9978")
+		(uuid "e74d165a-8cb5-4af4-825a-b639c2dbd1d0")
 	)
 	(wire
 		(pts
@@ -6100,7 +6100,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "a7bea801-daca-4c93-b807-d3517d39e765")
+		(uuid "0cee52e6-58d9-4a36-88c2-b71b8f126476")
 	)
 	(symbol
 		(lib_id "robbox-blocks:Router_Power")
@@ -6109,7 +6109,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "a8c82d99-2ab5-4960-91ba-3e9036aa8e09")
+		(uuid "321598ba-85f1-4b5f-a70e-1c4dbcef5bf6")
 		(property "Reference" "A8"
 			(at 333.64 231.94 0)
 			(effects
@@ -6157,7 +6157,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "A8")
 					(unit 1)
 				)
@@ -6166,11 +6166,11 @@
 	)
 	(no_connect
 		(at 330.2 238.76)
-		(uuid "99cde6f6-dd84-4ca0-99cc-53b85259a10e")
+		(uuid "c41e8fb7-3e19-4a0a-bda2-b3cdb0940eae")
 	)
 	(no_connect
 		(at 330.2 245.11)
-		(uuid "469bce77-c132-478e-855d-d8b44a45e36b")
+		(uuid "4018db1f-d430-47e7-97bb-42def0cbe781")
 	)
 	(symbol
 		(lib_id "robbox-blocks:Idle_Fans")
@@ -6179,7 +6179,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "bc1b4be9-ac0f-4dae-8ba9-4084d1327664")
+		(uuid "24019a86-72ab-472c-8a5a-12d4472bc816")
 		(property "Reference" "M5"
 			(at 16.14 153.2 0)
 			(effects
@@ -6227,7 +6227,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "M5")
 					(unit 1)
 				)
@@ -6241,7 +6241,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
-		(uuid "b2f8a379-81cf-479a-ac60-d8e252e5b90f")
+		(uuid "3ace0a9b-e8af-4c7c-9922-2a8def071574")
 		(property "Reference" "X6"
 			(at 84.72 153.2 0)
 			(effects
@@ -6289,7 +6289,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(reference "X6")
 					(unit 1)
 				)
@@ -6305,7 +6305,7 @@
 			)
 			(justify left top)
 		)
-		(uuid "53738b5f-ef3b-485f-8a7b-f4fe6dd58894")
+		(uuid "01e3acd9-4b60-4097-81ec-1a5b0c7cea63")
 	)
 	(text "+36 В"
 		(exclude_from_sim no)
@@ -6317,7 +6317,7 @@
 			)
 			(justify left top)
 		)
-		(uuid "b8ef8436-e777-43e9-b29d-f66f8ad9a30e")
+		(uuid "289c1fae-0b30-490d-979d-f7f57c93326a")
 	)
 	(text "минус"
 		(exclude_from_sim no)
@@ -6328,7 +6328,7 @@
 			)
 			(justify left top)
 		)
-		(uuid "29e4d5c9-6234-4de1-86d1-81fb7e1bc51e")
+		(uuid "73b17060-37cd-46a7-96f8-f8632c327891")
 	)
 	(text "перемычка между лезвиями"
 		(exclude_from_sim no)
@@ -6339,7 +6339,7 @@
 			)
 			(justify left top)
 		)
-		(uuid "4fe3bf92-13ae-4226-ae01-759d48a057e6")
+		(uuid "031ac4b4-d781-4356-beb5-d2b0916aeb0d")
 	)
 	(text "витая пара"
 		(exclude_from_sim no)
@@ -6350,7 +6350,7 @@
 			)
 			(justify left top)
 		)
-		(uuid "d55929dd-6276-4b14-974b-2edb209d91e8")
+		(uuid "8b258b6b-82fd-45b1-93cc-925ed9973970")
 	)
 	(circle
 		(center 203.2 21.59)
@@ -6364,7 +6364,7 @@
 			(type color)
 			(color 255 255 255 1)
 		)
-		(uuid "4e6e09bf-0bac-4a41-84df-9f17dd6c8d0d")
+		(uuid "0e29a6d1-67f2-4bad-a630-31960abca009")
 	)
 	(text "1"
 		(exclude_from_sim no)
@@ -6376,7 +6376,7 @@
 				(color 210 0 0 1)
 			)
 		)
-		(uuid "3b8ad49c-649a-4ada-88ce-b1000e5ba7ed")
+		(uuid "127f1478-1581-4f06-81ba-d2f92c27e0ff")
 	)
 	(circle
 		(center 203.2 67.31)
@@ -6390,7 +6390,7 @@
 			(type color)
 			(color 255 255 255 1)
 		)
-		(uuid "c023ee7d-9994-4fcd-8ce3-6e8c71eeb905")
+		(uuid "90abcf44-d0b1-4cc6-992d-45ea6c5eecf1")
 	)
 	(text "1"
 		(exclude_from_sim no)
@@ -6402,7 +6402,7 @@
 				(color 210 0 0 1)
 			)
 		)
-		(uuid "13196357-188b-4580-980a-d6505881cc4e")
+		(uuid "cf94ce59-e27e-4450-a25c-676ba632c7ba")
 	)
 	(circle
 		(center 106.68 86.36)
@@ -6416,7 +6416,7 @@
 			(type color)
 			(color 255 255 255 1)
 		)
-		(uuid "05920457-e14d-4e43-b689-97fdbcd25d7b")
+		(uuid "7996ca56-0607-48bc-8b6c-d006f7caa694")
 	)
 	(text "2"
 		(exclude_from_sim no)
@@ -6428,7 +6428,7 @@
 				(color 210 0 0 1)
 			)
 		)
-		(uuid "60640820-ec69-4b9f-b932-e631c7641c8c")
+		(uuid "40d7d5c3-22e7-49d2-b785-3d60a2e4bb05")
 	)
 	(circle
 		(center 323.85 237.49)
@@ -6442,7 +6442,7 @@
 			(type color)
 			(color 255 255 255 1)
 		)
-		(uuid "4b402830-3db0-4ec6-a9ac-9a51710c04a9")
+		(uuid "eda788d5-099d-4080-a371-88c48aaf1d16")
 	)
 	(text "3"
 		(exclude_from_sim no)
@@ -6454,7 +6454,7 @@
 				(color 210 0 0 1)
 			)
 		)
-		(uuid "6f1f101d-838a-47a8-9e57-40171122fbe4")
+		(uuid "78123105-2592-4c54-b6f1-b1d5d24b8592")
 	)
 	(circle
 		(center 242.57 208.026)
@@ -6468,7 +6468,7 @@
 			(type color)
 			(color 255 255 255 1)
 		)
-		(uuid "5bf1f160-a69c-4aed-8dc6-d2fbbf514d26")
+		(uuid "dd6366e7-6b76-4434-bbdd-51c4f90d61c1")
 	)
 	(text "4"
 		(exclude_from_sim no)
@@ -6480,7 +6480,7 @@
 				(color 210 0 0 1)
 			)
 		)
-		(uuid "3c79447f-7f0a-429e-b54b-192b367ad6fb")
+		(uuid "cba8c3ef-14f3-4902-8ad4-76e63028068d")
 	)
 	(circle
 		(center 91.44 97.028)
@@ -6494,7 +6494,7 @@
 			(type color)
 			(color 255 255 255 1)
 		)
-		(uuid "753e63df-9775-4925-a24c-3a7a27cfb5ec")
+		(uuid "0931bb00-f873-4e22-abbe-fc492eeaf629")
 	)
 	(text "5"
 		(exclude_from_sim no)
@@ -6506,7 +6506,7 @@
 				(color 210 0 0 1)
 			)
 		)
-		(uuid "6588de06-0b03-4bcc-b57c-45d36c129d28")
+		(uuid "726d6d2e-837f-44b6-bc35-fac050693e92")
 	)
 	(text "ВОПРОСЫ ТОВАРИЩУ ШИФУ"
 		(exclude_from_sim no)
@@ -6519,7 +6519,7 @@
 			)
 			(justify left top)
 		)
-		(uuid "59540d48-b782-4912-a73a-4609c3c3657f")
+		(uuid "e03a53b9-fc42-4172-8ac9-f794d2f84d75")
 	)
 	(circle
 		(center 18.288 194.056)
@@ -6533,7 +6533,7 @@
 			(type color)
 			(color 255 255 255 1)
 		)
-		(uuid "d2b4ff39-fa6f-4a62-87d1-684e8180411d")
+		(uuid "3c047e32-66be-4076-b1c1-cba7556ad9c5")
 	)
 	(text "1"
 		(exclude_from_sim no)
@@ -6545,7 +6545,7 @@
 				(color 210 0 0 1)
 			)
 		)
-		(uuid "ac936a9f-8afa-4b8b-83e1-e3808b8b52e7")
+		(uuid "cd7f3e66-f827-4b83-8f5b-599cec9a2d14")
 	)
 	(text "Какое реле что включает: одно — моторы, другое — электронику?\nИли оба стоят в одну линию?"
 		(exclude_from_sim no)
@@ -6556,7 +6556,7 @@
 			)
 			(justify left top)
 		)
-		(uuid "3e56e5e8-30ba-4d05-984d-dc30739fcec1")
+		(uuid "32cc9b0f-592f-4740-b466-d397ab28e496")
 	)
 	(circle
 		(center 18.288 205.994)
@@ -6570,7 +6570,7 @@
 			(type color)
 			(color 255 255 255 1)
 		)
-		(uuid "552cf16d-b4ec-4bc0-bae7-200abddf6fa4")
+		(uuid "5edd5093-9fba-4849-bb63-85852f85a708")
 	)
 	(text "2"
 		(exclude_from_sim no)
@@ -6582,7 +6582,7 @@
 				(color 210 0 0 1)
 			)
 		)
-		(uuid "e4a30d2e-6ab3-4c06-8d23-e3cda74eb527")
+		(uuid "b99efa5d-ee31-47d3-865f-36dd38402531")
 	)
 	(text "Есть ли где-нибудь предохранитель? На видео не нашёл\nни одного — ни у батарей, ни у лезвий."
 		(exclude_from_sim no)
@@ -6593,7 +6593,7 @@
 			)
 			(justify left top)
 		)
-		(uuid "0f17f7e2-205a-4b24-9728-1161c08e04aa")
+		(uuid "b9c33529-1fcb-481f-9421-90d86c09e67a")
 	)
 	(circle
 		(center 18.288 217.932)
@@ -6607,7 +6607,7 @@
 			(type color)
 			(color 255 255 255 1)
 		)
-		(uuid "c24ebf59-c518-44d2-82f2-ca9b3502c703")
+		(uuid "c46e2d64-f119-4695-8d4d-7bd8b2bb6d47")
 	)
 	(text "3"
 		(exclude_from_sim no)
@@ -6619,7 +6619,7 @@
 				(color 210 0 0 1)
 			)
 		)
-		(uuid "03ae9b4d-9f1b-4970-9832-1494982c7d1c")
+		(uuid "399153a1-d46c-4230-b797-1d5379dec07f")
 	)
 	(text "Чем питается роутер? По паспорту ему нужны 12 В или 5 В."
 		(exclude_from_sim no)
@@ -6630,7 +6630,7 @@
 			)
 			(justify left top)
 		)
-		(uuid "d3c38b14-e208-42c7-b136-b499c518d457")
+		(uuid "b0a3cb73-5001-4aa2-9a05-158169ef1913")
 	)
 	(circle
 		(center 18.288 226.314)
@@ -6644,7 +6644,7 @@
 			(type color)
 			(color 255 255 255 1)
 		)
-		(uuid "a4aea703-a05f-494b-89c4-f13f5151d590")
+		(uuid "a04abbd5-f753-4ed8-b62a-e628b1755b8c")
 	)
 	(text "4"
 		(exclude_from_sim no)
@@ -6656,7 +6656,7 @@
 				(color 210 0 0 1)
 			)
 		)
-		(uuid "a07517ed-9032-47fc-8f0f-35816fcce222")
+		(uuid "16e09270-1ec5-4392-b6be-571651f83d44")
 	)
 	(text "В чёрной коробочке под крышкой блок 5 В для ламп?\nК нему приходят 36 В?"
 		(exclude_from_sim no)
@@ -6667,7 +6667,7 @@
 			)
 			(justify left top)
 		)
-		(uuid "182c09fd-b880-402c-9eb5-b49350df5efc")
+		(uuid "d5db1233-cd6d-402c-9d4f-fbc436a069dc")
 	)
 	(circle
 		(center 18.288 238.252)
@@ -6681,7 +6681,7 @@
 			(type color)
 			(color 255 255 255 1)
 		)
-		(uuid "83ca5d31-0d41-4001-b8da-0e006f933434")
+		(uuid "882257d0-c3c5-43b4-9dba-23674869de6f")
 	)
 	(text "5"
 		(exclude_from_sim no)
@@ -6693,7 +6693,7 @@
 				(color 210 0 0 1)
 			)
 		)
-		(uuid "aa58a48f-8375-49e0-b08c-9f9d8239aaa5")
+		(uuid "ae8004d9-7ae4-4232-a9ed-13fcf6ba17c3")
 	)
 	(text "Разъём зарядки соединён с батареями напрямую, мимо реле?"
 		(exclude_from_sim no)
@@ -6704,7 +6704,7 @@
 			)
 			(justify left top)
 		)
-		(uuid "c6c9cd73-fd4e-4b84-a018-8108ce05a4ed")
+		(uuid "e182cea3-1205-4ef2-89f9-648482c349ea")
 	)
 	(text "Линии"
 		(exclude_from_sim no)
@@ -6716,7 +6716,7 @@
 			)
 			(justify left top)
 		)
-		(uuid "763c5496-c731-49a6-abce-327669089a41")
+		(uuid "d738908e-f167-4ce8-82df-592696ddc404")
 	)
 	(polyline
 		(pts
@@ -6727,7 +6727,7 @@
 			(type solid)
 			(color 200 0 0 1)
 		)
-		(uuid "7ed251b7-2d62-4091-8f65-171d92c5369c")
+		(uuid "119fd736-d8b9-40fc-b5f2-b92120443cfb")
 	)
 	(text "+36 В (батарея, до 42 В)"
 		(exclude_from_sim no)
@@ -6738,7 +6738,7 @@
 			)
 			(justify left)
 		)
-		(uuid "057d74d5-53c2-4841-b06d-15ef28868918")
+		(uuid "82146db3-e343-4a10-8910-b06c8e5e5a0f")
 	)
 	(polyline
 		(pts
@@ -6749,7 +6749,7 @@
 			(type solid)
 			(color 40 40 40 1)
 		)
-		(uuid "4dedd17b-a81d-4941-8bbd-d1e7e5e30d21")
+		(uuid "51be42b6-7e6b-496c-9361-45dabc630083")
 	)
 	(text "минус батареи"
 		(exclude_from_sim no)
@@ -6760,7 +6760,7 @@
 			)
 			(justify left)
 		)
-		(uuid "cacc8a54-cce0-4a68-a84e-4d3723d3d730")
+		(uuid "a972013e-d215-40fe-b800-8351f8d33a66")
 	)
 	(polyline
 		(pts
@@ -6771,7 +6771,7 @@
 			(type solid)
 			(color 220 110 0 1)
 		)
-		(uuid "ca9c1cdc-d816-4701-b395-9366e4e220ad")
+		(uuid "9470efd8-9ed9-4886-8ba2-011dc28c0627")
 	)
 	(text "+5 В"
 		(exclude_from_sim no)
@@ -6782,7 +6782,7 @@
 			)
 			(justify left)
 		)
-		(uuid "0ce108da-7daf-4e70-aee2-753741b51a23")
+		(uuid "a21cd654-a3e3-490e-b4f3-9a3a7e257d9f")
 	)
 	(polyline
 		(pts
@@ -6793,7 +6793,7 @@
 			(type solid)
 			(color 150 0 160 1)
 		)
-		(uuid "2e3801d5-37c0-40d4-9ca5-40a82dc3fd58")
+		(uuid "372bb474-20b8-4607-97ec-0f3a9f001ee0")
 	)
 	(text "+12 В"
 		(exclude_from_sim no)
@@ -6804,7 +6804,7 @@
 			)
 			(justify left)
 		)
-		(uuid "4d7c4cf9-7519-4c8b-b255-f9e572c24e2f")
+		(uuid "11bb1203-61f1-4371-a4fe-950d71422618")
 	)
 	(polyline
 		(pts
@@ -6815,7 +6815,7 @@
 			(type solid)
 			(color 90 90 90 1)
 		)
-		(uuid "466a753e-ecc6-4076-80ae-409ad69457db")
+		(uuid "cbd1d798-0123-4119-9e67-47619c31cab3")
 	)
 	(text "кабель мотор-колеса"
 		(exclude_from_sim no)
@@ -6826,7 +6826,7 @@
 			)
 			(justify left)
 		)
-		(uuid "819b6823-99ca-48b0-8b4f-32abd8b384ff")
+		(uuid "b6bbe7dd-6325-41ea-baab-746b8bd6e6ab")
 	)
 	(polyline
 		(pts
@@ -6837,7 +6837,7 @@
 			(type dash)
 			(color 200 0 0 1)
 		)
-		(uuid "9a56d6fe-a4e7-4162-a2bb-771fda7b5fd8")
+		(uuid "883614ef-6d39-493c-868a-875c36c27afc")
 	)
 	(text "догадка: на видео не видно"
 		(exclude_from_sim no)
@@ -6848,7 +6848,7 @@
 			)
 			(justify left)
 		)
-		(uuid "df1c5b39-3cd6-444c-994d-ddb6f0d6ac3b")
+		(uuid "bcc49745-063f-4545-854c-df2b1dc59dbf")
 	)
 	(sheet
 		(at 152.4 146.05)
@@ -6864,7 +6864,7 @@
 		(fill
 			(color 245 250 255 1)
 		)
-		(uuid "20dafdfa-e88f-4d03-a764-74ef831b710b")
+		(uuid "c6a2550a-35a7-48f9-97d5-67da65c4da27")
 		(property "Sheetname" "Лист 2. Данные и сигналы"
 			(at 152.4 145.35 0)
 			(effects
@@ -6885,7 +6885,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(page "2")
 				)
 			)
@@ -6905,7 +6905,7 @@
 		(fill
 			(color 245 250 255 1)
 		)
-		(uuid "7f0a00cf-60eb-46f2-a276-fd15dd5f83b6")
+		(uuid "0c5e633f-4e52-4c86-88e2-cea5a89c4d40")
 		(property "Sheetname" "Лист 3. Как предлагаю"
 			(at 152.4 158.05 0)
 			(effects
@@ -6926,7 +6926,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(page "3")
 				)
 			)
@@ -6946,7 +6946,7 @@
 		(fill
 			(color 245 250 255 1)
 		)
-		(uuid "9d2ddd0d-6aa5-4791-847f-24252d01f44a")
+		(uuid "f01d941b-4ee2-408c-ab0a-2d2e8a523e92")
 		(property "Sheetname" "Лист 4. Хаб и станция"
 			(at 152.4 170.75 0)
 			(effects
@@ -6967,7 +6967,7 @@
 		)
 		(instances
 			(project "robbox-wiring"
-				(path "/3fca6817-048f-4468-b525-55772d5f0423"
+				(path "/8262d18c-33dd-4f65-8fda-101f6c3e4906"
 					(page "4")
 				)
 			)
