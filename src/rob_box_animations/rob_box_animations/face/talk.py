@@ -82,7 +82,7 @@ class Acting:
         start, stop, aside, up = self._glance
         away = min(ease_io((t - start) / 0.08), ease_io((stop - t) / 0.12))
         e = replace(base, top=max(0.0, base.top - 1.2 * voice.stress), gx=gx + (aside - gx) * away,
-                    gy=base.gy + gy + (up - gy) * away - 0.4 * voice.stress)
+                    gy=base.gy + gy + (up - gy) * away - 0.4 * voice.stress, lift=voice.stress)
         return apply_blink(e, blink_curve(t, self._blink, self.BLINK_S))
 
     def _notice(self, t: float, voice: VoiceNow, level: float) -> None:

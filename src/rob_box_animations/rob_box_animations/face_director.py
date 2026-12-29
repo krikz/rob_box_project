@@ -664,13 +664,15 @@ class FaceDirector:
         return True
 
     def _dsl_context(self, slots: Mapping[str, str], gaze: Optional[float], rear: str, now: float) -> FaceContext:
-        level, wide = self.mouth.pose(now + self.lead_s) if self.speaking(now) else (None, REST_WIDE)
+        heard = now + self.lead_s
+        level, wide = self.mouth.pose(heard) if self.speaking(now) else (None, REST_WIDE)
+        voice = VoiceNow() if level is None else self.mouth.voice(heard)
         slot = slots.get('tint')
-        music = self.music.scene(now + self.lead_s)
+        music = self.music.scene(heard)
         _, bpm, beats = music or (None, None, None)
-        return FaceContext(gaze_deg=gaze, mouth_level=level, mouth_wide=wide, tint=tint_of(slot, now),
+        return FaceContext(gaze_deg=gaze, mouth_level=level, mouth_wide=wide, voice=voice, tint=tint_of(slot, now),
                            tint_slot=slot, rear_theme=rear, face=slots, bpm=bpm, beat_phase=beats,
-                           bands=self.levels.at(now) if music else None)
+                           bands=self.levels.at(now) if music else None, clear_mouth=level is not None)
 
     def _idle(self, now: float) -> str:
         if not self.key.startswith('idle_'):

@@ -89,6 +89,7 @@ class Eye:
     color: np.ndarray = field(default_factory=lambda: EYE.copy())
     bright: float = 1.0
     arc: float = 0.0          # closed to an arc: 1 is «^», -1 is «︶»; between — on the way there
+    lift: float = 0.0         # LEDs a smiling arc «^» jumps up: an accent of the voice
     shades: float = 0.0       # 0..1 sunglasses drop-in
     glint: float = -1.0       # sunglasses glint position (-1 = none)
 
@@ -132,22 +133,23 @@ def _memo_put(memo: dict, key, out):
 def draw_eye(arr, e: Eye, side: str):
     """side: 'l' or 'r' in viewer space; inner corner faces the mouth."""
     lids = tuple(_step(v, 8) for v in (e.top, e.slant, e.bot, e.bot_arc, e.gx, e.gy))
+    lift = _step(e.lift, 8) if e.arc > 0 else 0.0
     key = (side, lids, e.pupil, np.asarray(e.color, dtype=float).tobytes(), _step(e.bright, 25), _step(e.arc, 16),
-           e.shades, e.glint)
+           e.shades, e.glint, lift)
     out = _EYE_MEMO.get(key)
     if out is None:
-        out = _memo_put(_EYE_MEMO, key, _draw_eye(e, side, lids, key[4], key[5]))
+        out = _memo_put(_EYE_MEMO, key, _draw_eye(e, side, lids, key[4], key[5], lift))
     arr[:] = out
 
 
-def _draw_eye(e: Eye, side: str, lids, bright: float, arc: float):
+def _draw_eye(e: Eye, side: str, lids, bright: float, arc: float, lift: float):
     if e.shades >= 1:
         out = np.zeros((8, 8, 3))           # opaque sunglasses: the eye under them is black whatever it was
     else:
         light = S.eyeball(*lids, e.pupil, side)
         if arc:
             k = ease_io(abs(arc))
-            light = light * (1.0 - k) + S.eye_arc(math.copysign(1.0, arc)) * k
+            light = light * (1.0 - k) + S.eye_arc(math.copysign(1.0, arc), lift) * k
         out = light[..., None] * np.asarray(e.color, dtype=float) * bright
     return _put_on_shades(out, e, side) if e.shades > 0 else out
 
