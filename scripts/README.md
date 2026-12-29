@@ -10,7 +10,7 @@
 | [`ci/`](ci/) | Что зовут workflow: матрица сборки, проверки образов и плат. В `e2e/` — голосовой прогон на роботе | `run_workflow_job.py` — прогнать задание CI у себя, `e2e/README.md` |
 | [`deploy/`](deploy/) | Что выкатка запускает на платах: замки, скачивание образов, подъём только изменившихся контейнеров | `up_changed.sh` |
 | [`dev/`](dev/) | PR, push и запуск workflow через REST, когда `gh` отвечает ошибкой | `gh-pr-create-via-gh-api.sh`, `push-via-gh-api.sh`, `gh-workflow-dispatch.sh` |
-| [`diagnostics/`](diagnostics/) | Wi-Fi, шина CAN, батарея, питание Main Pi, профиль узла Python, битые ссылки в документах | `wifi_link_check.py`, `vesc_can_plot.py`, `pyspy_profile.sh`, `check_links.py` |
+| [`diagnostics/`](diagnostics/) | Wi-Fi, шина CAN, батарея, питание Main Pi, профиль узла Python, время звука робота, битые ссылки в документах | `wifi_link_check.py`, `vesc_can_plot.py`, `pyspy_profile.sh`, `sound_clock.py`, `check_links.py` |
 | [`dialog/`](dialog/) | Диалог без робота: сухой стенд, сухой марафон, счёт сбоев по журналу, замер понимания | `dry_marathon.py` |
 | [`dialogue/`](dialogue/) | Консоль: поговорить с диалогом робота с клавиатуры | `README.md`, `run.ps1`, `run.sh` |
 | [`docs/`](docs/) | Проверка свода решений владельца и оглавление к нему | `shifu_decisions_tags.py` |
