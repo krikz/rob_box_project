@@ -5,11 +5,15 @@
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
 import pytest
 
-from .._ros_stubs import RosStubs
+from rob_box_dialog.knowledge import VOICE_STEP_AT_LIMIT
 
-_ros = RosStubs()
+from .._ros_stubs import ROS_MODULES, RosStubs
+
+_ros = RosStubs((*ROS_MODULES, "rcl_interfaces", "rcl_interfaces.msg", "rcl_interfaces.srv"))
 with _ros:
     from rob_box_mcp_tools.tools.system import SetVolumeTool as T
 _ros_stubs = _ros.fixture()
@@ -39,3 +43,17 @@ def test_steps_stay_on_the_same_scale():
     assert T.target_db("max", None, 0.0)[0] == T.MAX_DB and T.target_db("normal", None, 0.0)[0] == T.NORMAL_DB
     assert T.target_db("louder", None, -3.0) == (-3.0 + T.STEP_DB, None)
     assert T.target_db("wobble", None, 0.0)[0] is None
+
+
+@pytest.mark.parametrize("action, db, reason", [
+    ("louder", T.MAX_DB, VOICE_STEP_AT_LIMIT),
+    ("quieter", T.MIN_DB, VOICE_STEP_AT_LIMIT),
+    ("louder", T.NORMAL_DB, None),
+])
+def test_a_knob_at_its_limit_says_so(monkeypatch, action, db, reason):
+    """Уровень не менялся - в данных причина: диалог скажет «Громче уже некуда», а не «Говорю громче»."""
+    tool = T(MagicMock())
+    monkeypatch.setattr(tool, "_current_db", lambda: db)
+    monkeypatch.setattr(tool, "_apply_db", lambda volume_db: None)
+    result = tool.execute(action)
+    assert result.success and result.data.get("reason") == reason
