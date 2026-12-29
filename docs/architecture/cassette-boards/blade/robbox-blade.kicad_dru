@@ -1,0 +1,13 @@
+(version 1)
+(rule "развязка: 36 В и земли блоков"
+  (constraint clearance (min 0.8mm))
+  (condition "A.NetClass == 'Power42' && (B.NetClass == 'Ground' || B.NetClass == 'Low')"))
+(rule "развязка: земля малины 1 и остальные"
+  (constraint clearance (min 0.8mm))
+  (condition "A.NetName == 'GNDA' && (B.NetName == 'GNDB' || B.NetName == 'GNDC' || B.NetName == 'GND12')"))
+(rule "развязка: земля малины 2 и остальные"
+  (constraint clearance (min 0.8mm))
+  (condition "A.NetName == 'GNDB' && (B.NetName == 'GNDC' || B.NetName == 'GND12')"))
+(rule "развязка: земля третьего блока и 12 В"
+  (constraint clearance (min 0.8mm))
+  (condition "A.NetName == 'GNDC' && B.NetName == 'GND12'"))
