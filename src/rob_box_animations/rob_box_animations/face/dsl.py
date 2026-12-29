@@ -112,6 +112,9 @@ def face_scene(ticks, seed=21, T=8.0):
         kind = slots.get('eyes') or 'open'
         gx, gy = _gaze(slots.get('gaze'), ticks.ctx, u, sac)
         e = Eye(**{**EYES.get(kind, EYES['open']), 'gx': gx, 'gy': gy})
+        accent = ticks.ctx.voice.stress     # the eyes of a speaking scene play the voice too: lids fly up, «^» jumps
+        if accent:
+            e = replace(e, top=max(0.0, e.top - 1.2 * accent), gy=e.gy - 0.4 * accent, lift=accent)
         if slots.get('blink') != 'none':
             e = apply_blink(e, max((blink_curve(u, b) for b in blinks), default=0.0))
         el = er = e

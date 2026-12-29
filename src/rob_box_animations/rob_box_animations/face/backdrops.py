@@ -5,6 +5,14 @@ import math
 import numpy as np
 
 
+def _cheeks(height, width):
+    """Round cheeks at both ends of the mouth panel, nothing behind the lips."""
+    row, column = np.mgrid[0:height, 0:width]
+    middle = (width - 1) / 2
+    far = np.hypot((np.abs(column - middle) - middle + 1.5) / 4.0, (row - (height - 1) / 2) / 4.0)
+    return np.clip(1.6 * (1.0 - far), 0.0, 1.0).ravel()
+
+
 class Backdrops:
     """Static geometry and particle seeds shared across frames. No random draws in the render loop."""
 
@@ -26,6 +34,8 @@ class Backdrops:
         self.gradient = np.array([(0.0, 1, 0.6), (0.25, 1, 0.1), (1, 0.65, 0), (1, 0.08, 0.25)])[
             self.row * 4 // self.height
         ]
+        self.blush = np.concatenate([_cheeks(h, w) if name == 'mouth' else np.ones(h * w)
+                                     for name, (h, w) in canvas.shapes.items()])
 
     def _light(self, strength, color):
         return self.canvas.split(strength[:, None] * self.level * color)
@@ -51,10 +61,11 @@ class Backdrops:
         return self._light(np.maximum(0, np.minimum(1 + d, 1 - d / 2.8)), (0.0, 0.82, 1))
 
     def heartbeat(self, t, beats=None):
-        """One double beat per cycle, free running at 72 BPM without a track."""
+        """One double beat per cycle, free running at 72 BPM without a track. On the mouth it is a blush of the cheeks:
+        a whole panel of red behind the smile was a red box, not a face (camera, 29.12.2026)."""
         p = (t * 1.2 if beats is None else beats) % 1
         tap = math.exp(-((p - 0.1) / 0.085) ** 2) + 0.58 * math.exp(-((p - 0.34) / 0.11) ** 2)
-        return self._light(np.full_like(self.x, 0.12 + 0.86 * tap), (1, 0.04, 0.21))
+        return self._light((0.12 + 0.86 * tap) * self.blush, (1, 0.04, 0.21))
 
     def equalizer(self, t, beats=None, level=None, bands=None):
         """Animated bars: the measured ``bands`` of the music (bass on the left of the unfolded strip), else the speech

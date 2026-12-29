@@ -50,6 +50,9 @@ class VoiceLine:
     LOUD = 0.75                    # share of the loudest window that already opens the mouth in full
     CURVE = 0.65                   # loudness -> openness: every syllable is seen, a quiet vowel still opens
     SOFT = (0.2, 0.6, 0.2)         # neighbours in the openness of a window
+    AROUND = 3                     # windows on each side where the neighbour syllables are looked for
+    BETWEEN = (0.3, 0.85)          # share of their loudness: here the lips are at rest, here they hold the vowel
+    SLACK = 0.6                    # share of its openness that a vowel keeps between two syllables
     LEAN_S = 0.06                  # the lips take the width of the coming vowel this much earlier
     COMING_S = 0.3                 # a phrase is «about to begin» this long before its sound
     BREATH = (0.08, 0.17, 0.20, 0.12)        # openness of the windows before a phrase: the robot takes a breath
@@ -71,7 +74,8 @@ class VoiceLine:
         share, hint = self._in_silence(np.clip(np.asarray(shares, dtype=float), 0.0, 1.0), np.asarray(hints, dtype=int))
         share = np.where(share < gate, 0.0, share)
         vowel = self._held(np.where((hint < 0) | (hint > SHUT_HINT), 0, hint), share > 0.0)
-        self._open, self._wide = self._opened(share, vowel), self._widths(share, vowel)
+        hold = self._hold(share)
+        self._open, self._wide = self._opened(share, vowel, hold), self._widths(share, vowel, hold)
         self._split(share, vowel)
         self._begins = [phrase.begin for phrase in self.phrases]
         self._breathe()
@@ -97,16 +101,28 @@ class VoiceLine:
         known = np.where(sounds, hint, 1)
         return known[np.maximum.accumulate(np.where(known > 0, np.arange(known.size), 0))]
 
-    def _opened(self, share: np.ndarray, vowel: np.ndarray) -> np.ndarray:
+    def _hold(self, share: np.ndarray) -> np.ndarray:
+        """How firmly the lips hold the vowel in every window, 0..1: between two syllables they let it go. Without it
+        «секунду, думаю» was one «у» that stood still for half a second (camera, 29.12.2026)."""
+        room = np.pad(share, self.AROUND)
+        near = np.stack([room[at: at + share.size] for at in range(2 * self.AROUND + 1)])
+        around = np.minimum(near[:self.AROUND + 1].max(axis=0), near[self.AROUND:].max(axis=0))   # louder on both sides
+        rest, held = self.BETWEEN
+        return np.clip((share / np.maximum(around, 1e-6) - rest) / (held - rest), 0.0, 1.0)
+
+    def _opened(self, share: np.ndarray, vowel: np.ndarray, hold: np.ndarray) -> np.ndarray:
         """Openness of every window, softened by its neighbours; «м», «п», «б» shut the mouth whatever is around."""
         opened = _HEIGHT[vowel] * np.minimum(share / self.LOUD, 1.0) ** self.CURVE
+        opened = opened * (self.SLACK + (1.0 - self.SLACK) * hold)
         soft = np.convolve(opened, self.SOFT, mode='same')
         return np.where((vowel == SHUT_HINT) & (share > 0.0), 0.0, soft)
 
     @staticmethod
-    def _widths(share: np.ndarray, vowel: np.ndarray) -> np.ndarray:
-        """Width of every window; shut lips are already on the way to the next vowel."""
+    def _widths(share: np.ndarray, vowel: np.ndarray, hold: np.ndarray) -> np.ndarray:
+        """Width of every window; lips drawn together for «у» and «о» spread between the syllables, shut lips are
+        already on the way to the next vowel."""
         wide = np.where(share > 0.0, _WIDTH[vowel], REST_WIDE)
+        wide = wide + np.maximum(REST_WIDE - wide, 0.0) * (1.0 - hold)
         known = np.flatnonzero((share <= 0.0) | (vowel != SHUT_HINT))
         return np.interp(np.arange(wide.size), known, wide[known])
 

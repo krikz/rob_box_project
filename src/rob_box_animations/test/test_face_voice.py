@@ -7,11 +7,14 @@ from __future__ import annotations
 
 import math
 import random
+from dataclasses import replace
 
 import numpy as np
 import pytest
 
-from rob_box_animations.face.face import Eye
+from rob_box_animations.face.dsl import DSL_SPEC
+from rob_box_animations.face.face import Eye, draw_eye
+from rob_box_animations.face.scene import FaceContext, Scene
 from rob_box_animations.face.states import SCENES
 from rob_box_animations.face.talk import LID, Acting, imagined_voice
 from rob_box_animations.face.voice import REST_WIDE, VoiceLine, VoiceNow
@@ -66,6 +69,18 @@ def test_shut_lips_are_already_on_the_way_to_the_next_vowel():
     widths = [voice.lips(moment)[1] for moment in (0.10, 0.22, 0.30, 0.44)]
     assert widths == sorted(widths) and widths[0] < 0.1 and widths[-1] > 0.9
     assert max(opened(voice, 0.22, 0.26, 0.30, 0.34)) < 1e-6
+
+
+def test_lips_let_the_vowel_go_between_two_syllables():
+    """«секунду, думаю»: слоги на одной «у» — это слоги, а не одна трубочка на полсекунды; протяжную «у» губы держат."""
+    voice = line(*[(0.12, 1.0, 4), (0.08, 0.35, 4)] * 6)
+    vowels, dips = (0.46, 0.66), (0.54, 0.74)
+    assert max(opened(voice, *dips)) < 0.8 * min(opened(voice, *vowels))
+    narrow, spread = ([voice.lips(at - VoiceLine.LEAN_S)[1] for at in moments] for moments in (vowels, dips))
+    assert max(narrow) < 0.1 < 0.3 < min(spread)
+    held = line((1.2, 1.0, 4))
+    poses = np.array([held.lips(at) for at in np.arange(0.2, 1.0, 0.03)])
+    assert np.ptp(poses, axis=0) == pytest.approx([0.0, 0.0], abs=1e-9)
 
 
 def test_a_breath_before_a_phrase_only_after_a_real_pause():
@@ -156,6 +171,39 @@ def test_lids_fly_up_on_the_accent():
     assert lids[round(accent, 2)] == 0.0 and lids[0.1] == pytest.approx(LID)
 
 
+def middle_row(eye: Eye) -> float:
+    """Where the light of the eye is, in rows from the top."""
+    panel = np.zeros((8, 8, 3))
+    draw_eye(panel, eye, 'l')
+    light = panel.max(axis=2).sum(axis=1)
+    return float((light * np.arange(8)).sum() / light.sum())
+
+
+def test_a_smiling_eye_jumps_on_the_accent():
+    """Дуге «^» взлетать нечем: век у неё нет. Она подпрыгивает сама, спящая «︶» и открытый глаз — нет."""
+    voice = line((0.4, 0.4, 1), (0.16, 1.0, 1), (0.6, 0.4, 1))
+    (accent,) = voice.phrases[0].stresses
+    lifts = {round(t, 2): eye.lift for t, eye in played(voice, 1.0)}
+    assert lifts[round(accent, 2)] == 1.0 and lifts[0.1] == 0.0
+    assert middle_row(Eye(arc=1.0, lift=1.0)) == pytest.approx(middle_row(Eye(arc=1.0)) - 1.0, abs=0.15)
+    for still in (Eye(), Eye(arc=-1.0)):
+        assert middle_row(replace(still, lift=1.0)) == middle_row(still)
+
+
+@pytest.mark.parametrize('eyes', ['smile', 'half', 'open'])
+def test_eyes_of_a_scene_play_the_voice_too(eyes):
+    """Сцена, заданная моделью, говорит тем же голосом: на ударении глаза идут вверх, без него — как нарисованы."""
+    slots = {'eyes': eyes, 'blink': 'none'}
+
+    def light(**live):
+        return Scene(DSL_SPEC).raw(1.0, FaceContext(face=slots, **live)).eye_l
+
+    calm = light(mouth_level=0.5, voice=VoiceNow(began=0.4))
+    accent = light(mouth_level=0.5, voice=VoiceNow(began=0.4, stress=1.0))
+    assert np.array_equal(calm, light())
+    assert accent[:3].sum() > calm[:3].sum() if eyes != 'open' else not np.array_equal(accent, calm)
+
+
 def test_some_phrases_begin_with_a_glance_aside_and_the_eyes_come_back():
     voice = line((0.5, 0.0, 0), *[(1.5, 1.0, 1), (0.5, 0.0, 0)] * 10)
     eyes = played(voice, 20.0)
@@ -213,6 +261,20 @@ def test_snow_does_not_fall_on_a_speaking_mouth():
         lit = d.tick(DECEMBER + 0.2 + n * 0.04).mouth.max(axis=2) > 0
         assert n < 4 or not lit[:, :3].any() and not lit[:, -3:].any(), n    # первые кадры — переход из покоя
     assert any(d.tick(DECEMBER + 4.0 + n * 0.04).mouth[:, :3].any() for n in range(40))
+
+
+def test_a_scene_with_a_background_speaks_on_black_too():
+    """Марафон 29.12, камера: «праздник» с радугой за губами — цветная таблетка, слогов не видно."""
+    d = talking_face(T0)
+    d.apply_face({'eyes': 'half', 'bg': 'rainbow'}, 15.0, T0 + 0.1)
+    d.on_envelope('s2', T0 + 0.2, 40, [0.5] * 50, [1] * 50, T0 + 0.2)
+    key, ctx = d.choose(T0 + 1.0)
+    assert key == 'face_dsl' and ctx.clear_mouth and ctx.voice.began > 0
+    for n in range(10):
+        frame = d.tick(T0 + 1.0 + n * 0.04)
+        assert n < 4 or not frame.mouth[:, :2].any() and frame.eye_l.any() and frame.rear_l.any(), n
+    silent = [d.tick(T0 + 6.0 + n * 0.04) for n in range(10)][-1]
+    assert not d.choose(T0 + 6.4)[1].clear_mouth and silent.mouth[:, :2].any()      # договорил — радуга вернулась
 
 
 def test_an_emotion_keeps_its_own_colours_while_speaking():

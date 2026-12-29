@@ -52,9 +52,9 @@ def eyeball(top: float, slant: float, bot: float, bot_arc: float, gx: float, gy:
     return light
 
 
-def eye_arc(up: float):
-    """A closed eye: ``up`` 1 is a smile «^», -1 is sleep «︶»."""
-    curve = up * (0.32 - 0.62 * EX ** 2) - 0.12
+def eye_arc(up: float, lift: float = 0.0):
+    """A closed eye: ``up`` 1 is a smile «^», -1 is sleep «︶»; ``lift`` — how many LEDs higher it is drawn."""
+    curve = up * (0.32 - 0.62 * EX ** 2) - 0.12 + 0.25 * lift
     return ramp(0.30, 0.10, np.abs(EY - curve)) * ramp(1.02, 0.86, np.abs(EX))
 
 
