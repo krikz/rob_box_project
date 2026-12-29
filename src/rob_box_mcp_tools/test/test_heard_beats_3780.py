@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from rob_box_mcp_tools.engine.gen.beats import beats_of
-from rob_box_mcp_tools.engine.heard_beats import FILE_EARLY_S, KEPT, NOTES_EARLY_S, HeardBeats
+from rob_box_mcp_tools.engine.heard_beats import EARLY_S, KEPT, HeardBeats
 from rob_box_mcp_tools.engine.player_owner import PlayerOwner
 from rob_box_music import knowledge as kn
 
@@ -69,12 +69,12 @@ def test_no_pulse_no_beats(tmp_path):
 
 # ---------------------------------------------------------------- снимок плеера
 class Clock(FakeAdapter):
-    """Дека, у которой есть доля клока."""
+    """Дека, у которой клок знает время своих долей."""
 
-    beat = 256.0
+    begun = 999.9955                                                   # доля старта формы по часам машины
 
-    def beat_now(self):
-        return self.beat
+    def beat_time(self, _beat):
+        return self.begun
 
 
 def _rig(listen=lambda path: (350, 950, 1550)):
@@ -85,14 +85,14 @@ def _rig(listen=lambda path: (350, 950, 1550)):
     return SimpleNamespace(owner=owner, adapter=adapter, states=states, threads=threads, now=now)
 
 
-HEARD = 1000.0 - 0.01 * 60.0 / 132.0 + 0.5                           # колбэк, опоздание, Clock.latency
+HEARD = 999.9955 + 0.5 - EARLY_S                                     # доля на клоке, Clock.latency, JACK
 
 
 def test_a_track_of_the_engine_tells_when_its_first_beat_is_heard():
     rig = _rig()
     rig.owner.play(_program(), dj={"enabled": True})
     rig.adapter.fire()
-    assert rig.states[-1]["beat_at"] == pytest.approx(HEARD - NOTES_EARLY_S, abs=1e-3)
+    assert rig.states[-1]["beat_at"] == pytest.approx(HEARD, abs=1e-3)
     assert "beats_ms" not in rig.states[-1] and rig.threads == []     # слушать нечего: сетка ровная
     assert "beat_at" not in rig.owner.now_playing()                    # модели эти числа не нужны
     rig.owner.stop()
@@ -103,10 +103,10 @@ def test_a_tempo_changed_on_the_go_keeps_the_phase():
     rig = _rig()
     rig.owner.play(_program(), dj={"enabled": True, "bpm": 132})
     rig.adapter.fire()
-    rig.now[0], rig.adapter.beat = 1010.0, 278.0                       # 22 доли формы прошли по 132 BPM
+    rig.now[0], rig.adapter.begun = 1010.0, 1010.0 - 22 * 60.0 / 150.0    # 22 доли формы прошли, дальше по 150 BPM
     assert rig.owner.update_dj("v2:1:A:aaaa", {"bpm": 150})
     first = rig.states[-1]["beat_at"]
-    assert (1010.5 - NOTES_EARLY_S - first) * 150.0 / 60.0 == pytest.approx(22.0, abs=1e-2)
+    assert (1010.5 - EARLY_S - first) * 150.0 / 60.0 == pytest.approx(22.0, abs=1e-2)
     rig.owner.update_dj("v2:1:A:aaaa", {"melody": "Тетрис"})
     assert rig.states[-1]["beat_at"] == first                          # темп тот же — доля на месте
 
@@ -119,7 +119,7 @@ def test_a_recording_is_heard_out_after_it_has_started_and_the_snapshot_gets_its
     assert "beat_at" not in rig.states[-1] and len(rig.threads) == 1
     rig.threads.pop()()
     told = rig.states[-1]
-    assert told["beats_ms"] == [350, 950, 1550] and told["beat_at"] == pytest.approx(HEARD - FILE_EARLY_S, abs=1e-3)
+    assert told["beats_ms"] == [350, 950, 1550] and told["beat_at"] == pytest.approx(HEARD, abs=1e-3)
     assert told["pass_s"] == pytest.approx(128.0 * 60.0 / 132.0, abs=1e-3)
 
 

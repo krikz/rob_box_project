@@ -18,10 +18,11 @@ from .renardo_adapter import audio_files
 
 _LOG = logging.getLogger(__name__)
 
-#: На столько раньше расчётной доли (``plan.sync.beat_heard_at``) слышны ноты движка и файл на деке: scsynth вычитает из
-#: времени ноты задержку, которую объявил JACK (192 мс), а звук выходит раньше. Замер 29.12.2026 микрофоном напротив
-#: робота: бочка и хэт двух треков (118 и 128 BPM) — 85 ± 5 мс, четыре записи — 38…47 мс.
-NOTES_EARLY_S, FILE_EARLY_S = 0.085, 0.042
+#: На столько раньше расчётной доли (``plan.sync.beat_heard_at``) звук слышен в метре от робота: scsynth вычитает из
+#: времени ноты задержку, которую объявил JACK (192 мс), а выходит звук раньше. Замер 29.12.2026: двадцать щелчков
+#: scsynth в известные моменты, микрофон напротив робота — 22,7 ± 0,1 мс. Голос слышен раньше своего ``at`` на столько
+#: же (24 мс), поэтому рэпу под бит поправка не нужна: она только для лица.
+EARLY_S = 0.023
 #: Столько последних записей помним: сет ходит между двумя деками, трек повторяют.
 KEPT = 8
 
@@ -84,11 +85,11 @@ class HeardBeats:
         if at is None:
             return {}
         if path is None:
-            return {"beat_at": round(at - NOTES_EARLY_S, 3)}
+            return {"beat_at": round(at - EARLY_S, 3)}
         if not beats:
             return {}
         pass_s = float(current["form_beats"]) * 60.0 / float(current["bpm"])
-        return {"beat_at": round(at - FILE_EARLY_S, 3), "beats_ms": list(beats), "pass_s": round(pass_s, 3)}
+        return {"beat_at": round(at - EARLY_S, 3), "beats_ms": list(beats), "pass_s": round(pass_s, 3)}
 
 
-__all__ = ["FILE_EARLY_S", "KEPT", "NOTES_EARLY_S", "HeardBeats"]
+__all__ = ["EARLY_S", "KEPT", "HeardBeats"]

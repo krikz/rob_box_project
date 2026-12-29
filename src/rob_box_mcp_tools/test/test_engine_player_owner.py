@@ -52,7 +52,7 @@ class FakeAdapter:
     def fire(self, i=-1, phase=0.0, aligned=True):
         program, on_started = self.started[i]
         on_started({"track_id": program.track_id, "deck": "A", "form_beats": program.form_beats,
-                    "start_beat": 256.0, "clock_beat": 256.01, "late_beats": 0.01, "bpm": 132.0,
+                    "start_beat": 256.0, "start_at": 999.9955, "clock_beat": 256.01, "late_beats": 0.01, "bpm": 132.0,
                     "phase_in_form": phase, "players_aligned": aligned, "latency_s": 0.5})
 
 
@@ -77,7 +77,7 @@ def test_started_event_and_playing_state_come_only_from_the_clock_callback():
     assert snap.state == "playing" and snap.track_id == "v2:1:A:aaaa" and snap.dj is True
     # факты сета и время звучания трека (#3613: «что играет» отвечает код по снимку)
     dj = json.loads(states[-1])["dj"]
-    assert dj.pop("beat_at") == pytest.approx(1000.41, abs=0.01)  # доля слышна позже, чем трек встал на клок (#3780)
+    assert dj.pop("beat_at") == pytest.approx(1000.472, abs=1e-3)  # доля слышна позже, чем трек встал на клок (#3780)
     assert dj == {"enabled": True, "set_id": "s1", "started_at": 1000.0, "bpm": 132.0}
 
 
@@ -232,6 +232,7 @@ def test_stop_publishes_idle_and_resets_dj():
 
 class FakeClock:
     meter = (4, 4)
+    SET_AT = 1000.0  # часы машины, когда клок поставили на долю (``set_time``)
 
     def __init__(self, beat=37.3):
         self.beat, self.bpm, self.latency, self.now_flag = beat, 120.0, 0.25, True
@@ -249,7 +250,10 @@ class FakeClock:
 
     def set_time(self, beat):
         self.calls.append(("set_time", beat))
-        self.beat = beat
+        self.beat = self.set_beat = beat
+
+    def get_time_at_beat(self, beat):
+        return self.SET_AT + (beat - self.set_beat) * 60.0 / self.bpm
 
     def schedule(self, fn, beat):
         self.scheduled.append((fn, beat))
@@ -357,6 +361,21 @@ def test_adapter_starts_form_on_a_multiple_of_form_beats():
     assert got[0]["bpm"] == 132.0 and got[0]["latency_s"] == 0.5
 
 
+@pytest.mark.parametrize("said", [128.02, 128.09])
+def test_the_moment_of_the_first_beat_does_not_depend_on_what_the_clock_says(said):
+    """Робот 29.12.2026: ``Clock.now()`` в колбэке — доля прошлого оборота цикла клока, и ``beat_at`` уходил на 1…26 мс,
+    у каждого трека на свои. Момент доли — от ``set_time``: запас старта 0,5 с, и ничего больше."""
+    adapter, _, clock, _ = _adapter()
+    got, events = [], []
+    owner = PlayerOwner(adapter, lambda _s: None, lambda e: events.append(json.loads(e)), clock=lambda: 1000.7)
+    owner.on_started = got.append
+    owner.play(_program())
+    clock.beat = said
+    clock.scheduled[-1][0]()
+    assert got[0]["start_at"] == pytest.approx(clock.SET_AT + START_LEAD_S)
+    assert events[0]["beat_at"] == pytest.approx(clock.SET_AT + START_LEAD_S + 0.5)
+
+
 @pytest.mark.parametrize("bpm", [60, 90, 132, 176, 300])
 def test_adapter_start_waits_half_a_second_not_two_beats_and_still_lands_on_the_form(bpm):
     """#3609: 2 доли запаса стоили до первой доли 2,0 с при 60 bpm и 0,9 с при 132; теперь 0,5 с (не больше 2 долей —
@@ -425,8 +444,8 @@ def test_now_playing_is_the_owners_fact_not_a_guess():
     assert owner.now_playing() == {"enabled": False, "playing": False, "pending": None, "track_id": None}
     owner.play(_program("classic:x"), dj={"enabled": False, "name": "Toccata", "source": "piece"}, once=True)
     assert owner.now_playing()["pending"] == "classic:x" and owner.now_playing()["playing"] is False
-    owner.track_started({"track_id": "classic:x", "start_beat": 0.0, "form_beats": 128.0, "bpm": 132.0,
-                         "phase_in_form": 0, "players_aligned": True})
+    owner.track_started({"track_id": "classic:x", "start_beat": 0.0, "start_at": 1000.0, "form_beats": 128.0,
+                         "bpm": 132.0, "phase_in_form": 0, "players_aligned": True})
     now[0] += 20.0
     facts = owner.now_playing()
     assert facts["playing"] is True and facts["track_id"] == "classic:x" and facts["source"] == "piece"

@@ -49,24 +49,25 @@ _LOG = logging.getLogger(__name__)
 PIECE_SOURCES = ("piece", "melody")
 
 
-def beat_fields(snap: Mapping[str, Any], ts: float) -> Dict[str, Any]:
+def beat_fields(snap: Mapping[str, Any]) -> Dict[str, Any]:
     """Сетка тактов для ``started`` (ADR-0150 §5.6.3, PR-7c ч.2): когда доля старта трека **звучит** (``beat_at``,
-    одна формула — :func:`rob_box_dialog.plan.sync.beat_heard_at`) и длина такта в долях (у вальса — три, #3609). Темпа
-    нет — пусто: выступление честно читает без тактов."""
+    одна формула — :func:`rob_box_dialog.plan.sync.beat_heard_at`) и длина такта в долях (у вальса — три, #3609).
+    ``start_at`` — когда эта доля была на клоке: точно, а не по приходу колбэка. Темпа нет — пусто: выступление честно
+    читает без тактов."""
     bpm = float(snap.get("bpm") or 0.0)
     if bpm <= 0:
         return {}
-    heard = beat_heard_at(ts, float(snap.get("late_beats") or 0.0), bpm, float(snap.get("latency_s") or 0.0))
+    heard = beat_heard_at(float(snap["start_at"]), 0.0, bpm, float(snap.get("latency_s") or 0.0))
     return {"beat_at": round(heard, 4), "bar_beats": float(snap.get("bar_beats") or BEATS_PER_BAR)}
 
 
-def _retimed(current: Mapping[str, Any], bpm: Optional[float], adapter: Any, ts: float) -> Dict[str, Any]:
-    """Темп играющего трека сменился на ходу: новый ``bpm`` и первая доля, отсчитанная от той, что идёт сейчас, — по
-    ней фаза верна и дальше. Темп прежний — пусто."""
+def _retimed(current: Mapping[str, Any], bpm: Optional[float], adapter: Any) -> Dict[str, Any]:
+    """Темп играющего трека сменился на ходу: новый ``bpm`` и первая доля, какой она была бы в нём, — от неё фаза верна
+    и дальше. Темп прежний — пусто."""
     if not bpm or bpm == current.get("bpm"):
         return {}
-    late = adapter.beat_now() - float(current["start_beat"])
-    return {"bpm": bpm, "beat_at": beat_fields({**current, "bpm": bpm, "late_beats": late}, ts)["beat_at"]}
+    start_at = adapter.beat_time(float(current["start_beat"]))
+    return {"bpm": bpm, "beat_at": beat_fields({**current, "bpm": bpm, "start_at": start_at})["beat_at"]}
 
 
 def content_field(dj: Mapping[str, Any]) -> Dict[str, str]:
@@ -224,7 +225,7 @@ class PlayerOwner:
                 stale = False
                 self._pending = None
                 now = self._clock()
-                beat = beat_fields(snap, now)
+                beat = beat_fields(snap)
                 self._current = dict(snap, started_at=now, length_beats=length, beat_at=beat.get("beat_at"))
                 self._choir = _choir_fields(track_id == self._once, choir_levels, choir_vowels, beat)
                 if self._pending_dj is not None:
@@ -369,7 +370,7 @@ class PlayerOwner:
             if current.get("track_id") != track_id or (set_only and not self._dj.get("enabled")):
                 return False
             self._dj = {**self._dj, **fields}
-            current.update(_retimed(current, fields.get("bpm"), self._adapter, self._clock()))
+            current.update(_retimed(current, fields.get("bpm"), self._adapter))
         self.publish_state()
         return True
 
