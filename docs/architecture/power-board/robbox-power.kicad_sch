@@ -6160,7 +6160,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "J1")
 					(unit 1)
@@ -6255,7 +6255,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "U1")
 					(unit 1)
@@ -6356,7 +6356,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR01")
 					(unit 1)
@@ -6418,7 +6418,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#FLG01")
 					(unit 1)
@@ -6509,7 +6509,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR02")
 					(unit 1)
@@ -6571,7 +6571,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#FLG02")
 					(unit 1)
@@ -6670,7 +6670,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R15")
 					(unit 1)
@@ -6761,7 +6761,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR03")
 					(unit 1)
@@ -6830,7 +6830,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R16")
 					(unit 1)
@@ -6961,7 +6961,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "D5")
 					(unit 1)
@@ -7032,7 +7032,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR04")
 					(unit 1)
@@ -7103,7 +7103,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "C7")
 					(unit 1)
@@ -7174,7 +7174,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR05")
 					(unit 1)
@@ -7235,7 +7235,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR06")
 					(unit 1)
@@ -7297,7 +7297,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#FLG03")
 					(unit 1)
@@ -7430,7 +7430,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "C5")
 					(unit 1)
@@ -7521,7 +7521,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR07")
 					(unit 1)
@@ -7583,7 +7583,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#FLG04")
 					(unit 1)
@@ -7745,7 +7745,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#FLG05")
 					(unit 1)
@@ -7816,7 +7816,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "C4")
 					(unit 1)
@@ -7887,7 +7887,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR08")
 					(unit 1)
@@ -8006,7 +8006,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "J2")
 					(unit 1)
@@ -8127,7 +8127,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR09")
 					(unit 1)
@@ -8198,7 +8198,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R1")
 					(unit 1)
@@ -8288,7 +8288,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "LED4")
 					(unit 1)
@@ -8349,7 +8349,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR10")
 					(unit 1)
@@ -8445,7 +8445,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "F1")
 					(unit 1)
@@ -8546,7 +8546,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "D3")
 					(unit 1)
@@ -8617,7 +8617,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR11")
 					(unit 1)
@@ -8706,7 +8706,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "D1")
 					(unit 1)
@@ -8817,7 +8817,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR12")
 					(unit 1)
@@ -8930,7 +8930,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R17")
 					(unit 1)
@@ -9021,7 +9021,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR13")
 					(unit 1)
@@ -9090,7 +9090,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R18")
 					(unit 1)
@@ -9199,7 +9199,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "J3")
 					(unit 1)
@@ -9320,7 +9320,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR14")
 					(unit 1)
@@ -9391,7 +9391,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R2")
 					(unit 1)
@@ -9481,7 +9481,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "LED5")
 					(unit 1)
@@ -9542,7 +9542,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR15")
 					(unit 1)
@@ -9638,7 +9638,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "F2")
 					(unit 1)
@@ -9739,7 +9739,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "D4")
 					(unit 1)
@@ -9810,7 +9810,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR16")
 					(unit 1)
@@ -9899,7 +9899,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "D2")
 					(unit 1)
@@ -10010,7 +10010,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR17")
 					(unit 1)
@@ -10130,7 +10130,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "J8")
 					(unit 1)
@@ -10391,7 +10391,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR18")
 					(unit 1)
@@ -10491,7 +10491,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "Q1")
 					(unit 1)
@@ -10552,7 +10552,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR19")
 					(unit 1)
@@ -10653,7 +10653,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R8")
 					(unit 1)
@@ -10744,7 +10744,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "D13")
 					(unit 1)
@@ -10901,7 +10901,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "D6")
 					(unit 1)
@@ -10992,7 +10992,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "C1")
 					(unit 1)
@@ -11103,7 +11103,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR20")
 					(unit 1)
@@ -11165,7 +11165,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#FLG06")
 					(unit 1)
@@ -11236,7 +11236,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R6")
 					(unit 1)
@@ -11297,7 +11297,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR21")
 					(unit 1)
@@ -11368,7 +11368,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R7")
 					(unit 1)
@@ -11452,7 +11452,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "Q2")
 					(unit 1)
@@ -11513,7 +11513,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR22")
 					(unit 1)
@@ -11677,7 +11677,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "J5")
 					(unit 1)
@@ -11748,7 +11748,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R3")
 					(unit 1)
@@ -11809,7 +11809,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR23")
 					(unit 1)
@@ -11898,7 +11898,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R4")
 					(unit 1)
@@ -12057,7 +12057,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R5")
 					(unit 1)
@@ -12128,7 +12128,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR24")
 					(unit 1)
@@ -12199,7 +12199,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR25")
 					(unit 1)
@@ -12269,7 +12269,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "D14")
 					(unit 1)
@@ -12340,7 +12340,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR26")
 					(unit 1)
@@ -12411,7 +12411,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R11")
 					(unit 1)
@@ -12511,7 +12511,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "Q5")
 					(unit 1)
@@ -12644,7 +12644,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "Q6")
 					(unit 1)
@@ -12705,7 +12705,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR27")
 					(unit 1)
@@ -12826,7 +12826,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R12")
 					(unit 1)
@@ -12897,7 +12897,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR28")
 					(unit 1)
@@ -12968,7 +12968,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "C3")
 					(unit 1)
@@ -13039,7 +13039,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR29")
 					(unit 1)
@@ -13108,7 +13108,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R13")
 					(unit 1)
@@ -13203,7 +13203,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "OK1")
 					(unit 1)
@@ -13322,7 +13322,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R14")
 					(unit 1)
@@ -13459,7 +13459,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "D7")
 					(unit 1)
@@ -13590,7 +13590,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "C2")
 					(unit 1)
@@ -13661,7 +13661,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR30")
 					(unit 1)
@@ -13732,7 +13732,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R10")
 					(unit 1)
@@ -13803,7 +13803,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR31")
 					(unit 1)
@@ -13936,7 +13936,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR32")
 					(unit 1)
@@ -14102,7 +14102,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "F3")
 					(unit 1)
@@ -14221,7 +14221,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R22")
 					(unit 1)
@@ -14309,7 +14309,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "LED6")
 					(unit 1)
@@ -14443,7 +14443,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "F4")
 					(unit 1)
@@ -14562,7 +14562,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R23")
 					(unit 1)
@@ -14650,7 +14650,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "LED7")
 					(unit 1)
@@ -14784,7 +14784,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "F5")
 					(unit 1)
@@ -14903,7 +14903,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R24")
 					(unit 1)
@@ -14991,7 +14991,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "LED8")
 					(unit 1)
@@ -15125,7 +15125,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "F6")
 					(unit 1)
@@ -15244,7 +15244,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R25")
 					(unit 1)
@@ -15332,7 +15332,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "LED9")
 					(unit 1)
@@ -15466,7 +15466,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "F8")
 					(unit 1)
@@ -15585,7 +15585,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R26")
 					(unit 1)
@@ -15673,7 +15673,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "LED10")
 					(unit 1)
@@ -15807,7 +15807,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "F7")
 					(unit 1)
@@ -15926,7 +15926,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R27")
 					(unit 1)
@@ -16014,7 +16014,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "LED11")
 					(unit 1)
@@ -16182,7 +16182,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "C6")
 					(unit 1)
@@ -16253,7 +16253,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR33")
 					(unit 1)
@@ -16323,7 +16323,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "C8")
 					(unit 1)
@@ -16394,7 +16394,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR34")
 					(unit 1)
@@ -16465,7 +16465,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R19")
 					(unit 1)
@@ -16555,7 +16555,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "LED1")
 					(unit 1)
@@ -16616,7 +16616,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR35")
 					(unit 1)
@@ -16704,7 +16704,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "J4")
 					(unit 1)
@@ -16855,7 +16855,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR36")
 					(unit 1)
@@ -16986,7 +16986,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR37")
 					(unit 1)
@@ -17079,7 +17079,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR38")
 					(unit 1)
@@ -17169,7 +17169,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "J10")
 					(unit 1)
@@ -17260,7 +17260,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR39")
 					(unit 1)
@@ -17350,7 +17350,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "J9")
 					(unit 1)
@@ -17441,7 +17441,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR40")
 					(unit 1)
@@ -17540,7 +17540,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "U2")
 					(unit 1)
@@ -17632,7 +17632,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#FLG07")
 					(unit 1)
@@ -17702,7 +17702,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "C9")
 					(unit 1)
@@ -17773,7 +17773,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR41")
 					(unit 1)
@@ -17854,7 +17854,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR42")
 					(unit 1)
@@ -17963,7 +17963,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR43")
 					(unit 1)
@@ -18044,7 +18044,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR44")
 					(unit 1)
@@ -18114,7 +18114,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "C10")
 					(unit 1)
@@ -18185,7 +18185,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR45")
 					(unit 1)
@@ -18255,7 +18255,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "C11")
 					(unit 1)
@@ -18326,7 +18326,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR46")
 					(unit 1)
@@ -18396,7 +18396,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "C12")
 					(unit 1)
@@ -18467,7 +18467,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR47")
 					(unit 1)
@@ -18538,7 +18538,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R20")
 					(unit 1)
@@ -18628,7 +18628,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "LED2")
 					(unit 1)
@@ -18689,7 +18689,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR48")
 					(unit 1)
@@ -18780,7 +18780,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR49")
 					(unit 1)
@@ -18804,7 +18804,7 @@
 				)
 			)
 		)
-		(property "Value" "0,5A"
+		(property "Value" "0,5A 60 В"
 			(at 332.74 160.02 90)
 			(effects
 				(font
@@ -18840,7 +18840,7 @@
 			)
 			(hide yes)
 		)
-		(property "LCSC" "C7542969"
+		(property "LCSC" "C19078719"
 			(at 332.74 157.48 0)
 			(effects
 				(font
@@ -18849,8 +18849,26 @@
 			)
 			(hide yes)
 		)
+		(property "Manufacturer" "LUTE"
+			(at 332.74 157.48 0)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "1812L050/60GR"
+			(at 332.74 157.48 0)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "F10")
 					(unit 1)
@@ -18949,7 +18967,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "J11")
 					(unit 1)
@@ -19050,7 +19068,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR50")
 					(unit 1)
@@ -19152,7 +19170,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "J6")
 					(unit 1)
@@ -19176,7 +19194,7 @@
 				)
 			)
 		)
-		(property "Value" "0,5A"
+		(property "Value" "0,5A 60 В"
 			(at 144.78 185.42 90)
 			(effects
 				(font
@@ -19212,7 +19230,7 @@
 			)
 			(hide yes)
 		)
-		(property "LCSC" "C7542969"
+		(property "LCSC" "C19078719"
 			(at 144.78 182.88 0)
 			(effects
 				(font
@@ -19221,8 +19239,26 @@
 			)
 			(hide yes)
 		)
+		(property "Manufacturer" "LUTE"
+			(at 144.78 182.88 0)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "1812L050/60GR"
+			(at 144.78 182.88 0)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "F9")
 					(unit 1)
@@ -19323,7 +19359,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR51")
 					(unit 1)
@@ -19524,7 +19560,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "D12")
 					(unit 1)
@@ -19631,7 +19667,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "D8")
 					(unit 1)
@@ -19791,7 +19827,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "Q3")
 					(unit 1)
@@ -19852,7 +19888,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR52")
 					(unit 1)
@@ -19943,7 +19979,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R33")
 					(unit 1)
@@ -20014,7 +20050,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR53")
 					(unit 1)
@@ -20083,7 +20119,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "D16")
 					(unit 1)
@@ -20174,7 +20210,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "C13")
 					(unit 1)
@@ -20245,7 +20281,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR54")
 					(unit 1)
@@ -20316,7 +20352,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R32")
 					(unit 1)
@@ -20425,7 +20461,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "D9")
 					(unit 1)
@@ -20516,7 +20552,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R34")
 					(unit 1)
@@ -20637,7 +20673,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R9")
 					(unit 1)
@@ -20698,7 +20734,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR55")
 					(unit 1)
@@ -20769,7 +20805,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R28")
 					(unit 1)
@@ -20863,7 +20899,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "OK2")
 					(unit 1)
@@ -20972,7 +21008,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "D10")
 					(unit 1)
@@ -21093,7 +21129,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR56")
 					(unit 1)
@@ -21247,7 +21283,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "Q4")
 					(unit 1)
@@ -21308,7 +21344,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR57")
 					(unit 1)
@@ -21409,7 +21445,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R29")
 					(unit 1)
@@ -21489,7 +21525,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "D15")
 					(unit 1)
@@ -21588,7 +21624,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R30")
 					(unit 1)
@@ -21719,7 +21755,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR58")
 					(unit 1)
@@ -21727,26 +21763,16 @@
 			)
 		)
 	)
-	(wire
-		(pts
-			(xy 320.04 193.04) (xy 328.93 193.04)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "adc9e072-9d69-4be7-b488-2b5016a97cc6")
-	)
 	(symbol
 		(lib_id "Device:R")
-		(at 332.74 193.04 90)
+		(at 339.09 193.04 90)
 		(unit 1)
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
 		(uuid "e429cadf-d335-4aa9-b00f-c72800000e05")
 		(property "Reference" "R31"
-			(at 332.74 190.5 90)
+			(at 339.09 189.484 90)
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -21754,7 +21780,7 @@
 			)
 		)
 		(property "Value" "15 5 Вт"
-			(at 332.74 195.58 90)
+			(at 339.09 196.85 90)
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -21762,7 +21788,7 @@
 			)
 		)
 		(property "Footprint" "Resistor_THT:R_Radial_Power_L13.0mm_W9.0mm_P5.00mm"
-			(at 332.74 194.818 90)
+			(at 339.09 194.818 90)
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -21771,7 +21797,7 @@
 			(hide yes)
 		)
 		(property "Datasheet" ""
-			(at 332.74 193.04 0)
+			(at 339.09 193.04 0)
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -21780,7 +21806,7 @@
 			(hide yes)
 		)
 		(property "Description" "Resistor"
-			(at 332.74 193.04 0)
+			(at 339.09 193.04 0)
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -21789,7 +21815,7 @@
 			(hide yes)
 		)
 		(property "LCSC" "C2937347"
-			(at 332.74 193.04 0)
+			(at 339.09 193.04 0)
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -21798,7 +21824,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R31")
 					(unit 1)
@@ -21806,26 +21832,16 @@
 			)
 		)
 	)
-	(wire
-		(pts
-			(xy 336.55 193.04) (xy 344.17 193.04)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "8ee4d62f-6fcd-4c52-9fce-6ddb0a4ab233")
-	)
 	(symbol
 		(lib_id "Device:D")
-		(at 347.98 193.04 180)
+		(at 351.79 193.04 180)
 		(unit 1)
 		(in_bom yes)
 		(on_board yes)
 		(dnp no)
 		(uuid "be69dab4-86b1-4cef-9932-7a7c1e117846")
 		(property "Reference" "D11"
-			(at 347.98 190.5 0)
+			(at 351.79 190.5 0)
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -21833,7 +21849,7 @@
 			)
 		)
 		(property "Value" "S2M"
-			(at 347.98 195.58 0)
+			(at 351.79 195.58 0)
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -21841,7 +21857,7 @@
 			)
 		)
 		(property "Footprint" "Diode_SMD:D_SMB"
-			(at 347.98 193.04 0)
+			(at 351.79 193.04 0)
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -21850,7 +21866,7 @@
 			(hide yes)
 		)
 		(property "Datasheet" ""
-			(at 347.98 193.04 0)
+			(at 351.79 193.04 0)
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -21859,7 +21875,7 @@
 			(hide yes)
 		)
 		(property "Description" "Diode"
-			(at 347.98 193.04 0)
+			(at 351.79 193.04 0)
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -21868,7 +21884,7 @@
 			(hide yes)
 		)
 		(property "Sim.Device" "D"
-			(at 347.98 193.04 0)
+			(at 351.79 193.04 0)
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -21877,7 +21893,7 @@
 			(hide yes)
 		)
 		(property "Sim.Pins" "1=K 2=A"
-			(at 347.98 193.04 0)
+			(at 351.79 193.04 0)
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -21886,7 +21902,7 @@
 			(hide yes)
 		)
 		(property "LCSC" "C18199101"
-			(at 347.98 193.04 0)
+			(at 351.79 193.04 0)
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -21895,23 +21911,13 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "D11")
 					(unit 1)
 				)
 			)
 		)
-	)
-	(wire
-		(pts
-			(xy 351.79 193.04) (xy 360.68 193.04)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "cfd6aee6-eba1-4bc2-ad04-e6c0e9929a34")
 	)
 	(wire
 		(pts
@@ -22024,7 +22030,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "J7")
 					(unit 1)
@@ -22115,7 +22121,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "R21")
 					(unit 1)
@@ -22205,7 +22211,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "LED3")
 					(unit 1)
@@ -22266,7 +22272,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "#PWR59")
 					(unit 1)
@@ -22376,7 +22382,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "H1")
 					(unit 1)
@@ -22438,7 +22444,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "H2")
 					(unit 1)
@@ -22500,7 +22506,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "H3")
 					(unit 1)
@@ -22562,7 +22568,7 @@
 			(hide yes)
 		)
 		(instances
-			(project ""
+			(project "robbox-power"
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
 					(reference "H4")
 					(unit 1)
@@ -22669,5 +22675,575 @@
 			(justify left bottom)
 		)
 		(uuid "ad3985cb-c8ac-46d3-ba3c-4313eb446d97")
+	)
+	(symbol
+		(lib_id "Device:Polyfuse")
+		(at 327.66 193.04 90)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "91417650-5560-4b6e-a4bd-b804605d1a1b")
+		(property "Reference" "F11"
+			(at 327.66 188.976 90)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "0,5A 60 В"
+			(at 327.66 197.358 90)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Footprint" "Fuse:Fuse_1812_4532Metric"
+			(at 332.74 191.77 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 327.66 193.04 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "Resettable fuse, polymeric positive temperature coefficient"
+			(at 327.66 193.04 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C19078719"
+			(at 327.66 193.04 0)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Manufacturer" "LUTE"
+			(at 327.66 193.04 0)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "1812L050/60GR"
+			(at 327.66 193.04 0)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(instances
+			(project "robbox-power"
+				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
+					(reference "F11")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(wire
+		(pts
+			(xy 320.04 193.04) (xy 323.85 193.04)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "36a5ac1c-7609-4e15-b006-1ef8ea5ddd55")
+	)
+	(wire
+		(pts
+			(xy 331.47 193.04) (xy 335.28 193.04)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "e0cf2e6f-c24e-476a-a9e4-a526aa1fc979")
+	)
+	(wire
+		(pts
+			(xy 342.9 193.04) (xy 347.98 193.04)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "e3a6d512-366a-46b2-a51e-e24ace177119")
+	)
+	(wire
+		(pts
+			(xy 355.6 193.04) (xy 360.68 193.04)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "e39c81e5-0ef2-4a06-bd74-17c1e14fde66")
+	)
+	(label "PR1"
+		(at 320.04 193.04 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left bottom)
+		)
+		(uuid "f06b51b2-ef3b-4fae-9623-f57208c29c6b")
+	)
+	(label "PR2"
+		(at 342.9 193.04 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left bottom)
+		)
+		(uuid "8328cc73-04ee-4bcb-8529-c375abf508c5")
+	)
+	(label "QG"
+		(at 180.34 223.52 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left bottom)
+		)
+		(uuid "2c96f8e9-77c2-4d22-bf9e-25d946fdb6b7")
+	)
+	(symbol
+		(lib_id "Device:R")
+		(at 304.8 233.68 90)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "fb9d232b-a277-4d20-9ea5-01ea6b369266")
+		(property "Reference" "R35"
+			(at 301.752 230.886 90)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "22k"
+			(at 308.356 230.886 90)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Footprint" "Resistor_SMD:R_0805_2012Metric"
+			(at 304.8 235.458 90)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 304.8 233.68 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "Resistor"
+			(at 304.8 233.68 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C2907243"
+			(at 304.8 233.68 0)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(instances
+			(project "robbox-power"
+				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
+					(reference "R35")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "Device:D_Zener")
+		(at 304.8 238.76 180)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "ff68cb30-109f-4bc6-8072-8ecac810348b")
+		(property "Reference" "D17"
+			(at 304.8 243.078 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "BZT52C12"
+			(at 304.8 246.126 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Footprint" "Diode_SMD:D_SOD-123"
+			(at 304.8 238.76 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 304.8 238.76 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "Zener diode"
+			(at 304.8 238.76 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C5353039"
+			(at 304.8 238.76 0)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(instances
+			(project "robbox-power"
+				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
+					(reference "D17")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "Isolator:TLP293")
+		(at 325.12 236.22 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "7e19056a-7104-4e7b-9158-efc8ce3aab50")
+		(property "Reference" "OK3"
+			(at 325.12 229.616 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "TLP293"
+			(at 325.12 242.824 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Footprint" "Package_SO:SOIC-4_4.55x2.6mm_P1.27mm"
+			(at 320.04 241.3 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+					(italic yes)
+				)
+				(justify left)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" "https://toshiba.semicon-storage.com/info/TLP293_datasheet_en_20260805.pdf?did=14419&prodName=TLP293"
+			(at 325.12 243.84 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+			(hide yes)
+		)
+		(property "Description" "DC Optocoupler, Vce 80V, CTR 50-100%, SOP4"
+			(at 325.12 236.22 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C77656"
+			(at 325.12 236.22 0)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" "TLP293(GB-TPL,E"
+			(at 325.12 236.22 0)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Manufacturer" "Toshiba"
+			(at 325.12 236.22 0)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(instances
+			(project "robbox-power"
+				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
+					(reference "OK3")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(wire
+		(pts
+			(xy 292.1 233.68) (xy 300.99 233.68)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "01ac0953-5ca5-4a48-ba75-7eaedf5ecbdd")
+	)
+	(wire
+		(pts
+			(xy 308.61 233.68) (xy 317.5 233.68)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "00f14074-7aa5-478e-9c62-f6b2b3cb3008")
+	)
+	(wire
+		(pts
+			(xy 292.1 238.76) (xy 300.99 238.76)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "fe120052-a287-4365-84ca-a1d690b2bef8")
+	)
+	(wire
+		(pts
+			(xy 308.61 238.76) (xy 317.5 238.76)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "59df4016-9289-4348-93f8-5fff65568fd0")
+	)
+	(wire
+		(pts
+			(xy 332.74 233.68) (xy 340.36 233.68)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "97ac2b22-06c3-417a-ac60-a27f1d13dfae")
+	)
+	(wire
+		(pts
+			(xy 332.74 238.76) (xy 336.55 238.76)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "099c1ab9-3d92-45d7-bfeb-67dd84d5e71b")
+	)
+	(wire
+		(pts
+			(xy 336.55 238.76) (xy 336.55 241.3)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "bfe49a94-0961-4733-9ccd-665f45b6f6a5")
+	)
+	(label "PR1"
+		(at 292.1 233.68 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left bottom)
+		)
+		(uuid "0ccb9122-5978-43eb-aab6-4481776f8d8e")
+	)
+	(label "PR2"
+		(at 292.1 238.76 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left bottom)
+		)
+		(uuid "01f38fe5-1a89-45eb-b603-fd3e5f3b2eda")
+	)
+	(label "QG"
+		(at 340.36 233.68 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left bottom)
+		)
+		(uuid "004277ee-1c6f-41be-bc61-c9df5b4433e0")
+	)
+	(symbol
+		(lib_id "power:GNDD")
+		(at 336.55 241.3 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "2ecf9052-4bdd-4180-ab7e-9980104b81a7")
+		(property "Reference" "#PWR60"
+			(at 336.55 247.65 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Value" "GND12"
+			(at 336.55 244.475 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 336.55 241.3 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 336.55 241.3 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "Power symbol creates a global label with name \"GNDD\" , digital ground"
+			(at 336.55 241.3 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project "robbox-power"
+				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
+					(reference "#PWR60")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(text "9. Проверка шины: падает на F11 и R31 больше 13 В — реле стоит"
+		(exclude_from_sim no)
+		(at 281.94 226.06 0)
+		(effects
+			(font
+				(size 2.0 2.0)
+				(bold yes)
+			)
+			(justify left bottom)
+		)
+		(uuid "65c934c2-6935-459f-b5f3-12a542f67231")
+	)
+	(text "Короткое на моторах: реле не включится, F11 нагреется и закроет ток, платы работают"
+		(exclude_from_sim no)
+		(at 281.94 251.46 0)
+		(effects
+			(font
+				(size 1.5 1.5)
+			)
+			(justify left bottom)
+		)
+		(uuid "8a74abe7-bfe5-4eb7-9b58-05e5a6e7721c")
 	)
 )
