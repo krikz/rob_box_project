@@ -190,6 +190,14 @@ def mouth(rec: SpeechRecord, audio: Any, sample_rate: int,
     return envelope_levels(np.concatenate([before, samples]), sample_rate), vowels, again
 
 
+def record_beat_s(rec: SpeechRecord, audio: Any, sample_rate: int, log: Callable[[str], None]) -> float:
+    """На какой секунде записи её такт: на столько раньше ``at`` её пора включить. Говорит адаптер голоса, который сам
+    клал куплет на такты; не сказал — это первый удар голоса: впереди у MiniMax 0,3–0,4 с тишины и согласные."""
+    beat_s = downbeat_s(audio, sample_rate) if rec.downbeat_s is None else rec.downbeat_s
+    log(f"🥁 [at] speech_id={rec.speech_id[:8]}: такт записи — на {beat_s:.2f} с")
+    return beat_s
+
+
 class SpeechLedger:
     """Журнал живых реплик: эпохи, отмена, произнесённые символы. Отметка отмены переживает закрытие пред-синтеза,
     чтобы опоздавший ``commit=true`` того же ``speech_id`` не вернул заменённый сегмент на звучание (#4342)."""
@@ -434,7 +442,9 @@ class SpeechOwner:
             return True
         shape = mouth(rec, audio, sample_rate, self._log)  # до ожидания: губы куплета считаются 65 мс, мимо такта
         if rec.meta.at > 0:
-            self._wait_beat(rec, audio, sample_rate)
+            beat_s = record_beat_s(rec, audio, sample_rate, self._log)
+            now_s = self._node.get_clock().now().nanoseconds / 1e9
+            rec.wake.wait(at_delay_s(now_s, rec.meta.at - beat_s, self.output_latency_ms))
         if rec.cancelled:
             return False
         if duration_s is None:
@@ -444,16 +454,6 @@ class SpeechOwner:
         rec.t0_ns = self._publish_envelope(rec, shape)
         self._emit("started", rec, duration_ms=int(duration_s * 1000))
         return True
-
-    def _wait_beat(self, rec: SpeechRecord, audio: Any, sample_rate: int) -> None:
-        """Дождаться, когда пора включить запись, чтобы в ``at`` прозвучал её такт. Где он в записи, говорит адаптер
-        голоса, который сам клал куплет на такты; не сказал — это первый удар голоса: впереди у MiniMax 0,3–0,4 с
-        тишины и согласные."""
-        beat_s = downbeat_s(audio, sample_rate) if rec.downbeat_s is None else rec.downbeat_s
-        now_s = self._node.get_clock().now().nanoseconds / 1e9
-        self._log(f"🥁 [at] speech_id={rec.speech_id[:8]}: такт записи на {beat_s:.2f} с, "
-                  f"до него {rec.meta.at - now_s:.2f} с")
-        rec.wake.wait(at_delay_s(now_s, rec.meta.at - beat_s, self.output_latency_ms))
 
     def streamed(self, speech_id: Optional[str], audio: Any, sample_rate: int, offset_s: float,
                  total_s: Optional[float] = None) -> None:
