@@ -11,7 +11,7 @@
 
 import logging
 import threading
-from typing import Any, Callable, Dict, Mapping, Tuple
+from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
 from .gen.beats import beats_of
 from .renardo_adapter import audio_files
@@ -31,12 +31,13 @@ def _start_thread(fn: Callable[[], None]) -> None:
 
 
 class HeardBeats:
-    """Доли треков, которые встают на деку. ``ready`` — запись дослушана (её ``track_id``): пора обновить снимок."""
+    """Доли треков, которые встают на деку. ``ready`` — играющая запись дослушана: пора обновить снимок."""
 
-    def __init__(self, ready: Callable[[str], None], *, listen: Callable[[str], Tuple[int, ...]] = beats_of,
+    def __init__(self, ready: Callable[[], None], *, listen: Callable[[str], Tuple[int, ...]] = beats_of,
                  spawn: Callable[[Callable[[], None]], None] = _start_thread, logger: Any = None) -> None:
         self._ready, self._listen, self._spawn, self._log = ready, listen, spawn, logger or _LOG
         self._lock = threading.Lock()
+        self._playing: Optional[str] = None              # чей снимок спрашивали последним
         self._files: Dict[str, str] = {}
         self._beats: Dict[str, Tuple[int, ...]] = {}
 
@@ -67,17 +68,21 @@ class HeardBeats:
             beats = ()
         with self._lock:
             self._beats[path] = beats
+            playing = self._playing
         self._log.info(f"🥁 [beats] {track_id} долей в записи: {len(beats)}")
-        self._ready(track_id)
+        if playing == track_id:
+            self._ready()
 
-    def facts(self, current: Mapping[str, Any]) -> Dict[str, Any]:
-        """Поля снимка ``dj`` играющего трека; расчётной доли нет — пусто."""
+    def facts(self, current: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+        """Поля снимка ``dj`` играющего трека; тишина или расчётной доли нет — пусто."""
+        current = current or {}
+        with self._lock:
+            self._playing = current.get("track_id")
+            path = self._files.get(str(self._playing))
+            beats = self._beats.get(path or "", ())
         at = current.get("beat_at")
         if at is None:
             return {}
-        with self._lock:
-            path = self._files.get(str(current.get("track_id")))
-            beats = self._beats.get(path or "", ())
         if path is None:
             return {"beat_at": round(at - NOTES_EARLY_S, 3)}
         if not beats:

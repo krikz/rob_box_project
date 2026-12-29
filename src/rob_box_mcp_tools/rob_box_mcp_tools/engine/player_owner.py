@@ -60,6 +60,15 @@ def beat_fields(snap: Mapping[str, Any], ts: float) -> Dict[str, Any]:
     return {"beat_at": round(heard, 4), "bar_beats": float(snap.get("bar_beats") or BEATS_PER_BAR)}
 
 
+def _retimed(current: Mapping[str, Any], bpm: Optional[float], adapter: Any, ts: float) -> Dict[str, Any]:
+    """Темп играющего трека сменился на ходу: новый ``bpm`` и первая доля, отсчитанная от той, что идёт сейчас, — по
+    ней фаза верна и дальше. Темп прежний — пусто."""
+    if not bpm or bpm == current.get("bpm"):
+        return {}
+    late = adapter.beat_now() - float(current["start_beat"])
+    return {"bpm": bpm, "beat_at": beat_fields({**current, "bpm": bpm, "late_beats": late}, ts)["beat_at"]}
+
+
 def content_field(dj: Mapping[str, Any]) -> Dict[str, str]:
     """``content`` события ``started`` - что за музыка встала: песня (``knowledge.MUSIC_SONG``; у трека кэша факт
     кладёт ``gen.library_play.content_fact``) или названная пьеса (``MUSIC_PIECE``). Чтение вслух уступает им
@@ -175,7 +184,7 @@ class PlayerOwner:
         #: Заказы, которые готовятся и встанут на деку сами: их видно в снимке, и стоп их отменяет.
         self.coming = ComingOrders(self.publish_state)
         #: Когда слышна доля играющего трека: под неё кивает лицо.
-        self.beats = HeardBeats(self._beats_ready, logger=self._log)
+        self.beats = HeardBeats(self.publish_state, logger=self._log)
 
     def play(self, program: Any, dj: Optional[Mapping[str, Any]] = None, *, once: bool = False,
              choir_levels: str = "", choir_vowels: str = "", beats: Optional[float] = None) -> Dict[str, Any]:
@@ -360,23 +369,9 @@ class PlayerOwner:
             if current.get("track_id") != track_id or (set_only and not self._dj.get("enabled")):
                 return False
             self._dj = {**self._dj, **fields}
-            if (tempo := fields.get("bpm") or current.get("bpm")) != current.get("bpm"):
-                current["bpm"] = tempo
-                current["beat_at"] = self._beat_at_now(current)
+            current.update(_retimed(current, fields.get("bpm"), self._adapter, self._clock()))
         self.publish_state()
         return True
-
-    def _beat_at_now(self, current: Mapping[str, Any]) -> Optional[float]:
-        """Темп сменился на ходу: первая доля, отсчитанная от сегодняшней, — по ней фаза верна и дальше."""
-        late = self._adapter.beat_now() - float(current["start_beat"])
-        return beat_fields({**current, "late_beats": late}, self._clock()).get("beat_at")
-
-    def _beats_ready(self, track_id: str) -> None:
-        """Запись дослушана: снимок с её долями, если она играет."""
-        with self._lock:
-            playing = (self._current or {}).get("track_id")
-        if playing == track_id:
-            self.publish_state()
 
     def _snapshot(self) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any], Dict[str, Any]]:
         """``(играющий трек, факты диалога, огибающая для лица)``: поля ``dj`` (название, источник, стиль, bpm,
@@ -423,8 +418,8 @@ class PlayerOwner:
             pass_s = current["form_beats"] * 60.0 / current["bpm"]
             passes = int(max(0.0, now - current["started_at"]) // pass_s) + 1
             form_ends_at = current["started_at"] + passes * pass_s
-            dj.update({**choir, **self.beats.facts(current)})
-        dj.update({**self.extra(), **self.coming.facts()})
+            dj.update(choir)
+        dj.update({**self.beats.facts(current), **self.extra(), **self.coming.facts()})
         self._publish_state(build_music_state_payload(
             playing=current is not None, track_id=(current or {}).get("track_id"),
             form_ends_at=form_ends_at, dj=dj, finished_track_id=finished_track_id, ts=now))

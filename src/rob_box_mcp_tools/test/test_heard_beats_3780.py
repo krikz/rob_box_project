@@ -81,7 +81,7 @@ def _rig(listen=lambda path: (350, 950, 1550)):
     adapter, states, threads, now = Clock(), [], [], [1000.0]
     owner = PlayerOwner(adapter, lambda body: states.append(json.loads(body)["dj"]), lambda _event: None,
                         clock=lambda: now[0])
-    owner.beats = HeardBeats(owner._beats_ready, listen=listen, spawn=threads.append)
+    owner.beats = HeardBeats(owner.publish_state, listen=listen, spawn=threads.append)
     return SimpleNamespace(owner=owner, adapter=adapter, states=states, threads=threads, now=now)
 
 
@@ -133,6 +133,16 @@ def test_a_recording_in_the_queue_is_heard_out_before_its_turn_and_only_once():
     assert len(heard) == 1 and rig.states == []                        # не играет — снимок не трогаем
 
 
+def test_a_recording_stopped_before_it_was_heard_out_does_not_come_back_to_the_snapshot():
+    rig = _rig()
+    rig.owner.play(_program("gen:1", files=(WAV,)), once=True)
+    rig.adapter.fire()
+    rig.owner.stop()
+    told = len(rig.states)
+    rig.threads.pop()()
+    assert len(rig.states) == told and "beat_at" not in rig.states[-1]
+
+
 def test_a_recording_without_a_pulse_and_a_broken_one_say_nothing():
     def broken(_path):
         raise OSError("диск")
@@ -146,7 +156,7 @@ def test_a_recording_without_a_pulse_and_a_broken_one_say_nothing():
 
 
 def test_only_the_last_recordings_are_remembered():
-    beats = HeardBeats(lambda _track: None, listen=lambda path: (1, 2), spawn=lambda fn: fn())
+    beats = HeardBeats(lambda: None, listen=lambda path: (1, 2), spawn=lambda fn: fn())
     for number in range(3 * KEPT):
         beats.coming(_program(f"gen:{number}", files=(os.path.abspath(f"lib/{number}.wav"),)))
         beats.hear(f"gen:{number}")
