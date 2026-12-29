@@ -19,10 +19,13 @@ from telegram import Update
 from telegram.error import TimedOut, NetworkError
 from telegram.ext import ContextTypes
 
+from rob_box_dialog.address import is_coordinator_call
+
 from ..auth import authorized, is_authorized
 from ..inbox import (
     SAVE_ATTACHMENTS_FOR,
     attachment_error,
+    for_session,
     log_incoming,
     quote_of,
     save_attachment,
@@ -41,6 +44,12 @@ _DEBOUNCE_DELAY = 2.0
 def _node(context: ContextTypes.DEFAULT_TYPE):
     """Shortcut to get TelegramNode from bot_data."""
     return context.bot_data["node"]
+
+
+def _not_for_dialog(session: bool, text: str) -> bool:
+    """Сообщение ждёт сессию координатора, а имени «Клод» в нём нет (ответ на её сообщение, поручение на её доску):
+    диалог ответил бы сам. «Клод …» уходит диалогу как раньше — его он узнаёт и пропускает (``rob_box_dialog.address``)."""
+    return session and not is_coordinator_call(text)
 
 
 async def _react_eyes(update: Update) -> None:
@@ -100,7 +109,8 @@ async def edited_message_handler(update: Update, context: ContextTypes.DEFAULT_T
     if not body:
         return
     file = stash_secret(body, message.message_id, chat.id)
-    log_incoming(_node(context), chat.id, body, reply_to=quote_of(message), file=file, edited=True)
+    log_incoming(_node(context), chat.id, body, reply_to=quote_of(message), file=file, edited=True,
+                 session=for_session(body, message))
 
 
 # ─── Photos / videos / documents → строка [tg-in] с файлом для координатора ─────
@@ -114,7 +124,8 @@ async def attachment_message_handler(update: Update, context: ContextTypes.DEFAU
     chat_id = update.effective_chat.id
     file = await stash_attachment(context.bot, update.message, chat_id)
     caption = (update.message.caption or "").strip()
-    log_incoming(_node(context), chat_id, caption or "[вложение]", reply_to=quote_of(update.message), file=file)
+    log_incoming(_node(context), chat_id, caption or "[вложение]", reply_to=quote_of(update.message), file=file,
+                 session=for_session(caption, update.message))
     # Подтверждаем именно сохранение: если дошла лишь подпись, у владельца не должно быть ложной квитанции.
     if file:
         await _react_eyes(update)
@@ -156,10 +167,14 @@ async def text_message_handler(update: Update, context: ContextTypes.DEFAULT_TYP
 
     # PR-12a (#3706): каждое сообщение — строкой [tg-in] в лог (канал координатора «Клод …»).
     file = stash_secret(user_text, update.message.message_id, chat_id)
-    log_incoming(_node(context), chat_id, user_text, reply_to=quote_of(update.message), file=file)
+    session = for_session(user_text, update.message)
+    log_incoming(_node(context), chat_id, user_text, reply_to=quote_of(update.message), file=file, session=session)
 
     # React with 👀 to indicate we received the message
     await _react_eyes(update)
+
+    if _not_for_dialog(session, user_text):
+        return
 
     # ── AV-22: гейт «режим оператора» ──────────────────────────────────
     # По умолчанию off (worker-brief §4 — все новые гейты по умолчанию
@@ -339,8 +354,10 @@ async def voice_message_handler(update: Update, context: ContextTypes.DEFAULT_TY
         # LLM reply is routed back into this chat.
         await update.message.reply_text(f"🎤 Распознано: _{text}_", parse_mode="Markdown")
         saved = save_attachment(ogg_bytes, update.message.message_id, "ogg") if chat_id in SAVE_ATTACHMENTS_FOR else ""
-        log_incoming(node, chat_id, text, reply_to=quote_of(update.message), file=saved or "")
-        node.forward_to_stt(text, chat_id=chat_id, message_id=update.message.message_id)
+        session = for_session(text, update.message)
+        log_incoming(node, chat_id, text, reply_to=quote_of(update.message), file=saved or "", session=session)
+        if not _not_for_dialog(session, text):
+            node.forward_to_stt(text, chat_id=chat_id, message_id=update.message.message_id)
 
 
 async def _reply_radio_result(update: Update, chat_id: int, result) -> None:
