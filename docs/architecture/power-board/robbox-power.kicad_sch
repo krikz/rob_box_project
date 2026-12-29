@@ -6150,6 +6150,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C98732"
+			(at 22.86 53.34 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -6228,6 +6237,15 @@
 			(hide yes)
 		)
 		(property "Description" "±20A Bidirectional Hall-Effect Current Sensor, +5.0V supply, 100mV/A, SOIC-8"
+			(at 66.04 40.64 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C10681"
 			(at 66.04 40.64 0)
 			(effects
 				(font
@@ -6642,6 +6660,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C2907370"
+			(at 50.8 63.5 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -6793,6 +6820,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C2907370"
+			(at 50.8 71.12 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -6907,6 +6943,15 @@
 			(hide yes)
 		)
 		(property "Description" "Zener diode"
+			(at 83.82 57.15 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C438114"
 			(at 83.82 57.15 0)
 			(effects
 				(font
@@ -7040,6 +7085,15 @@
 			(hide yes)
 		)
 		(property "Description" "Unpolarized capacitor"
+			(at 99.06 57.15 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C5449052"
 			(at 99.06 57.15 0)
 			(effects
 				(font
@@ -7358,6 +7412,15 @@
 			(hide yes)
 		)
 		(property "Description" "Unpolarized capacitor"
+			(at 50.8 31.75 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C5137467"
 			(at 50.8 31.75 0)
 			(effects
 				(font
@@ -7743,6 +7806,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C5137467"
+			(at 86.36 33.02 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -7888,7 +7960,7 @@
 			)
 			(hide yes)
 		)
-		(property "MPN" "XT30PW-M"
+		(property "MPN" "XT30PW-M30.G.Y"
 			(at 22.86 99.06 0)
 			(effects
 				(font
@@ -7916,6 +7988,15 @@
 			(hide yes)
 		)
 		(property "Description" "Generic connector, single row, 01x02, script generated (kicad-library-utils/schlib/autogen/connector/)"
+			(at 22.86 99.06 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C431092"
 			(at 22.86 99.06 0)
 			(effects
 				(font
@@ -8107,6 +8188,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C33178"
+			(at 38.1 102.87 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -8180,6 +8270,15 @@
 			(hide yes)
 		)
 		(property "Sim.Pins" "1=K 2=A"
+			(at 38.1 110.49 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C7496832"
 			(at 38.1 110.49 0)
 			(effects
 				(font
@@ -8282,7 +8381,7 @@
 				)
 			)
 		)
-		(property "Footprint" "Fuse:Fuseholder_Cylinder-5x20mm_Schurter_0031_8201_Horizontal_Open"
+		(property "Footprint" "robbox-power:Fuseholder_5x20_BLX-A_OGN"
 			(at 50.8 98.298 90)
 			(effects
 				(font
@@ -8300,7 +8399,7 @@
 			)
 			(hide yes)
 		)
-		(property "MPN" "0001.2511"
+		(property "MPN" "0215005.MXP"
 			(at 50.8 98.298 90)
 			(effects
 				(font
@@ -8309,7 +8408,7 @@
 			)
 			(hide yes)
 		)
-		(property "Manufacturer" "Schurter"
+		(property "Manufacturer" "Littelfuse"
 			(at 50.8 98.298 90)
 			(effects
 				(font
@@ -8328,6 +8427,15 @@
 			(hide yes)
 		)
 		(property "Description" "Fuse"
+			(at 50.8 96.52 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C142718"
 			(at 50.8 96.52 0)
 			(effects
 				(font
@@ -8420,6 +8528,15 @@
 			(hide yes)
 		)
 		(property "Description" "Zener diode"
+			(at 63.5 102.87 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C7495262"
 			(at 63.5 102.87 0)
 			(effects
 				(font
@@ -8543,7 +8660,7 @@
 			)
 			(hide yes)
 		)
-		(property "MPN" "VB40100C-M3"
+		(property "MPN" "VB40100C-E3-FS"
 			(at 83.82 96.52 0)
 			(effects
 				(font
@@ -8552,7 +8669,7 @@
 			)
 			(hide yes)
 		)
-		(property "Manufacturer" "Vishay"
+		(property "Manufacturer" "FUXINSEMI"
 			(at 83.82 96.52 0)
 			(effects
 				(font
@@ -8571,6 +8688,15 @@
 			(hide yes)
 		)
 		(property "Description" "Dual Schottky diode, common cathode on pin 2"
+			(at 83.82 96.52 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C7503116"
 			(at 83.82 96.52 0)
 			(effects
 				(font
@@ -8794,6 +8920,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C2907370"
+			(at 48.26 90.17 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -8945,6 +9080,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C2907370"
+			(at 86.36 114.3 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -9009,7 +9153,7 @@
 			)
 			(hide yes)
 		)
-		(property "MPN" "XT30PW-M"
+		(property "MPN" "XT30PW-M30.G.Y"
 			(at 22.86 137.16 0)
 			(effects
 				(font
@@ -9037,6 +9181,15 @@
 			(hide yes)
 		)
 		(property "Description" "Generic connector, single row, 01x02, script generated (kicad-library-utils/schlib/autogen/connector/)"
+			(at 22.86 137.16 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C431092"
 			(at 22.86 137.16 0)
 			(effects
 				(font
@@ -9228,6 +9381,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C33178"
+			(at 38.1 140.97 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -9301,6 +9463,15 @@
 			(hide yes)
 		)
 		(property "Sim.Pins" "1=K 2=A"
+			(at 38.1 148.59 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C7496832"
 			(at 38.1 148.59 0)
 			(effects
 				(font
@@ -9403,7 +9574,7 @@
 				)
 			)
 		)
-		(property "Footprint" "Fuse:Fuseholder_Cylinder-5x20mm_Schurter_0031_8201_Horizontal_Open"
+		(property "Footprint" "robbox-power:Fuseholder_5x20_BLX-A_OGN"
 			(at 50.8 136.398 90)
 			(effects
 				(font
@@ -9421,7 +9592,7 @@
 			)
 			(hide yes)
 		)
-		(property "MPN" "0001.2511"
+		(property "MPN" "0215005.MXP"
 			(at 50.8 136.398 90)
 			(effects
 				(font
@@ -9430,7 +9601,7 @@
 			)
 			(hide yes)
 		)
-		(property "Manufacturer" "Schurter"
+		(property "Manufacturer" "Littelfuse"
 			(at 50.8 136.398 90)
 			(effects
 				(font
@@ -9449,6 +9620,15 @@
 			(hide yes)
 		)
 		(property "Description" "Fuse"
+			(at 50.8 134.62 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C142718"
 			(at 50.8 134.62 0)
 			(effects
 				(font
@@ -9541,6 +9721,15 @@
 			(hide yes)
 		)
 		(property "Description" "Zener diode"
+			(at 63.5 140.97 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C7495262"
 			(at 63.5 140.97 0)
 			(effects
 				(font
@@ -9664,7 +9853,7 @@
 			)
 			(hide yes)
 		)
-		(property "MPN" "VB40100C-M3"
+		(property "MPN" "VB40100C-E3-FS"
 			(at 83.82 134.62 0)
 			(effects
 				(font
@@ -9673,7 +9862,7 @@
 			)
 			(hide yes)
 		)
-		(property "Manufacturer" "Vishay"
+		(property "Manufacturer" "FUXINSEMI"
 			(at 83.82 134.62 0)
 			(effects
 				(font
@@ -9692,6 +9881,15 @@
 			(hide yes)
 		)
 		(property "Description" "Dual Schottky diode, common cathode on pin 2"
+			(at 83.82 134.62 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C7503116"
 			(at 83.82 134.62 0)
 			(effects
 				(font
@@ -9914,6 +10112,15 @@
 			(hide yes)
 		)
 		(property "Description" "Generic connector, single row, 01x10, script generated (kicad-library-utils/schlib/autogen/connector/)"
+			(at 22.86 190.5 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C144400"
 			(at 22.86 190.5 0)
 			(effects
 				(font
@@ -10274,6 +10481,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C468007"
+			(at 167.64 38.1 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -10427,6 +10643,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C2907217"
+			(at 139.7 43.18 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -10501,6 +10726,15 @@
 			(hide yes)
 		)
 		(property "Description" "Zener diode"
+			(at 152.4 43.18 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C5353039"
 			(at 152.4 43.18 0)
 			(effects
 				(font
@@ -10657,6 +10891,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C41371420"
+			(at 187.96 50.8 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -10731,6 +10974,15 @@
 			(hide yes)
 		)
 		(property "Description" "Unpolarized capacitor"
+			(at 200.66 43.18 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C13832"
 			(at 200.66 43.18 0)
 			(effects
 				(font
@@ -10974,6 +11226,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C2907219"
+			(at 218.44 46.99 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -11097,6 +11358,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C2907243"
+			(at 167.64 57.15 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -11164,6 +11434,15 @@
 			(hide yes)
 		)
 		(property "Description" "0.17A Id, 100V Vds, N-Channel MOSFET, SOT-23"
+			(at 165.1 71.12 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C78962"
 			(at 165.1 71.12 0)
 			(effects
 				(font
@@ -11388,6 +11667,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C144395"
+			(at 127.0 114.3 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -11442,6 +11730,15 @@
 			(hide yes)
 		)
 		(property "Description" "Resistor"
+			(at 139.7 105.41 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C2907370"
 			(at 139.7 105.41 0)
 			(effects
 				(font
@@ -11583,6 +11880,15 @@
 			(hide yes)
 		)
 		(property "Description" "Resistor"
+			(at 149.86 114.3 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C2933426"
 			(at 149.86 114.3 0)
 			(effects
 				(font
@@ -11733,6 +12039,15 @@
 			(hide yes)
 		)
 		(property "Description" "Resistor"
+			(at 140.97 127.0 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C33178"
 			(at 140.97 127.0 0)
 			(effects
 				(font
@@ -11944,6 +12259,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C5353039"
+			(at 160.02 120.65 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -12077,6 +12401,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C2907219"
+			(at 172.72 119.38 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -12160,6 +12493,15 @@
 			(hide yes)
 		)
 		(property "Sim.Pins" "1=B 2=E 3=C"
+			(at 180.34 124.46 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C916371"
 			(at 180.34 124.46 0)
 			(effects
 				(font
@@ -12284,6 +12626,15 @@
 			(hide yes)
 		)
 		(property "Description" "0.6A Ic, 160V Vce, NPN Transistor, SOT-23"
+			(at 175.26 134.62 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C916370"
 			(at 175.26 134.62 0)
 			(effects
 				(font
@@ -12465,6 +12816,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C2907219"
+			(at 193.04 139.7 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -12590,6 +12950,15 @@
 			(hide yes)
 		)
 		(property "Description" "Unpolarized capacitor"
+			(at 203.2 139.7 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C28323"
 			(at 203.2 139.7 0)
 			(effects
 				(font
@@ -12729,6 +13098,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C17713"
+			(at 218.44 134.62 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -12807,6 +13185,15 @@
 			(hide yes)
 		)
 		(property "Description" "DC Optocoupler, Vce 80V, CTR 50-100%, SOP4"
+			(at 236.22 129.54 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C77656"
 			(at 236.22 129.54 0)
 			(effects
 				(font
@@ -12917,6 +13304,15 @@
 			(hide yes)
 		)
 		(property "Description" "Resistor"
+			(at 251.46 127.0 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C2933369"
 			(at 251.46 127.0 0)
 			(effects
 				(font
@@ -13053,6 +13449,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C41371420"
+			(at 200.66 96.52 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -13167,6 +13572,15 @@
 			(hide yes)
 		)
 		(property "Description" "Unpolarized capacitor"
+			(at 213.36 101.6 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C138687"
 			(at 213.36 101.6 0)
 			(effects
 				(font
@@ -13300,6 +13714,15 @@
 			(hide yes)
 		)
 		(property "Description" "Resistor"
+			(at 231.14 101.6 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C17713"
 			(at 231.14 101.6 0)
 			(effects
 				(font
@@ -13615,7 +14038,7 @@
 				)
 			)
 		)
-		(property "Footprint" "Fuse:Fuseholder_Cylinder-5x20mm_Schurter_0031_8201_Horizontal_Open"
+		(property "Footprint" "robbox-power:Fuseholder_5x20_BLX-A_OGN"
 			(at 292.1 42.418 90)
 			(effects
 				(font
@@ -13661,6 +14084,15 @@
 			(hide yes)
 		)
 		(property "Description" "Fuse"
+			(at 292.1 40.64 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C3158518"
 			(at 292.1 40.64 0)
 			(effects
 				(font
@@ -13779,6 +14211,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C2907243"
+			(at 285.75 48.26 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -13858,6 +14299,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C965812"
+			(at 293.37 48.26 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -13929,7 +14379,7 @@
 				)
 			)
 		)
-		(property "Footprint" "Fuse:Fuseholder_Cylinder-5x20mm_Schurter_0031_8201_Horizontal_Open"
+		(property "Footprint" "robbox-power:Fuseholder_5x20_BLX-A_OGN"
 			(at 292.1 60.198 90)
 			(effects
 				(font
@@ -13975,6 +14425,15 @@
 			(hide yes)
 		)
 		(property "Description" "Fuse"
+			(at 292.1 58.42 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C3158518"
 			(at 292.1 58.42 0)
 			(effects
 				(font
@@ -14093,6 +14552,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C2907243"
+			(at 285.75 66.04 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -14172,6 +14640,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C965812"
+			(at 293.37 66.04 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -14243,7 +14720,7 @@
 				)
 			)
 		)
-		(property "Footprint" "Fuse:Fuseholder_Cylinder-5x20mm_Schurter_0031_8201_Horizontal_Open"
+		(property "Footprint" "robbox-power:Fuseholder_5x20_BLX-A_OGN"
 			(at 292.1 77.978 90)
 			(effects
 				(font
@@ -14289,6 +14766,15 @@
 			(hide yes)
 		)
 		(property "Description" "Fuse"
+			(at 292.1 76.2 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C1665055"
 			(at 292.1 76.2 0)
 			(effects
 				(font
@@ -14407,6 +14893,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C2907243"
+			(at 285.75 83.82 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -14486,6 +14981,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C965812"
+			(at 293.37 83.82 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -14549,7 +15053,7 @@
 				)
 			)
 		)
-		(property "Value" "T2A"
+		(property "Value" "T2,5A"
 			(at 292.1 96.52 90)
 			(effects
 				(font
@@ -14557,7 +15061,7 @@
 				)
 			)
 		)
-		(property "Footprint" "Fuse:Fuseholder_Cylinder-5x20mm_Schurter_0031_8201_Horizontal_Open"
+		(property "Footprint" "robbox-power:Fuseholder_5x20_BLX-A_OGN"
 			(at 292.1 95.758 90)
 			(effects
 				(font
@@ -14575,7 +15079,7 @@
 			)
 			(hide yes)
 		)
-		(property "MPN" "0001.2507"
+		(property "MPN" "0001.2508"
 			(at 292.1 95.758 90)
 			(effects
 				(font
@@ -14603,6 +15107,15 @@
 			(hide yes)
 		)
 		(property "Description" "Fuse"
+			(at 292.1 93.98 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C3158518"
 			(at 292.1 93.98 0)
 			(effects
 				(font
@@ -14721,6 +15234,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C2907243"
+			(at 285.75 101.6 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -14800,6 +15322,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C965812"
+			(at 293.37 101.6 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -14871,7 +15402,7 @@
 				)
 			)
 		)
-		(property "Footprint" "Fuse:Fuseholder_Cylinder-5x20mm_Schurter_0031_8201_Horizontal_Open"
+		(property "Footprint" "robbox-power:Fuseholder_5x20_BLX-A_OGN"
 			(at 292.1 113.538 90)
 			(effects
 				(font
@@ -14917,6 +15448,15 @@
 			(hide yes)
 		)
 		(property "Description" "Fuse"
+			(at 292.1 111.76 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C3158518"
 			(at 292.1 111.76 0)
 			(effects
 				(font
@@ -15035,6 +15575,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C2907243"
+			(at 285.75 119.38 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -15114,6 +15663,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C965812"
+			(at 293.37 119.38 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -15177,7 +15735,7 @@
 				)
 			)
 		)
-		(property "Value" "T2A"
+		(property "Value" "T2,5A"
 			(at 292.1 132.08 90)
 			(effects
 				(font
@@ -15185,7 +15743,7 @@
 				)
 			)
 		)
-		(property "Footprint" "Fuse:Fuseholder_Cylinder-5x20mm_Schurter_0031_8201_Horizontal_Open"
+		(property "Footprint" "robbox-power:Fuseholder_5x20_BLX-A_OGN"
 			(at 292.1 131.318 90)
 			(effects
 				(font
@@ -15203,7 +15761,7 @@
 			)
 			(hide yes)
 		)
-		(property "MPN" "0001.2507"
+		(property "MPN" "0001.2508"
 			(at 292.1 131.318 90)
 			(effects
 				(font
@@ -15231,6 +15789,15 @@
 			(hide yes)
 		)
 		(property "Description" "Fuse"
+			(at 292.1 129.54 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C3158518"
 			(at 292.1 129.54 0)
 			(effects
 				(font
@@ -15349,6 +15916,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C2907243"
+			(at 285.75 137.16 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -15420,6 +15996,15 @@
 			(hide yes)
 		)
 		(property "Sim.Pins" "1=K 2=A"
+			(at 293.37 137.16 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C965812"
 			(at 293.37 137.16 0)
 			(effects
 				(font
@@ -15569,6 +16154,33 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C445098"
+			(at 238.76 36.83 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Manufacturer" "Nichicon"
+			(at 238.76 36.83 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "MPN" "UVZ2A470MPD"
+			(at 238.76 36.83 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -15693,6 +16305,15 @@
 			(hide yes)
 		)
 		(property "Description" "Unpolarized capacitor"
+			(at 254.0 36.83 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C5449052"
 			(at 254.0 36.83 0)
 			(effects
 				(font
@@ -15834,6 +16455,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C2907243"
+			(at 262.89 36.83 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -15907,6 +16537,15 @@
 			(hide yes)
 		)
 		(property "Sim.Pins" "1=K 2=A"
+			(at 262.89 44.45 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C7496832"
 			(at 262.89 44.45 0)
 			(effects
 				(font
@@ -16019,7 +16658,7 @@
 			)
 			(hide yes)
 		)
-		(property "MPN" "39-30-1080"
+		(property "MPN" "DLL-5569-8AW"
 			(at 340.36 58.42 0)
 			(effects
 				(font
@@ -16028,7 +16667,7 @@
 			)
 			(hide yes)
 		)
-		(property "Manufacturer" "Molex"
+		(property "Manufacturer" "DLL"
 			(at 340.36 58.42 0)
 			(effects
 				(font
@@ -16047,6 +16686,15 @@
 			(hide yes)
 		)
 		(property "Description" "Generic connector, double row, 02x04, top/bottom pin numbering scheme (row 1: 1...pins_per_row, row2: pins_per_row+1 ... num_pins), script generated (kicad-library-utils/schlib/autogen/connector/)"
+			(at 340.36 58.42 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C22365657"
 			(at 340.36 58.42 0)
 			(effects
 				(font
@@ -16475,7 +17123,7 @@
 			)
 			(hide yes)
 		)
-		(property "MPN" "XT30PW-F"
+		(property "MPN" "XT30PW-F30.G.Y"
 			(at 340.36 96.52 0)
 			(effects
 				(font
@@ -16503,6 +17151,15 @@
 			(hide yes)
 		)
 		(property "Description" "Generic connector, single row, 01x02, script generated (kicad-library-utils/schlib/autogen/connector/)"
+			(at 340.36 96.52 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C30170176"
 			(at 340.36 96.52 0)
 			(effects
 				(font
@@ -16647,7 +17304,7 @@
 			)
 			(hide yes)
 		)
-		(property "MPN" "XT30PW-F"
+		(property "MPN" "XT30PW-F30.G.Y"
 			(at 340.36 114.3 0)
 			(effects
 				(font
@@ -16675,6 +17332,15 @@
 			(hide yes)
 		)
 		(property "Description" "Generic connector, single row, 01x02, script generated (kicad-library-utils/schlib/autogen/connector/)"
+			(at 340.36 114.3 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C30170176"
 			(at 340.36 114.3 0)
 			(effects
 				(font
@@ -16811,7 +17477,7 @@
 				)
 			)
 		)
-		(property "Value" "SKMW30G-12"
+		(property "Value" "TURB4812YMD-30WR3"
 			(at 337.82 138.938 0)
 			(effects
 				(font
@@ -16828,7 +17494,7 @@
 			)
 			(hide yes)
 		)
-		(property "MPN" "SKMW30G-12"
+		(property "MPN" "TURB4812YMD-30WR3"
 			(at 337.82 132.08 0)
 			(effects
 				(font
@@ -16837,7 +17503,7 @@
 			)
 			(hide yes)
 		)
-		(property "Manufacturer" "Mean Well"
+		(property "Manufacturer" "TDPOWER"
 			(at 337.82 132.08 0)
 			(effects
 				(font
@@ -16855,7 +17521,16 @@
 			)
 			(hide yes)
 		)
-		(property "Description" "DC-DC 18-75 V -> 12 V 2,5 A, isolated 1,5 kV, 1x1 inch"
+		(property "Description" "DC-DC 18-72 В в 12 В 2,5 А, развязан, 25,4x25,4 мм. Подходит и Mean Well SKMW30G-12"
+			(at 337.82 132.08 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C5441773"
 			(at 337.82 132.08 0)
 			(effects
 				(font
@@ -17009,6 +17684,15 @@
 			(hide yes)
 		)
 		(property "Description" "Unpolarized capacitor"
+			(at 317.5 135.89 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C5449052"
 			(at 317.5 135.89 0)
 			(effects
 				(font
@@ -17420,6 +18104,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C9807"
+			(at 358.14 135.89 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -17552,6 +18245,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C9807"
+			(at 373.38 135.89 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -17676,6 +18378,15 @@
 			(hide yes)
 		)
 		(property "Description" "Polarized capacitor"
+			(at 388.62 135.89 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C106694"
 			(at 388.62 135.89 0)
 			(effects
 				(font
@@ -17817,6 +18528,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C2907234"
+			(at 401.32 135.89 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -17890,6 +18610,15 @@
 			(hide yes)
 		)
 		(property "Sim.Pins" "1=K 2=A"
+			(at 401.32 143.51 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C7496832"
 			(at 401.32 143.51 0)
 			(effects
 				(font
@@ -18111,6 +18840,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C7542969"
+			(at 332.74 157.48 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -18193,6 +18931,15 @@
 			(hide yes)
 		)
 		(property "Description" "Generic connector, single row, 01x02, script generated (kicad-library-utils/schlib/autogen/connector/)"
+			(at 353.06 157.48 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C158012"
 			(at 353.06 157.48 0)
 			(effects
 				(font
@@ -18395,6 +19142,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C144395"
+			(at 127.0 193.04 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -18448,6 +19204,15 @@
 			(hide yes)
 		)
 		(property "Description" "Resettable fuse, polymeric positive temperature coefficient"
+			(at 144.78 182.88 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C7542969"
 			(at 144.78 182.88 0)
 			(effects
 				(font
@@ -18749,6 +19514,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C3001978"
+			(at 154.94 203.2 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -18839,6 +19613,15 @@
 			(hide yes)
 		)
 		(property "Sim.Pins" "1=K 2=A"
+			(at 167.64 193.04 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C41371420"
 			(at 167.64 193.04 0)
 			(effects
 				(font
@@ -18998,6 +19781,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C67274"
+			(at 165.1 223.52 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -19141,6 +19933,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C2960743"
+			(at 177.8 228.6 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -19272,6 +20073,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C2891775"
+			(at 190.5 223.52 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -19346,6 +20156,15 @@
 			(hide yes)
 		)
 		(property "Description" "Unpolarized capacitor"
+			(at 203.2 228.6 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C1872"
 			(at 203.2 228.6 0)
 			(effects
 				(font
@@ -19487,6 +20306,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C2907242"
+			(at 203.2 208.28 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -19587,6 +20415,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C41371420"
+			(at 213.36 208.28 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -19661,6 +20498,15 @@
 			(hide yes)
 		)
 		(property "Description" "Resistor"
+			(at 228.6 199.39 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C2907219"
 			(at 228.6 199.39 0)
 			(effects
 				(font
@@ -19773,6 +20619,15 @@
 			(hide yes)
 		)
 		(property "Description" "Resistor"
+			(at 228.6 209.55 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C2907252"
 			(at 228.6 209.55 0)
 			(effects
 				(font
@@ -19904,6 +20759,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C2907249"
+			(at 246.38 199.39 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -19981,6 +20845,15 @@
 			(hide yes)
 		)
 		(property "Description" "DC Optocoupler, Vce 80V, CTR 50-100%, SOP4"
+			(at 264.16 215.9 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C77656"
 			(at 264.16 215.9 0)
 			(effects
 				(font
@@ -20081,6 +20954,15 @@
 			(hide yes)
 		)
 		(property "Sim.Pins" "1=K 2=A"
+			(at 246.38 222.25 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C41371420"
 			(at 246.38 222.25 0)
 			(effects
 				(font
@@ -20319,7 +21201,7 @@
 			)
 			(hide yes)
 		)
-		(property "MPN" "IRFR9120NTRPBF"
+		(property "MPN" "IRFR9120NTRPBF-JSM"
 			(at 317.5 190.5 0)
 			(effects
 				(font
@@ -20328,7 +21210,7 @@
 			)
 			(hide yes)
 		)
-		(property "Manufacturer" "Infineon"
+		(property "Manufacturer" "JSMSEMI"
 			(at 317.5 190.5 0)
 			(effects
 				(font
@@ -20347,6 +21229,15 @@
 			(hide yes)
 		)
 		(property "Description" "P-MOSFET transistor, gate/drain/source"
+			(at 314.96 195.58 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C18190955"
 			(at 314.96 195.58 0)
 			(effects
 				(font
@@ -20508,6 +21399,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C2907217"
+			(at 292.1 203.2 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -20571,6 +21471,15 @@
 			(hide yes)
 		)
 		(property "Description" "Zener diode"
+			(at 304.8 203.2 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C5353039"
 			(at 304.8 203.2 0)
 			(effects
 				(font
@@ -20661,6 +21570,15 @@
 			(hide yes)
 		)
 		(property "Description" "Resistor"
+			(at 281.94 213.36 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C17713"
 			(at 281.94 213.36 0)
 			(effects
 				(font
@@ -20870,6 +21788,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C2937347"
+			(at 332.74 193.04 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -20950,6 +21877,15 @@
 			(hide yes)
 		)
 		(property "Sim.Pins" "1=K 2=A"
+			(at 347.98 193.04 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C18199101"
 			(at 347.98 193.04 0)
 			(effects
 				(font
@@ -21078,6 +22014,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C158012"
+			(at 383.54 193.04 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -21160,6 +22105,15 @@
 			)
 			(hide yes)
 		)
+		(property "LCSC" "C2907243"
+			(at 360.68 199.39 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
 		(instances
 			(project ""
 				(path "/78af2778-1d37-40f2-9cd7-c1b6399b8f3a"
@@ -21233,6 +22187,15 @@
 			(hide yes)
 		)
 		(property "Sim.Pins" "1=K 2=A"
+			(at 360.68 207.01 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "LCSC" "C7496832"
 			(at 360.68 207.01 0)
 			(effects
 				(font
@@ -21685,7 +22648,7 @@
 		)
 		(uuid "a1475f46-b968-4f51-8b65-9fd0af9515e0")
 	)
-	(text "7. Предохранители 5x20 керамика Schurter SPT, 300 В постоянного тока. В F3-F8 не ставить больше T2,5A: ключ Q1 не переживёт замыкания."
+	(text "7. Предохранители 5x20 керамические: F1, F2 - Littelfuse 215, остальные Schurter SPT. Держатель BLX-A с крышкой. В F3-F8 не ставить больше T2,5A: ключ Q1 не переживёт замыкания."
 		(exclude_from_sim no)
 		(at 15.24 275.59 0)
 		(effects
