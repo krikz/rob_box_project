@@ -23,6 +23,7 @@ import datetime as _datetime
 import math
 import os
 import threading
+import time
 from typing import Callable, List, NamedTuple, Optional, TYPE_CHECKING
 
 from rob_box_core.tools_db import WAYPOINT_DB_ENV
@@ -656,8 +657,15 @@ class GetCurrentTimeTool(MCPTool):
 
 #: Признак сима, как в ``use_sim_time.sh`` и ``proximity.hil_active``: только ``true``.
 SIM_TIME_ENV = "USE_SIM_TIME"
-STATUS_OK = "Статус робота получен"
+#: «Всё ли у тебя работает?» (марафон 29.12.2026, n105): без сводки здоровья тул отвечал «Статус робота получен», и
+#: модель говорила «ничего не отвалилось» наугад.
+ALL_WORKS = "Все системы работают, сбоев нет."
+NO_SYSTEMS = "О системах данных нет."
 SIM_POSE_NOTE = "Это поза симулятора, не пол."
+#: Сводку здоровья агрегатор шлёт 2 раза в секунду. Старше этого - восприятие молчит: «всё работает» не скажешь.
+SYSTEMS_STALE_S = 5.0
+#: Что из контекста восприятия (``perception_projection``) говорит о здоровье робота.
+SYSTEMS_KEYS = ("system_health_status", "health_issues", "failed_nodes", "missing_nodes", "internet_available")
 
 
 def sim_pose_active(env=None, node=None) -> bool:
@@ -692,16 +700,27 @@ def _node_use_sim_time(node) -> bool:
         return False
 
 
-def status_phrase(position, unavailable: List[str], sim_pose: bool) -> str:
+def systems_phrase(systems: dict) -> str:
+    """Что с системами робота, словами: по сводке агрегатора, а нет её - так и сказать. Одну-две пропавшие ноды сам
+    агрегатор неполадкой не считает и имён не называет - называем здесь."""
+    if not systems:
+        return NO_SYSTEMS
+    troubles = [*systems["health_issues"]]
+    if systems["missing_nodes"]:
+        troubles.append(f"не видно нод: {', '.join(systems['missing_nodes'])}")
+    return f"Есть неполадки: {'; '.join(troubles).rstrip(' .!')}." if troubles else ALL_WORKS
+
+
+def status_phrase(status: dict, unavailable: List[str], sim_pose: bool) -> str:
     """Фраза статуса. Код строит её из факта исполнения (ADR-0148), не из близости к нулю."""
+    parts = [systems_phrase(status["systems"])]
+    if status["battery_level"] is not None:
+        parts.append(f"Заряд {status['battery_level']:.0f} %.")
     if unavailable:
-        missing = ", ".join(unavailable)
-        phrase = f"{STATUS_OK} (недоступны топики: {missing})"
-    else:
-        phrase = STATUS_OK
-    if position is not None and sim_pose:
-        return f"{phrase} {SIM_POSE_NOTE}"
-    return phrase
+        parts.append(f"Недоступны топики: {', '.join(unavailable)}.")
+    if status["position"] is not None and sim_pose:
+        parts.append(SIM_POSE_NOTE)
+    return " ".join(parts)
 
 
 def battery_percent_from_state(percentage, present=True) -> Optional[float]:
@@ -726,6 +745,9 @@ class GetRobotStatusTool(MCPTool):
     - /battery_state (sensor_msgs/BatteryState) — уровень заряда батареи
       (percentage 0..1 по конвенции ROS; в статусе отдаётся в процентах 0..100)
 
+    Работает ли всё остальное, говорит сводка агрегатора восприятия (:data:`SYSTEMS_KEYS`): её приносит сервер
+    (:meth:`update_systems`). «Поднялась ли нода X?» — это ``ros2_node_status``.
+
     Подписки создаются при инициализации инструмента, execute() отдаёт
     последние полученные значения. Если топик не публикует данные — в ответе
     явная ошибка/пометка недоступности вместо hardcoded заглушки.
@@ -738,8 +760,11 @@ class GetRobotStatusTool(MCPTool):
     ODOM_TOPIC = "/odom"
     BATTERY_TOPIC = "/battery_state"
 
-    def __init__(self, node, wait_timeout_sec: float = 2.0):
+    def __init__(self, node, wait_timeout_sec: float = 2.0, clock: Callable[[], float] = time.monotonic):
         super().__init__(node)
+        self._clock = clock
+        self._systems: dict = {}  # сводка здоровья и когда она пришла
+        self._systems_at = 0.0
         self._position: Optional[dict] = None  # {"x": float, "y": float, "theta": float}
         self._battery_level: Optional[float] = None  # проценты 0-100
         self._data_event = threading.Event()
@@ -779,6 +804,11 @@ class GetRobotStatusTool(MCPTool):
         except Exception as e:
             self.log_warning(f"Ошибка обработки /battery_state: {e}")
 
+    def update_systems(self, context: dict):
+        """Свежая сводка здоровья из контекста восприятия (вызывается из MCP-сервера)."""
+        self._systems = {key: context[key] for key in SYSTEMS_KEYS}
+        self._systems_at = self._clock()
+
     @property
     def name(self) -> str:
         return "get_robot_status"
@@ -801,7 +831,7 @@ class GetRobotStatusTool(MCPTool):
         return ToolExecutionType.MEDIUM
 
     def execute(self) -> MCPToolResult:
-        """Получить статус робота из реальных ROS-топиков /odom и /battery_state."""
+        """Статус робота: /odom, /battery_state и свежая сводка здоровья систем."""
         self.log_info("Запрос статуса робота")
 
         # Если данные ещё не приходили — ждём первое сообщение (топики обычно
@@ -818,18 +848,14 @@ class GetRobotStatusTool(MCPTool):
         status = {
             "position": self._position,
             "battery_level": self._battery_level,
-            # ADR-0051 §6: 'systems' больше не захардкожен. Если оператор
-            # хочет знать «нода X поднялась?» — это ros2_node_status,
-            # а не get_robot_status. Здесь оставляем пустой словарь,
-            # чтобы ключ остался для обратной совместимости с потребителями,
-            # которые его читают.
-            "systems": {},
+            # Пусто - сводки нет или она устарела: «active» здесь не выдумываем (ADR-0051 §6).
+            "systems": self._systems if self._clock() - self._systems_at <= SYSTEMS_STALE_S else {},
         }
 
         if unavailable:
             status["unavailable_topics"] = unavailable
-            # Частичные данные: хотя бы один топик жив — отдаём реальные данные с пометкой
-            if self._position is None and self._battery_level is None:
+            # Частичные данные: жив хоть один источник — отдаём реальные данные с пометкой
+            if self._position is None and self._battery_level is None and not status["systems"]:
                 return MCPToolResult(
                     success=False,
                     data=status,
@@ -842,5 +868,5 @@ class GetRobotStatusTool(MCPTool):
         return MCPToolResult(
             success=True,
             data=status,
-            message=status_phrase(self._position, unavailable, sim_pose_active(node=self.node)),
+            message=status_phrase(status, unavailable, sim_pose_active(node=self.node)),
         )
