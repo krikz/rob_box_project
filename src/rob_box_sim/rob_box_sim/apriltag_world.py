@@ -111,17 +111,17 @@ TAG36H11_BIT_Y = (
 TAG36H11_NBITS = 36
 TAG36H11_WIDTH_AT_BORDER = 8
 TAG36H11_TOTAL_WIDTH = 10
-# codedata[id] для id, которые стоят в мирах сима (тег 21 — тот, что видит робот в #4346; 100–104 — потолок).
+# codedata[id] для id, которые стоят в мирах сима (тег 21 — тот, что видит робот в #4346; 40–44 — над станцией).
 TAG36H11_CODES = {
     0: 0x0000000D7E00984B,
-    100: 0x0000000533FE2404,
-    101: 0x000000063DE7D35E,
-    102: 0x0000000925EDDC72,
-    103: 0x000000099B8B3896,
-    104: 0x0000000AACE4C708,
     21: 0x000000086CC4A5C5,
     22: 0x00000008B64DF90F,
     23: 0x00000009C577B611,
+    40: 0x0000000AFF6E5A8A,
+    41: 0x0000000BAE46F029,
+    42: 0x0000000D225B6D59,
+    43: 0x0000000DF8BA8C01,
+    44: 0x0000000E3744A22F,
 }
 
 # ── размеры тега Шифу ─────────────────────────────────────────────────────────
@@ -332,7 +332,7 @@ DOCK_CEILING_Z = 2.5
 CEILING_CAMERA_IN_BASE = (-0.170663, 0.065)  # rob_box.xacro, звено ceiling_camera
 DOCK_CEILING_STEP_M = 0.45
 DOCK_CEILING_COUNT = 5
-DOCK_CEILING_FIRST_ID = 100
+DOCK_CEILING_FIRST_ID = 40  # 100–151 заняты потолком здания (rob_box_sim.ceiling_tags)
 
 
 def dock_ceiling_tags(dock: DockPlacement) -> tuple[TagPlacement, ...]:

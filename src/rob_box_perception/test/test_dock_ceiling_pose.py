@@ -23,8 +23,8 @@ LAYOUT = {
     "frame": "dock",
     "family": "36h11",
     "tags": {
-        "100": {"x": -0.17, "y": 0.065, "z": 2.5, "yaw": 0.0},
-        "101": {"x": 0.28, "y": 0.065, "z": 2.5, "yaw": 0.4},
+        "40": {"x": -0.17, "y": 0.065, "z": 2.5, "yaw": 0.0},
+        "41": {"x": 0.28, "y": 0.065, "z": 2.5, "yaw": 0.4},
     },
 }
 
@@ -40,7 +40,7 @@ def _tag_in_base(tag: CeilingTag, robot: tuple[float, float, float]) -> Transfor
 
 def test_layout_is_read_in_the_dock_frame():
     tags = parse_dock_layout(json.dumps(LAYOUT))
-    assert tags[101] == CeilingTag(0.28, 0.065, 2.5, 0.4)
+    assert tags[41] == CeilingTag(0.28, 0.065, 2.5, 0.4)
 
 
 @pytest.mark.parametrize(
@@ -48,8 +48,8 @@ def test_layout_is_read_in_the_dock_frame():
     [
         ({"frame": "map"}, "кадр раскладки 'map'"),
         ({"tags": {}}, "нет меток"),
-        ({"tags": {"100": {"x": 1.0, "y": 0.0, "z": 2.5}}}, "метка 100: нет поля 'yaw'"),
-        ({"tags": {"100": {"x": float("nan"), "y": 0.0, "z": 2.5, "yaw": 0.0}}}, "метка 100: не число"),
+        ({"tags": {"40": {"x": 1.0, "y": 0.0, "z": 2.5}}}, "метка 40: нет поля 'yaw'"),
+        ({"tags": {"40": {"x": float("nan"), "y": 0.0, "z": 2.5, "yaw": 0.0}}}, "метка 40: не число"),
     ],
 )
 def test_bad_layout_is_refused_with_a_reason(change, reason):
@@ -79,7 +79,7 @@ def test_foreign_ceiling_tags_are_skipped():
     tags = parse_dock_layout(json.dumps(LAYOUT))
     stranger = (7, Transform(0.0, 0.0, 2.0))
     assert robot_in_dock(tags, [stranger]) is None
-    known = (100, _tag_in_base(tags[100], (0.5, 0.0, 0.0)))
+    known = (40, _tag_in_base(tags[40], (0.5, 0.0, 0.0)))
     assert robot_in_dock(tags, [stranger, known])[0] == pytest.approx(0.5)
 
 

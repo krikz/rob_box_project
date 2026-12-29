@@ -188,10 +188,10 @@ def _dock_layout() -> dict:
 def test_first_ceiling_tag_hangs_over_the_camera_of_the_docked_robot():
     layout = _dock_layout()
     assert layout["frame"] == "dock" and layout["size"] == aw.TAG_BLACK_M
-    first = layout["tags"]["100"]
+    first = layout["tags"]["40"]
     assert (first["x"], first["y"]) == pytest.approx(aw.CEILING_CAMERA_IN_BASE, abs=1e-3)
     assert all(tag["yaw"] == 0.0 for tag in layout["tags"].values()), "верх рисунка - вперёд, как у стоящего робота"
-    # Мир и раскладка - про одно место: метка 100 в мире стоит там же, где её ждёт робот на станции.
+    # Мир и раскладка - про одно место: метка 40 в мире стоит там же, где её ждёт робот на станции.
     x, y, yaw = aw.docked_base_pose(aw.POLYGON_DOCK)
     tag = aw.POLYGON_DOCK_CEILING_TAGS[0]
     assert yaw == 0.0 and (tag.x - x, tag.y - y) == pytest.approx((first["x"], first["y"]), abs=1e-3)

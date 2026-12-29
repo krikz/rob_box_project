@@ -20,7 +20,7 @@
 
 ## 2. Что собрано
 
-- **Мир** `polygon_dock_ceiling` (`rob_box_sim.apriltag_world`): `polygon_dock` и пять меток tag36h11 100–104 на высоте
+- **Мир** `polygon_dock_ceiling` (`rob_box_sim.apriltag_world`): `polygon_dock` и пять меток tag36h11 40–44 на высоте
   2,5 м над линией заезда. Первая — над потолочной камерой стоящего на станции робота, шаг 0,45 м. Рядом лежит
   раскладка `polygon_dock_ceiling.dock_tags.json`.
 - **Узел** `dock_ceiling_pose` (`rob_box_perception`): метки потолочной камеры → `/detected_dock_pose`. Раскладка задана
