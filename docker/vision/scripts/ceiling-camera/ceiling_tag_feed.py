@@ -19,6 +19,10 @@ cx, cy (projection_matrix) и дисторсию не учитывает, а у 
 отдаёт camera_info с нулевой дисторсией. Дисторсии нет (сим, #5877) — кадр
 идёт как есть. Выключить — параметр ``rectify: false``.
 
+Широкая линза (#7492) калибруется моделью ``equidistant`` (``cv2.fisheye``). С той же K
+от её угла осталась бы середина, поэтому выпрямленный кадр строится по
+``projection_matrix`` из калибровки: там фокус короче (``ceiling_calib.py``).
+
 Выход (одно пространство имён, image_transport ищет camera_info рядом с
 картинкой):
 
@@ -94,37 +98,63 @@ def has_distortion(d: Sequence[float]) -> bool:
     return any(abs(float(c)) > 1e-12 for c in (d or ()))
 
 
-def rectified_projection(k: Sequence[float]) -> List[float]:
-    """projection_matrix выпрямленного кадра: [K | 0] — K та же, что у калибровки (:class:`Rectifier`)."""
+#: Модель широкой линзы в ``camera_info`` (``cv2.fisheye``); остальное - plumb_bob.
+FISHEYE_MODEL = "equidistant"
+
+
+def rectified_projection(k: Sequence[float], model: str = "plumb_bob", p: Sequence[float] = ()) -> List[float]:
+    """projection_matrix выпрямленного кадра (:class:`Rectifier`).
+
+    Обычная линза - [K | 0], K та же, что у калибровки. Широкая - P из калибровки: фокус в ней короче, чтобы
+    прямой кадр сохранил угол. Нет её (нули) - K, кадр тогда уже, но верный.
+    """
+    if model == FISHEYE_MODEL and len(p) == 12 and float(p[0]) > 0.0:
+        return [float(v) for v in p]
     k = [float(v) for v in k]
     return [k[0], k[1], k[2], 0.0, k[3], k[4], k[5], 0.0, k[6], k[7], k[8], 0.0]
 
 
 class Rectifier:
-    """Снимает дисторсию plumb_bob с кадра mono8 по K и D camera_info, новая матрица — та же K: у кадра остаются
-    fx, fy, cx, cy калибровки, только без изгиба, и apriltag_node считает позу по прямым лучам.
+    """Снимает дисторсию с кадра mono8 по camera_info: у кадра остаётся камера ``projection_matrix``, только без
+    изгиба, и apriltag_node считает позу по прямым лучам. У обычной линзы (plumb_bob) это та же K калибровки, у
+    широкой (``equidistant``) - P с фокусом короче (:func:`rectified_projection`).
 
-    Карты ``cv2.initUndistortRectifyMap`` строятся один раз на (K, D, размер) и живут до смены camera_info: на
-    Vision Pi остаётся один ``cv2.remap`` на кадр (5 Гц). OpenCV грузится при первом кадре с дисторсией — в симе
-    его не трогаем.
+    Карты строятся один раз на калибровку и размер кадра и живут до смены camera_info: на Vision Pi остаётся один
+    ``cv2.remap`` на кадр (5 Гц). OpenCV грузится при первом кадре с дисторсией — в симе его не трогаем.
     """
 
     def __init__(self) -> None:
         self._key: Optional[Tuple] = None
         self._maps: Optional[Tuple[np.ndarray, np.ndarray]] = None
 
-    def apply(self, mono: np.ndarray, k: Sequence[float], d: Sequence[float]) -> np.ndarray:
+    def apply(
+        self,
+        mono: np.ndarray,
+        k: Sequence[float],
+        d: Sequence[float],
+        model: str = "plumb_bob",
+        p: Sequence[float] = (),
+    ) -> np.ndarray:
         """Кадр без дисторсии (той же формы); дисторсии нет — тот же кадр."""
         if not has_distortion(d):
             return mono
         import cv2  # noqa: PLC0415 — нужен только настоящей камере
 
         height, width = mono.shape[:2]
-        key = (tuple(float(v) for v in k), tuple(float(v) for v in d), width, height)
+        straight = rectified_projection(k, model, p)
+        key = (tuple(float(v) for v in k), tuple(float(v) for v in d), model, tuple(straight), width, height)
         if key != self._key:
             matrix = np.array(key[0], dtype=np.float64).reshape(3, 3)
+            target = np.array(straight, dtype=np.float64).reshape(3, 4)[:, :3]
             coeffs = np.array(key[1], dtype=np.float64)
-            self._maps = cv2.initUndistortRectifyMap(matrix, coeffs, None, matrix, (width, height), cv2.CV_16SC2)
+            size = (width, height)
+            if model == FISHEYE_MODEL:
+                coeffs = coeffs.reshape(-1, 1)[:4]
+                self._maps = cv2.fisheye.initUndistortRectifyMap(
+                    matrix, coeffs, np.eye(3), target, size, cv2.CV_16SC2
+                )
+            else:
+                self._maps = cv2.initUndistortRectifyMap(matrix, coeffs, None, target, size, cv2.CV_16SC2)
             self._key = key
         return cv2.remap(mono, self._maps[0], self._maps[1], cv2.INTER_LINEAR)
 
@@ -224,7 +254,8 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover — нужен
                 )
             info = self._straight(info, msg.header)
             if info is not self._info:
-                mono = self._rectifier.apply(mono, self._info.k, self._info.d)
+                source = self._info
+                mono = self._rectifier.apply(mono, source.k, source.d, source.distortion_model, source.p)
             out = Image()
             out.header = msg.header
             out.height, out.width = mono.shape
@@ -237,20 +268,24 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover — нужен
             self._pub_img.publish(out)
 
         def _straight(self, info: CameraInfo, header) -> CameraInfo:
-            """camera_info кадра для детектора: с дисторсией и ``rectify`` — копия с нулевой дисторсией и P = [K|0]
-            (кадр выпрямит :class:`Rectifier`); без дисторсии или с ``rectify: false`` — та же, что от камеры."""
+            """camera_info кадра для детектора: с дисторсией и ``rectify`` — копия с нулевой дисторсией и камерой
+            выпрямленного кадра в K и P (кадр выпрямит :class:`Rectifier`); без дисторсии или с ``rectify: false`` —
+            та же, что от камеры."""
             if not (self._rectify and has_distortion(info.d)):
                 return info
             if "rectify" not in self._warned:
                 self._warned.add("rectify")
-                self.get_logger().info(f"выпрямляю кадр по калибровке: D={list(info.d)} (#5896)")
+                self.get_logger().info(
+                    f"выпрямляю кадр по калибровке: {info.distortion_model} D={list(info.d)} (#5896)"
+                )
             out = CameraInfo()
             out.header = header
             out.height, out.width = info.height, info.width
-            out.distortion_model = info.distortion_model
-            out.d = [0.0] * len(info.d)
-            out.k, out.r = list(info.k), list(info.r)
-            out.p = rectified_projection(info.k)
+            # Кадр теперь прямой: plumb_bob с нулями. Нули у equidistant значили бы не «прямой», а «рыбий глаз».
+            out.distortion_model = "plumb_bob"
+            out.d = [0.0] * 5
+            out.p = rectified_projection(info.k, info.distortion_model, info.p)
+            out.k, out.r = [out.p[i] for i in (0, 1, 2, 4, 5, 6, 8, 9, 10)], list(info.r)
             out.binning_x, out.binning_y, out.roi = info.binning_x, info.binning_y, info.roi
             return out
 

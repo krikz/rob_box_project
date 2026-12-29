@@ -282,7 +282,11 @@ def test_camera_info_matches_usb_cam_mode():
     pm = info["projection_matrix"]["data"]
     assert 0 < k[2] < info["image_width"] and 0 < k[5] < info["image_height"]
     # apriltag_node берёт fx, fy, cx, cy из P.
-    assert (pm[0], pm[5], pm[2], pm[6]) == (k[0], k[4], k[2], k[5])
+    if info["distortion_model"] == feed.FISHEYE_MODEL:
+        # Широкая линза (#7492): P - камера выпрямленного кадра, фокус в ней короче, пиксели квадратные.
+        assert pm[0] == pm[5] and 0 < pm[0] < k[0]
+    else:
+        assert (pm[0], pm[5], pm[2], pm[6]) == (k[0], k[4], k[2], k[5])
     assert p["camera_info_url"].startswith("file://")
     assert _container_to_host(p["camera_info_url"][len("file://") :]) == CAMERA_INFO.resolve()
 
@@ -295,8 +299,11 @@ def test_camera_info_is_the_calibration_not_the_estimate():
     d = info["distortion_coefficients"]["data"]
     assert "RMS" in text and "ОЦЕНКА" not in text
     assert abs(k[0] / k[4] - 1) < 0.01  # пиксели квадратные
-    # Узкий угол обзора определяет только k1 (инструкция, §2); остальные коэффициенты — нули.
-    assert d[0] < -0.1 and d[1:] == [0, 0, 0, 0]
+    if info["distortion_model"] == feed.FISHEYE_MODEL:
+        assert len(d) == 4 and d[2:] == [0, 0]  # свободны k1 и k2 (ceiling_calib.solve_fisheye)
+    else:
+        # Узкий угол обзора определяет только k1 (инструкция, §2); остальные коэффициенты — нули.
+        assert d[0] < -0.1 and d[1:] == [0, 0, 0, 0]
 
 
 def test_usb_cam_frame_id_is_the_urdf_optical_frame():
@@ -435,9 +442,9 @@ def test_release_object_recovers_camera_from_board_that_is_not_flat():
 
 # ------------------------------------------------------------- выпрямление кадра (#5896)
 
-_CAL = yaml.safe_load(CAMERA_INFO.read_text(encoding="utf-8"))
-K_REAL = _CAL["camera_matrix"]["data"]
-D_REAL = _CAL["distortion_coefficients"]["data"]
+#: Калибровка обычной линзы, 11.12.2026: выпрямление plumb_bob проверяется на ней и после замены линзы (#7492).
+K_REAL = [1350.924866, 0.0, 331.561503, 0.0, 1349.091818, 211.273143, 0.0, 0.0, 1.0]
+D_REAL = [-0.410290, 0.0, 0.0, 0.0, 0.0]
 CENTER = (K_REAL[2], K_REAL[5])
 
 
@@ -448,9 +455,17 @@ def test_frame_without_distortion_passes_as_it_is():
     assert feed.Rectifier().apply(frame, K_REAL, [0.0] * 5) is frame
 
 
-def test_real_calibration_has_distortion_and_straight_projection_is_k():
+def test_camera_of_the_robot_is_straightened_into_its_projection_matrix():
+    """Что лежит в ``projection_matrix`` калибровки, то детектор и получит - с любой линзой."""
+    info = yaml.safe_load(CAMERA_INFO.read_text(encoding="utf-8"))
+    assert feed.has_distortion(info["distortion_coefficients"]["data"])
+    pm = info["projection_matrix"]["data"]
+    straight = feed.rectified_projection(info["camera_matrix"]["data"], info["distortion_model"], pm)
+    assert straight == pytest.approx(pm)
+
+
+def test_ordinary_lens_has_distortion_and_straight_projection_is_k():
     assert feed.has_distortion(D_REAL)
-    assert feed.rectified_projection(K_REAL) == pytest.approx(_CAL["projection_matrix"]["data"])
     k = [float(v) for v in K_REAL]
     assert feed.rectified_projection(K_REAL)[:3] == k[:3] and feed.rectified_projection(K_REAL)[3::4] == [0.0] * 3
 
@@ -496,3 +511,131 @@ def test_maps_are_built_once_per_calibration():
     assert rect._maps is first, "та же калибровка — те же карты"
     rect.apply(frame, K_REAL, [-0.2, 0.0, 0.0, 0.0, 0.0])
     assert rect._maps is not first, "новая калибровка — новые карты"
+
+
+# ------------------------------------------------------------- широкая линза (#7492)
+
+#: Линза 1,8 мм от FPV-камеры на нашей камере, прикидка: 400 px фокуса, 92° по длинной стороне кадра.
+K_WIDE = np.array([[400.0, 0, 326.0], [0, 400.0, 235.0], [0, 0, 1.0]])
+D_WIDE = np.array([-0.035, 0.012, 0.0, 0.0])
+
+
+def _wide_views(warp_m: float, count: int = 24, cols: int = 9, rows: int = 6, square: float = 0.025):
+    """Углы доски, как их увидит широкая линза: доска в 14–38 см, по всему кадру и с наклоном."""
+    cv2 = pytest.importorskip("cv2")
+    board = calib.board_points(cols, rows, square).astype(np.float64)
+    u, v = board[:, 0] / ((cols - 1) * square), board[:, 1] / ((rows - 1) * square)
+    shaped = board.copy()
+    shaped[:, 2] = warp_m * (u * v - 2.0 * u * (1 - u) * (v - 0.5))
+    rng = np.random.default_rng(5)
+    views = []
+    while len(views) < count:
+        yaw, pitch = np.radians(rng.uniform(-42, 42)), np.radians(rng.uniform(-32, 32))
+        aim = np.array([np.tan(yaw), np.tan(pitch), 1.0])
+        rvec = np.array([rng.uniform(-0.8, 0.8), rng.uniform(-0.8, 0.8), rng.uniform(-0.6, 0.6)])
+        rotation, _ = cv2.Rodrigues(rvec)
+        tvec = aim / np.linalg.norm(aim) * rng.uniform(0.14, 0.38) - rotation @ board.mean(axis=0)
+        if ((rotation @ shaped.T).T + tvec)[:, 2].min() < 0.03:
+            continue
+        seen, _ = cv2.fisheye.projectPoints(shaped.reshape(1, -1, 3), rvec, tvec, K_WIDE, D_WIDE)
+        seen = seen.reshape(-1, 2)
+        if seen.min() > 5 and seen[:, 0].max() < 634 and seen[:, 1].max() < 474:
+            views.append((seen + rng.normal(0, 0.05, seen.shape)).astype(np.float32).reshape(-1, 1, 2))
+    return board, views
+
+
+def _ray_error_deg(k, d) -> np.ndarray:
+    """На сколько градусов расходятся лучи найденной и настоящей линзы по всему кадру."""
+    import cv2
+
+    grid = np.array([[[x, y] for x in range(10, 640, 45) for y in range(10, 480, 45)]], dtype=np.float64)
+
+    def rays(matrix, coefficients):
+        flat = cv2.fisheye.undistortPoints(grid, matrix, np.asarray(coefficients, float).reshape(-1, 1)).reshape(-1, 2)
+        full = np.column_stack([flat, np.ones(len(flat))])
+        return full / np.linalg.norm(full, axis=1)[:, None]
+
+    return np.degrees(np.arccos(np.clip((rays(K_WIDE, D_WIDE) * rays(k, d)).sum(axis=1), -1.0, 1.0)))
+
+
+@pytest.mark.parametrize(("warp_m", "middle", "edge"), [(0.0, 0.05, 0.15), (0.002, 0.45, 0.6)])
+def test_fisheye_calibration_recovers_the_wide_lens(warp_m, middle, edge):
+    """Плоский лист - линза возвращается точно; лист с изгибом 2 мм - лучи врут на доли градуса, но не у края вдвое."""
+    board, views = _wide_views(warp_m)
+    rms, k, d, per_view = calib.solve_fisheye(board, views, (640, 480))
+    error = _ray_error_deg(k, d)
+    assert float(np.median(error)) < middle and float(error.max()) < edge
+    assert k[0][0] == pytest.approx(400, rel=0.005) and rms < 0.4 and len(per_view) == len(views)
+    assert list(d[2:]) == [0.0, 0.0], "k3 и k4 подгоняли бы изгиб листа"
+
+
+def test_fisheye_yaml_carries_the_straight_camera_in_p():
+    """P - камера уже выпрямленного кадра: угол обзора сохранён, пиксели квадратные, центр в середине."""
+    pytest.importorskip("cv2")
+    straight = calib.straight_matrix(K_WIDE, D_WIDE, (640, 480))
+    info = yaml.safe_load(
+        calib.camera_info_yaml(640, 480, K_WIDE, D_WIDE, model=calib.FISHEYE_MODEL, straight=straight)
+    )
+    assert info["distortion_model"] == "equidistant"
+    assert info["distortion_coefficients"]["cols"] == 4 == len(info["distortion_coefficients"]["data"])
+    assert info["camera_matrix"]["data"] == pytest.approx(K_WIDE.ravel())
+    p = info["projection_matrix"]["data"]
+    assert p[0] == p[5] and (p[2], p[6]) == (319.5, 239.5)
+    half_angle = np.degrees(np.arctan(320 / p[0]))
+    assert 45 < half_angle <= calib.STRAIGHT_MAX_ANGLE_DEG, "середины боковых сторон остались в кадре"
+    assert np.degrees(np.arctan(320 / K_WIDE[0][0])) < 40, "с прежним фокусом кадр потерял бы края"
+
+
+def test_very_wide_lens_is_cut_at_the_angle_limit():
+    pytest.importorskip("cv2")
+    narrow_focal = K_WIDE.copy()
+    narrow_focal[0, 0] = narrow_focal[1, 1] = 230.0  # 160° по длинной стороне
+    straight = calib.straight_matrix(narrow_focal, np.zeros(4), (640, 480))
+    assert np.degrees(np.arctan(320 / straight[0][0])) == pytest.approx(calib.STRAIGHT_MAX_ANGLE_DEG, abs=0.01)
+
+
+def test_fisheye_and_board_refinement_do_not_mix():
+    with pytest.raises(SystemExit, match="уберите --release-object"):
+        calib.calibrate([], 9, 6, 0.025, release_object=True, lens="fisheye")
+
+
+@pytest.mark.parametrize("ray_deg", [(0.0, 0.0), (40.0, 0.0), (-38.0, 20.0), (15.0, -30.0)])
+def test_wide_frame_is_straightened_into_the_camera_of_p(ray_deg):
+    """Точка в стороне ``ray_deg`` от оси после выпрямления лежит там, где её видит камера P: по ней детектор и
+    считает позу метки. На 40° сырой кадр сдвигает точку на десятки пикселей."""
+    cv2 = pytest.importorskip("cv2")
+    ray = np.array([[[np.tan(np.radians(ray_deg[0])), np.tan(np.radians(ray_deg[1])), 1.0]]])
+    seen, _ = cv2.fisheye.projectPoints(ray, np.zeros(3), np.zeros(3), K_WIDE, D_WIDE)
+    u, v = (float(c) for c in seen[0, 0])
+    frame = np.zeros((480, 640), np.uint8)
+    cv2.circle(frame, (int(round(u * 16)), int(round(v * 16))), 3 * 16, 255, -1, lineType=cv2.LINE_AA, shift=4)
+    straight = calib.straight_matrix(K_WIDE, D_WIDE, (640, 480))
+    p = np.hstack([straight, np.zeros((3, 1))]).ravel()
+    result = feed.Rectifier().apply(frame, K_WIDE.ravel(), list(D_WIDE), feed.FISHEYE_MODEL, p)
+    expected = (straight[0][0] * ray[0, 0, 0] + straight[0][2], straight[1][1] * ray[0, 0, 1] + straight[1][2])
+    assert _centroid(result) == pytest.approx(expected, abs=0.6)
+
+
+def test_feed_projection_follows_the_lens_model():
+    p = [292.0, 0.0, 319.5, 0.0, 0.0, 292.0, 239.5, 0.0, 0.0, 0.0, 1.0, 0.0]
+    k = list(K_WIDE.ravel())
+    assert feed.rectified_projection(k, "equidistant", p) == p
+    straight_k = [400.0, 0.0, 326.0, 0.0, 0.0, 400.0, 235.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+    assert feed.rectified_projection(k, "equidistant", [0.0] * 12) == straight_k, "P не заполнена - берётся K"
+    assert feed.rectified_projection(k, "plumb_bob", p) == straight_k, "у обычной линзы P всегда [K | 0]"
+
+
+def test_straight_frame_is_announced_as_plumb_bob_with_zeros():
+    """Нулевая дисторсия у ``equidistant`` - всё ещё рыбий глаз: выпрямленный кадр обязан назваться plumb_bob."""
+    source = (SCRIPTS / "ceiling_tag_feed.py").read_text(encoding="utf-8")
+    straight = next(
+        node
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.FunctionDef) and node.name == "_straight"
+    )
+    assigned = {
+        ast.unparse(statement.targets[0]): ast.unparse(statement.value)
+        for statement in ast.walk(straight)
+        if isinstance(statement, ast.Assign)
+    }
+    assert assigned["out.distortion_model"] == "'plumb_bob'" and assigned["out.d"] == "[0.0] * 5"
