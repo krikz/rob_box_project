@@ -26,7 +26,19 @@
 		<!-- Масса: Шифу 03.11 — робот весит ~20 кг (Fusion-масса 149 кг неверна).  -->
 		<!-- Пока правим ТОЛЬКО для сима: шасси 14 кг + 4 колеса по 1.5 кг.         -->
 		<!-- Инерция шасси — Fusion-тензор, умноженный на 14/62.65 (форма та же).   -->
+		<!-- Подвеска (SIM_ROCKER=true): колёса борта сидят на коромысле, коромысла связаны балкой-дифференциалом. Балка   -->
+		<!-- замыкает цепь, а URDF - дерево, поэтому её звена нет: TF связывает коромысла через mimic -1, физику Gazebo - -->
+		<!-- rob_box_sim.rocker_differential. По умолчанию выключено: колёса на корпусе, как в боевом URDF.                -->
+		<!-- Ось коромысла и плита - из модели «как есть» (docs/architecture/cad): на 126,9 мм выше осей колёс, посередине -->
+		<!-- базы, плита 10 мм. Масса плиты - алюминий, материал не проверен.                                              -->
 	</xacro:if>
+	<xacro:arg name="sim_rocker" default="$(optenv SIM_ROCKER false)"/>
+	<xacro:property name="has_rockers" value="${is_sim and '$(arg sim_rocker)'.lower() in ('true', '1')}"/>
+	<xacro:property name="rocker_pivot_x" value="0.0009"/>
+	<xacro:property name="rocker_pivot_y" value="0.1775"/>
+	<xacro:property name="rocker_pivot_z" value="0.1558"/>
+	<xacro:property name="rocker_travel" value="0.144"/>
+	<xacro:property name="sim_rocker_mass" value="${0.5 if has_rockers else 0.0}"/>
 	<xacro:property name="sim_base_mass" value="14.0"/>
 	<xacro:property name="sim_wheel_mass" value="1.5"/>
 	<xacro:property name="sim_base_inertia_scale" value="${sim_base_mass / base_mass}"/>
@@ -68,7 +80,7 @@
 		<xacro:if value="${is_sim}">
 		<inertial>
 			<origin xyz="-0.025488169162561854 -2.4090750285970683e-05 0.14529190576177384" rpy="0 0 0"/>
-			<mass value="${sim_base_mass}"/>
+			<mass value="${sim_base_mass - 2 * sim_rocker_mass}"/>
 			<inertia ixx="${1.926172 * sim_base_inertia_scale}" iyy="${2.829827 * sim_base_inertia_scale}" izz="${3.653023 * sim_base_inertia_scale}" ixy="${0.001791 * sim_base_inertia_scale}" iyz="${-0.001655 * sim_base_inertia_scale}" ixz="${0.302171 * sim_base_inertia_scale}"/>
 		</inertial>
 		</xacro:if>
@@ -164,12 +176,24 @@
 			</collision>
 			</xacro:if>
 		</link>
+		<xacro:unless value="${has_rockers}">
 		<joint name="${name}_joint" type="continuous">
 			<parent link="base_link"/>
 			<child link="${name}"/>
 			<origin xyz="${origin_xyz}" rpy="0 0 0"/>
 			<axis xyz="${'0 1 0' if is_sim else axis_xyz}"/>
 		</joint>
+		</xacro:unless>
+		<xacro:if value="${has_rockers}">
+		<xacro:property name="axle" value="${origin_xyz.split()}"/>
+		<xacro:property name="side" value="${name.split('_')[0]}"/>
+		<joint name="${name}_joint" type="continuous">
+			<parent link="${side}_rocker"/>
+			<child link="${name}"/>
+			<origin xyz="${float(axle[0]) - rocker_pivot_x} ${float(axle[1]) - (rocker_pivot_y if side == 'left' else -rocker_pivot_y)} ${float(axle[2]) - rocker_pivot_z}" rpy="0 0 0"/>
+			<axis xyz="0 1 0"/>
+		</joint>
+		</xacro:if>
 		<xacro:if value="${is_sim}">
 		<!-- Сим: у всех колёс ось +Y. В боевом URDF правые колёса — ось -Y, и     -->
 		<!-- diff_drive_controller в Gazebo крутил их назад: команда «вперёд»       -->
@@ -472,6 +496,49 @@
 	             origin_xyz="-0.143797 -0.195 0.028767" 
 	             axis_xyz="0.0 -1.0 0.0"
 	             visual_origin_xyz="0.143797 0.195 -0.028767"/>
+
+	<xacro:if value="${has_rockers}">
+		<!-- Подвеска сима: два коромысла и связь между ними. Ход балки в модели - ±36 мм на торце, это ±0,144 рад. -->
+		<xacro:macro name="rocker" params="side mirror">
+			<link name="${side}_rocker">
+				<inertial>
+					<!-- Плита 290 × 130 × 10 мм, середина масс на 60 мм ниже оси -->
+					<origin xyz="0 0 -0.06" rpy="0 0 0"/>
+					<mass value="${sim_rocker_mass}"/>
+					<inertia ixx="${sim_rocker_mass * (0.13 * 0.13 + 0.01 * 0.01) / 12}" iyy="${sim_rocker_mass * (0.29 * 0.29 + 0.13 * 0.13) / 12}" izz="${sim_rocker_mass * (0.29 * 0.29 + 0.01 * 0.01) / 12}" ixy="0" iyz="0" ixz="0"/>
+				</inertial>
+				<visual>
+					<origin xyz="0 0 0" rpy="0 0 0"/>
+					<geometry>
+						<mesh filename="package://rob_box_description/meshes/rocker.stl" scale="0.001 0.001 0.001"/>
+					</geometry>
+					<material name="rocker_grey">
+						<color rgba="0.35 0.37 0.40 1"/>
+					</material>
+				</visual>
+			</link>
+			<joint name="${side}_rocker_joint" type="revolute">
+				<parent link="base_link"/>
+				<child link="${side}_rocker"/>
+				<origin xyz="${rocker_pivot_x} ${mirror * rocker_pivot_y} ${rocker_pivot_z}" rpy="0 0 0"/>
+				<axis xyz="0 1 0"/>
+				<limit lower="${-rocker_travel}" upper="${rocker_travel}" effort="1000" velocity="50"/>
+				<dynamics damping="0.1" friction="0.0"/>
+				<xacro:if value="${side == 'right'}">
+				<mimic joint="left_rocker_joint" multiplier="-1" offset="0"/>
+				</xacro:if>
+			</joint>
+		</xacro:macro>
+		<xacro:rocker side="left" mirror="1"/>
+		<xacro:rocker side="right" mirror="-1"/>
+		<gazebo>
+			<plugin filename="gz-sim-python-system-loader-system" name="gz::sim::systems::PythonSystemLoader">
+				<module_name>rob_box_sim.rocker_differential</module_name>
+				<left_joint>left_rocker_joint</left_joint>
+				<right_joint>right_rocker_joint</right_joint>
+			</plugin>
+		</gazebo>
+	</xacro:if>
 
 	<!-- Боковое проскальзывание колёс в симе (#6629, замер на песочнице 21.12.2026). Трение Gazebo кулоново: вбок     -->
 	<!-- колесо либо стоит, либо скользит с полной силой. Тогда разворот на месте «прилипает» к более нагруженной оси -->
