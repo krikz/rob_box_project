@@ -96,7 +96,9 @@ def report(rooms: Sequence[Room]) -> str:
     alike: Dict[str, List[str]] = {}
     for room in sorted(rooms, key=lambda room: not room.alarming):
         alike.setdefault(room.words(), []).append(room.name)
-    told = [_phrase(", ".join(names), words) for words, names in alike.items()]
-    if any(room.looks for room in rooms) and not any(room.answer(WATER) for room in rooms):
-        told.append(FLOOR_UNSEEN)
-    return " ".join(told)
+    return " ".join(_phrase(", ".join(names), words) for words, names in alike.items())
+
+
+def floor_seen(rooms: Sequence[Room]) -> bool:
+    """Видел ли пол хоть где-то: нет - про воду молчать нельзя, это не «воды нет». Нигде не был - говорить не о чем."""
+    return any(room.answer(WATER) for room in rooms) or not any(room.looks for room in rooms)

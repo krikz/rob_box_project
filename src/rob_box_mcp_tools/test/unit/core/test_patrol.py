@@ -66,7 +66,9 @@ def test_findings_first_and_same_rooms_together():
     )
 
 
-def test_water_is_not_promised_when_no_floor_was_seen():
-    rooms = [a_room("зал", *around(window="no", light="no", water="not_visible"))]
-    assert patrol.report(rooms).endswith(patrol.FLOOR_UNSEEN)
+def test_unseen_floor_is_not_a_dry_one():
+    blind = a_room("зал", *around(window="no", light="no", water="not_visible"))
+    assert not patrol.floor_seen([blind])
+    assert patrol.floor_seen([blind, a_room("кухня", *around(window="no", light="no", water="no"))])
+    assert patrol.floor_seen([a_room("зал", missed=patrol.NOT_REACHED)])  # нигде не был - и говорить не о чем
     assert patrol.report([a_room("зал", missed=patrol.NOT_REACHED)]) == "Зал: не доехал."
