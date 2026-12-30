@@ -1,7 +1,7 @@
 # Что купить для механики
 
 > 30.12.2026. **Ничего ещё не заказано.** Цены и сроки — Яндекс Маркет в этот день, в другом городе чуть другие. Платы,
-> жгуты, слюда и короб регуляторов — в [другой корзине](../../../boards-order/README.md), провода и датчики — в
+> жгуты, слюда и сама коробка регуляторов — в [другой корзине](../../../boards-order/README.md), провода и датчики — в
 > [assembly.md](../../../wiring/assembly.md), §1.
 
 | Раздел | Строк | ₽ |
@@ -10,8 +10,9 @@
 | [ось балансира](#ось-балансира) | 4 | 700 |
 | [упоры и петли крышки](#упоры-и-петли-крышки) | 5 | 5 700 |
 | [крепёж](#крепёж) | 27 | 5 100 |
+| [короб регуляторов](#короб-регуляторов) | 5 | 1 700 |
 | [прочее](#прочее) | 5 | 2 100 |
-| **всё вместе** | **53** | **19 500** |
+| **всё вместе** | **58** | **21 200** |
 
 - Всё продаётся в одном месте: открыть ссылки, сложить в корзину, оформить одним заказом. Приедет с 3 января по 2
   февраля.
@@ -31,7 +32,7 @@
 | [труба стальная круглая 16×2, 1 м](https://market.yandex.ru/card/truba-profilnaya-kruglaya-16x2-1000-mm/103173532848) | 224 мм | 339 | низ рамки щитка |
 | [труба стальная 16×3, 100 мм](https://market.yandex.ru/card/truba-stalnaya-st20-16-mm-tolshchina-s3-mm-dlina-l100-mm-storm-16kh3kh100-besshovnaya--7/103532794453) | 2 по 46,5 мм | 236 | втулки осей балансира |
 | [алюминий АМг2М 3 мм, 300×300](https://market.yandex.ru/card/plastina-alyuminiyevaya-amg2m-tolshchina-s3-mm-shirina-v300-mm-dlina-l300-mm-3kh300kh300--34/103532676950) | лист | 1334 | поддон кассеты, планка, уголки планки: `07`–`09` |
-| [алюминий АМг2М 2 мм, 200×300](https://market.yandex.ru/card/plastina-alyuminiyevaya-amg2m-tolshchina-s2-mm-shirina-v200-mm-dlina-l300-mm-2kh200kh300--72/103532613907) | лист | 706 | крышка отсека, стойки кросс-платы, полка разъёмов: `10`, `15` |
+| [алюминий АМг2М 2 мм, 200×300](https://market.yandex.ru/card/plastina-alyuminiyevaya-amg2m-tolshchina-s2-mm-shirina-v200-mm-dlina-l300-mm-2kh200kh300--72/103532613907) | лист | 706 | крышка отсека, стойки кросс-платы, полка разъёмов, пластины вводов короба: `10`, `15`, `16` |
 | [алюминий АМг2М 4 мм, 100×150](https://market.yandex.ru/card/plastina-alyuminiyevaya-amg2m-tolshchina-s4-mm-shirina-v100-mm-dlina-l150-mm-4kh100kh150--1/103541134697) | лист | 468 | ручка кассеты: `11` |
 | [уголок алюминиевый 20×20×3, 0,5 м](https://market.yandex.ru/card/profil-alyuminiyevyy-ugolok-20kh20kh3-an-serebro--500-mm---1-sht--soberizavod/4304890649) | 112 мм | 115 | полка кросс-платы |
 | [уголок алюминиевый 10×10×1,2, 1,5 м](https://market.yandex.ru/card/alyuminiyevyy-ugolok-ad31-10kh10kh12-1500mm/5211635295) | 9 по 11 мм | 177 | уголки лезвий и полки разъёмов |
@@ -40,7 +41,7 @@
 ![Как детали ложатся на листы](nest.png)
 
 Номера — чертежи из [`cut/`](cut/). Раскладку рисует и проверяет [`nest.py`](nest.py): контуры берёт из чертежей, между
-деталями оставляет не меньше 4,5 мм под фрезу. Справа на листе 2 мм — место под пластины вводов короба регуляторов.
+деталями оставляет не меньше 4,5 мм под фрезу.
 
 - **Фанера:** рамка крышки `02` длиной ровно 600 мм, лист 600×600 не подойдёт.
 - **Сталь 6 мм:** `04` — половинки проставок, из обрезков, по две на каждую. Толщину добрать шайбами М8 по месту. Можно
@@ -90,12 +91,12 @@
 | [гайка-барашек М4, 5 шт.](https://market.yandex.ru/card/gayka-barashkovaya-din315-m4-otsinkovannaya-5-sht/102097990385) | 4 | 118 | козырьки кулеров |
 | [гайка-барашек М3, 10 шт.](https://market.yandex.ru/card/gayka-barashkovaya-m3-din-315-nerzhaveyushchaya-a2-aisi-304-10-sht/101935356423) | 2 | 133 | шпильки лезвий |
 | [винт М3×12 впотай DIN 965, 30 шт.](https://market.yandex.ru/card/vint-3kh12-nerzhaveyushchiy-s-potaynoy-golovoy-din965-a2-30-sht/256710650515394560) | 16 | 152 | четыре глаза |
-| [винт М3×8, 20 шт.](https://market.yandex.ru/card/vint/103827856374) | 8 | 129 | четыре глаза |
+| [винт М3×8, 20 шт.](https://market.yandex.ru/card/vint/103827856374) | 16 | 129 | четыре глаза, пластины вводов короба |
 | [винт М3×6, 40 шт.](https://market.yandex.ru/card/otsinkovannyy-vint-stroymetiz-m3kh6-din7985-40-sht-3100821/102409099179) | 18 | 122 | уголки лезвий и полки разъёмов |
 | [винт М3×10, 50 шт.](https://market.yandex.ru/card/vint-m-3kh10-s-polusfericheskoy-golovkoy-iz-nerzhaveyushchey-stali-a2-50sht/101858757588) | 8 | 172 | стойки кросс-платы |
 | [винт М3×16, нержавейка, 20 шт.](https://market.yandex.ru/card/vint-3kh16kh16kh05-din-7985-nerzhaveyushchaya-stal-a2-polukruglaya-golova-krest-20-sht/4742213685) | 12 | 167 | регуляторы 8, кросс-плата 4 |
 | [шпилька М3, 1 м](https://market.yandex.ru/card/shpilka-din-975-rezbovaya-nerzhaveyushchaya-stal-a2-m3kh1000/103514261562) | 2 по 111 мм | 249 | три лезвия вместе |
-| [гайки и шайбы М3–М8, набор 690 шт.](https://market.yandex.ru/card/komplekt-gayek-i-shayb-m3-m4-m5-m6-m8-ploskaya-i-grovernaya---690-sht-v-organayzere/102187550070) | М3 47, М4 8, М5 4 | 388 | везде, где гайка без нейлона |
+| [гайки и шайбы М3–М8, набор 690 шт.](https://market.yandex.ru/card/komplekt-gayek-i-shayb-m3-m4-m5-m6-m8-ploskaya-i-grovernaya---690-sht-v-organayzere/102187550070) | М3 55, М4 8, М5 4 | 388 | везде, где гайка без нейлона |
 | [гайка М4 с нейлоном, 10 шт.](https://market.yandex.ru/card/gayka-samokontryashchayasya-din985-m4-otsinkovannaya-kl-pr-8-10sht/102452997707) | 2 | 117 | реле моторов |
 | [набор М3 из нейлона: стойки, винты, гайки, 310 шт.](https://market.yandex.ru/card/nabor-vintov-i-gayek-m3-iz-neylona-310-sht-shayby-i-stoyki-s-naruzhnoy-i-vnutrenney-rezboy-korobka/236346783293710336) | стойки: 5–6 мм 8, 15 мм 4 | 609 | усилитель, плата питания, хаб |
 | [набор М2,5 из латуни: стойки, винты, гайки, 280 шт.](https://market.yandex.ru/card/nabor-latunnykh-krepleniy-dlya-materinskikh-plat-m25-vint-stoyka-stoyka-vint-s-gaykoy-v-komplekte-280-shtuk--f/4533098196) | стойки 8 мм, 12 | 758 | три малины |
@@ -106,6 +107,20 @@
 
 В наборах М3 и М2,5 посмотреть на фото, какие там стойки: нужны М3 на 5–6 и 15 мм и М2,5 на 8 мм. Нейлон под усилителем
 обязателен: его земля не должна встретиться с землёй малины.
+
+## Короб регуляторов
+
+| Купить | Нужно | ₽ | Куда |
+|---|---|---|---|
+| [клемма WAGO 221-613 на три провода до 6 мм², 6 шт.](https://market.yandex.ru/card/klemma-wago-221-613-6-shtblister-wago221-613-6/5555678120) | 4 | 542 | сила внутри короба |
+| [термопрокладка 1 мм, 100×100, 4 Вт/(м·К)](https://market.yandex.ru/card/termoprokladka-100kh100-mm-tolshchina-1-mm-teploprovodnost-4-wm-k--termoprokladka-dlya-kompyutera--termo-podlozhka/102491613386) | 4 по 39×46 мм | 222 | под радиаторы регуляторов |
+| [втулки резиновые, набор 180 шт. (6002)](https://market.yandex.ru/card/nabor-rezinovykh-vtulok-9-vidov-180-sht-6002/102939577071) | в отверстие 8 мм 4, в отверстие 10 мм 1 | 490 | провода силы и CAN |
+| [герметик силиконовый нейтральный Kerry, 42 г](https://market.yandex.ru/card/germetik-prokladka-termostoykiy-neytralnyy-seryy-silicone-do-345-s-42gr-kerry/5577668455) | тюбик | 321 | втулки, концы винтов снаружи |
+| [клей эпоксидный ЭДП, 50 г](https://market.yandex.ru/card/epoksidnyy-dvukhkomponentnyy-kley-edp-prozrachnyy-universalnyy-50-g/5747534314) | 1 | 158 | гайки пластин изнутри |
+
+- Сама коробка BS27MF, вводы PG9, клапан и вилки XT60H-M — в [другой корзине](../../../boards-order/README.md).
+  Порт USB-C свой, с нынешнего короба. Что со всем этим делать — [driver-box.md](../../../wiring/driver-box.md).
+- **Герметик — только нейтральный.** Обычный, с запахом уксуса, ест медь.
 
 ## Прочее
 
@@ -122,5 +137,5 @@
 
 ## Инструмент
 
-Свёрла 2,5; 3,3; 3,4; 4,1; 4,3; 4,5; 5; 6,8; 8,4; 10,2; 12; 14 и 16, метчики М3, М4 и М8, заклёпочник, сварка для рамки
-щитка, напильник: у каждого отверстия, куда идёт провод, снять острый край.
+Свёрла 2,5; 3,3; 3,4; 4,1; 4,3; 4,5; 5; 6,8; 8; 8,4; 10; 10,2; 12; 14 и 16, коронки 22 и 26, метчики М3, М4 и
+М8, заклёпочник, сварка для рамки щитка, напильник: у каждого отверстия, куда идёт провод, снять острый край.
