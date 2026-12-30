@@ -896,7 +896,7 @@
 		(property "Description" "30 А" (at 0 0 0) (show_name no) (do_not_autoplace yes) (hide yes) (effects (font (size 1.27 1.27))))
 		(symbol "Main_Fuse_0_1"
 			(rectangle (start 0 0) (end 30.48 -12.7) (stroke (width 0.35) (type solid)) (fill (type color) (color 226 245 240 1)))
-			(text "MINI на 58 В" (at 15.24 -7.366 0) (effects (font (size 1.7 1.7)) (justify top)))
+			(text "Littelfuse 505" (at 15.24 -7.366 0) (effects (font (size 1.7 1.7)) (justify top)))
 		)
 		(symbol "Main_Fuse_1_1"
 			(pin passive line (at -2.54 -6.35 0) (length 2.54) (name "" (effects (font (size 1.9 1.9)))) (number "1" (effects (font (size 1.27 1.27)))))
@@ -916,7 +916,7 @@
 		(property "Description" "10 А" (at 0 0 0) (show_name no) (do_not_autoplace yes) (hide yes) (effects (font (size 1.27 1.27))))
 		(symbol "Board_Fuse_0_1"
 			(rectangle (start 0 0) (end 20.32 -15.24) (stroke (width 0.35) (type solid)) (fill (type color) (color 226 245 240 1)))
-			(text "MINI на 58 В" (at 10.16 -8.636 0) (effects (font (size 1.5 1.5)) (justify top)))
+			(text "Littelfuse 314" (at 10.16 -8.636 0) (effects (font (size 1.5 1.5)) (justify top)))
 		)
 		(symbol "Board_Fuse_1_1"
 			(pin passive line (at 10.16 2.54 270) (length 2.54) (name "" (effects (font (size 1.9 1.9)))) (number "1" (effects (font (size 1.27 1.27)))))
@@ -1057,7 +1057,7 @@
 		(property "Description" "Плата питания" (at 0 0 0) (show_name no) (do_not_autoplace yes) (hide yes) (effects (font (size 1.27 1.27))))
 		(symbol "Power_Board_0_1"
 			(rectangle (start 0 0) (end 71.12 -176.53) (stroke (width 0.35) (type solid)) (fill (type color) (color 226 245 240 1)))
-			(text "115×90 мм\n\nпредохранитель\nна каждой ветке\n\nключ: кнопка\nвключает,\nхаб выключает\n\nдиоды в обоих\nвходах заряда\n\nблок 12 В, 2,5 А\n\nдатчик тока" (at 39.37 -63.5 0) (effects (font (size 1.8 1.8)) (justify top)))
+			(text "115×90 мм\n\nпредохранитель\nна каждой ветке\n\nключ: кнопка\nвключает,\nхаб выключает\n\nдиоды в обоих\nвходах заряда\n\nблок 12 В\n\nдатчик тока" (at 39.37 -63.5 0) (effects (font (size 1.8 1.8)) (justify top)))
 		)
 		(symbol "Power_Board_1_1"
 			(pin passive line (at -2.54 -8.89 0) (length 2.54) (name "батарея +" (effects (font (size 1.9 1.9)))) (number "1" (effects (font (size 1.27 1.27)))))
@@ -1117,10 +1117,10 @@
 		(exclude_from_sim no) (in_bom yes) (on_board yes) (in_pos_files yes)
 		(duplicate_pin_numbers_are_jumpers no)
 		(property "Reference" "U" (at 0.9 -0.8 0) (show_name no) (do_not_autoplace yes) (effects (font (size 1.4 1.4)) (justify left top)))
-		(property "Value" "TURB4805YMD-30WR3" (at 30.48 -3.048 0) (show_name no) (do_not_autoplace yes) (effects (font (size 2.2 2.2) (bold yes))))
+		(property "Value" "URB4805YMD-30WR3" (at 30.48 -3.048 0) (show_name no) (do_not_autoplace yes) (effects (font (size 2.2 2.2) (bold yes))))
 		(property "Footprint" "" (at 0 0 0) (show_name no) (do_not_autoplace yes) (hide yes) (effects (font (size 1.27 1.27))))
 		(property "Datasheet" "" (at 0 0 0) (show_name no) (do_not_autoplace yes) (hide yes) (effects (font (size 1.27 1.27))))
-		(property "Description" "TURB4805YMD-30WR3" (at 0 0 0) (show_name no) (do_not_autoplace yes) (hide yes) (effects (font (size 1.27 1.27))))
+		(property "Description" "URB4805YMD-30WR3" (at 0 0 0) (show_name no) (do_not_autoplace yes) (hide yes) (effects (font (size 1.27 1.27))))
 		(symbol "Blade_5V_0_1"
 			(rectangle (start 0 0) (end 60.96 -17.78) (stroke (width 0.35) (type solid)) (fill (type color) (color 226 245 240 1)))
 			(text "18–72 В → 5 В, 6 А" (at 30.48 -7.112 0) (effects (font (size 1.8 1.8)) (justify top)))
@@ -1371,7 +1371,7 @@
 		(property "Description" "10 А" (at 0 0 0) (show_name no) (do_not_autoplace yes) (hide yes) (effects (font (size 1.27 1.27))))
 		(symbol "Port_Fuse_0_1"
 			(rectangle (start 0 0) (end 25.4 -11.43) (stroke (width 0.35) (type solid)) (fill (type color) (color 226 245 240 1)))
-			(text "MINI, у борта" (at 12.7 -7.112 0) (effects (font (size 1.6 1.6)) (justify top)))
+			(text "314, у борта" (at 12.7 -7.112 0) (effects (font (size 1.6 1.6)) (justify top)))
 		)
 		(symbol "Port_Fuse_1_1"
 			(pin passive line (at -2.54 -6.35 0) (length 2.54) (name "" (effects (font (size 1.9 1.9)))) (number "1" (effects (font (size 1.27 1.27)))))
@@ -1391,7 +1391,7 @@
 		(property "Description" "Порт на крышке" (at 0 0 0) (show_name no) (do_not_autoplace yes) (hide yes) (effects (font (size 1.27 1.27))))
 		(symbol "Expansion_Port_0_1"
 			(rectangle (start 0 0) (end 76.2 -27.94) (stroke (width 0.35) (type solid)) (fill (type color) (color 226 245 240 1)))
-			(text "питание насадки, 4 контакта:\n1± есть всегда, до 2,5 А\n2± вместе с моторами, до 7,5 А\nсеть — гнездо RJ45, к свитчу" (at 27.94 -8.636 0) (effects (font (size 1.7 1.7)) (justify left top)))
+			(text "питание насадки, 4 контакта:\n1± есть всегда, до 2 А\n2± вместе с моторами, до 7,5 А\nсеть — гнездо RJ45, к свитчу" (at 27.94 -8.636 0) (effects (font (size 1.7 1.7)) (justify left top)))
 		)
 		(symbol "Expansion_Port_1_1"
 			(pin passive line (at -2.54 -15.24 0) (length 2.54) (name "2+" (effects (font (size 1.9 1.9)))) (number "1" (effects (font (size 1.27 1.27)))))
@@ -1463,8 +1463,8 @@
 			(pin passive line (at 99.06 -55.88 180) (length 2.54) (name "USB-C" (effects (font (size 1.9 1.9)))) (number "15" (effects (font (size 1.27 1.27)))))
 			(pin passive line (at 99.06 -78.74 180) (length 2.54) (name "Датчики температуры" (effects (font (size 1.9 1.9)))) (number "16" (effects (font (size 1.27 1.27)))))
 			(pin passive line (at 99.06 -101.6 180) (length 2.54) (name "Дальномеры" (effects (font (size 1.9 1.9)))) (number "17" (effects (font (size 1.27 1.27)))))
-			(pin passive line (at 99.06 -124.46 180) (length 2.54) (name "Весы" (effects (font (size 1.9 1.9)))) (number "18" (effects (font (size 1.27 1.27)))))
-			(pin passive line (at 99.06 -134.62 180) (length 2.54) (name "IO18…IO22" (effects (font (size 1.9 1.9)))) (number "19" (effects (font (size 1.27 1.27)))))
+			(pin passive line (at 99.06 -124.46 180) (length 2.54) (name "Датчики воды" (effects (font (size 1.9 1.9)))) (number "18" (effects (font (size 1.27 1.27)))))
+			(pin passive line (at 99.06 -134.62 180) (length 2.54) (name "Весы, IO20…IO22" (effects (font (size 1.9 1.9)))) (number "19" (effects (font (size 1.27 1.27)))))
 		)
 		(embedded_fonts no)
 	)
@@ -1512,13 +1512,13 @@
 		(exclude_from_sim no) (in_bom yes) (on_board yes) (in_pos_files yes)
 		(duplicate_pin_numbers_are_jumpers no)
 		(property "Reference" "A" (at 0.9 -0.8 0) (show_name no) (do_not_autoplace yes) (effects (font (size 1.4 1.4)) (justify left top)))
-		(property "Value" "Датчики температуры" (at 53.34 -3.048 0) (show_name no) (do_not_autoplace yes) (effects (font (size 2.4 2.4) (bold yes))))
+		(property "Value" "Температура и газ" (at 53.34 -3.048 0) (show_name no) (do_not_autoplace yes) (effects (font (size 2.4 2.4) (bold yes))))
 		(property "Footprint" "" (at 0 0 0) (show_name no) (do_not_autoplace yes) (hide yes) (effects (font (size 1.27 1.27))))
 		(property "Datasheet" "" (at 0 0 0) (show_name no) (do_not_autoplace yes) (hide yes) (effects (font (size 1.27 1.27))))
-		(property "Description" "Датчики температуры" (at 0 0 0) (show_name no) (do_not_autoplace yes) (hide yes) (effects (font (size 1.27 1.27))))
+		(property "Description" "Температура и газ" (at 0 0 0) (show_name no) (do_not_autoplace yes) (hide yes) (effects (font (size 1.27 1.27))))
 		(symbol "Hub_Temps_0_1"
 			(rectangle (start 0 0) (end 106.68 -20.32) (stroke (width 0.35) (type dash)) (fill (type color) (color 221 234 250 1)))
-			(text "AHT30, до 8: платы, драйверы, батарея\nпо ним хаб сам крутит кулеры" (at 7.62 -8.128 0) (effects (font (size 1.9 1.9)) (justify left top)))
+			(text "AHT30, три: воздух на входе и выходе, батарея;\nпо ним хаб сам крутит кулеры\nSGP40 над батареей ловит газ" (at 7.62 -8.128 0) (effects (font (size 1.9 1.9)) (justify left top)))
 		)
 		(symbol "Hub_Temps_1_1"
 			(pin passive line (at -2.54 -10.16 0) (length 2.54) (name "" (effects (font (size 1.9 1.9)))) (number "1" (effects (font (size 1.27 1.27)))))
@@ -1540,6 +1540,25 @@
 			(text "4 × VL53L5CX: два спереди, два сзади\nещё не куплены" (at 7.62 -8.128 0) (effects (font (size 1.9 1.9)) (justify left top)))
 		)
 		(symbol "Hub_ToF_1_1"
+			(pin passive line (at -2.54 -10.16 0) (length 2.54) (name "" (effects (font (size 1.9 1.9)))) (number "1" (effects (font (size 1.27 1.27)))))
+		)
+		(embedded_fonts no)
+	)
+	(symbol "Hub_Water"
+		(pin_numbers (hide yes))
+		(pin_names (offset 0.8))
+		(exclude_from_sim no) (in_bom yes) (on_board yes) (in_pos_files yes)
+		(duplicate_pin_numbers_are_jumpers no)
+		(property "Reference" "A" (at 0.9 -0.8 0) (show_name no) (do_not_autoplace yes) (effects (font (size 1.4 1.4)) (justify left top)))
+		(property "Value" "Датчики воды" (at 53.34 -3.048 0) (show_name no) (do_not_autoplace yes) (effects (font (size 2.4 2.4) (bold yes))))
+		(property "Footprint" "" (at 0 0 0) (show_name no) (do_not_autoplace yes) (hide yes) (effects (font (size 1.27 1.27))))
+		(property "Datasheet" "" (at 0 0 0) (show_name no) (do_not_autoplace yes) (hide yes) (effects (font (size 1.27 1.27))))
+		(property "Description" "Датчики воды" (at 0 0 0) (show_name no) (do_not_autoplace yes) (hide yes) (effects (font (size 1.27 1.27))))
+		(symbol "Hub_Water_0_1"
+			(rectangle (start 0 0) (end 106.68 -20.32) (stroke (width 0.35) (type dash)) (fill (type color) (color 221 234 250 1)))
+			(text "два, на дне корпуса:\nробот скажет, что внутри вода" (at 7.62 -8.128 0) (effects (font (size 1.9 1.9)) (justify left top)))
+		)
+		(symbol "Hub_Water_1_1"
 			(pin passive line (at -2.54 -10.16 0) (length 2.54) (name "" (effects (font (size 1.9 1.9)))) (number "1" (effects (font (size 1.27 1.27)))))
 		)
 		(embedded_fonts no)

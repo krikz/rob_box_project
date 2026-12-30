@@ -722,7 +722,7 @@
 				(pin passive line
 					(at 99.06 -124.46 180)
 					(length 2.54)
-					(name "Весы"
+					(name "Датчики воды"
 						(effects
 							(font
 								(size 1.9 1.9)
@@ -740,7 +740,7 @@
 				(pin passive line
 					(at 99.06 -134.62 180)
 					(length 2.54)
-					(name "IO18…IO22"
+					(name "Весы, IO20…IO22"
 						(effects
 							(font
 								(size 1.9 1.9)
@@ -1005,7 +1005,7 @@
 					(justify left top)
 				)
 			)
-			(property "Value" "Датчики температуры"
+			(property "Value" "Температура и газ"
 				(at 53.34 -3.048 0)
 				(show_name no)
 				(do_not_autoplace yes)
@@ -1038,7 +1038,7 @@
 					)
 				)
 			)
-			(property "Description" "Датчики температуры"
+			(property "Description" "Температура и газ"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace yes)
@@ -1062,7 +1062,7 @@
 						(color 221 234 250 1)
 					)
 				)
-				(text "AHT30, до 8: платы, драйверы, батарея\nпо ним хаб сам крутит кулеры"
+				(text "AHT30, три: воздух на входе и выходе, батарея;\nпо ним хаб сам крутит кулеры\nSGP40 над батареей ловит газ"
 					(at 7.62 -8.128 0)
 					(effects
 						(font
@@ -1185,6 +1185,118 @@
 				)
 			)
 			(symbol "Hub_ToF_1_1"
+				(pin passive line
+					(at -2.54 -10.16 0)
+					(length 2.54)
+					(name ""
+						(effects
+							(font
+								(size 1.9 1.9)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+			(embedded_fonts no)
+		)
+		(symbol "robbox-blocks:Hub_Water"
+			(pin_numbers
+				(hide yes)
+			)
+			(pin_names
+				(offset 0.8)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "A"
+				(at 0.9 -0.8 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 1.4 1.4)
+					)
+					(justify left top)
+				)
+			)
+			(property "Value" "Датчики воды"
+				(at 53.34 -3.048 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(effects
+					(font
+						(size 2.4 2.4)
+						(bold yes)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "Датчики воды"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace yes)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(symbol "Hub_Water_0_1"
+				(rectangle
+					(start 0 0)
+					(end 106.68 -20.32)
+					(stroke
+						(width 0.35)
+						(type dash)
+					)
+					(fill
+						(type color)
+						(color 221 234 250 1)
+					)
+				)
+				(text "два, на дне корпуса:\nробот скажет, что внутри вода"
+					(at 7.62 -8.128 0)
+					(effects
+						(font
+							(size 1.9 1.9)
+						)
+						(justify left top)
+					)
+				)
+			)
+			(symbol "Hub_Water_1_1"
 				(pin passive line
 					(at -2.54 -10.16 0)
 					(length 2.54)
@@ -1755,7 +1867,7 @@
 				(justify left top)
 			)
 		)
-		(property "Value" "Датчики температуры"
+		(property "Value" "Температура и газ"
 			(at 353.06 99.568 0)
 			(effects
 				(font
@@ -1782,7 +1894,7 @@
 			)
 			(hide yes)
 		)
-		(property "Description" "Датчики температуры"
+		(property "Description" "Температура и газ"
 			(at 299.72 96.52 0)
 			(effects
 				(font
@@ -1885,14 +1997,10 @@
 		(uuid "c9d54931-f71a-47ab-a441-12865d26aa05")
 	)
 	(no_connect
-		(at 256.54 152.4)
-		(uuid "2c1bc075-68f7-4965-ac8c-a16e822d8430")
-	)
-	(no_connect
 		(at 256.54 162.56)
 		(uuid "cc030b2e-8e74-4f51-b311-df400ded732e")
 	)
-	(text "J10"
+	(text "J10; вилка Д4"
 		(exclude_from_sim no)
 		(at 260.35 33.02 0)
 		(effects
@@ -1903,7 +2011,7 @@
 		)
 		(uuid "b101cc80-a19c-4eac-a19b-c672d015023d")
 	)
-	(text "J11"
+	(text "J11; вилка Д4"
 		(exclude_from_sim no)
 		(at 260.35 55.88 0)
 		(effects
@@ -1914,7 +2022,7 @@
 		)
 		(uuid "eb8649ae-dccf-4a57-9e92-fdd27cfee331")
 	)
-	(text "J1–J8, I2C"
+	(text "J1–J3, I2C; вилки Д3 и Д4"
 		(exclude_from_sim no)
 		(at 260.35 101.6 0)
 		(effects
@@ -1925,7 +2033,7 @@
 		)
 		(uuid "b70414ea-75ff-4134-9834-ff9ff9481730")
 	)
-	(text "J22–J29, I2C"
+	(text "J22–J25, I2C; лицо и Д3"
 		(exclude_from_sim no)
 		(at 260.35 124.46 0)
 		(effects
@@ -1936,7 +2044,7 @@
 		)
 		(uuid "b10cf139-a3d0-4c39-902b-64e858859b99")
 	)
-	(text "J9"
+	(text "J17, J18; вилки Д4 и Д3"
 		(exclude_from_sim no)
 		(at 260.35 147.32 0)
 		(effects
@@ -1947,9 +2055,9 @@
 		)
 		(uuid "94869a66-04c2-48ec-9b42-a77a82c2d96a")
 	)
-	(text "J17–J21"
+	(text "J9, J19–J21 свободны:\nу ящика весы и замок свои, по сети"
 		(exclude_from_sim no)
-		(at 260.35 157.48 0)
+		(at 260.35 165.608 0)
 		(effects
 			(font
 				(size 1.6 1.6)
@@ -1957,17 +2065,6 @@
 			(justify left top)
 		)
 		(uuid "194733e2-6b2b-45ba-aded-29728c990055")
-	)
-	(text "свободны; у ящика весы и замок свои, по сети"
-		(exclude_from_sim no)
-		(at 276.86 152.4 0)
-		(effects
-			(font
-				(size 1.6 1.6)
-			)
-			(justify left top)
-		)
-		(uuid "33b945a2-d5f3-454d-9a9a-de4fb22c331c")
 	)
 	(text "ЧТО ЭТО ДАЁТ"
 		(exclude_from_sim no)
@@ -2327,5 +2424,115 @@
 			(justify left top)
 		)
 		(uuid "92561d0d-b54b-4609-8221-b256742edda4")
+	)
+	(symbol
+		(lib_id "robbox-blocks:Hub_Water")
+		(at 299.72 142.24 0)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "ab05209a-f6c0-48f1-afd6-0328093dd0f0")
+		(property "Reference" "A46"
+			(at 300.62 143.04 0)
+			(effects
+				(font
+					(size 1.4 1.4)
+				)
+				(justify left top)
+			)
+		)
+		(property "Value" "Датчики воды"
+			(at 353.06 145.288 0)
+			(effects
+				(font
+					(size 2.4 2.4)
+					(bold yes)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 299.72 142.24 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Datasheet" ""
+			(at 299.72 142.24 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(property "Description" "Датчики воды"
+			(at 299.72 142.24 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+			(hide yes)
+		)
+		(instances
+			(project ""
+				(path "/8dbcee69-4c99-4243-b0cf-a75c93ab3e4b"
+					(reference "A46")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(wire
+		(pts
+			(xy 256.54 152.4) (xy 297.18 152.4)
+		)
+		(stroke
+			(width 0.4)
+			(type dash)
+			(color 0 90 170 1)
+		)
+		(uuid "cd8a853d-494d-48f8-8b93-04d016960d35")
+	)
+	(circle
+		(center 170.688 233.299)
+		(radius 2.6)
+		(stroke
+			(width 0.4)
+			(type solid)
+			(color 0 140 130 1)
+		)
+		(fill
+			(type color)
+			(color 255 255 255 1)
+		)
+		(uuid "cab0e478-b19b-4614-83e4-d5fb73a71d8b")
+	)
+	(text "5"
+		(exclude_from_sim no)
+		(at 170.688 233.299 0)
+		(effects
+			(font
+				(size 2.6 2.6)
+				(bold yes)
+				(color 0 140 130 1)
+			)
+		)
+		(uuid "43881698-e6b7-4eb7-83e8-bddf03c8ccb2")
+	)
+	(text "Вилки нарочно разные: Д3 на 20, Д4 на 16, лицо на 14 контактов.\nЧто на какой ножке — harness.md, раздел 1."
+		(exclude_from_sim no)
+		(at 176.784 231.013 0)
+		(effects
+			(font
+				(size 2.1 2.1)
+			)
+			(justify left top)
+		)
+		(uuid "f14ce214-5ca4-430f-87fe-61175b495cec")
 	)
 )
