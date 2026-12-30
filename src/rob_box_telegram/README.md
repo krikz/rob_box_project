@@ -59,6 +59,7 @@ LLM в боте нет: текст из чата уходит диалогу (`d
 | `/voice/speech/event` | `rob_box_dialog_msgs/SpeechEvent` | Итог `/say`: прозвучало или нет |
 | `/avatar/command_result` | `std_msgs/String` | Ответ супервизор-агента |
 | `/battery/notice` | `std_msgs/String` | Робот сам пишет, что садится батарея, — в чат `HEALTH_ALERT_CHAT_ID` |
+| `/hub/notice` | `std_msgs/String` | То же про беду внутри: вода, газ и жар у батареи, вставший кулер |
 | `/teleop_lock`, `/joystick_lock` | `std_msgs/Bool` | Занят ли руль — подписка, только пока жмут кнопки пульта или спрашивают `/avatar` |
 | `/rtabmap/grid_prob_map` | `nav_msgs/OccupancyGrid` | Карта для `/photo_map` |
 | `/navigation/waypoints` | `std_msgs/String` | Точки маршрута на карте |

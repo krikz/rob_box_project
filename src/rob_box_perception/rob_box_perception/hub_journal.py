@@ -12,6 +12,7 @@ DEVICE_ERROR_HINTS = {
         'solder the VREF jumper on the YD-RP2040 module'
     ),
     'power_off': 'asked to cut the power, but the 12 V of the power board is still here',
+    'gas_sensor': 'the gas sensor at the battery answered and went silent: fire is not watched for',
 }
 #: То же про отказ на команду: ключ - команда и причина отказа.
 REJECTION_HINTS = {

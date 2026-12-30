@@ -18,9 +18,12 @@ PROTOCOL_VERSION = 1
 TEMP_CHANNELS = 8
 FAN_COUNT = 2
 TOF_SENSORS = 8
+WATER_SENSORS = 2
 TEMP_INVALID = 0x7FFF
 HUMIDITY_INVALID = 0xFF
 SOC_UNKNOWN = 0xFF
+#: Датчика газа нет.
+GAS_NONE = 0xFFFF
 #: Отсчёты зоны дальномера, в которых расстояния нет. «Данных нет» - цель ближе минимума датчика или
 #: измерение негодно: что в зоне, неизвестно. «Цели нет» - зона чиста до предела дальности.
 TOF_NO_DATA = 0
@@ -44,6 +47,7 @@ class Msg(IntEnum):
     POWER = 0x05
     LOAD = 0x06
     TOF = 0x07
+    HAZARD = 0x08
     LOG = 0x0E
     ACK = 0x0F
 
@@ -93,6 +97,7 @@ CAP_TOF = 1 << 4
 CAP_SIMULATION = 1 << 5
 CAP_STATUS_LED = 1 << 6
 CAP_POWER_BOARD = 1 << 7
+CAP_HAZARD = 1 << 8
 
 # Status.flags
 FLAG_SIMULATION = 1 << 0
@@ -106,6 +111,7 @@ FLAG_FAN_MANUAL = 1 << 7
 FLAG_POWER_BOARD = 1 << 8
 FLAG_ESTOP = 1 << 9
 FLAG_POWER_OFF = 1 << 10
+FLAG_WATER = 1 << 11
 
 # Status.errors
 ERR_TEMP_MUX = 1 << 0
@@ -120,6 +126,7 @@ ERR_WATCHDOG_RESET = 1 << 8
 ERR_ADC_REFERENCE = 1 << 9
 ERR_TOF_SENSOR = 1 << 10
 ERR_POWER_OFF = 1 << 11
+ERR_GAS_SENSOR = 1 << 12
 
 ERROR_NAMES = {
     ERR_TEMP_MUX: 'temp_mux',
@@ -134,6 +141,7 @@ ERROR_NAMES = {
     ERR_ADC_REFERENCE: 'adc_reference',
     ERR_TOF_SENSOR: 'tof_sensor',
     ERR_POWER_OFF: 'power_off',
+    ERR_GAS_SENSOR: 'gas_sensor',
 }
 
 
@@ -190,6 +198,11 @@ class Status:
     def power_off_pending(self) -> bool:
         """Питание скоро снимут: идёт отсчёт или сигнал плате питания."""
         return bool(self.flags & FLAG_POWER_OFF)
+
+    @property
+    def water(self) -> bool:
+        """Мокрый хотя бы один датчик воды; который - в ``Hazard``."""
+        return bool(self.flags & FLAG_WATER)
 
 
 @dataclass(frozen=True)
@@ -256,6 +269,19 @@ class Tof:
 
 
 @dataclass(frozen=True)
+class Hazard:
+    """Вода на дне корпуса и газ у батареи.
+
+    ``water`` - мокрый ли каждый датчик; оборванный выглядит сухим. ``gas_raw`` - сырой отсчёт SGP40, газ его
+    снижает; ``None`` - датчика нет. ``gas_heated_s`` - сколько секунд датчик отвечает без перерыва.
+    """
+
+    water: Tuple[bool, ...]
+    gas_raw: Optional[int]
+    gas_heated_s: int
+
+
+@dataclass(frozen=True)
 class Log:
     level: int
     text: str
@@ -272,7 +298,7 @@ class Ack:
         return self.status == AckStatus.OK
 
 
-Message = Union[Info, Status, Temps, Fans, Power, Load, Tof, Log, Ack]
+Message = Union[Info, Status, Temps, Fans, Power, Load, Tof, Hazard, Log, Ack]
 
 _INFO = struct.Struct('<BBBBBBH8sI')
 _STATUS = struct.Struct('<IHHhHHHBB')
@@ -281,6 +307,7 @@ _FAN = struct.Struct('<HBB')
 _POWER = struct.Struct('<HHHhBB')
 _LOAD = struct.Struct('<iiB')
 _TOF_HEADER = struct.Struct('<BBBB')
+_HAZARD = struct.Struct('<BHH')
 _ACK = struct.Struct('<BBB')
 
 
@@ -375,6 +402,12 @@ def _parse_tof(payload: bytes) -> Tof:
     return Tof(sensor, cols, rows, bool(flags & 1), tuple(distances))
 
 
+def _parse_hazard(payload: bytes) -> Hazard:
+    water, gas_raw, gas_heated_s = _exact(_HAZARD, payload, 'Hazard')
+    wet = tuple(bool(water & (1 << sensor)) for sensor in range(WATER_SENSORS))
+    return Hazard(wet, None if gas_raw == GAS_NONE else gas_raw, gas_heated_s)
+
+
 def _parse_log(payload: bytes) -> Log:
     if not payload:
         raise ProtocolError('Log: пустое сообщение')
@@ -393,6 +426,7 @@ _PARSERS = {
     Msg.POWER: _parse_power,
     Msg.LOAD: _parse_load,
     Msg.TOF: _parse_tof,
+    Msg.HAZARD: _parse_hazard,
     Msg.LOG: _parse_log,
     Msg.ACK: _parse_ack,
 }

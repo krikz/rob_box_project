@@ -298,6 +298,8 @@ class _BridgeCase(unittest.TestCase):
         self.clock = _Clock()
         self._clock_patch = patch.object(bridge_module.time, 'monotonic', self.clock)
         self._clock_patch.start()
+        self.speech = patch.object(bridge_module, 'speech_client').start()
+        self.addCleanup(patch.stopall)
         self.node = PerceptionBridge()
         self.port = _FakePort()
         self.node._uart = self.port
@@ -487,10 +489,10 @@ class TestPerceptionBridge(_BridgeCase):
         self.assertTrue(any('adc_reference' in text and 'VREF jumper' in text for text in warnings))
 
     def test_error_bit_newer_than_this_bridge_is_not_lost(self) -> None:
-        self._tick(self.hub.info(), self.hub.status(errors=1 << 12))
+        self._tick(self.hub.info(), self.hub.status(errors=1 << 15))
         health = self._health()
         self.assertEqual(health['status'], STATUS_DEGRADED)
-        self.assertEqual(health['device_errors'], ['bit12'])
+        self.assertEqual(health['device_errors'], ['bit15'])
 
     def test_link_noise_alone_keeps_health_green(self) -> None:
         self._tick(self.hub.info(), self.hub.status(errors=m.ERR_RX_ERRORS | m.ERR_TX_DROPPED))
@@ -965,6 +967,40 @@ class TestFloorRangefinders(_BridgeCase):
 
 
 # ── Плата питания ────────────────────────────────────────────────────────
+
+
+class TestHazards(_BridgeCase):
+    """Вода, газ, жар и вставший кулер: сказать вслух и написать хозяину (``hazard_watch``)."""
+
+    def _notices(self) -> List[str]:
+        return [msg.data for msg in self.node._notice_pub.published]
+
+    def _spoken(self) -> List[str]:
+        return [call.args[1].text for call in self.speech.say.call_args_list]
+
+    def test_water_is_spoken_and_written(self) -> None:
+        self._tick(self.hub.info(version=(3, 5, 0)), self.hub.hazard(), self.hub.status())
+        self.assertEqual((self._spoken(), self._notices()), ([], []))
+        self._tick(self.hub.hazard(water=(True, False)), self.hub.status(uptime_ms=6000, flags=m.FLAG_WATER))
+        self.assertIn('вода', self._spoken()[0])
+        self.assertEqual(len(self._notices()), 1)
+        self.assertEqual(self.speech.say.call_args.kwargs['agent'], self.speech.SYSTEM_AGENT)
+        self.assertEqual(self._published()[-1]['water'], [True, False])
+        self.assertEqual(self._published()[-1]['gas_raw'], 30000)
+
+    def test_stalled_fan_is_told(self) -> None:
+        self._tick(self.hub.info(), self.hub.fans(stalled=(False, True)), self.hub.status())
+        self.assertIn('правый кулер', self._spoken()[0])
+
+    def test_simulated_trouble_scares_nobody(self) -> None:
+        flags = m.FLAG_SIMULATION
+        self._tick(self.hub.info(), self.hub.hazard(water=(True, True)), self.hub.status(flags=flags))
+        self.assertEqual((self._spoken(), self._notices()), ([], []))
+
+    def test_board_with_old_firmware_shows_no_water(self) -> None:
+        self._tick(self.hub.info(), self.hub.status())
+        self.assertIsNone(self._published()[-1]['water'])
+        self.assertIsNone(self._published()[-1]['gas_raw'])
 
 
 class TestPowerBoard(_BridgeCase):
