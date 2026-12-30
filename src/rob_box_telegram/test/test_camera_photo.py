@@ -12,7 +12,8 @@ from types import SimpleNamespace
 import pytest
 
 from rob_box_dialog import knowledge as kn
-from rob_box_telegram import camera_photo, person_photo
+from rob_box_nav_common import map_layer_status
+from rob_box_telegram import camera_photo, item_photo, map_image, person_photo
 from rob_box_telegram.chat_sender import ChatSender
 
 CATALOG = Path(__file__).resolve().parents[3] / "docker" / "sound" / "config" / "tool_catalog.json"
@@ -245,11 +246,9 @@ def test_without_an_active_map_there_are_no_points(text):
 def test_a_small_map_comes_big_enough_to_read_on_a_phone():
     """Карта мастерской 28.12.2026 - 76×88 клеток: картинка была 304×352, в Телеграме на телефоне мелкая. Теперь длинная
     сторона - не меньше 800 пикселей, клетка - квадрат в целое число пикселей; огромная карта - не больше 1200."""
-    from rob_box_telegram import map_image
-
-    workshop = pixels(map_image.occupancy_png(grid(76, 88, [0] * (76 * 88))))
+    workshop = pixels(map_image.marked_png(grid(76, 88, [0] * (76 * 88)), None).png)
     assert (len(workshop[0]), len(workshop)) == (760, 880)
-    huge = pixels(map_image.occupancy_png(grid(1300, 10, [0] * 13000)))
+    huge = pixels(map_image.marked_png(grid(1300, 10, [0] * 13000), None).png)
     assert len(huge[0]) <= map_image.MAX_SIDE
 
 
@@ -262,3 +261,121 @@ def test_points_grow_with_the_picture():
     scale = len(picture[0]) // 40
     row, col = int((30 - 1 - 10 + 0.5) * scale), int((10 + 0.5) * scale)
     assert len(picture[0]) == 800 and picture[row][col + 6] == (30, 90, 200)
+
+
+def layer(items=(), signs=(), **fields):
+    """Сообщение ``/map_layer/items`` от издателя темы: формат держит он, а не тест."""
+    sent = {"sent_at": 1.0, "map_name": "дом", "collecting": True, "why": "", **fields}
+    return map_layer_status.payload(items=items, signs=signs, **sent)
+
+
+def item(class_name, x, y, nickname="", state=map_layer_status.CONFIRMED):
+    portrait = {"nickname": nickname} if nickname else None
+    return {"class_name": class_name, "x": x, "y": y, "state": state, "portrait": portrait}
+
+
+HOME = layer(
+    items=[item("couch", 0.5, 0.2, "Барсик"), item("refrigerator", 1.5, 0.2, state=map_layer_status.STALE), item("tv", 9.0, 9.0)],
+    signs=[{"text": "Склад  № 3", "x": 1.0, "y": 1.2}],
+)
+
+
+def test_furniture_and_signs_are_on_the_map_with_the_points():
+    """Шифу 30.12: «как увидеть карту, на которой робот расставил мебель и наставил надписи». Номера идут подряд: точки,
+    мебель, надписи; что вне карты - не рисуется и не называется."""
+    robot = node()
+    robot.latest_map_grid, robot.latest_waypoints, robot.latest_map_layer = placed(), WAYPOINTS, HOME
+    [photo] = sent(robot, "map", "🗺 Карта").photos
+    assert photo["caption"] == (
+        "🗺 Карта. Точки: 1 — кухня, 2 — холл. Мебель: 3 — диван Барсик, 4 — холодильник. Надписи: 5 — «Склад № 3»"
+    )
+    picture = pixels(photo["photo"])
+    scale = len(picture[0]) // 40
+
+    def at(x, y):
+        return picture[int((30 - 1 - y / 0.05 + 0.5) * scale)][int((x / 0.05 + 0.5) * scale)]
+
+    assert at(0.5, 0.2) == at(1.5, 0.2) == map_image.THING and at(1.0, 1.2) == map_image.SIGN
+    assert at(0.5, 0.5) == map_image.POINT
+
+
+def test_what_has_gone_is_not_on_the_map():
+    robot = node()
+    robot.latest_map_grid = placed()
+    robot.latest_map_layer = layer(items=[item("couch", 0.5, 0.2, state=map_layer_status.GONE), item("chair", 1.0, 0.5)])
+    [photo] = sent(robot, "map", "🗺 Карта").photos
+    assert photo["caption"] == "🗺 Карта. Мебель: 1 — стул"
+
+
+def test_an_empty_layer_says_why_there_is_no_furniture():
+    robot = node()
+    robot.latest_map_grid, robot.latest_map_layer = placed(), layer()
+    [photo] = sent(robot, "map", "🗺 Карта").photos
+    assert photo["caption"] == "🗺 Карта" + camera_photo.NOTHING_SEEN
+
+
+@pytest.mark.parametrize("text", [None, "", "не json", "[]", layer(map_name=""), layer().replace('"v": 1', '"v": 2')])
+def test_an_unheard_or_foreign_layer_is_not_spoken_about(text):
+    robot = node()
+    robot.latest_map_grid, robot.latest_map_layer = placed(), text
+    [photo] = sent(robot, "map", "🗺 Карта").photos
+    assert camera_photo.layer_of(text) is None and photo["caption"] == "🗺 Карта"
+
+
+def test_a_broken_record_does_not_hide_the_others():
+    broken = [{"class_name": "couch"}, {"x": 1.0, "y": 1.0}, "диван", item("sink", "а", 1.0), item("bed", 1.0, 0.5)]
+    seen = camera_photo.layer_of(layer(items=broken, signs=[{"text": None, "x": 1, "y": 1}, {"text": "Выход", "x": 1, "y": 1}]))
+    assert [thing.name for thing in seen.things] == ["кровать"] and [sign.name for sign in seen.signs] == ["«Выход»"]
+
+
+def test_the_longest_caption_fits_telegram():
+    """Точек, мебели и надписей - до предела, имена - самые длинные: подпись целиком влезает, ни одно имя не обрезано."""
+    long_name = "а" * 60
+    robot = node()
+    robot.latest_map_grid = placed()
+    robot.latest_waypoints = json.dumps(
+        {"map": "дом", "waypoints": [{"name": f"точка номер {index}", "x": 0.5, "y": 0.5} for index in range(20)]}
+    )
+    robot.latest_map_layer = layer(
+        items=[item("microwave", 0.5, 0.2, long_name) for _ in range(20)],
+        signs=[{"text": long_name, "x": 1.0, "y": 1.2} for _ in range(20)],
+    )
+    [photo] = sent(robot, "map:1.00:0.50:0.000", "🗺 Карта").photos
+    assert len(photo["caption"]) < item_photo.CAPTION_MAX and photo["caption"].endswith("…»")
+    drawn = map_image.MOST_POINTS + map_image.MOST_THINGS + map_image.MOST_SIGNS
+    assert f" {drawn} — «" in photo["caption"] and f" {drawn + 1} — " not in photo["caption"]
+
+
+def test_the_layer_is_the_one_the_robot_publishes():
+    """Пакета ``rob_box_nav_common`` в образе бота нет: зеркала держит этот тест."""
+    assert (camera_photo.LAYER_TOPIC, camera_photo.LAYER_VERSION) == (map_layer_status.TOPIC, map_layer_status.VERSION)
+    assert camera_photo.GONE == map_layer_status.GONE
+
+
+class Message:
+    """Сообщение, на которое бот отвечает: команда /photo_map или кнопка «Карта»."""
+
+    def __init__(self):
+        self.photos, self.texts = [], []
+
+    async def reply_photo(self, photo, caption):
+        self.photos.append((photo.getvalue(), caption))
+
+    async def reply_text(self, said):
+        self.texts.append(said)
+
+
+def test_the_map_button_brings_the_same_picture():
+    robot = node()
+    robot.latest_map_grid, robot.latest_waypoints, robot.latest_map_layer = placed(), WAYPOINTS, HOME
+    message = Message()
+    asyncio.run(camera_photo.send_map(message, robot))
+    [(png, caption)] = message.photos
+    assert png == camera_photo.map_picture(robot)[0].png and message.texts == []
+    assert caption.startswith("🗺 Карта, 2,0×1,5 м. Точки: 1 — кухня") and caption.endswith("5 — «Склад № 3»")
+
+
+def test_the_map_button_without_a_map_says_so():
+    message = Message()
+    asyncio.run(camera_photo.send_map(message, node()))
+    assert message.photos == [] and message.texts == [f"⚠️ {camera_photo.NO_MAP}."]

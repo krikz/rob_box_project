@@ -1,4 +1,5 @@
-"""Карта робота картинкой: решётка RTAB-Map (``nav_msgs/OccupancyGrid``) - PNG; где робот - красная точка со стрелкой.
+"""Карта робота картинкой: решётка RTAB-Map (``nav_msgs/OccupancyGrid``) - PNG; где робот - красная точка со стрелкой,
+точки маршрута - синие кружки, мебель - зелёные квадраты, прочитанные надписи - оранжевые; номера у всех общие.
 
 Для /photo_map и «покажи карту», «где ты на карте?» (``camera_photo``). PNG пишет сам: numpy и zlib, без Pillow -
 его нет в окружении тестов бота.
@@ -23,6 +24,8 @@ DOT_M, MIN_DOT_PX = 0.18, 4
 ROBOT, HEADING = (220, 40, 40), (120, 0, 0)
 #: Точка маршрута: синий кружок и номер рядом на белом; сколько точек рисовать, не больше.
 POINT, POINT_PX, LABEL_INK, LABEL_PAPER, MOST_POINTS = (30, 90, 200), 4, (20, 40, 110), (255, 255, 255), 12
+#: Мебель и надписи (слой карты): квадраты того же размера; больше не рисуем - имена не влезут в подпись под картинкой.
+THING, MOST_THINGS, SIGN, MOST_SIGNS = (30, 140, 70), 12, (225, 120, 20), 6
 #: Цифры 3×5 точек: номера точек без шрифтов (Pillow в окружении тестов бота нет).
 _DIGITS = {
     "0": ("111", "101", "101", "101", "111"),
@@ -47,7 +50,8 @@ class Pose(NamedTuple):
 
 
 class Point(NamedTuple):
-    """Точка маршрута в кадре карты (тема ``/navigation/waypoints``): имя и метры."""
+    """Что отмечено на карте, в её кадре: точка маршрута (тема ``/navigation/waypoints``), мебель или надпись
+    (``/map_layer/items``) - имя и метры."""
 
     name: str
     x: float
@@ -55,19 +59,18 @@ class Point(NamedTuple):
 
 
 class Picture(NamedTuple):
-    """Карта картинкой: PNG, отмечен ли робот и какие точки пронумерованы - по порядку, с единицы."""
+    """Карта картинкой: PNG, отмечен ли робот и что пронумеровано - по порядку, с единицы: точки, мебель, надписи."""
 
     png: bytes
     marked: bool
     points: Tuple[str, ...] = ()
+    things: Tuple[str, ...] = ()
+    signs: Tuple[str, ...] = ()
 
 
-def occupancy_png(grid) -> bytes:
-    """Решётка - PNG без отметок (/photo_map)."""
-    return marked_png(grid, None).png
-
-
-def marked_png(grid, pose: Optional[Pose], points: Sequence[Point] = ()) -> Picture:
+def marked_png(
+    grid, pose: Optional[Pose], points: Sequence[Point] = (), things: Sequence[Point] = (), signs: Sequence[Point] = ()
+) -> Picture:
     """Решётка - PNG: серое - неизвестно (-1), светлое - свободно (0), тёмное - занято (100), между ними - оттенки;
     и отмечен ли робот. Отметки нет, если позы нет, робот вне карты или карта повёрнута (``origin`` с поворотом:
     где он, не посчитать честно).
@@ -84,28 +87,43 @@ def marked_png(grid, pose: Optional[Pose], points: Sequence[Point] = ()) -> Pict
         shade = (235 - data[mask].astype(np.float32) * 2.1).clip(0, 235).astype(np.uint8)
         rgb[mask] = np.stack([shade, shade, shade], axis=-1)
     picture, scale = _scaled(np.flipud(rgb))
-    named = _named(picture, grid, points, scale)
+    marks = _Marks(picture, grid, scale)
+    named = marks.draw(points, POINT, MOST_POINTS, round_shape=True)
+    furniture = marks.draw(things, THING, MOST_THINGS)
+    read = marks.draw(signs, SIGN, MOST_SIGNS)
     spot = _spot(grid, pose, scale)
     if spot is not None:
         _mark(picture, *spot)
-    return Picture(_png(picture), spot is not None, named)
+    return Picture(_png(picture), spot is not None, named, furniture, read)
 
 
-def _named(picture: np.ndarray, grid, points: Sequence[Point], scale: float) -> Tuple[str, ...]:
-    """Точки маршрута - синие кружки с номерами; какие нарисованы. Вне карты или карта повёрнута - не рисуются."""
-    drawn: List[str] = []
-    unit = _unit(picture)
-    radius = POINT_PX * unit
-    for point in points:
-        spot = _spot(grid, Pose(point.x, point.y, 0.0), scale)
-        if spot is None or len(drawn) >= MOST_POINTS:
-            continue
-        row, col = spot[0], spot[1]
-        rows, cols = np.ogrid[: picture.shape[0], : picture.shape[1]]
-        picture[(rows - row) ** 2 + (cols - col) ** 2 <= radius**2] = POINT
-        drawn.append(point.name)
-        _number(picture, len(drawn), int(round(row)) - 5 * unit, int(round(col)) + radius + 2 * unit, 2 * unit)
-    return tuple(drawn)
+class _Marks:
+    """Пронумерованные отметки на картинке; счёт общий для точек, мебели и надписей."""
+
+    def __init__(self, picture: np.ndarray, grid, scale: float) -> None:
+        self._picture, self._grid, self._scale = picture, grid, scale
+        self._count = 0
+
+    def draw(self, marks: Sequence[Point], colour: Tuple[int, int, int], most: int, round_shape: bool = False) -> Tuple[str, ...]:
+        """Нарисовать кружки или квадраты с номерами; какие нарисованы. Вне карты или карта повёрнута - не рисуются."""
+        drawn: List[str] = []
+        unit = _unit(self._picture)
+        radius = POINT_PX * unit
+        rows, cols = np.ogrid[: self._picture.shape[0], : self._picture.shape[1]]
+        for mark in marks:
+            spot = _spot(self._grid, Pose(mark.x, mark.y, 0.0), self._scale)
+            if spot is None or len(drawn) >= most:
+                continue
+            row, col = spot[0], spot[1]
+            if round_shape:
+                self._picture[(rows - row) ** 2 + (cols - col) ** 2 <= radius**2] = colour
+            else:
+                self._picture[(abs(rows - row) <= radius) & (abs(cols - col) <= radius)] = colour
+            drawn.append(mark.name)
+            self._count += 1
+            top, left = int(round(row)) - 5 * unit, int(round(col)) + radius + 2 * unit
+            _number(self._picture, self._count, top, left, 2 * unit)
+        return tuple(drawn)
 
 
 def _unit(picture: np.ndarray) -> int:

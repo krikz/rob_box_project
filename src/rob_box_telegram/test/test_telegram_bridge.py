@@ -750,6 +750,13 @@ class TestTelegramBridge(unittest.IsolatedAsyncioTestCase):
         callback(types.SimpleNamespace(data='{"map": "дом", "waypoints": []}'))
         self.assertEqual(self.node.latest_waypoints, '{"map": "дом", "waypoints": []}')
 
+    def test_map_layer_is_kept_for_the_map(self) -> None:
+        """Мебель и надписи для той же картинки: последнее сообщение слоя карты как есть."""
+        callback = self._subscription_for("/map_layer/items").callback
+        self.assertIsNone(self.node.latest_map_layer)
+        callback(types.SimpleNamespace(data='{"v": 1, "items": []}'))
+        self.assertEqual(self.node.latest_map_layer, '{"v": 1, "items": []}')
+
     # ── Test 4: Telegram bot starts (mock Application) ────────────────
 
     def test_start_telegram_bot_is_patched_during_bridge_tests(self) -> None:
