@@ -196,6 +196,7 @@ def stop_node(node, ros) -> None:
 
 def main(argv: Optional[list] = None) -> int:  # pragma: no cover — нужен ROS
     import rclpy
+    from rclpy.executors import ExternalShutdownException
     from rclpy.node import Node
     from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
     from sensor_msgs.msg import CameraInfo, Image
@@ -293,7 +294,7 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover — нужен
     node = CeilingTagFeed()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         stop_node(node, rclpy)
