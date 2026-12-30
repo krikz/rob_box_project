@@ -22,7 +22,7 @@ from . import vehicles as V
 from .scene import SceneSpec
 from .face import (EYE, EYE_MASK, Eye, Frame,
                    Mouth, Track, apply_blink, blink_curve, clamp, col, draw_bars, draw_eye,
-                   draw_mouth, ease_io, gaze_at, gaze_px, lerp, schedule_blinks,
+                   draw_mouth, ease_io, gaze_at, led_gaze, lerp, schedule_blinks,
                    schedule_saccades)
 
 #: Lips at rest: a short calm line, a little dimmer than the eyes.
@@ -60,8 +60,7 @@ def idle_stare(ticks, seed=1, T=16.0):
         if look_t <= t < look_t + 2.6:
             p = (t - look_t) / 2.6
             gx, gy = -2.6 * math.sin(p * math.pi * 2), 0.0
-        if ticks.ctx.gaze_deg is not None:      # someone speaks: look at them, keep small saccades
-            gx = gaze_px(ticks.ctx.gaze_deg) + gx * 0.25
+        gx, gy = led_gaze(ticks.ctx, gx, gy, 0.25)      # someone speaks: look at them, keep small saccades
         e = blinked(looking(gx, gy), t, blinks)
         f = Frame()
         put_face(f, e, e, replace(CALM, smirk=smirk(t)))
@@ -99,10 +98,10 @@ def listening(ticks, seed=3, T=9.0):
     target = Track(1.6).hold(4.5).to(4.62, -1.6)
     nods = [2.2, 6.4]
     for t in ticks:
-        jitter = 0.5 if (int(t * 1.3) % 3 == 1) else 0.0
+        jitter = 0.5 if (int(t * 1.3) % 3 == 1) and ticks.ctx.gaze_up_deg is None else 0.0
         nod = max((math.sin(math.pi * (t - n) / 0.4) for n in nods if n <= t < n + 0.4), default=0.0)
-        gx = target(t) if ticks.ctx.gaze_deg is None else gaze_px(ticks.ctx.gaze_deg)
-        e = blinked(Eye(top=perk(t) + 1.4 * nod, gx=gx + jitter, gy=-0.4), t, blinks)
+        gx, gy = led_gaze(ticks.ctx, target(t), -0.4)
+        e = blinked(Eye(top=perk(t) + 1.4 * nod, gx=gx + jitter, gy=gy), t, blinks)
         f = Frame()
         put_face(f, e, e, CALM)
         yield f
@@ -372,8 +371,8 @@ def taped_mouth(ticks, seed=21, T=8.0):
     blinks = schedule_blinks(rng, T, 3.0, 6.0, 0.0)
     glance = Track(0.0).hold(2.0).to(2.3, -1.5).hold(4.0).to(4.3, 1.5).hold(6.0).to(6.4, 0.0)
     for t in ticks:
-        gx = gaze_px(ticks.ctx.gaze_deg) if ticks.ctx.gaze_deg is not None else glance(t)
-        e = blinked(Eye(top=2.2, slant=-0.4, gx=gx, gy=0.6, bright=0.85), t, blinks, 0.3)
+        gx, gy = led_gaze(ticks.ctx, glance(t), 0.6)
+        e = blinked(Eye(top=2.2, slant=-0.4, gx=gx, gy=gy, bright=0.85), t, blinks, 0.3)
         f = Frame()
         put_face(f, e, e)
         tape_mouth(f, t)

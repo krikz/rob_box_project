@@ -26,8 +26,10 @@ from .voice import VoiceNow
 class FaceContext:
     """Live inputs of a scene. ``None`` — not known, the scene uses its preview."""
 
-    #: speaker direction, degrees off the robot's nose, + = robot's left (DOA)
+    #: where to look, degrees off the robot's nose, + = robot's left: a speaker (DOA) or the operator's head
     gaze_deg: Optional[float] = None
+    #: the same, + = up; known only when the operator's head leads the eyes, and then they add nothing of their own
+    gaze_up_deg: Optional[float] = None
     #: mouth openness 0..1 from the speech or choir envelope, the vowel already in it; None = the scene's own animation
     mouth_level: Optional[float] = None
     #: width of the lips of that vowel, 0 «у» .. 1 «и» (``voice.VOWELS``)

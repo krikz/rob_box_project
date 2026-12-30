@@ -312,6 +312,7 @@ payload. Он не является частью текущего wire-прот�
 | `nav_cancel` | implemented | Captain Bridge волна 2 / #3151 | `nav_cancel_ack`; итог своей цели — `nav_status{state:"canceled"}`; чужую поездку тоже останавливает |
 | `dock` | implemented | Lyrical / #6302 | `dock_ack` или `dock_nack`; дальше `dock_status` (opennav_docking `dock_robot` / `undock_robot`) |
 | `dock_cancel` | implemented | Lyrical / #6302 | `dock_cancel_ack`; итог — `dock_status{state:"canceled"}` |
+| `head_pose` | implemented | 30.12.2026 | `/avatar/head_pose`: глаза робота смотрят туда, куда повёрнута голова оператора в шлеме; ответа нет |
 | `client_report` | implemented | #5539 / #5579 | строка `quest: client_report …` в журнале узла; ответа нет (§7) |
 | `client_journal` | implemented | #5672 | строки `quest: client_journal …` в журнале узла; ответа нет (§7) |
 | `face_list` / `face_photo` | implemented | ADR-0135 / #6033, #6051, #6103 | список лиц (сегодня / все / без имени / кандидаты на склейку — `filter: "candidates"`, группы похожих лиц по всей базе: в строках `group`, `similarity`, `same_name`, в событии `groups`; страницы по 30 — `offset`, у владельца фильтр `all@30`) и снимок лица у владельца лиц `/perception/people` (`People.srv` OP_LIST / OP_PHOTO) → события `face_list` / `face_photo`, когда служба ответит (срок 8 с, не больше 4 вызовов в полёте; `rob_box_quest/faces_relay.py`) |
@@ -658,6 +659,19 @@ Phase 2 (R10). Сервер отвечает `JSON_EVENT{type: "stream_list", it
 «НА СТАНЦИЮ» / «СО СТАНЦИИ», пока стыковка идёт — «ОТМЕНА». Строка состояния — по `dock_status`: шаг стыковки
 («ЕДУ К СТАНЦИИ», «ИЩУ СТАНЦИЮ», «ЗАЕЗЖАЮ», «ЖДУ ЗАРЯД»), итог («НА СТАНЦИИ», «СЪЕХАЛ», «НЕ ВСТАЛ: не вижу
 станцию»).
+
+**Глаза робота смотрят за оператором — `head_pose`:**
+
+```json
+{"cmd": "head_pose", "ts_ms": 1234567890, "left_deg": 35.2, "up_deg": -8.0}
+```
+
+- Градусы от «прямо» мостика: влево и вверх — плюс. Смотришь на экран-стену — робот смотрит прямо.
+- Шлёт только шлем (`webxr_client/src/input/head_pose.ts`): голова повернулась на 2° и больше — сразу, но не чаще 10 раз
+  в секунду; стоит — дважды в секунду.
+- Узел (`rob_box_quest/head_relay.py`) передаёт её в `/avatar/head_pose`: `geometry_msgs/Vector3`, радианы вокруг осей
+  корпуса, `z` — влево, `y` — вниз; best effort. Шлемов несколько — ведёт тот, у кого руль; руль ничей — кто начал первым.
+- Лицо отпускает взгляд через 1,5 с тишины. Ответа у команды нет; руль, сторожа и движение она не трогает.
 
 ### 5.1. Supervisor-команды (Phase 2, subprotocol `robbox-quest-v2`)
 
@@ -1178,6 +1192,7 @@ QuestNode alert timer 1 Гц):**
 | `preview_voice` | 1 per 5 s, max 3 concurrent `request_id` | drop |
 | `stop_emergency` | 1 per 100 ms | drop |
 | `ping` | 1 per 5 s | drop |
+| `head_pose` | клиент — 10 Hz, узел — 20 Hz на все шлемы | drop без ответа |
 
 Server-side enforcement — token bucket per client; reset при reconnect.
 
@@ -1411,3 +1426,4 @@ architect, issue #2196):
 | 2026-12-23 | issue #6949 | Событие `music_code`: живой код трека, который играет робот (`/voice/music/code` и `/voice/music/state`), для панели «КОД» на крыле ТАРС 2 (§6). Команд и ответов нет; на руль, цели и робота не влияет. |
 | 2026-12-23 | общий «СТОП» | `stop_emergency` и `nav_cancel` останавливают робота, кто бы его ни вёл: кроме цели консоли — поездку от голоса, ТАРС, Telegram, поиска, «за мной» (§5). В `nav_cancel_ack` новое необязательное поле `stop_sent`. Сторож молчания (§7) по-прежнему снимает только цели консоли. |
 | 2026-12-26 | issue #5473 | Событие `map_items`: мебель и стены карты (слой карты робота, `/map_layer/items`, ADR-0169) для плана этажа в шлеме и на пульте `?desk=1` (§6). Команд и ответов нет; на руль, цели и робота не влияет. |
+| 2026-12-30 | глаза за головой оператора | Команда `head_pose`: куда повёрнута голова в шлеме → `/avatar/head_pose`, глаза робота смотрят туда же (§5); каталог моста — ядро `v0.7.380`. Ответа нет; на руль, сторожей и движение не влияет. |

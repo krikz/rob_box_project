@@ -7,8 +7,8 @@ for a frame and publishes the panels that changed to ``/panel_image`` as ONE
 
 Inputs: ``/voice/speech/envelope`` (mouth by the real voice) + ``/voice/speech/event``
 («speaking» while a reply sounds; ``cancelled`` shuts the mouth), ``/audio/direction`` +
-``/audio/vad`` (look at the speaker), ``/voice/music/state`` (music scenes by
-tempo), ``/voice/music/levels`` (bars of the equaliser: eight bands of the sound),
+``/audio/vad`` (look at the speaker), ``/avatar/head_pose`` (the operator's head in the helmet leads the eyes),
+``/voice/music/state`` (music scenes by tempo), ``/voice/music/levels`` (bars of the equaliser: eight bands of the sound),
 ``/voice/expression/request`` (``ExpressionRequest``; answered with ``ExpressionEvent{executor=face}``),
 ``/cmd_vel`` (turn signals / brake light; topic = parameter ``cmd_vel_topic``), ``/battery_state``
 (low battery / charging), ``~/scene`` (debug: ``name`` or ``name:seconds``). No voice owner for
@@ -33,7 +33,7 @@ try:
     from rob_box_perception_msgs.msg import VisionEvent
 except ImportError:  # образ без сообщений зрения: лицо в кадре не будит, пустой кадр (String) всё ещё спит
     VisionEvent = None
-from geometry_msgs.msg import Twist
+from geometry_msgs.msg import Twist, Vector3
 from sensor_msgs.msg import BatteryState, Image
 from std_msgs.msg import Bool, Int32, String, UInt8MultiArray
 
@@ -58,6 +58,8 @@ VOICE_PRESENCE_TOPICS = (VOICE_OWNER_TOPIC, '/audio/direction')
 #: Азимут собеседника из ``/dialog/session`` (ADR-0150 §7.5, #3695) держит взгляд столько секунд: сырой DOA
 #: (``/audio/direction``) в это время взгляд не уводит — собеседник важнее последнего звука в комнате.
 SPEAKER_GAZE_HOLD_S = 4.0
+#: Голова оператора в шлеме от консоли: углы вокруг осей корпуса, рад (REP-103: ``z`` — влево, ``y`` — вниз).
+HEAD_TOPIC = '/avatar/head_pose'
 #: ``ExpressionEvent.reason``, когда лицо в тишине не принимает рефлекс стадии (как у кольца и звука).
 SILENCED_REASON = 'silenced'
 
@@ -171,6 +173,8 @@ class FaceNode(Node):
         self.create_subscription(SpeechEvent, VOICE_OWNER_TOPIC, self._on_speech_event, 10)
         self.create_subscription(Int32, '/audio/direction', self._on_direction, 10)
         self.create_subscription(SessionState, '/dialog/session', self._on_session, latched)
+        self.create_subscription(Vector3, HEAD_TOPIC, self._on_head,
+                                 QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
         self.create_subscription(Bool, '/audio/vad', self._on_vad, 10)
         self.create_subscription(String, '/voice/music/state', self._on_music_state, latched)
         self.create_subscription(UInt8MultiArray, '/voice/music/levels', self._on_music_levels, 10)
@@ -207,6 +211,11 @@ class FaceNode(Node):
             now = time.time()
             self._speaker_gaze_at = now
             self.director.gaze.look_at(azimuth, now)
+
+    def _on_head(self, msg) -> None:
+        left, down = math.degrees(msg.z), math.degrees(msg.y)
+        if math.isfinite(left) and math.isfinite(down):
+            self.director.on_head(left, -down, time.time())
 
     def _on_vad(self, msg) -> None:
         self.director.gaze.on_vad(bool(msg.data), time.time())

@@ -132,6 +132,7 @@ from .streams.voice_picker import (
 )
 from .streams.wifi import read_wifi_rssi
 from .faces_relay import FacesRelay  # noqa: E402
+from .head_relay import HeadRelay  # noqa: E402
 from .streams.detections import (  # noqa: E402
     FRAME_CLEAR_DEMAND,
     DetectionFrames,
@@ -2301,6 +2302,8 @@ class QuestNode(Node):
         # Экран «ЛИЦА» (#6033): команды face_* берут FacesRelay как bridge.faces (server/faces_cmd.py). Мост сервера —
         # QuestBridge, не узел: без этой строки консоль отвечала шлему «unavailable» (консоль площадки 16.12 18:41Z).
         self.bridge.faces = self.faces
+        # Поворот головы оператора → глаза робота: команду head_pose берёт server/head_cmd.py.
+        self.bridge.head = HeadRelay(self)
         # issue #3151: nav-цели из VR → Nav2 NavigateToPose; nav_status —
         # broadcast всем сессиям, по завершении цели гасим путь на полу.
         nav2 = create_nav2_goal_bridge(
