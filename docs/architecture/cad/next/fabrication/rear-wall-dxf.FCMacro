@@ -1,0 +1,68 @@
+# Чертёж новой задней стенки для станка — из модели robbox-rearwall.FCStd.
+#
+# Открыть модель, вписать замеры в таблицу Params, пересчитать (Ctrl+Shift+R) и запустить этот макрос: он перепишет
+# cut/06-rear-wall-6mm.dxf рядом с моделью. Вид изнутри корпуса: x — это Y робота, y — его Z, миллиметры.
+import math
+from pathlib import Path
+
+import FreeCAD as App
+import Part
+
+
+def entity(kind, layer, pairs):
+    lines = ["0", kind, "8", layer]
+    for code, value in pairs:
+        lines += [str(code), f"{value:.4f}"]
+    return lines
+
+
+def edge_entity(edge, layer):
+    """Одна кромка: отрезок, дуга или круг."""
+    first, last = edge.ParameterRange
+    start = edge.valueAt(first)
+    finish = edge.valueAt(last)
+    curve = edge.Curve
+    if not isinstance(curve, Part.Circle):
+        if not hasattr(curve, "Direction"):
+            raise RuntimeError(f"не знаю, как записать кривую {curve}")
+        return entity("LINE", layer, [(10, start.y), (20, start.z), (11, finish.y), (21, finish.z)])
+    centre = curve.Center
+    round_part = [(10, centre.y), (20, centre.z), (40, curve.Radius)]
+    if (start - finish).Length < 1e-6:
+        return entity("CIRCLE", layer, round_part)
+
+    def angle(point):
+        return math.degrees(math.atan2(point.z - centre.z, point.y - centre.y)) % 360
+
+    begin, end = angle(start), angle(finish)
+    middle = angle(edge.valueAt((first + last) / 2))
+    if (middle - begin) % 360 > (end - begin) % 360:  # в DXF дуга идёт против часовой стрелки
+        begin, end = end, begin
+    return entity("ARC", layer, round_part + [(50, begin), (51, end)])
+
+
+def wall_dxf(document, path):
+    """Пишет чертёж и возвращает площадь детали, мм²."""
+    sheet = document.getObject("Params")
+    outer_x = -sheet.outer_x.Value
+    outside = [
+        face
+        for face in document.getObject("RearWall").Shape.Faces
+        if abs(face.BoundBox.XMin - outer_x) < 1e-4 and abs(face.BoundBox.XMax - outer_x) < 1e-4
+    ]
+    sheet_face = max(outside, key=lambda face: face.Area)
+    lines = ["0", "SECTION", "2", "ENTITIES"]
+    for edge in sheet_face.Edges:
+        lines += edge_entity(edge, "CUT")
+    for height in (sheet.estop_z.Value, sheet.socket_z.Value):
+        circle = [(10, 0.0), (20, height), (40, sheet.recess_d.Value / 2)]
+        lines += entity("CIRCLE", f"POCKET_{sheet.recess_h.Value:g}_THIS_SIDE", circle)
+    lines += ["0", "ENDSEC", "0", "EOF"]
+    path.write_bytes(("\r\n".join(lines) + "\r\n").encode("ascii"))
+    return sheet_face.Area
+
+
+if __name__ == "__main__":
+    model = App.ActiveDocument
+    target = Path(model.FileName).parent / "cut" / "06-rear-wall-6mm.dxf"
+    App.Console.PrintMessage(f"{target}: {wall_dxf(model, target):.0f} мм²\n")
