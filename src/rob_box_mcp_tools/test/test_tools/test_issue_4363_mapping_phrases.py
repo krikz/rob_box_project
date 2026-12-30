@@ -39,7 +39,7 @@ def test_start_mapping_says_new_map_started(monkeypatch):
     tool, _, _, _ = tm._start(monkeypatch)
     res = tool.execute(map_name="мастерская", new_location=True)
     assert _spoken("start_mapping", {"map_name": "мастерская"}, res) == (
-        "Начал новую карту «мастерская». Води меня по комнатам, потом скажи «заверши картографирование».")
+        "Начал новую карту «мастерская». Води меня по комнатам и называй их: «это кухня». Объедем — скажи «заверши картографирование».")
 
 
 @pytest.mark.unit
@@ -126,7 +126,7 @@ def test_continue_mapping_says_continued(monkeypatch):
     tm._install_fake_service_modules(monkeypatch)
     tool = tm._load_mapping_module(monkeypatch).ContinueMappingTool(tm._FakeNode())
     assert _spoken("continue_mapping", {}, tool.execute()) == (
-        "Продолжаю картографирование. Когда объедем, скажи «заверши картографирование».")
+        "Продолжаю картографирование. Новые комнаты называй по дороге. Объедем — скажи «заверши картографирование».")
 
 
 @pytest.mark.unit

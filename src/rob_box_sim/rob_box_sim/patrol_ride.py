@@ -13,11 +13,9 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import sys
 import tempfile
 import threading
 import time
-import types
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -26,7 +24,7 @@ from rob_box_perception.room_look import ANSWER_SUFFIX, REQUEST_TOPIC, RESULT_TO
 
 from rob_box_sim import building_floor as bf
 from rob_box_sim.geometry2d import Pose2D, clearance
-from rob_box_sim.map_item_trips import MAP_DB, at_work, free_the_wheel
+from rob_box_sim.map_item_trips import MAP_DB, at_work, free_the_wheel, tools_of_robot
 from rob_box_sim.map_layer_bench import GROUND_TRUTH_TOPIC
 from rob_box_sim.nav_bench import _yaw
 from rob_box_sim.robot_camera import CAMERA_HFOV
@@ -168,12 +166,7 @@ class Eyes:
 
 def the_tool(node: Any, folder: Path, ride: Ride) -> Any:
     """``patrol`` над узлом ``node`` - собран, как в ``mcp_server``; точки - в базе в ``folder``."""
-    import rob_box_mcp_tools
-
-    # Пакет тулов тянет за собой музыку, голос и сеть: в образе сима их нет, а обходу они не нужны.
-    tools = types.ModuleType("rob_box_mcp_tools.tools")
-    tools.__path__ = [str(Path(rob_box_mcp_tools.__file__).parent / "tools")]
-    sys.modules.setdefault(tools.__name__, tools)
+    tools_of_robot()
     from rob_box_mcp_tools.map_pose import MapPoseSource, OnDemandTf
     from rob_box_mcp_tools.tools.patrol import PatrolTool
     from rob_box_mcp_tools.waypoint_store import WaypointStore

@@ -65,7 +65,7 @@ from ..core.action_outcome import (
 )
 from rob_box_dialog import knowledge as kn
 from rob_box_nav_common.follow_path_halt import FOLLOW_PATH_CANCEL_SRV, ZERO_TWIST_REPEATS, HaltTwist
-from .. import hil_pace, trip_left_topic, waypoint_names
+from .. import hil_pace, map_hold, trip_left_topic, waypoint_names
 from ..core.localization_check import stall_fields
 from ..localization_watch import LocalizationWatch
 from ..motion_calls import CALLS, PREEMPTED_BY_TOOL
@@ -1663,15 +1663,19 @@ class ListWaypointsTool(MCPTool):
 
 
 class SaveWaypointTool(MCPTool):
-    """Сохранить текущую позицию робота как именованную точку."""
+    """Сохранить текущую позицию робота как именованную точку. Можно и посреди съёмки карты: точка держится за узлы графа
+    рядом (``map_hold``) и встаёт на место вместе с ними, когда карта дописана."""
 
     event_source = "inproc:waypoint_store"
 
-    def __init__(self, node, waypoint_store: "WaypointAdapter", pose_source: Callable[[], MapPose], mapping_state=None):
+    #: Граф карты (``mapping.MapGraph``); ``None`` - держаться не за что, точка остаётся, где назвали.
+    map_graph = None
+
+    def __init__(self, node, waypoint_store: "WaypointAdapter", pose_source: Callable[[], MapPose], map_graph=None):
         super().__init__(node)
         self.waypoint_store = waypoint_store
         self._pose_source = pose_source
-        self.mapping_state = mapping_state
+        self.map_graph = map_graph
 
     @property
     def name(self) -> str:
@@ -1682,7 +1686,8 @@ class SaveWaypointTool(MCPTool):
         return (
             "Сохранить текущую позицию робота как именованную точку. "
             "Используй когда пользователь говорит 'запомни это место как кухня', "
-            "'это зал', 'сохрани точку спальня'. "
+            "'это зал', 'тут у нас спальня': назвал место - сохраняй сразу, не переспрашивай. "
+            "Работает и посреди съёмки карты. "
             "Если точка с таким именем уже есть — координаты обновятся."
         )
 
@@ -1692,7 +1697,7 @@ class SaveWaypointTool(MCPTool):
             MCPToolParameter(
                 name="name",
                 type="string",
-                description="Название точки (например 'кухня', 'зал', 'спальня')",
+                description="Название точки словами человека, номер - цифрами (например 'кухня', 'детская', 'аудитория 205')",
                 required=True,
             )
         ]
@@ -1709,13 +1714,6 @@ class SaveWaypointTool(MCPTool):
     def execute(self, name: str) -> MCPToolResult:
         self.log_info(f"Сохранение точки: {name}")
 
-        # Нельзя сохранять точки пока идёт картографирование
-        if self.mapping_state is not None and self.mapping_state.is_mapping():
-            return MCPToolResult(
-                success=False,
-                error="Сейчас идёт картографирование. Завершите картографирование командой 'завершить картографирование', потом сохраняйте точки.",
-            )
-
         pose = self._pose_source()
         if not pose.ok:
             self.log_warning(f"Точку '{name}' не сохранил: {pose.status} {pose.detail}")
@@ -1723,12 +1721,24 @@ class SaveWaypointTool(MCPTool):
 
         self.waypoint_store.save_waypoint(name, pose.x, pose.y, pose.theta, frame_id=pose.frame_id)
         self.log_info(f"✅ Точка '{name}' сохранена: ({pose.x:.2f}, {pose.y:.2f}, {pose.theta:.2f}) [{pose.frame_id}]")
+        if self.map_graph is not None:
+            # rtabmap посреди съёмки отвечает не сразу, а человек ждёт «запомнил»
+            threading.Thread(target=self._hold, args=(name, pose), daemon=True).start()
 
         return MCPToolResult(
             success=True,
             data={"name": name, **pose.as_dict()},
             message=f"Запомнил! Точка '{name}' сохранена ({pose.x:.1f}, {pose.y:.1f})",
         )
+
+    def _hold(self, name: str, pose: MapPose) -> None:
+        """Записать точке узлы графа рядом с ней."""
+        nodes = self.map_graph.near(pose.x, pose.y)
+        holders = map_hold.hold((pose.x, pose.y, pose.theta), nodes) if nodes else None
+        if holders is None:
+            self.log_warning(f"⚠️ Точке '{name}' держаться не за что: узлов карты рядом нет")
+        else:
+            self.waypoint_store.hold_waypoint(name, pose.x, pose.y, holders)
 
 
 # ============================================================
