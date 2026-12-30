@@ -25,6 +25,7 @@ that may or may not have ROS2 installed.
 from __future__ import annotations
 
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -843,6 +844,18 @@ class TestFloorRangefinders(_BridgeCase):
         obstacles, _ = self._see(distances)
         self.assertLess(obstacles[0][1], 0.0)
         self.assertLess(obstacles[0][2], 0.0)
+
+    def test_lopsided_view_keeps_its_left_and_its_top(self) -> None:
+        # Слева повыше один предмет, справа пониже два: зеркальный или повёрнутый порядок зон так не ляжет.
+        distances = [NOTHING] * 64
+        distances[8 * 7 + 6] = 500                          # верхняя строка, вторая зона слева
+        distances[8 * 5 + 1] = distances[8 * 5 + 2] = 700   # третья строка сверху, вторая и третья справа
+        obstacles, _ = self._see(distances)
+        angles = sorted(
+            (round(math.degrees(math.atan2(left, forward))), round(math.degrees(math.asin(up / reach))))
+            for (forward, left, up), reach in zip(obstacles, (obstacles ** 2).sum(axis=1) ** 0.5)
+        )
+        self.assertEqual(angles, [(-14, 8), (-8, 8), (14, 20)])
 
     def test_floor_is_not_an_obstacle_but_clears_the_way(self) -> None:
         near_floor = [330] * 8 + [NOTHING] * 56     # нижняя строка достаёт до пола в 33 см
