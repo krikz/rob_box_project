@@ -1004,7 +1004,7 @@ class TestPowerBoard(_BridgeCase):
         with patch.dict(os.environ, {'SENSOR_UART_PORT': '/nowhere/sensor_hub', 'POWER_CUT_PORT': '0'}):
             node = PerceptionBridge()
         try:
-            host, port = node._power_cut_server.server_address
+            host, port = node._power_cut.server.server_address
             self.assertEqual(host, '127.0.0.1')
             request = Request(f'http://{host}:{port}/power_cut', data=b'{"after_s": 76}')
             with ThreadPoolExecutor(max_workers=1) as asker:
@@ -1019,7 +1019,7 @@ class TestPowerBoard(_BridgeCase):
         for port in ('', 'power'):
             with patch.dict(os.environ, {'SENSOR_UART_PORT': '/nowhere/sensor_hub', 'POWER_CUT_PORT': port}):
                 node = PerceptionBridge()
-            self.assertIsNone(node._power_cut_server)
+            self.assertIsNone(node._power_cut.server)
             self.assertEqual(node.get_logger().error.called, bool(port))
             node.destroy_node()
 

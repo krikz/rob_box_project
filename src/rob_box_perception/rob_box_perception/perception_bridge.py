@@ -36,7 +36,8 @@ import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rob_box_perception.sensor_hub import messages as hub
-from rob_box_perception.power_cut import PowerCut, serve as serve_power_cut
+from rob_box_perception.hub_journal import HubJournal
+from rob_box_perception.power_cut import PowerCut
 from rob_box_perception.ros_exit import shutdown_rclpy
 from rob_box_perception.sensor_hub.session import HubSession
 from rob_box_perception.sensor_hub.snapshot import build_snapshot
@@ -59,24 +60,6 @@ STATUS_UNKNOWN = 'UNKNOWN'
 SIMULATION_MODES = {'keep': None, 'on': True, 'off': False}
 #: Ошибки платы, которые не делают данные негодными: потери на линии, память о прошлом сбое, неснятое питание.
 SOFT_DEVICE_ERRORS = frozenset({'tx_dropped', 'rx_errors', 'watchdog_reset', 'power_off'})
-#: Что делать с ошибкой платы, когда по одному имени этого не понять.
-DEVICE_ERROR_HINTS = {
-    'adc_reference': (
-        'the ADC has no reference voltage, voltages and chip temperature are not measured: '
-        'solder the VREF jumper on the YD-RP2040 module'
-    ),
-    'power_off': 'asked to cut the power, but the 12 V of the power board is still here',
-}
-#: То же про отказ на команду: ключ - команда и причина отказа.
-REJECTION_HINTS = {
-    (hub.Cmd.SET_TOF, hub.AckStatus.UNAVAILABLE): (
-        'the I2C multiplexer of the floor rangefinders does not answer; asking again. '
-        'Board v1.0 and firmware before 3.3 have no rangefinders: see TOF_SENSORS'
-    ),
-    (hub.Cmd.POWER_OFF, hub.AckStatus.UNAVAILABLE): 'it does not see the power board, the power stays on',
-    (hub.Cmd.POWER_OFF, hub.AckStatus.UNKNOWN_COMMAND): 'firmware before 3.4 cannot cut the power',
-}
-LOG_LEVEL_WARNING = 2
 
 
 def _open_uart(port: str, baud: int) -> Optional[Any]:
@@ -148,9 +131,7 @@ class PerceptionBridge(Node):
         self._reported_bad_mode: Optional[str] = None
         self._reported_silent: List[str] = []
         self._rangefinders = self._create_rangefinders()
-        self._reported_estop: Optional[bool] = None
         self._power_cut = PowerCut()
-        self._power_cut_server = self._create_power_cut_server()
         self._start_session()
 
         # ---- Publishers ---------------------------------------------------
@@ -176,6 +157,7 @@ class PerceptionBridge(Node):
             self._health_timer = self.create_timer(
                 self._health_period, self._publish_health
             )
+            self._power_cut.listen(os.getenv('POWER_CUT_PORT', ''), self.get_logger())
 
         self.get_logger().info(
             f'perception_bridge up (port={port} baud={baud} '
@@ -200,23 +182,10 @@ class PerceptionBridge(Node):
         self.get_logger().info(f'floor rangefinders are on: {", ".join(names)}')
         return FloorRangefinders(self, names, time.monotonic(), CameraTilt(self))
 
-    def _create_power_cut_server(self) -> Optional[Any]:
-        """Принимать просьбу снять питание, если ``POWER_CUT_PORT`` назвал порт."""
-        port = os.getenv('POWER_CUT_PORT', '').strip()
-        if not port or self._stub_mode:
-            return None
-        try:
-            return serve_power_cut(self._power_cut, int(port))
-        except (OSError, ValueError) as exc:
-            self.get_logger().error(f'the robot cannot cut its own power: POWER_CUT_PORT={port}: {exc}')
-            return None
-
     def _start_session(self) -> None:
         """Начать обмен с чистого листа: плата новая, вернулась или могла перезагрузиться."""
         self._session = HubSession()
-        self._reported_errors: tuple = ()
-        self._reported_simulation: Optional[bool] = None
-        self._reported_info: Optional[tuple] = None
+        self._journal = HubJournal(self.get_logger())
         self._apply_simulation_parameter()
         if self._rangefinders is not None:
             self._session.desired_tof = self._rangefinders.request
@@ -238,8 +207,8 @@ class PerceptionBridge(Node):
 
         for message in self._session.feed(data or b'', now):
             self._handle(message, now)
-        self._forward_device_notes()
-        self._power_cut.pass_on(self._session if self._session.compatible else None)
+        self._journal.notes(self._session)
+        self._power_cut.pass_on(self._session)
 
         try:
             outgoing = self._session.output(now)
@@ -252,9 +221,9 @@ class PerceptionBridge(Node):
 
     def _handle(self, message: Any, now: float) -> None:
         if isinstance(message, hub.Info):
-            self._report_info(message)
+            self._journal.info(message)
         elif isinstance(message, hub.Status):
-            self._report_status(message)
+            self._journal.status(message)
             self._publish_snapshot(now)
         elif isinstance(message, hub.Tof) and self._rangefinders is not None:
             if self._session.compatible is not False:
@@ -308,73 +277,6 @@ class PerceptionBridge(Node):
         self._start_session()
         self.get_logger().info(f'Sensor UART {self._port} opened; talking to the sensor hub')
 
-    # -----------------------------------------------------------------------
-    # Что плата рассказала о себе
-    # -----------------------------------------------------------------------
-
-    def _report_info(self, info: Any) -> None:
-        # Плата повторяет Info раз в 10 с: в журнал идут первый ответ и перемены, а не каждая копия (#5611).
-        identity = (info.version_text, info.protocol, info.board, info.reset_reason, info.uid)
-        if identity == self._reported_info:
-            return
-        self._reported_info = identity
-        self.get_logger().info(
-            f'sensor hub: firmware {info.version_text}, protocol {info.protocol}, '
-            f'board {info.board}, reset reason {info.reset_reason}, uid {info.uid}'
-        )
-        if info.protocol != hub.PROTOCOL_VERSION:
-            self.get_logger().error(
-                f'sensor hub speaks protocol {info.protocol}, this bridge understands '
-                f'{hub.PROTOCOL_VERSION}: data is not published'
-            )
-
-    def _report_status(self, status: Any) -> None:
-        errors = tuple(hub.error_names(status.errors))
-        if errors != self._reported_errors:
-            self._reported_errors = errors
-            if errors:
-                names = ', '.join(errors)
-                hints = ''.join(
-                    f' ({DEVICE_ERROR_HINTS[name]})' for name in errors if name in DEVICE_ERROR_HINTS
-                )
-                self.get_logger().warning(f'sensor hub errors: {names}{hints}')
-            else:
-                self.get_logger().info('sensor hub errors cleared')
-        if status.simulation != self._reported_simulation:
-            self._reported_simulation = status.simulation
-            if status.simulation:
-                self.get_logger().warning(
-                    'sensor hub is in SIMULATION mode: /sensors/data carries synthetic values'
-                )
-            else:
-                self.get_logger().info('sensor hub reports real sensors')
-        if status.estop != self._reported_estop:
-            self._reported_estop = status.estop
-            if status.estop:
-                self.get_logger().warning('emergency stop button is pressed: the motors have no power')
-            elif status.estop is not None:
-                self.get_logger().info('emergency stop button is released')
-
-    def _forward_device_notes(self) -> None:
-        """Передать в журнал узла то, что плата сказала словами, и отказы на команды."""
-        session = self._session
-        for log in session.pending_logs:
-            if log.level >= LOG_LEVEL_WARNING:
-                self.get_logger().warning(f'sensor hub: {log.text}')
-            else:
-                self.get_logger().info(f'sensor hub: {log.text}')
-        for text in session.pending_texts:
-            self.get_logger().info(f'sensor hub says: {text}')
-        for ack in session.rejected:
-            hint = REJECTION_HINTS.get((ack.command, ack.status))
-            self.get_logger().warning(
-                f'sensor hub rejected command 0x{ack.command:02X} (status {ack.status})'
-                + (f': {hint}' if hint else '')
-            )
-        session.pending_logs.clear()
-        session.pending_texts.clear()
-        session.rejected.clear()
-
     def _apply_simulation_parameter(self) -> None:
         mode = str(self.get_parameter('simulation').value)
         if mode in SIMULATION_MODES:
@@ -412,7 +314,7 @@ class PerceptionBridge(Node):
         bad = session.crc_errors + session.undecodable
         if session.frames == 0 and bad == 0:
             return STATUS_UNKNOWN
-        hard_errors = set(self._reported_errors) - SOFT_DEVICE_ERRORS
+        hard_errors = set(self._journal.errors) - SOFT_DEVICE_ERRORS
         stale = age is None or age > DATA_TIMEOUT
         reasons = [
             session.compatible is False, bad > session.frames, stale, bool(hard_errors), bool(silent)
@@ -442,8 +344,8 @@ class PerceptionBridge(Node):
             'data_age_s': age,
             'fw': None if session.info is None else session.info.version_text,
             'protocol_ok': session.compatible,
-            'simulated': self._reported_simulation,
-            'device_errors': list(self._reported_errors),
+            'simulated': self._journal.simulation,
+            'device_errors': list(self._journal.errors),
             'device_restarts': session.restarts,
             'tof_silent': silent,
             'ts': time.time(),
@@ -465,9 +367,7 @@ class PerceptionBridge(Node):
                 self._health_timer.cancel()
         except Exception:
             pass
-        if self._power_cut_server is not None:
-            self._power_cut_server.shutdown()
-            self._power_cut_server.server_close()
+        self._power_cut.close()
         try:
             if self._uart is not None and not self._stub_mode:
                 self._uart.close()

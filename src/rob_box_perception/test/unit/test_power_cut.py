@@ -1,6 +1,7 @@
 """Просьба снять питание со всего робота: HTTP на своей плате -> команда плате датчиков -> её ответ."""
 
 import json
+import logging
 import threading
 import time
 import urllib.error
@@ -12,7 +13,7 @@ from rob_box_perception import power_cut
 from rob_box_perception.sensor_hub import messages as m
 from rob_box_perception.sensor_hub.session import HubSession
 
-from .sensor_hub.fake_hub import commands_in, FakeHub
+from .sensor_hub.fake_hub import command_types, commands_in, FakeHub
 
 
 class Node:
@@ -21,6 +22,7 @@ class Node:
     def __init__(self, cut, status=m.AckStatus.OK, plugged=True):
         self.cut, self.status, self.plugged = cut, status, plugged
         self.hub, self.session = FakeHub(), HubSession()
+        self.session.feed(self.hub.info(), 0.0)
         self.sent = []
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -57,10 +59,9 @@ def post(url, body):
 def service():
     """Служба на свободном порту: просьбы и её адрес."""
     cut = power_cut.PowerCut()
-    server = power_cut.serve(cut, 0)
-    yield cut, f'http://127.0.0.1:{server.server_address[1]}{power_cut.PATH}'
-    server.shutdown()
-    server.server_close()
+    cut.listen('0', logging.getLogger('power_cut'))
+    yield cut, f'http://127.0.0.1:{cut.server.server_address[1]}{power_cut.PATH}'
+    cut.close()
 
 
 def test_request_reaches_the_board_and_its_answer_comes_back(service):
@@ -106,9 +107,10 @@ def test_without_the_board_the_answer_is_immediate(service):
 
 def test_answer_that_came_too_late_is_not_taken_for_the_next_one():
     cut, session = power_cut.PowerCut(), HubSession()
+    session.feed(FakeHub().info(), 0.0)
     assert cut.ask(76, timeout=0.01)['why'] == 'hub_silent'
     cut.pass_on(session)
-    assert commands_in(session.output(0.0))[-1].type != m.Cmd.POWER_OFF, 'просьба, которую не дождались, снята'
+    assert m.Cmd.POWER_OFF not in command_types(session.output(0.0)), 'просьба, которую не дождались, снята'
     cut.answered(m.Ack(m.Cmd.POWER_OFF, 1, m.AckStatus.OK))
     assert cut.ask(80, timeout=0.01)['why'] == 'hub_silent'
 

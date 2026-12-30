@@ -54,6 +54,24 @@ class PowerCut:
         self._asked: queue.Queue = queue.Queue()
         self._answers: queue.Queue = queue.Queue()
         self._seconds = 0
+        self.server: Optional[ThreadingHTTPServer] = None
+
+    def listen(self, port: str, logger: Any) -> None:
+        """Принимать просьбы на ``127.0.0.1:port`` в своём потоке; порт не назван - не принимать."""
+        if not port:
+            return
+        try:
+            self.server = ThreadingHTTPServer((ADDRESS, int(port)), _handler(self))
+        except (OSError, OverflowError, ValueError) as exc:
+            logger.error(f'the robot cannot cut its own power: POWER_CUT_PORT={port}: {exc}')
+            return
+        threading.Thread(target=self.server.serve_forever, name='power-cut', daemon=True).start()
+
+    def close(self) -> None:
+        """Больше не принимать."""
+        if self.server is not None:
+            self.server.shutdown()
+            self.server.server_close()
 
     def ask(self, seconds: int, timeout: float = ANSWER_TIMEOUT_S) -> Dict[str, Any]:
         """Попросить плату и дождаться её ответа; ``seconds`` 0 - отменить прежнюю просьбу."""
@@ -67,12 +85,12 @@ class PowerCut:
                 return {'cut': False, 'why': HUB_SILENT}
 
     def pass_on(self, session: Optional[HubSession]) -> None:
-        """Отдать просьбу плате датчиков; ``session`` ``None`` - платы нет."""
+        """Отдать просьбу плате датчиков; ``session`` ``None`` - порт закрыт, платы нет."""
         try:
             seconds = self._asked.get_nowait()
         except queue.Empty:
             return
-        if session is None:
+        if session is None or not session.compatible:
             self._answers.put({'cut': False, 'why': NO_HUB})
             return
         self._seconds = seconds
@@ -120,10 +138,3 @@ def _handler(power_cut: PowerCut) -> type:
             """Не писать каждый запрос в журнал: о просьбе скажет сама плата."""
 
     return Handler
-
-
-def serve(power_cut: PowerCut, port: int) -> ThreadingHTTPServer:
-    """Принимать просьбы на ``127.0.0.1:port`` в своём потоке. Порт занят - ``OSError``."""
-    server = ThreadingHTTPServer((ADDRESS, port), _handler(power_cut))
-    threading.Thread(target=server.serve_forever, name='power-cut', daemon=True).start()
-    return server
