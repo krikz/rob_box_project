@@ -5,10 +5,12 @@
 шлёт. Одинокий кадр с лицом — ошибка детектора в темноте, а не человек (ночь на 26.12.2026).
 """
 
+from pathlib import Path
+
 import pytest
 
 from rob_box_animations.face.states import SCENES
-from rob_box_animations.face_director import FaceDirector
+from rob_box_animations.face_director import RADIO_SPEECH, FaceDirector
 from rob_box_dialog.knowledge import SOCIAL_SLEEP_AFTER_S
 
 T0 = 1_800_000_000.0
@@ -78,6 +80,29 @@ def test_a_face_or_a_voice_wakes_then_the_ordinary_face():
     assert d.choose(later + SOCIAL_SLEEP_AFTER_S)[0] == 'sleep'
     d.note_someone(later + SOCIAL_SLEEP_AFTER_S + 1)
     assert d.choose(later + SOCIAL_SLEEP_AFTER_S + 1)[0] == 'wakeup'
+
+
+def test_a_person_on_the_radio_wakes_the_face_and_moves_its_lips():
+    """Динамиком робота говорит человек из шлема: у робота никого, а лицо спать не должно."""
+    now = T0 + 8 + SOCIAL_SLEEP_AFTER_S
+    d = _quiet(T0 + 8)
+    assert d.choose(now)[0] == 'sleep'
+    d.on_envelope(f'{RADIO_SPEECH}-1', now + 0.15, 40, [0.3] * 100, [1] * 100, now)
+    assert d.choose(now)[0] == 'talk'  # без сцены пробуждения: слова уже звучат
+    assert d.choose(now + 0.5)[1].mouth_level > 0.4
+
+
+def test_a_reply_of_the_robot_itself_is_nobody():
+    """Реплика робота самому себе сон не отодвигает."""
+    now = T0 + 8 + SOCIAL_SLEEP_AFTER_S
+    d = _quiet(T0 + 8)
+    d.on_envelope('s1', now, 40, [0.3] * 100, [1] * 100, now)
+    assert d.choose(now)[0] == 'sleep'
+
+
+def test_the_radio_is_named_as_its_sender_names_it():
+    sender = Path(__file__).resolve().parents[2] / 'rob_box_voice/rob_box_voice/core/radio_mouth.py'
+    assert f'\nSPEECH_ID = "{RADIO_SPEECH}"\n' in sender.read_text(encoding='utf-8')
 
 
 @pytest.mark.parametrize("frames", [

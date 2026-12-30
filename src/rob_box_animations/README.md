@@ -36,7 +36,7 @@ rob_box_animations/
 
 | Вход | Что делает |
 |---|---|
-| `/voice/speech/envelope` | губы и игра глаз по огибающей настоящего TTS: громкость и гласная (`vowel_hint`) |
+| `/voice/speech/envelope` | губы и игра глаз по огибающей голоса: громкость и гласная (`vowel_hint`). Шлют `tts_node` и рация (`sound_node`, `speech_id` начинается с `radio`): говорит человек, и лицо от него просыпается |
 | `/voice/speech/event` | «говорит», пока звучит реплика любого агента (`started` … `finished`, хвост 0,6 с между репликами); `cancelled` — рот закрыт сразу |
 | `/audio/direction` + `/audio/vad` | взгляд на говорящего, пока VAD слышит речь (+ 8 с) |
 | `/voice/music/state` | сцена музыки по темпу; кивок в долю: `dj.beat_at` — когда слышна первая доля, дальше по `dj.bpm`, у записи — по списку `dj.beats_ms`; хор — губы по `dj.choir_levels` и `dj.choir_vowels` |

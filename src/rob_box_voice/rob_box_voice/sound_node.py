@@ -3,6 +3,7 @@
 SoundNode - воспроизведение звуковых эффектов
 Подписывается: /voice/sound/trigger (String JSON {sound, request_id}, тул play_sound), /voice/expression/request (earcon рефлексов)
 Публикует: /voice/sound/event (SoundEvent), /voice/expression/event (ExpressionEvent)
+Рация: /avatar/voice_in (голос человека из шлема и Telegram) → динамик и /voice/speech/envelope (рот лица)
 
 На каждый запрос звука - событие: started, затем finished, либо skipped{busy|voice_stream|not_found|error}.
 Молчаливого пропуска нет (ADR-0150 §5.5.2, V33, PR-3b #3690).
@@ -26,11 +27,13 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import String
 
 from rob_box_dialog import expression
-from rob_box_dialog_msgs.msg import ExpressionEvent, ExpressionRequest, SessionState, SoundEvent
+from rob_box_dialog_msgs.msg import ExpressionEvent, ExpressionRequest, SessionState, SoundEvent, SpeechEnvelope
 from rob_box_mcp_tools.chimera_package import package_dir as chimera_package_dir
 from rob_box_mcp_tools.chimera_package import verified_clip
 
 from .audio_playback_manager import AudioPlaybackManager
+from .core.envelope import FRAME_MS
+from .core.radio_mouth import RadioMouth
 from .core.sound_answer import (
     CLIP_DIR_PARAM,
     MANIFEST_PARAM,
@@ -54,6 +57,14 @@ from .utils.audio_utils import find_respeaker_device_sounddevice
 # Рация (voice passthrough): тишина дольше этого порога (сек) закрывает
 # голосовой stream (план P1, Task 1.2, решение D7).
 VOICE_SILENCE_TIMEOUT = 0.3
+VOICE_RATE = 16000
+#: Тишина перед первым куском рации — запас: столько Wi-Fi может запоздать без щелчка, и губам лица есть что читать
+#: вперёд (:mod:`.core.radio_mouth`). Без неё карта сама начинает с 64 мс. Больше нельзя: в очередь на роботе входит
+#: 128 мс, и запись стала бы ждать места.
+VOICE_PREFILL_S = 0.09
+#: Путь звука от очереди вывода до динамика. Озвучку слышно через 176 мс после ``play_audio``, 128 из них — буфер
+#: вывода (docs/research/2026-12-29-when-the-robot-is-heard.md).
+VOICE_OUTPUT_TAIL_S = 0.048
 
 
 def abort_chimera(node, data: str) -> None:
@@ -224,6 +235,8 @@ class SoundNode(SoundRequestsMixin, Node):
         # Состояние голосового стрима (Task 1.2)
         self._voice_stream = None  # sd.OutputStream во время голоса оператора
         self._voice_last_activity = 0.0  # monotonic timestamp последнего чанка
+        self._voice_room = 0  # сколько отсчётов помещается в пустую очередь вывода
+        self._radio_mouth = RadioMouth(VOICE_RATE)  # рот лица под голос оператора
         # Таймер: закрыть стрим при тишине (проверка каждый VOICE_SILENCE_TIMEOUT).
         self.create_timer(VOICE_SILENCE_TIMEOUT, self._voice_stream_watchdog)
 
@@ -231,6 +244,7 @@ class SoundNode(SoundRequestsMixin, Node):
         # только нода диалога v1 (удалена в #3711), вторую — никто (лицо рисует face_node процедурно, #3732).
         self.sound_event_pub = self.create_publisher(SoundEvent, "/voice/sound/event", 10)
         self.expression_event_pub = self.create_publisher(ExpressionEvent, "/voice/expression/event", 10)
+        self.envelope_pub = self.create_publisher(SpeechEnvelope, "/voice/speech/envelope", 10)
 
         # Инициализация аудио устройства
         self.device_index = None
@@ -383,17 +397,38 @@ class SoundNode(SoundRequestsMixin, Node):
         except Exception as e:  # noqa: BLE001
             self.get_logger().error(f"❌ voice_in: ошибка записи в stream: {e}")
             self._close_voice_stream()
+            return
+        self._move_lips(chunk, stream)
+
+    def _move_lips(self, chunk, stream):
+        """Рот лица под только что отданный кусок рации. Сбой губ голос не рвёт."""
+        try:
+            queued = max(chunk.size, self._voice_room - int(stream.write_available))  # вместе с этим куском
+            sounds_at = time.time() + (queued - chunk.size) / VOICE_RATE + VOICE_OUTPUT_TAIL_S
+            shape = self._radio_mouth.feed(chunk, sounds_at)
+            if shape is None:
+                return
+            envelope = SpeechEnvelope()
+            envelope.speech_id, envelope.frame_ms = shape.speech_id, FRAME_MS
+            envelope.t0.sec, envelope.t0.nanosec = divmod(int(shape.t0 * 1e9), 1_000_000_000)
+            envelope.levels, envelope.vowel_hint = shape.levels, shape.vowels
+            self.envelope_pub.publish(envelope)
+        except Exception as e:  # noqa: BLE001
+            self.get_logger().warning(f"⚠️ губы под рацию: {type(e).__name__}: {e}", throttle_duration_sec=10.0)
 
     def _open_voice_stream(self):
-        """Открыть OutputStream для голоса (16 kHz, stereo int16)."""
+        """Открыть OutputStream для голоса (16 kHz, stereo int16) и положить в него запас тишины."""
         try:
             self._voice_stream = sd.OutputStream(
-                samplerate=16000,
+                samplerate=VOICE_RATE,
                 channels=2,
                 dtype="int16",
                 device=self.device_index,
             )
             self._voice_stream.start()
+            self._voice_room = int(self._voice_stream.write_available)
+            self._voice_stream.write(np.zeros((int(VOICE_PREFILL_S * VOICE_RATE), 2), dtype=np.int16))
+            self._radio_mouth.begin()
             self._voice_last_activity = time.monotonic()
             self.get_logger().info("🎙️ Voice passthrough stream открыт (16k stereo int16)")
         except Exception as e:  # noqa: BLE001
