@@ -287,6 +287,7 @@ def test_snapshot_from_full_state():
         'uptime_s': 5.0,
         'simulated': True,
         'hub_present': False,
+        'estop': None,
         'errors': ['fan1_stalled'],
         'chip_temp_c': 31.2,
         'temps_c': [25.5, None, None, None, None, None, None, 40.0],
@@ -308,6 +309,16 @@ def test_snapshot_from_full_state():
         'charging': True,
     }
     json.dumps(snapshot)
+
+
+def test_emergency_stop_is_known_only_while_the_power_board_is_seen():
+    hub = FakeHub()
+    session = HubSession()
+    seen = []
+    for flags in (0, m.FLAG_ESTOP, m.FLAG_POWER_BOARD, m.FLAG_POWER_BOARD | m.FLAG_ESTOP):
+        session.feed(hub.status(flags=flags), 1.0)
+        seen.append(build_snapshot(session, seq=1, wall_time=0.0, now=1.0)['estop'])
+    assert seen == [None, None, False, True]
 
 
 def test_nearest_distance_skips_zones_without_one():

@@ -13,6 +13,9 @@ perception_bridge.py - мост платы датчиков робота в ROS 
 Дальномеры включает переменная ``TOF_SENSORS`` (``0`` | ``2`` | ``4`` | ``8`` - сколько их стоит): мост просит
 плату их опрашивать. По умолчанию выключены.
 
+Переменная ``POWER_CUT_PORT`` включает приём просьбы «снять питание со всего робота» (``power_cut``): так робот,
+которому сказали «выключайся», обесточивает себя, когда его компьютеры погасли.
+
 Порт задают переменные ``SENSOR_UART_PORT`` и ``SENSOR_UART_BAUD``. Порт назван, а платы нет -
 мост ждёт её: раз в секунду пробует открыть порт и начинает обмен, когда плата появилась. Так же
 он переживает перетыкание: пропавший порт закрывает и ждёт снова. Порт не назван и порта по
@@ -33,6 +36,7 @@ import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rob_box_perception.sensor_hub import messages as hub
+from rob_box_perception.power_cut import PowerCut, serve as serve_power_cut
 from rob_box_perception.ros_exit import shutdown_rclpy
 from rob_box_perception.sensor_hub.session import HubSession
 from rob_box_perception.sensor_hub.snapshot import build_snapshot
@@ -53,14 +57,15 @@ STATUS_HEALTHY = 'HEALTHY'
 STATUS_DEGRADED = 'DEGRADED'
 STATUS_UNKNOWN = 'UNKNOWN'
 SIMULATION_MODES = {'keep': None, 'on': True, 'off': False}
-#: Ошибки платы, которые не делают данные негодными: потери на линии и память о прошлом сбое.
-SOFT_DEVICE_ERRORS = frozenset({'tx_dropped', 'rx_errors', 'watchdog_reset'})
+#: Ошибки платы, которые не делают данные негодными: потери на линии, память о прошлом сбое, неснятое питание.
+SOFT_DEVICE_ERRORS = frozenset({'tx_dropped', 'rx_errors', 'watchdog_reset', 'power_off'})
 #: Что делать с ошибкой платы, когда по одному имени этого не понять.
 DEVICE_ERROR_HINTS = {
     'adc_reference': (
         'the ADC has no reference voltage, voltages and chip temperature are not measured: '
         'solder the VREF jumper on the YD-RP2040 module'
     ),
+    'power_off': 'asked to cut the power, but the 12 V of the power board is still here',
 }
 #: То же про отказ на команду: ключ - команда и причина отказа.
 REJECTION_HINTS = {
@@ -68,6 +73,8 @@ REJECTION_HINTS = {
         'the I2C multiplexer of the floor rangefinders does not answer; asking again. '
         'Board v1.0 and firmware before 3.3 have no rangefinders: see TOF_SENSORS'
     ),
+    (hub.Cmd.POWER_OFF, hub.AckStatus.UNAVAILABLE): 'it does not see the power board, the power stays on',
+    (hub.Cmd.POWER_OFF, hub.AckStatus.UNKNOWN_COMMAND): 'firmware before 3.4 cannot cut the power',
 }
 LOG_LEVEL_WARNING = 2
 
@@ -141,6 +148,9 @@ class PerceptionBridge(Node):
         self._reported_bad_mode: Optional[str] = None
         self._reported_silent: List[str] = []
         self._rangefinders = self._create_rangefinders()
+        self._reported_estop: Optional[bool] = None
+        self._power_cut = PowerCut()
+        self._power_cut_server = self._create_power_cut_server()
         self._start_session()
 
         # ---- Publishers ---------------------------------------------------
@@ -190,6 +200,17 @@ class PerceptionBridge(Node):
         self.get_logger().info(f'floor rangefinders are on: {", ".join(names)}')
         return FloorRangefinders(self, names, time.monotonic(), CameraTilt(self))
 
+    def _create_power_cut_server(self) -> Optional[Any]:
+        """Принимать просьбу снять питание, если ``POWER_CUT_PORT`` назвал порт."""
+        port = os.getenv('POWER_CUT_PORT', '').strip()
+        if not port or self._stub_mode:
+            return None
+        try:
+            return serve_power_cut(self._power_cut, int(port))
+        except (OSError, ValueError) as exc:
+            self.get_logger().error(f'the robot cannot cut its own power: POWER_CUT_PORT={port}: {exc}')
+            return None
+
     def _start_session(self) -> None:
         """Начать обмен с чистого листа: плата новая, вернулась или могла перезагрузиться."""
         self._session = HubSession()
@@ -206,6 +227,7 @@ class PerceptionBridge(Node):
 
     def _read_sensors(self) -> None:
         if self._uart is None:
+            self._power_cut.pass_on(None)
             return
         now = time.monotonic()
         try:
@@ -217,6 +239,7 @@ class PerceptionBridge(Node):
         for message in self._session.feed(data or b'', now):
             self._handle(message, now)
         self._forward_device_notes()
+        self._power_cut.pass_on(self._session if self._session.compatible else None)
 
         try:
             outgoing = self._session.output(now)
@@ -236,6 +259,8 @@ class PerceptionBridge(Node):
         elif isinstance(message, hub.Tof) and self._rangefinders is not None:
             if self._session.compatible is not False:
                 self._rangefinders.publish(message, now)
+        elif isinstance(message, hub.Ack) and message.command == hub.Cmd.POWER_OFF:
+            self._power_cut.answered(message)
 
     def _publish_snapshot(self, now: float) -> None:
         if self._session.compatible is False:
@@ -323,6 +348,12 @@ class PerceptionBridge(Node):
                 )
             else:
                 self.get_logger().info('sensor hub reports real sensors')
+        if status.estop != self._reported_estop:
+            self._reported_estop = status.estop
+            if status.estop:
+                self.get_logger().warning('emergency stop button is pressed: the motors have no power')
+            elif status.estop is not None:
+                self.get_logger().info('emergency stop button is released')
 
     def _forward_device_notes(self) -> None:
         """Передать в журнал узла то, что плата сказала словами, и отказы на команды."""
@@ -434,6 +465,9 @@ class PerceptionBridge(Node):
                 self._health_timer.cancel()
         except Exception:
             pass
+        if self._power_cut_server is not None:
+            self._power_cut_server.shutdown()
+            self._power_cut_server.server_close()
         try:
             if self._uart is not None and not self._stub_mode:
                 self._uart.close()

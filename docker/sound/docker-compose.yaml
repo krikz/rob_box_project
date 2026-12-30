@@ -646,6 +646,8 @@ services:
       # Дальномеры у пола (#6972): 2 | 4 | 8 - мост включает их на плате и отдаёт их облака, 0 - плату не трогает.
       # Число - в .env, то же, что в docker/main/.env: там по нему стоят звенья датчиков и читают облака карты.
       - TOF_SENSORS=${TOF_SENSORS:-0}
+      # Просьба снять питание со всего робота, только 127.0.0.1: её шлёт health-agent (power_cut.py).
+      - POWER_CUT_PORT=9109
       - *stop-process-group  # SIGINT всей группе: обёртке `ros2 run` и узлу
     volumes:
       - /dev:/dev:ro
@@ -731,6 +733,8 @@ services:
       - HEALTH_AGENT_PROJECT=sound  # имя compose-проекта этой Pi: чужие контейнеры в снимок не попадают
       # Чистое выключение робота (board_power.py): файл-просьба погасить плату, её исполняет хост.
       - HEALTH_AGENT_POWER_FILE=/run/robbox/power-off
+      # Когда платы погасли, питание снимает плата питания: просьбу ей передаёт sensor-bridge.
+      - HEALTH_AGENT_POWER_CUT_URL=http://127.0.0.1:9109/power_cut
     volumes:
       - ../common/scripts:/ros_scripts:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro

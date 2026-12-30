@@ -26,6 +26,7 @@ SOC_UNKNOWN = 0xFF
 TOF_NO_DATA = 0
 TOF_NO_TARGET = 0xFFFF
 REBOOT_KEY = 0xB007
+POWER_OFF_KEY = 0x0FF0
 ALL_FANS = 0xFF
 
 
@@ -61,6 +62,7 @@ class Cmd(IntEnum):
     SET_SIM = 0x88
     SET_LED = 0x89
     REBOOT = 0x8A
+    POWER_OFF = 0x8B
 
 
 class AckStatus(IntEnum):
@@ -90,6 +92,7 @@ CAP_LOAD = 1 << 3
 CAP_TOF = 1 << 4
 CAP_SIMULATION = 1 << 5
 CAP_STATUS_LED = 1 << 6
+CAP_POWER_BOARD = 1 << 7
 
 # Status.flags
 FLAG_SIMULATION = 1 << 0
@@ -100,6 +103,9 @@ FLAG_DOCKED = 1 << 4
 FLAG_CHARGING = 1 << 5
 FLAG_TOF_ACTIVE = 1 << 6
 FLAG_FAN_MANUAL = 1 << 7
+FLAG_POWER_BOARD = 1 << 8
+FLAG_ESTOP = 1 << 9
+FLAG_POWER_OFF = 1 << 10
 
 # Status.errors
 ERR_TEMP_MUX = 1 << 0
@@ -113,6 +119,7 @@ ERR_RX_ERRORS = 1 << 7
 ERR_WATCHDOG_RESET = 1 << 8
 ERR_ADC_REFERENCE = 1 << 9
 ERR_TOF_SENSOR = 1 << 10
+ERR_POWER_OFF = 1 << 11
 
 ERROR_NAMES = {
     ERR_TEMP_MUX: 'temp_mux',
@@ -126,6 +133,7 @@ ERROR_NAMES = {
     ERR_WATCHDOG_RESET: 'watchdog_reset',
     ERR_ADC_REFERENCE: 'adc_reference',
     ERR_TOF_SENSOR: 'tof_sensor',
+    ERR_POWER_OFF: 'power_off',
 }
 
 
@@ -172,6 +180,16 @@ class Status:
     @property
     def hub_present(self) -> bool:
         return bool(self.flags & FLAG_HUB_PRESENT)
+
+    @property
+    def estop(self) -> Optional[bool]:
+        """Аварийный грибок нажат; ``None`` - неизвестно: платы питания не видно."""
+        return bool(self.flags & FLAG_ESTOP) if self.flags & FLAG_POWER_BOARD else None
+
+    @property
+    def power_off_pending(self) -> bool:
+        """Питание скоро снимут: идёт отсчёт или сигнал плате питания."""
+        return bool(self.flags & FLAG_POWER_OFF)
 
 
 @dataclass(frozen=True)
@@ -446,3 +464,18 @@ def cmd_set_led(red: int, green: int, blue: int, manual: bool = True) -> Tuple[i
 
 def cmd_reboot(to_bootloader: bool = False) -> Tuple[int, bytes]:
     return Cmd.REBOOT, struct.pack('<BH', 1 if to_bootloader else 0, REBOOT_KEY)
+
+
+def cmd_power_off(seconds: int) -> Tuple[int, bytes]:
+    """Снять питание со всего робота через ``seconds`` (1..255).
+
+    Плата досчитает и без хоста: за это время платы робота должны успеть выключиться сами. ``Ack``
+    ``UNAVAILABLE`` - платы питания не видно.
+    """
+    if not 1 <= seconds <= 255:
+        raise ValueError(f'секунд от 1 до 255, а не {seconds}')
+    return Cmd.POWER_OFF, struct.pack('<BH', seconds, POWER_OFF_KEY)
+
+
+def cmd_cancel_power_off() -> Tuple[int, bytes]:
+    return Cmd.POWER_OFF, struct.pack('<BH', 0, POWER_OFF_KEY)

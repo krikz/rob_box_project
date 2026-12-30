@@ -82,6 +82,7 @@ def build_snapshot(session: HubSession, seq: int, wall_time: float, now: float) 
         'uptime_s': None if status is None else round(status.uptime_ms / 1000.0, 3),
         'simulated': None if status is None else status.simulation,
         'hub_present': None if status is None else status.hub_present,
+        'estop': None if status is None else status.estop,
         'errors': [] if status is None else m.error_names(status.errors),
         'chip_temp_c': None if status is None else status.chip_temp_c,
         'temps_c': None if temps is None else list(temps.temps_c),

@@ -13,7 +13,8 @@ test_perception_bridge.py — Integration tests for PerceptionBridge.
 3. что мост сам отправляет плате: «представься», «я жив», просьбу об имитации;
 4. битые данные, чужая версия протокола, пропавший и вернувшийся порт, ожидание платы;
 5. заглушка без порта, таймеры, темы, завершение;
-6. дальномеры у пола (``TOF_SENSORS``): кадры платы → облака ``/tof/*``, молчащие датчики, отказ платы.
+6. дальномеры у пола (``TOF_SENSORS``): кадры платы → облака ``/tof/*``, молчащие датчики, отказ платы;
+7. плата питания: просьба снять питание (``POWER_CUT_PORT``) доходит до платы датчиков, грибок - в журнал.
 
 The file installs its own minimal ``rclpy`` / ``std_msgs`` shim when the
 ROS2 runtime is absent, mirroring the pattern used by
@@ -24,6 +25,7 @@ that may or may not have ROS2 installed.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 import os
@@ -33,6 +35,7 @@ import types as _types
 from typing import Any, Callable, Dict, List, Sequence
 import unittest
 from unittest.mock import MagicMock, patch
+from urllib.request import Request, urlopen
 
 
 # ── rclpy / std_msgs shim ────────────────────────────────────────────────
@@ -286,7 +289,7 @@ class _BridgeCase(unittest.TestCase):
 
     def setUp(self) -> None:
         for name in (
-            'SENSOR_UART_PORT', 'SENSOR_UART_BAUD', 'SENSOR_HUB_SIMULATE', 'TOF_SENSORS',
+            'SENSOR_UART_PORT', 'SENSOR_UART_BAUD', 'SENSOR_HUB_SIMULATE', 'TOF_SENSORS', 'POWER_CUT_PORT',
         ):
             os.environ.pop(name, None)
         if self.tof_sensors is not None:
@@ -959,6 +962,79 @@ class TestFloorRangefinders(_BridgeCase):
             names = tof_zones.sensors_of(setting)
             waiting = tof_clouds.FloorRangefinders(self.node, names, 0.0)
             self.assertEqual(waiting.silent(last_started), [], f'датчиков {setting}: ещё запускаются')
+
+
+# ── Плата питания ────────────────────────────────────────────────────────
+
+
+class TestPowerBoard(_BridgeCase):
+    """Просьба снять питание со всего робота и аварийный грибок."""
+
+    def _ask(self, seconds: int, status: int) -> Dict[str, Any]:
+        """Попросить мост снять питание; ``status`` - чем ответит плата датчиков."""
+        with ThreadPoolExecutor(max_workers=1) as asker:
+            answer = asker.submit(self.node._power_cut.ask, seconds, 5.0)
+            while not answer.done():
+                self._tick()
+                for frame in commands_in(self.port.take_written()):
+                    if frame.type == m.Cmd.POWER_OFF:
+                        self.assertEqual(frame.payload, m.cmd_power_off(seconds)[1])
+                        self._tick(self.hub.ack(frame.type, frame.seq, status))
+            return answer.result()
+
+    def test_request_to_cut_the_power_reaches_the_board(self) -> None:
+        self._tick(self.hub.info(version=(3, 4, 0)), self.hub.status())
+        self.assertEqual(self._ask(76, m.AckStatus.OK), {'cut': True})
+        self.assertFalse([text for text in self._logged('warning') if 'rejected' in text])
+
+    def test_refusal_of_the_board_is_answered_and_explained_in_the_log(self) -> None:
+        self._tick(self.hub.info(), self.hub.status())
+        for status, why, words in (
+            (m.AckStatus.UNKNOWN_COMMAND, 'old_firmware', 'firmware before 3.4'),
+            (m.AckStatus.UNAVAILABLE, 'no_power_board', 'does not see the power board'),
+        ):
+            self.assertEqual(self._ask(76, status), {'cut': False, 'why': why})
+            self.assertIn(words, self._logged('warning')[-1])
+
+    def test_board_of_another_protocol_is_not_asked(self) -> None:
+        self._tick(self.hub.info(protocol=2))
+        self.assertEqual(self._ask(76, m.AckStatus.OK), {'cut': False, 'why': 'no_hub'})
+
+    def test_service_works_while_the_bridge_waits_for_the_board(self) -> None:
+        with patch.dict(os.environ, {'SENSOR_UART_PORT': '/nowhere/sensor_hub', 'POWER_CUT_PORT': '0'}):
+            node = PerceptionBridge()
+        try:
+            host, port = node._power_cut_server.server_address
+            self.assertEqual(host, '127.0.0.1')
+            request = Request(f'http://{host}:{port}/power_cut', data=b'{"after_s": 76}')
+            with ThreadPoolExecutor(max_workers=1) as asker:
+                reply = asker.submit(lambda: json.loads(urlopen(request, timeout=5).read()))
+                while not reply.done():
+                    node._read_sensors()
+            self.assertEqual(reply.result(), {'cut': False, 'why': 'no_hub'})
+        finally:
+            node.destroy_node()
+
+    def test_service_is_off_by_default_and_a_bad_port_does_not_stop_the_bridge(self) -> None:
+        for port in ('', 'power'):
+            with patch.dict(os.environ, {'SENSOR_UART_PORT': '/nowhere/sensor_hub', 'POWER_CUT_PORT': port}):
+                node = PerceptionBridge()
+            self.assertIsNone(node._power_cut_server)
+            self.assertEqual(node.get_logger().error.called, bool(port))
+            node.destroy_node()
+
+    def test_emergency_stop_is_logged_on_change(self) -> None:
+        released, pressed = m.FLAG_POWER_BOARD, m.FLAG_POWER_BOARD | m.FLAG_ESTOP
+        for second, flags in enumerate((0, released, pressed, pressed, released), 1):
+            self._tick(self.hub.status(uptime_ms=second * 1000, flags=flags))
+        self.assertEqual([snapshot['estop'] for snapshot in self._published()], [None, False, True, True, False])
+        self.assertEqual(len([text for text in self._logged('warning') if 'button is pressed' in text]), 1)
+        self.assertEqual(len([text for text in self._logged('info') if 'button is released' in text]), 2)
+
+    def test_power_that_was_not_cut_does_not_spoil_the_data(self) -> None:
+        self._tick(self.hub.info(), self.hub.status(errors=m.ERR_POWER_OFF))
+        self.assertEqual(self._health()['status'], STATUS_HEALTHY)
+        self.assertIn('12 V of the power board is still here', self._logged('warning')[-1])
 
 
 if __name__ == '__main__':

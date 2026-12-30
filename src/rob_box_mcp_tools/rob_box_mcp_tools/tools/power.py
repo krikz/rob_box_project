@@ -2,8 +2,8 @@
 """power.py - «робот, выключайся»: робот встаёт, прощается и гасит свои платы чисто (#5396).
 
 Гасит не этот процесс. Тул просит агента здоровья своей платы (``docker/common/scripts/health/board_power.py``),
-агент передаёт просьбу остальным, а на хосте каждой платы её исполняет юнит. Порядок целиком -
-``docs/runbooks/power-off.md``.
+агент передаёт просьбу остальным, а на хосте каждой платы её исполняет юнит. Есть у робота плата питания - потом
+она снимет и питание. Порядок целиком - ``docs/runbooks/power-off.md``.
 
 Включить робота потом можно только кнопкой. Поэтому без ``confirm`` тул лишь спрашивает (:data:`NEEDS_CONFIRMATION`),
 «да» исполняет код ядра тем же вызовом с ``confirm`` (``knowledge.TOOL_QUESTIONS``), а ``confirm`` от модели ядро
@@ -32,6 +32,8 @@ POWER_OFF_FAILED = "power_off_failed"
 
 QUESTION = "Выключиться совсем? Потом меня включит только кнопка питания. Скажи «да» — выключусь."
 BYE = "Выключаюсь. Через минуту можно нажать кнопку питания. До встречи!"
+#: То же, когда питание робот снимет сам. Кнопка при этом остаётся нажатой: ей нужно два нажатия.
+BYE_CUT = "Выключаюсь, питание сниму сам. Чтобы включить меня, отожми кнопку и нажми снова. До встречи!"
 #: Почему не гаснет: причина отказа агента -> слова человеку.
 REFUSALS = {"hil": "Не выключаюсь: на мне идёт проверка на стенде."}
 AGENT_SILENT = "Сам выключиться не могу: платы меня не слышат. Выключи меня кнопкой."
@@ -39,10 +41,10 @@ AGENT_SILENT = "Сам выключиться не могу: платы меня
 BOARDS = {"main": "главная плата", "vision": "плата зрения", "sound": "плата голоса"}
 
 
-def bye_text(silent: List[str]) -> str:
-    """Прощание; плата не ответила - честно: её погасит только кнопка."""
+def bye_text(silent: List[str], cut: bool = False) -> str:
+    """Прощание; плата не ответила - честно: её погасит только кнопка. ``cut`` - питание снимет сам робот."""
     if not silent:
-        return BYE
+        return BYE_CUT if cut else BYE
     names = " и ".join(BOARDS.get(name, name) for name in silent)
     verb = "не отвечает, её" if len(silent) == 1 else "не отвечают, их"
     return f"Выключаюсь, но {names} {verb} погасит только кнопка питания. Нажми её через минуту. До встречи!"
@@ -130,14 +132,21 @@ class PowerOffTool(MCPTool):
         if self._stop is not None:  # в своём потоке: прощание не ждёт ответа Nav2
             threading.Thread(target=self._stop, name="power-off-stop", daemon=True).start()
         silent = [str(name) for name in answer.get("silent") or []]
-        summary = bye_text(silent)
+        cut = bool(answer.get("cut"))
+        summary = bye_text(silent, cut)
         self.log_info(f"power_off: платы гаснут через {AFTER_S:g} с: {answer}")
         return MCPToolResult(
             success=True,
             message=summary,
-            data={"status": "done", "summary": summary, "off": answer.get("off") or [], "silent": silent},
+            data={
+                "status": "done",
+                "summary": summary,
+                "off": answer.get("off") or [],
+                "silent": silent,
+                "cut": cut,
+            },
         )
 
 
-__all__ = ["AFTER_S", "AGENT_SILENT", "AGENT_URL", "BYE", "NEEDS_CONFIRMATION", "POWER_OFF_FAILED", "PowerOffTool",
-           "QUESTION", "REFUSALS", "ask_agent", "bye_text"]
+__all__ = ["AFTER_S", "AGENT_SILENT", "AGENT_URL", "BYE", "BYE_CUT", "NEEDS_CONFIRMATION", "POWER_OFF_FAILED",
+           "PowerOffTool", "QUESTION", "REFUSALS", "ask_agent", "bye_text"]
