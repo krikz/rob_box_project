@@ -337,8 +337,9 @@ class TelegramNode(Node):
         )
         # Issue #1195 / PR-12a (#3706) — ответ телеграм-агента идёт в чат очередью (``_chat_echo_worker``).
         self._output_sub = _subscribe_replies(self, g)
-        for topic in ("/battery/notice", "/hub/notice"):  # батарея садится; вода, газ, жар, вставший кулер
-            self.create_subscription(String, topic, functools.partial(_tell_owner, self), _RE, callback_group=g)
+        tell_owner = functools.partial(_tell_owner, self)
+        self.create_subscription(String, "/battery/notice", tell_owner, _RE, callback_group=g)  # батарея садится
+        self.create_subscription(String, "/hub/notice", tell_owner, _RE, callback_group=g)  # вода, газ, жар, кулер
         # Кнопки движения: в лестнице twist_mux это 50 (ADR-0081). Кто рулит выше, говорит self.wheel.
         self.cmd_vel_pub = self.create_publisher(Twist, "/cmd_vel_web", _RE)
         self.wheel = WheelLocks(self, Bool, _RE, callback_group=g)
