@@ -16,7 +16,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from rob_box_dialog import knowledge as kn
-from rob_box_mcp_tools.base import MCPToolResult, ToolExecutionType
+from rob_box_mcp_tools.base import MCPToolResult
 from rob_box_mcp_tools.core import action_outcome as ao
 from rob_box_mcp_tools.core import patrol
 from rob_box_mcp_tools.map_pose import MapPose
@@ -97,7 +97,7 @@ def walk(monkeypatch):
 
 def test_it_is_a_long_tool_of_the_personality():
     assert tool_module.PatrolTool.slice.fget(None) == "personality"
-    assert tool_module.PatrolTool.execution_type.fget(None) is ToolExecutionType.LONG
+    assert tool_module.PatrolTool.execution_type.fget(None).value == "long"
 
 
 def test_nearest_place_first_a_full_circle_on_each_and_back(walk):
