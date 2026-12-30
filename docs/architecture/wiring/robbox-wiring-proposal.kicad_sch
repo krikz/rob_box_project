@@ -222,7 +222,7 @@
 						(color 226 245 240 1)
 					)
 				)
-				(text "MIDI на 70 В"
+				(text "MINI на 58 В"
 					(at 15.24 -7.366 0)
 					(effects
 						(font
@@ -3758,7 +3758,7 @@
 					(justify left top)
 				)
 			)
-			(property "Value" "7,5 А"
+			(property "Value" "10 А"
 				(at 12.7 -3.048 0)
 				(show_name no)
 				(do_not_autoplace yes)
@@ -3791,7 +3791,7 @@
 					)
 				)
 			)
-			(property "Description" "7,5 А"
+			(property "Description" "10 А"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace yes)
@@ -7103,7 +7103,7 @@
 				(justify left top)
 			)
 		)
-		(property "Value" "7,5 А"
+		(property "Value" "10 А"
 			(at 215.9 15.748 0)
 			(effects
 				(font
@@ -7130,7 +7130,7 @@
 			)
 			(hide yes)
 		)
-		(property "Description" "7,5 А"
+		(property "Description" "10 А"
 			(at 203.2 12.7 0)
 			(effects
 				(font
