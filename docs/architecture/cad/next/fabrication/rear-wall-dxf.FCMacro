@@ -41,25 +41,45 @@ def edge_entity(edge, layer):
     return entity("ARC", layer, round_part + [(50, begin), (51, end)])
 
 
+def station_entities(document, sheet):
+    """Гнёзда под контакты и магниты станции, если в модели они включены."""
+    lines = []
+    if not document.getObject("StationPads").Suppressed:  # фрезеруют с другой стороны листа, снаружи
+        layer = f"POCKET_{sheet.pad_t.Value:g}_OTHER_SIDE"
+        low = sheet.pad_z.Value - sheet.pad_h.Value / 2
+        high = low + sheet.pad_h.Value
+        for side in (-1, 1):
+            left = side * sheet.pad_y.Value - sheet.pad_w.Value / 2
+            right = left + sheet.pad_w.Value
+            corners = [(left, low), (right, low), (right, high), (left, high)]
+            for (x0, y0), (x1, y1) in zip(corners, corners[1:] + corners[:1]):
+                lines += entity("LINE", layer, [(10, x0), (20, y0), (11, x1), (21, y1)])
+    if not document.getObject("StationMagnets").Suppressed:
+        layer = f"POCKET_{sheet.magnet_h.Value:g}_THIS_SIDE"
+        for side in (-1, 1):
+            centre = [(10, side * sheet.magnet_y.Value), (20, sheet.magnet_z.Value)]
+            lines += entity("CIRCLE", layer, centre + [(40, sheet.magnet_d.Value / 2)])
+    return lines
+
+
 def wall_dxf(document, path):
     """Пишет чертёж и возвращает площадь детали, мм²."""
     sheet = document.getObject("Params")
-    outer_x = -sheet.outer_x.Value
-    outside = [
-        face
-        for face in document.getObject("RearWall").Shape.Faces
-        if abs(face.BoundBox.XMin - outer_x) < 1e-4 and abs(face.BoundBox.XMax - outer_x) < 1e-4
-    ]
-    sheet_face = max(outside, key=lambda face: face.Area)
+    # срез посередине между выборками снаружи и изнутри: в нём только то, что режут насквозь
+    outside, inside = sheet.pad_t.Value, sheet.sheet_t.Value - max(sheet.recess_h.Value, sheet.magnet_h.Value)
+    wires = document.getObject("RearWall").Shape.slice(App.Vector(1, 0, 0), (outside + inside) / 2 - sheet.outer_x.Value)
+    outline = max(wires, key=lambda wire: wire.BoundBox.DiagonalLength)
     lines = ["0", "SECTION", "2", "ENTITIES"]
-    for edge in sheet_face.Edges:
-        lines += edge_entity(edge, "CUT")
+    for wire in wires:
+        for edge in wire.Edges:
+            lines += edge_entity(edge, "CUT")
     for height in (sheet.estop_z.Value, sheet.socket_z.Value):
         circle = [(10, 0.0), (20, height), (40, sheet.recess_d.Value / 2)]
         lines += entity("CIRCLE", f"POCKET_{sheet.recess_h.Value:g}_THIS_SIDE", circle)
+    lines += station_entities(document, sheet)
     lines += ["0", "ENDSEC", "0", "EOF"]
     path.write_bytes(("\r\n".join(lines) + "\r\n").encode("ascii"))
-    return sheet_face.Area
+    return Part.Face(outline).Area - sum(Part.Face(wire).Area for wire in wires if not wire.isSame(outline))
 
 
 if __name__ == "__main__":
