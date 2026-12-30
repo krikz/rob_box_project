@@ -8417,7 +8417,7 @@
 			)
 			(hide yes)
 		)
-		(property "Datasheet" "https://www.schurter.com/en/datasheet/typ_SPT_5x20.pdf"
+		(property "Datasheet" "https://www.lcsc.com/product-detail/C142718.html"
 			(at 50.8 96.52 0)
 			(effects
 				(font
@@ -9610,7 +9610,7 @@
 			)
 			(hide yes)
 		)
-		(property "Datasheet" "https://www.schurter.com/en/datasheet/typ_SPT_5x20.pdf"
+		(property "Datasheet" "https://www.lcsc.com/product-detail/C142718.html"
 			(at 50.8 134.62 0)
 			(effects
 				(font
@@ -14030,7 +14030,7 @@
 				)
 			)
 		)
-		(property "Value" "T2,5A"
+		(property "Value" "T2A"
 			(at 292.1 43.18 90)
 			(effects
 				(font
@@ -14056,7 +14056,7 @@
 			)
 			(hide yes)
 		)
-		(property "MPN" "0001.2508"
+		(property "MPN" "0477002.MXP"
 			(at 292.1 42.418 90)
 			(effects
 				(font
@@ -14065,7 +14065,7 @@
 			)
 			(hide yes)
 		)
-		(property "Manufacturer" "Schurter"
+		(property "Manufacturer" "Littelfuse"
 			(at 292.1 42.418 90)
 			(effects
 				(font
@@ -14074,7 +14074,7 @@
 			)
 			(hide yes)
 		)
-		(property "Datasheet" "https://www.schurter.com/en/datasheet/typ_SPT_5x20.pdf"
+		(property "Datasheet" "https://cdn.promelec.ru/upload/items/2020/06/02/littelfuse_fuse_477_.pdf"
 			(at 292.1 40.64 0)
 			(effects
 				(font
@@ -14092,7 +14092,7 @@
 			)
 			(hide yes)
 		)
-		(property "LCSC" "C3158518"
+		(property "LCSC" ""
 			(at 292.1 40.64 0)
 			(effects
 				(font
@@ -14371,7 +14371,7 @@
 				)
 			)
 		)
-		(property "Value" "T2,5A"
+		(property "Value" "T2A"
 			(at 292.1 60.96 90)
 			(effects
 				(font
@@ -14397,7 +14397,7 @@
 			)
 			(hide yes)
 		)
-		(property "MPN" "0001.2508"
+		(property "MPN" "0477002.MXP"
 			(at 292.1 60.198 90)
 			(effects
 				(font
@@ -14406,7 +14406,7 @@
 			)
 			(hide yes)
 		)
-		(property "Manufacturer" "Schurter"
+		(property "Manufacturer" "Littelfuse"
 			(at 292.1 60.198 90)
 			(effects
 				(font
@@ -14415,7 +14415,7 @@
 			)
 			(hide yes)
 		)
-		(property "Datasheet" "https://www.schurter.com/en/datasheet/typ_SPT_5x20.pdf"
+		(property "Datasheet" "https://cdn.promelec.ru/upload/items/2020/06/02/littelfuse_fuse_477_.pdf"
 			(at 292.1 58.42 0)
 			(effects
 				(font
@@ -14433,7 +14433,7 @@
 			)
 			(hide yes)
 		)
-		(property "LCSC" "C3158518"
+		(property "LCSC" ""
 			(at 292.1 58.42 0)
 			(effects
 				(font
@@ -14712,7 +14712,7 @@
 				)
 			)
 		)
-		(property "Value" "T1A"
+		(property "Value" "T2A"
 			(at 292.1 78.74 90)
 			(effects
 				(font
@@ -14738,7 +14738,7 @@
 			)
 			(hide yes)
 		)
-		(property "MPN" "0001.2504"
+		(property "MPN" "0477002.MXP"
 			(at 292.1 77.978 90)
 			(effects
 				(font
@@ -14747,7 +14747,7 @@
 			)
 			(hide yes)
 		)
-		(property "Manufacturer" "Schurter"
+		(property "Manufacturer" "Littelfuse"
 			(at 292.1 77.978 90)
 			(effects
 				(font
@@ -14756,7 +14756,7 @@
 			)
 			(hide yes)
 		)
-		(property "Datasheet" "https://www.schurter.com/en/datasheet/typ_SPT_5x20.pdf"
+		(property "Datasheet" "https://cdn.promelec.ru/upload/items/2020/06/02/littelfuse_fuse_477_.pdf"
 			(at 292.1 76.2 0)
 			(effects
 				(font
@@ -14774,7 +14774,7 @@
 			)
 			(hide yes)
 		)
-		(property "LCSC" "C1665055"
+		(property "LCSC" ""
 			(at 292.1 76.2 0)
 			(effects
 				(font
@@ -15053,7 +15053,7 @@
 				)
 			)
 		)
-		(property "Value" "T2,5A"
+		(property "Value" "T2A"
 			(at 292.1 96.52 90)
 			(effects
 				(font
@@ -15079,7 +15079,7 @@
 			)
 			(hide yes)
 		)
-		(property "MPN" "0001.2508"
+		(property "MPN" "0477002.MXP"
 			(at 292.1 95.758 90)
 			(effects
 				(font
@@ -15088,7 +15088,7 @@
 			)
 			(hide yes)
 		)
-		(property "Manufacturer" "Schurter"
+		(property "Manufacturer" "Littelfuse"
 			(at 292.1 95.758 90)
 			(effects
 				(font
@@ -15097,7 +15097,7 @@
 			)
 			(hide yes)
 		)
-		(property "Datasheet" "https://www.schurter.com/en/datasheet/typ_SPT_5x20.pdf"
+		(property "Datasheet" "https://cdn.promelec.ru/upload/items/2020/06/02/littelfuse_fuse_477_.pdf"
 			(at 292.1 93.98 0)
 			(effects
 				(font
@@ -15115,7 +15115,7 @@
 			)
 			(hide yes)
 		)
-		(property "LCSC" "C3158518"
+		(property "LCSC" ""
 			(at 292.1 93.98 0)
 			(effects
 				(font
@@ -15394,7 +15394,7 @@
 				)
 			)
 		)
-		(property "Value" "T2,5A"
+		(property "Value" "T2A"
 			(at 292.1 114.3 90)
 			(effects
 				(font
@@ -15420,7 +15420,7 @@
 			)
 			(hide yes)
 		)
-		(property "MPN" "0001.2508"
+		(property "MPN" "0477002.MXP"
 			(at 292.1 113.538 90)
 			(effects
 				(font
@@ -15429,7 +15429,7 @@
 			)
 			(hide yes)
 		)
-		(property "Manufacturer" "Schurter"
+		(property "Manufacturer" "Littelfuse"
 			(at 292.1 113.538 90)
 			(effects
 				(font
@@ -15438,7 +15438,7 @@
 			)
 			(hide yes)
 		)
-		(property "Datasheet" "https://www.schurter.com/en/datasheet/typ_SPT_5x20.pdf"
+		(property "Datasheet" "https://cdn.promelec.ru/upload/items/2020/06/02/littelfuse_fuse_477_.pdf"
 			(at 292.1 111.76 0)
 			(effects
 				(font
@@ -15456,7 +15456,7 @@
 			)
 			(hide yes)
 		)
-		(property "LCSC" "C3158518"
+		(property "LCSC" ""
 			(at 292.1 111.76 0)
 			(effects
 				(font
@@ -15735,7 +15735,7 @@
 				)
 			)
 		)
-		(property "Value" "T2,5A"
+		(property "Value" "T2A"
 			(at 292.1 132.08 90)
 			(effects
 				(font
@@ -15761,7 +15761,7 @@
 			)
 			(hide yes)
 		)
-		(property "MPN" "0001.2508"
+		(property "MPN" "0477002.MXP"
 			(at 292.1 131.318 90)
 			(effects
 				(font
@@ -15770,7 +15770,7 @@
 			)
 			(hide yes)
 		)
-		(property "Manufacturer" "Schurter"
+		(property "Manufacturer" "Littelfuse"
 			(at 292.1 131.318 90)
 			(effects
 				(font
@@ -15779,7 +15779,7 @@
 			)
 			(hide yes)
 		)
-		(property "Datasheet" "https://www.schurter.com/en/datasheet/typ_SPT_5x20.pdf"
+		(property "Datasheet" "https://cdn.promelec.ru/upload/items/2020/06/02/littelfuse_fuse_477_.pdf"
 			(at 292.1 129.54 0)
 			(effects
 				(font
@@ -15797,7 +15797,7 @@
 			)
 			(hide yes)
 		)
-		(property "LCSC" "C3158518"
+		(property "LCSC" ""
 			(at 292.1 129.54 0)
 			(effects
 				(font
@@ -22513,7 +22513,7 @@
 		)
 		(uuid "a1475f46-b968-4f51-8b65-9fd0af9515e0")
 	)
-	(text "7. Предохранители 5x20 керамические: F1, F2 - Littelfuse 215, остальные Schurter SPT. Держатель BLX-A с крышкой. В F3-F8 не ставить больше T2,5A: ключ Q1 не переживёт замыкания."
+	(text "7. Предохранители 5x20 керамические: F1, F2 - Littelfuse 215, F3-F8 - Littelfuse 477 на 2 А. Держатель BLX-A с крышкой. В F3-F8 не ставить больше 2 А: ключ Q1 не переживёт замыкания."
 		(exclude_from_sim no)
 		(at 15.24 275.59 0)
 		(effects

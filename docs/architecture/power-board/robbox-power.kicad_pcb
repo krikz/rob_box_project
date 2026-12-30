@@ -110,7 +110,7 @@
 				)
 			)
 		)
-		(property "Value" "T2,5A"
+		(property "Value" "T2A"
 			(at 11.25 6 90)
 			(layer "F.Fab")
 			(uuid "9bc3d24c-b2b2-44f7-b070-ed539686a309")
@@ -121,7 +121,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://www.schurter.com/en/datasheet/typ_SPT_5x20.pdf"
+		(property "Datasheet" "https://cdn.promelec.ru/upload/items/2020/06/02/littelfuse_fuse_477_.pdf"
 			(at 0 0 90)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -159,7 +159,7 @@
 				)
 			)
 		)
-		(property "MPN" "0001.2508"
+		(property "MPN" "0477002.MXP"
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
@@ -171,7 +171,7 @@
 				)
 			)
 		)
-		(property "Manufacturer" "Schurter"
+		(property "Manufacturer" "Littelfuse"
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
@@ -183,7 +183,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C3158518"
+		(property "LCSC" ""
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
@@ -1759,7 +1759,7 @@
 				)
 			)
 		)
-		(property "Value" "T2,5A"
+		(property "Value" "T2A"
 			(at 11.25 6 90)
 			(layer "F.Fab")
 			(uuid "5388c6c4-a7ab-4a58-9662-1a1eb983b5d3")
@@ -1770,7 +1770,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://www.schurter.com/en/datasheet/typ_SPT_5x20.pdf"
+		(property "Datasheet" "https://cdn.promelec.ru/upload/items/2020/06/02/littelfuse_fuse_477_.pdf"
 			(at 0 0 90)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -1808,7 +1808,7 @@
 				)
 			)
 		)
-		(property "MPN" "0001.2508"
+		(property "MPN" "0477002.MXP"
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
@@ -1820,7 +1820,7 @@
 				)
 			)
 		)
-		(property "Manufacturer" "Schurter"
+		(property "Manufacturer" "Littelfuse"
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
@@ -1832,7 +1832,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C3158518"
+		(property "LCSC" ""
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
@@ -2830,7 +2830,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://www.schurter.com/en/datasheet/typ_SPT_5x20.pdf"
+		(property "Datasheet" "https://www.lcsc.com/product-detail/C142718.html"
 			(at 0 0 0)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -3272,7 +3272,7 @@
 				)
 			)
 		)
-		(property "Value" "T2,5A"
+		(property "Value" "T2A"
 			(at 11.25 6 90)
 			(layer "F.Fab")
 			(uuid "370f117b-fe58-4564-b7c6-05de6eb1c18e")
@@ -3283,7 +3283,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://www.schurter.com/en/datasheet/typ_SPT_5x20.pdf"
+		(property "Datasheet" "https://cdn.promelec.ru/upload/items/2020/06/02/littelfuse_fuse_477_.pdf"
 			(at 0 0 90)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -3321,7 +3321,7 @@
 				)
 			)
 		)
-		(property "MPN" "0001.2508"
+		(property "MPN" "0477002.MXP"
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
@@ -3333,7 +3333,7 @@
 				)
 			)
 		)
-		(property "Manufacturer" "Schurter"
+		(property "Manufacturer" "Littelfuse"
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
@@ -3345,7 +3345,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C3158518"
+		(property "LCSC" ""
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
@@ -13260,7 +13260,7 @@
 				)
 			)
 		)
-		(property "Value" "T2,5A"
+		(property "Value" "T2A"
 			(at 11.25 6 90)
 			(layer "F.Fab")
 			(uuid "7d1b6de4-3e16-43ce-995c-4b37dc657ee4")
@@ -13271,7 +13271,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://www.schurter.com/en/datasheet/typ_SPT_5x20.pdf"
+		(property "Datasheet" "https://cdn.promelec.ru/upload/items/2020/06/02/littelfuse_fuse_477_.pdf"
 			(at 0 0 90)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -13309,7 +13309,7 @@
 				)
 			)
 		)
-		(property "MPN" "0001.2508"
+		(property "MPN" "0477002.MXP"
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
@@ -13321,7 +13321,7 @@
 				)
 			)
 		)
-		(property "Manufacturer" "Schurter"
+		(property "Manufacturer" "Littelfuse"
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
@@ -13333,7 +13333,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C3158518"
+		(property "LCSC" ""
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
@@ -15298,7 +15298,7 @@
 				)
 			)
 		)
-		(property "Value" "T2,5A"
+		(property "Value" "T2A"
 			(at 11.25 6 90)
 			(layer "F.Fab")
 			(uuid "13c8aae9-56fa-4f1c-9974-4cd9881a88cd")
@@ -15309,7 +15309,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://www.schurter.com/en/datasheet/typ_SPT_5x20.pdf"
+		(property "Datasheet" "https://cdn.promelec.ru/upload/items/2020/06/02/littelfuse_fuse_477_.pdf"
 			(at 0 0 90)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -15347,7 +15347,7 @@
 				)
 			)
 		)
-		(property "MPN" "0001.2508"
+		(property "MPN" "0477002.MXP"
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
@@ -15359,7 +15359,7 @@
 				)
 			)
 		)
-		(property "Manufacturer" "Schurter"
+		(property "Manufacturer" "Littelfuse"
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
@@ -15371,7 +15371,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C3158518"
+		(property "LCSC" ""
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
@@ -18852,7 +18852,7 @@
 				)
 			)
 		)
-		(property "Value" "T1A"
+		(property "Value" "T2A"
 			(at 11.25 6 90)
 			(layer "F.Fab")
 			(uuid "ae14aa0f-db0c-4441-bb50-91302ab7ffd1")
@@ -18863,7 +18863,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://www.schurter.com/en/datasheet/typ_SPT_5x20.pdf"
+		(property "Datasheet" "https://cdn.promelec.ru/upload/items/2020/06/02/littelfuse_fuse_477_.pdf"
 			(at 0 0 90)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -18901,7 +18901,7 @@
 				)
 			)
 		)
-		(property "MPN" "0001.2504"
+		(property "MPN" "0477002.MXP"
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
@@ -18913,7 +18913,7 @@
 				)
 			)
 		)
-		(property "Manufacturer" "Schurter"
+		(property "Manufacturer" "Littelfuse"
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
@@ -18925,7 +18925,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C1665055"
+		(property "LCSC" ""
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
@@ -25051,7 +25051,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://www.schurter.com/en/datasheet/typ_SPT_5x20.pdf"
+		(property "Datasheet" "https://www.lcsc.com/product-detail/C142718.html"
 			(at 0 0 0)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -30278,7 +30278,7 @@
 			)
 		)
 	)
-	(gr_text "F6 Т2,5А лицо"
+	(gr_text "F6 Т2А лицо"
 		(at 120.7 122.2 0)
 		(layer "F.SilkS")
 		(uuid "a8b126c7-be48-4e1d-b2f5-295d87e624d7")
@@ -30289,7 +30289,7 @@
 			)
 		)
 	)
-	(gr_text "F8 Т2,5А запас"
+	(gr_text "F8 Т2А запас"
 		(at 132 122.25 0)
 		(layer "F.SilkS")
 		(uuid "a173cf32-f451-4722-af3f-9d23b392d560")
@@ -30300,7 +30300,7 @@
 			)
 		)
 	)
-	(gr_text "F3 Т2,5А лезв.1"
+	(gr_text "F3 Т2А лезв.1"
 		(at 142.3 122.25 0)
 		(layer "F.SilkS")
 		(uuid "47ad4316-31eb-4a77-9ea9-785807ae7179")
@@ -30311,7 +30311,7 @@
 			)
 		)
 	)
-	(gr_text "F4 Т2,5А лезв.2"
+	(gr_text "F4 Т2А лезв.2"
 		(at 152.6 122.25 0)
 		(layer "F.SilkS")
 		(uuid "e662e119-a117-4ba7-b630-81f47dc2ab06")
@@ -30322,7 +30322,7 @@
 			)
 		)
 	)
-	(gr_text "F5 Т1А лезв.3"
+	(gr_text "F5 Т2А лезв.3"
 		(at 162.9 122.25 0)
 		(layer "F.SilkS")
 		(uuid "414bd63c-f3f3-42f4-b698-1315a59eef2a")
@@ -30355,8 +30355,8 @@
 			)
 		)
 	)
-	(gr_text "F7 Т2,5А 12 В"
-		(at 178 122.36 0)
+	(gr_text "F7 Т2А 12 В"
+		(at 177.3 122.36 0)
 		(layer "F.SilkS")
 		(uuid "e7bbf79f-91bc-4c4e-be6b-2c9b77e4d175")
 		(effects
@@ -30706,7 +30706,7 @@
 			(justify left mirror)
 		)
 	)
-	(gr_text "F3  Т2,5А  лезвие 1 кассеты"
+	(gr_text "F3  Т2А    лезвие 1 кассеты"
 		(at 186.5 176.45 0)
 		(layer "B.SilkS")
 		(uuid "23aa8ece-9ea9-41fe-b00e-0c78cddf4bda")
@@ -30718,7 +30718,7 @@
 			(justify left mirror)
 		)
 	)
-	(gr_text "F4  Т2,5А  лезвие 2 кассеты"
+	(gr_text "F4  Т2А    лезвие 2 кассеты"
 		(at 186.5 178.2 0)
 		(layer "B.SilkS")
 		(uuid "70dea2d1-5a88-4ee7-8747-43b41475038a")
@@ -30730,7 +30730,7 @@
 			(justify left mirror)
 		)
 	)
-	(gr_text "F5  Т1А    лезвие 3 кассеты"
+	(gr_text "F5  Т2А    лезвие 3 кассеты"
 		(at 186.5 179.95 0)
 		(layer "B.SilkS")
 		(uuid "94214774-1e52-4a9e-a915-dbef50dcfbb2")
@@ -30742,7 +30742,7 @@
 			(justify left mirror)
 		)
 	)
-	(gr_text "F6  Т2,5А  лицо"
+	(gr_text "F6  Т2А    лицо"
 		(at 186.5 181.7 0)
 		(layer "B.SilkS")
 		(uuid "e8fe2799-fdd3-4f5d-94d1-8526a18f0b66")
@@ -30754,7 +30754,7 @@
 			(justify left mirror)
 		)
 	)
-	(gr_text "F7  Т2,5А  блок 12 В"
+	(gr_text "F7  Т2А    блок 12 В"
 		(at 186.5 183.45 0)
 		(layer "B.SilkS")
 		(uuid "48567444-fbc6-4074-91c6-550aa35f9ae7")
@@ -30766,7 +30766,7 @@
 			(justify left mirror)
 		)
 	)
-	(gr_text "F8  Т2,5А  запас"
+	(gr_text "F8  Т2А    запас"
 		(at 186.5 185.2 0)
 		(layer "B.SilkS")
 		(uuid "a18991f3-2c6f-4c63-a4e7-b097a7968670")
@@ -30778,7 +30778,7 @@
 			(justify left mirror)
 		)
 	)
-	(gr_text "F3–F8 больше Т2,5А не ставить"
+	(gr_text "F3–F8 больше Т2А не ставить"
 		(at 186.5 186.95 0)
 		(layer "B.SilkS")
 		(uuid "f75ba194-e3d7-42d1-9c02-a535cd2c5ba7")
