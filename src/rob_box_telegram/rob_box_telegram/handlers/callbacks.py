@@ -20,7 +20,7 @@ from geometry_msgs.msg import Twist
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from .. import route_ask
+from .. import camera_photo, route_ask
 from ..auth import is_authorized
 from ..chat_refs import STOP_MOTION_WORDS
 from ..chat_sender import STOP_CALLBACK
@@ -145,22 +145,7 @@ async def _handle_quick(query, context, action: str) -> None:
             await query.message.reply_text("⚠️ Нет кадров глубины")
 
     elif action == "photo_map":
-        from .commands import _occupancy_grid_to_png
-
-        grid = getattr(node, "latest_map_grid", None)
-        if grid:
-            try:
-                png = _occupancy_grid_to_png(grid)
-                res = grid.info.resolution
-                size_m = f"{grid.info.width * res:.1f}×{grid.info.height * res:.1f}"
-                await query.message.reply_photo(
-                    photo=io.BytesIO(png),
-                    caption=f"🗺 Карта ({grid.info.width}×{grid.info.height} пикс, {size_m}м)",
-                )
-            except Exception as e:
-                await query.message.reply_text(f"⚠️ Ошибка рендеринга: {e}")
-        else:
-            await query.message.reply_text("⚠️ Карта ещё не построена")
+        await camera_photo.send_map(query.message, node)
 
     elif action == "status":
         node.forward_to_stt("/status", chat_id=query.message.chat_id)

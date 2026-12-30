@@ -26,11 +26,11 @@ from PIL import Image
 from telegram import Update
 from telegram.ext import ContextTypes
 
+from .. import camera_photo
 from ..auth import authorized
 from ..chat_refs import NEW_SESSION_WORDS, STOP_ALL_WORDS, STOP_MUSIC_WORDS
 from ..face_roster_view import faces_text, ros_people_list
 from ..keyboard_layouts import AVATAR_KEYBOARD, MAIN_MENU_KEYBOARD, MOVEMENT_KEYBOARD
-from ..map_image import occupancy_png as _occupancy_grid_to_png
 from ..radio import get_radio_mode, set_radio_mode
 from ..wheel import look_at_wheel
 
@@ -276,26 +276,8 @@ async def photo_depth_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 @authorized
 async def photo_map_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle /photo_map — send current 2D occupancy map from RTAB-Map."""
-    node = _node(context)
-    grid = getattr(node, "latest_map_grid", None)
-    if grid is None:
-        await update.message.reply_text("⚠️ Карта ещё не построена. Подождите пока rtabmap создаст карту.")
-        return
-
-    try:
-        png = _occupancy_grid_to_png(grid)
-    except Exception as e:
-        logger.exception("Map render error")
-        await update.message.reply_text(f"⚠️ Ошибка рендеринга карты: {e}")
-        return
-
-    res = grid.info.resolution
-    size_m = f"{grid.info.width * res:.1f}×{grid.info.height * res:.1f}"
-    await update.message.reply_photo(
-        photo=io.BytesIO(png),
-        caption=f"🗺 Карта RTAB-Map ({grid.info.width}×{grid.info.height} пикс, {res:.2f}м/пикс, {size_m}м)",
-    )
+    """Handle /photo_map — карта, которую построил робот, с точками маршрута, мебелью и надписями."""
+    await camera_photo.send_map(update.message, _node(context))
 
 
 # ─── /say ────────────────────────────────────────────────────────────────
