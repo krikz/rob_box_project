@@ -1,0 +1,150 @@
+# Ящик курьера: что он умеет. Одно и то же на плате (box.yaml) и в эмуляторе (emulator.yaml); от них здесь: ``raw`` - сырые весы,
+# ``contact`` - контакт замка, ``latch`` - ключ замка, ``slit`` - светящаяся щель.
+
+globals:
+  # Пустой лоток в единицах датчика и сколько их на грамм. Помнит плата: взвесить заново после отключения не нужно.
+  - id: empty_raw
+    type: float
+    restore_value: true
+    initial_value: "0"
+  - id: per_gram
+    type: float
+    restore_value: true
+    initial_value: "20"
+  # Замок открыл робот: крышка поднимется по делу, тревоги не надо.
+  - id: asked
+    type: bool
+    initial_value: "false"
+
+sensor:
+  - platform: template
+    id: weight
+    name: weight
+    unit_of_measurement: g
+    device_class: weight
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: 500ms
+    lambda: |-
+      if (isnan(id(raw).state)) return NAN;
+      return (id(raw).state - id(empty_raw)) / id(per_gram);
+
+binary_sensor:
+  - platform: template
+    id: closed
+    name: closed
+    lambda: return id(contact).state;
+    on_press:
+      - globals.set:
+          id: asked
+          value: "false"
+    on_release:
+      - if:
+          condition:
+            lambda: return !id(asked);
+          then:
+            - logger.log:
+                level: WARN
+                format: "крышку подняли без команды"
+            - select.set:
+                id: mood
+                option: alarm
+
+button:
+  - platform: template
+    name: open
+    on_press:
+      - script.execute: click
+  # Лоток пуст: это ноль.
+  - platform: template
+    name: tare
+    on_press:
+      - if:
+          condition:
+            lambda: return !isnan(id(raw).state);
+          then:
+            - globals.set:
+                id: empty_raw
+                value: !lambda return id(raw).state;
+            - component.update: weight
+            - script.execute: remember
+
+number:
+  # На лотке лежит вот столько граммов: по ним плата считает, сколько единиц датчика в грамме.
+  - platform: template
+    name: known weight
+    mode: box
+    unit_of_measurement: g
+    min_value: 200
+    max_value: 10000
+    step: 1
+    lambda: return {};
+    set_action:
+      - lambda: |-
+          const float shift = id(raw).state - id(empty_raw);
+          if (isnan(shift) || fabsf(shift / x) < 1.0f) {
+            ESP_LOGW("box", "Датчик не сдвинулся: сначала tare с пустым лотком, потом груз");
+            return;
+          }
+          id(per_gram) = shift / x;
+      - component.update: weight
+      - script.execute: remember
+
+script:
+  # Сама плата записала бы ноль и вес через минуту, а питание могут снять раньше.
+  - id: remember
+    mode: restart
+    then:
+      - delay: 300ms
+      - lambda: global_preferences->sync();
+  # Щелчок: полсекунды тока, потом электромагнит две секунды остывает. Второе нажатие за это время не считается.
+  - id: click
+    mode: single
+    then:
+      - globals.set:
+          id: asked
+          value: "true"
+      - light.control:
+          id: slit
+          brightness: 20%
+          transition_length: 0s
+      - output.turn_on: latch
+      - logger.log: "замок: открыт"
+      - delay: 500ms
+      - output.turn_off: latch
+      - logger.log: "замок: отпущен"
+      - light.control:
+          id: slit
+          brightness: 100%
+          transition_length: 0s
+      - delay: 2s
+      - if:
+          condition:
+            binary_sensor.is_on: closed
+          then:
+            - logger.log:
+                level: WARN
+                format: "замок щёлкнул, а крышка не вышла"
+            - globals.set:
+                id: asked
+                value: "false"
+
+select:
+  # Чем светит щель. Робот называет дело, цвета и движение - здесь.
+  - platform: template
+    id: mood
+    name: mood
+    options: ["off", wait, carry, take, alarm]
+    initial_option: wait
+    optimistic: true
+    on_value:
+      - lambda: |-
+          auto call = id(slit).make_call();
+          if (x == "off") {
+            call.set_state(false);
+          } else {
+            call.set_state(true);
+            call.set_brightness(1.0f);
+            call.set_effect(x);
+          }
+          call.perform();
