@@ -35,7 +35,9 @@ from __future__ import annotations
 import logging
 import shutil
 import subprocess
-from typing import Optional
+from typing import List, Optional
+
+import numpy as np
 
 logger = logging.getLogger(__name__)
 
@@ -171,6 +173,34 @@ def ogg_to_pcm16k(ogg: bytes, *, probe_duration_ms: Optional[int] = None) -> byt
         )
 
     return pcm
+
+
+def ogg_duration_s(ogg: bytes) -> float:
+    """Сколько длится OGG/Opus, с: счётчик отсчётов 48 кГц в последней странице. Это не OGG — 0."""
+    page = ogg.rfind(b"OggS")
+    if page < 0 or len(ogg) < page + 14:
+        return 0.0
+    return max(0, int.from_bytes(ogg[page + 6 : page + 14], "little", signed=True)) / 48000.0
+
+
+def split_at_pauses(pcm: bytes, part_max_s: float) -> List[bytes]:
+    """PCM 16 кГц на куски не длиннее ``part_max_s``, разрез — в самой тихой паузе второй половины куска.
+
+    Склеить куски — выйдет исходная запись, отсчёт в отсчёт.
+    """
+    samples = np.frombuffer(pcm, np.int16)
+    frame = TARGET_SAMPLE_RATE_HZ // 50  # 20 мс
+    loudness = np.abs(samples[: len(samples) // frame * frame].astype(np.float32)).reshape(-1, frame).mean(axis=1)
+    # Пауза — это тихо 0,3 с подряд, а не один тихий согласный.
+    calm = np.convolve(np.pad(loudness, 7, mode="edge"), np.ones(15) / 15, mode="valid")
+    longest = int(part_max_s * TARGET_SAMPLE_RATE_HZ) // frame
+    parts, start = [], 0
+    while len(samples) - start * frame > longest * frame:
+        cut = start + longest // 2 + int(np.argmin(calm[start + longest // 2 : start + longest]))
+        parts.append(samples[start * frame : cut * frame].tobytes())
+        start = cut
+    parts.append(samples[start * frame :].tobytes())
+    return parts
 
 
 def probe_ogg_duration_ms(ogg: bytes) -> Optional[int]:
