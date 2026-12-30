@@ -21,6 +21,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import logging
 import os
@@ -43,6 +44,9 @@ INBOX_DIR = "/tmp/tg_inbox"
 KEEP_FILES = 50
 #: Предел размера вложения (лимит скачивания Bot API - 20 МБ).
 MAX_FILE_BYTES = 20 * 1024 * 1024
+#: Интернет робота пропадает на секунды: паузы перед новыми попытками скачать файл и срок одной попытки, с.
+RETRY_PAUSES_S = (2.0, 5.0)
+DOWNLOAD_TIMEOUT_S = 30.0
 #: Длина цитаты реплая в строке.
 QUOTE_MAX = 200
 
@@ -204,6 +208,19 @@ def attachment_error(message: Any, chat_id: int) -> str:
     return "Не удалось скачать или сохранить вложение. Пришлите его ещё раз, пожалуйста."
 
 
+async def download_file(bot: Any, file_id: str) -> bytes:
+    """Файл Bot API. Сеть моргнула - пробуем ещё, на другие отказы Telegram ответит то же самое."""
+    for pause in RETRY_PAUSES_S:
+        try:
+            return bytes(await (await bot.get_file(file_id)).download_as_bytearray(read_timeout=DOWNLOAD_TIMEOUT_S))
+        except Exception as exc:  # noqa: BLE001 - классы telegram.error модулю не нужны, хватает имени
+            if type(exc).__name__ not in ("TimedOut", "NetworkError"):
+                raise
+            _LOG.warning("файл не скачался: %s, пробую ещё", type(exc).__name__)
+            await asyncio.sleep(pause)
+    return bytes(await (await bot.get_file(file_id)).download_as_bytearray(read_timeout=DOWNLOAD_TIMEOUT_S))
+
+
 async def stash_attachment(bot: Any, message: Any, chat_id: int, root: str = INBOX_DIR) -> str:
     """Сохранить вложение владельца; путь файла или ``""`` (не владелец, вложения нет, не скачалось)."""
     if int(chat_id) not in SAVE_ATTACHMENTS_FOR:
@@ -216,7 +233,7 @@ async def stash_attachment(bot: Any, message: Any, chat_id: int, root: str = INB
         _LOG.warning("вложение не скачано: боту Telegram отдаёт файлы до 20 МБ")
         return ""
     try:
-        data = bytes(await (await bot.get_file(obj.file_id)).download_as_bytearray())
+        data = await download_file(bot, obj.file_id)
     except Exception as exc:  # noqa: BLE001 - токен в тексте ошибки не печатаем: тип исключения достаточно
         _LOG.warning("вложение не скачалось: %s", type(exc).__name__)
         return ""
