@@ -84,6 +84,7 @@ def test_layer_and_laps_run_one_code_of_the_checkout():
         "rob_box_mcp_tools": 1,
         "rob_box_core": 1,
         "rob_box_dialog": 1,
+        "rob_box_dialog_host": 1,  # остаток пути поездки (#7025): без него тулы поездки не едут
     }
 
 
@@ -122,6 +123,10 @@ case "$call" in
     *"map_item_trips "*)
         touch "$FAKE_LOG.driven"
         cp "$SIM_RESULTS_DIR/layer/laps" "$SIM_RESULTS_DIR/${call##*/}" ;;
+    *"patrol_ride "*)
+        touch "$FAKE_LOG.driven"
+        echo "лишнее"; echo "[patrol] 498 с"
+        cp "$SIM_RESULTS_DIR/maps/rtabmap.db" "$SIM_RESULTS_DIR/${call##*/}" ;;
 esac
 """
 #: Судят проезды test_sim_map_layer_metrics.py; здесь — что скрипт отдал судье и как обошёлся с приговором.
@@ -193,6 +198,7 @@ class Bench:
             (r"map_layer_bench map$", "map"),
             (r"map_layer_bench lap (\w+) --seed (\d) ", "lap {0} {1}"),
             (r"map_item_trips ", "trips"),
+            (r"patrol_ride ", "patrol"),
             (r"set_pose", "carry"),
         )
         found = [(re.search(pattern, call), step) for call in self.calls() for pattern, step in told]
@@ -244,6 +250,18 @@ def test_trips_alone_take_the_map_and_the_layer_of_the_last_run(tmp_path):
 
 
 @needs_bash
+def test_patrol_needs_only_the_map(tmp_path):
+    bench = Bench(tmp_path)
+    for begins in (["up mapping", "map"], []):  # карта снимается один раз
+        done = bench.run("patrol")
+        assert done.returncode == 0, done.stderr
+        assert bench.steps() == [*begins, "up localization", "patrol"]
+        assert done.stdout.endswith("[patrol] 498 с\n") and "лишнее" not in done.stdout
+    assert (bench.out / "patrol" / "patrol.json").read_text(encoding="utf-8").strip() == "floor"
+    assert " down " in bench.calls()[-1]
+
+
+@needs_bash
 def test_floor_is_mapped_once_and_again_only_when_asked(tmp_path):
     bench = Bench(tmp_path, floor="прежняя")
     assert bench.run().returncode == 0
@@ -274,6 +292,7 @@ def test_robot_is_carried_to_where_the_ride_begins(tmp_path):
         ((), {"FAKE_CRASH": "set_pose"}, "робота не перенести"),
         ((), {"FAKE_FALLEN": "map-layer"}, "за езду 1-s1 упали: map-layer"),
         ((), {"FAKE_RC": "1"}, "взяты не все планки"),
+        (("patrol",), {"FAKE_CRASH": "patrol_ride"}, "езда patrol сорвалась"),
         ((), {"SIM_CORE_DIR": "/nowhere"}, "нет /nowhere/src/rob_box_core"),
         (("fly",), {}, "usage:"),
         (("map", "now"), {}, "usage:"),
