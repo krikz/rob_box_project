@@ -1,0 +1,4 @@
+(fp_lib_table
+  (version 7)
+  (lib (name "robbox-dock")(type "KiCad")(uri "${KIPRJMOD}/robbox-dock.pretty")(options "")(descr "Плата станции РОББОКСа"))
+)
