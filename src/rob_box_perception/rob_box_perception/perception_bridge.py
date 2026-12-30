@@ -180,14 +180,15 @@ class PerceptionBridge(Node):
             return None
         # numpy и облака нужны только дальномерам: без них мост их не загружает.
         from rob_box_nav_common.tof_zones import sensors_of
-        from rob_box_perception.tof_clouds import FloorRangefinders
         try:
             names = sensors_of(setting)
         except ValueError as exc:
             self.get_logger().error(f'floor rangefinders are off: {exc}')
             return None
+        from rob_box_perception.camera_tilt import CameraTilt
+        from rob_box_perception.tof_clouds import FloorRangefinders
         self.get_logger().info(f'floor rangefinders are on: {", ".join(names)}')
-        return FloorRangefinders(self, names, time.monotonic())
+        return FloorRangefinders(self, names, time.monotonic(), CameraTilt(self))
 
     def _start_session(self) -> None:
         """Начать обмен с чистого листа: плата новая, вернулась или могла перезагрузиться."""

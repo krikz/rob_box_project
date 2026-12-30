@@ -19,7 +19,7 @@ from rob_box_nav_common.tof_zones import (
     floor_limits,
     split,
 )
-from rob_box_sim.tof_cloud import RAYS, ray_distances, zone_distances
+from rob_box_sim.tof_cloud import RAYS, ray_distances, zone_distances, zone_noise
 
 INF, NAN = math.inf, math.nan
 HEIGHT, PITCH, REACH = DEFAULT_HEIGHT_M, math.radians(DEFAULT_PITCH_DEG), DEFAULT_RANGE_M
@@ -63,6 +63,12 @@ def test_zone_takes_the_nearest_of_its_own_rays():
     assert (zones[1, 0], zones[1, 1], zones[3, 3]) == (0.7, 0.7, 0.8)
     assert np.argwhere(np.isnan(zones)).tolist() == [[7, 0]]
     assert np.isinf(zones).sum() == 60
+
+
+def test_noise_is_that_of_the_datasheet_and_empty_zones_have_none():
+    """2.7 сигмы - это ±15 мм вблизи и ±11 % дальше; бесконечность с шумом осталась бы бесконечностью, nan - nan."""
+    noise = zone_noise(np.array([0.05, 0.2, 1.0, INF, NAN]))
+    assert 2.7 * noise == pytest.approx([0.015, 0.022, 0.11, 0.0, 0.0])
 
 
 @pytest.mark.parametrize("tilt_deg,lift", [(0.0, 0.057), (1.0, 0.072), (2.0, 0.084)])

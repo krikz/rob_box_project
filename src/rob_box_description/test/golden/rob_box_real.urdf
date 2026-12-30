@@ -325,12 +325,13 @@
     <child link="camera_stereo_camera_optical_frame"/>
     <origin rpy="-1.5708 0 -1.5708" xyz="0 0 0"/>
   </joint>
-  <!-- IMU frame (если используется) -->
+  <!-- Оси IMU: драйвер OAK-D отдаёт отсчёты в осях оптического кадра (X вправо, Y вниз, Z вперёд). Замер на роботе  -->
+  <!-- 30.12.2026, стоя: ускорение (0.05, -9.47, 2.69) м/с², это нос камеры на 15.9° вверх при проставке 15°.          -->
   <link name="camera_imu_frame"/>
   <joint name="camera_imu_frame_joint" type="fixed">
     <parent link="camera"/>
     <child link="camera_imu_frame"/>
-    <origin rpy="3.14159 0 1.5708" xyz="0 0 0"/>
+    <origin rpy="-1.5708 0 -1.5708" xyz="0 0 0"/>
   </joint>
   <!-- camera_link - основной корпус камеры -->
   <link name="ceiling_camera_link">
