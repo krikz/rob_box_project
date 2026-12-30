@@ -1,7 +1,7 @@
 # Чертежи деталей следующей сборки — из модели ../robbox-next.FCStd.
 #
 # Открыть модель и запустить этот макрос. Он перепишет рядом с собой:
-#   cut/   новые детали кассеты и отсека батареи; у гнутых — развёртка, линия гиба в слое BEND;
+#   cut/   полосы и косынки рамки щитка, детали кассеты и отсека батареи; у гнутых — развёртка, гиб в слое BEND;
 #   drill/ старые детали, в которых прибавились отверстия: что есть — слой OLD, что сверлить — DRILL.
 # Начало координат — левый нижний угол детали, миллиметры, 1:1. Старое от нового отличает по ../../robbox-body.FCStd.
 import math
@@ -27,6 +27,10 @@ FLAT = [  # файл, деталь, вид
     ("08-hold-bar-3mm", "HoldBar", "сверху"),
     ("11-grip-4mm", "CassetteGrip", "слева"),
     ("15-rear-rack-2mm", "RearRack", "сверху"),
+]
+WELDED = [  # файл, точка внутри детали, вид: рамка щитка сварная, в модели это одна фигура
+    ("03-strip-6mm-x2", (237, 103, 60), "спереди"),
+    ("05-gusset-6mm-x2", (245, 103, 30), "справа"),
 ]
 LINER_SHEET = 2.0  # обшивка отсека: пять слоёв слюды по 0,4 мм; в модели она одним телом
 LINER = [  # файл, вид, стоит ли эта сторона на дне
@@ -170,6 +174,11 @@ def flat_part(shape, view, level=None):
     return drawing
 
 
+def solid_at(shape, point):
+    """Одно тело сварной фигуры: то, внутри которого лежит точка."""
+    return next(solid for solid in shape.Solids if solid.isInside(App.Vector(*point), 1e-3, False))
+
+
 def liner_side(shape, view, stands):
     """Сторона обшивки: дно — во весь контур, стенки стоят на нём и на его толщину ниже."""
     box = shape.BoundBox
@@ -264,6 +273,8 @@ def main(document, today, folder):
     made = {}
     for name, part, view in FLAT:
         made[f"cut/{name}"] = flat_part(shape(part), view)
+    for name, point, view in WELDED:
+        made[f"cut/{name}"] = flat_part(solid_at(shape("PanelFrame"), point), view)
     for name, view, stands in LINER:
         made[f"cut/{name}"] = liner_side(shape("FireLiner"), view, stands)
     made["cut/09-hold-bracket-3mm-x2"] = hold_bracket(shape("HoldBracketLeft"))
