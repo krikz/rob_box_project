@@ -44,7 +44,9 @@ if TYPE_CHECKING:
 
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType, wait_future
 from rob_box_dialog import knowledge as kn
+from rob_box_nav_common.tf_lookup import RigidTransform
 
+from .. import map_hold
 from ..core.action_outcome import SVC_NO_RESPONSE, SVC_UNAVAILABLE, Outcome, classify_service_call
 from ..map_places import LEGACY_DB_PATH, PlacePathError, is_map_db_path, place_db_path, unnamed_db_path
 from ..waypoint_store import map_name_key
@@ -56,6 +58,10 @@ MODE_TIMEOUT_S = 10.0
 LOAD_TIMEOUT_S = 25.0
 BACKUP_TIMEOUT_S = 15.0
 GRAPH_TIMEOUT_S = 30.0
+#: Узлы графа рядом с точкой: rtabmap посреди съёмки занят кадром и отвечает не сразу.
+NEAR_TIMEOUT_S = 10.0
+#: Сколько точек карты называть вслух, когда съёмка кончилась.
+SPOKEN_POINTS = 6
 
 #: ``load_map``: в файле карты нет ни одного узла графа - загружать нечего, прежняя база возвращена. Фразу по этой
 #: причине знает ядро диалога с v0.7.38 (``kn.MAP_EMPTY_REASON``); более старое говорит общее «С картой не получилось».
@@ -160,6 +166,79 @@ def _graph_size(tool) -> Tuple[Outcome, int]:
         return outcome, len(response.data.graph.poses_id)
     except (AttributeError, TypeError):
         return Outcome(SVC_NO_RESPONSE, False, f"{_GRAPH_LABEL}: в ответе нет графа"), 0
+
+
+class MapGraph:
+    """Граф карты, что сейчас в rtabmap: узлы рядом с местом и все. ``None`` - узел не ответил."""
+
+    def __init__(self, node):
+        self._near = self._whole = None
+        try:
+            from rtabmap_msgs.srv import GetMap, GetNodesInRadius  # type: ignore
+        except ImportError:
+            return
+        group = ReentrantCallbackGroup() if ReentrantCallbackGroup is not None else None
+        self._near = _create_service_client(node, GetNodesInRadius, "/rtabmap/rtabmap/get_nodes_in_radius", group)
+        self._whole = _create_service_client(node, GetMap, "/rtabmap/rtabmap/get_map_data", group)
+
+    def near(self, x: float, y: float) -> Optional[map_hold.Nodes]:
+        """Узлы не дальше ``map_hold.NEAR_M`` от места."""
+        if self._near is None:
+            return None
+        from rtabmap_msgs.srv import GetNodesInRadius  # type: ignore
+
+        request = GetNodesInRadius.Request()
+        request.x, request.y, request.radius = float(x), float(y), map_hold.NEAR_M
+        _, found = _call_with_response(self._near, request, NEAR_TIMEOUT_S, "RTABMap get_nodes_in_radius")
+        return None if found is None else _nodes(found.ids, found.poses)
+
+    def whole(self) -> Optional[map_hold.Nodes]:
+        """Все узлы там, где они сейчас, после всех замкнутых петель."""
+        if self._whole is None:
+            return None
+        from rtabmap_msgs.srv import GetMap  # type: ignore
+
+        request = GetMap.Request()
+        request.global_map = request.optimized = request.graph_only = True
+        _, found = _call_with_response(self._whole, request, GRAPH_TIMEOUT_S, _GRAPH_LABEL)
+        return None if found is None else _nodes(found.data.graph.poses_id, found.data.graph.poses)
+
+
+def _nodes(ids, poses) -> map_hold.Nodes:
+    """Узлы графа из ответа rtabmap. Номер меньше нуля - метка AprilTag, а не место робота."""
+    nodes = {}
+    for number, pose in zip(ids, poses):
+        if number > 0:
+            at, turn = pose.position, pose.orientation
+            nodes[number] = (at.x, at.y, RigidTransform((at.x, at.y, at.z), (turn.x, turn.y, turn.z, turn.w)).yaw)
+    return nodes
+
+
+def _listed(points: List[str]) -> Optional[str]:
+    """Имена точек для фразы: первые шесть и сколько ещё; точек нет - ``None``."""
+    more = len(points) - SPOKEN_POINTS
+    return ", ".join(points[:SPOKEN_POINTS]) + (f" и ещё {more}" if more > 0 else "") if points else None
+
+
+def _settle_points(tool) -> List[str]:
+    """Поставить точки карты на место: узлы, за которые они держатся, за съёмку сдвинулись. Имена всех точек карты.
+
+    Карта к этому времени записана: не вышло с точками - они остаются там, где их назвали, а тул не падает.
+    """
+    if tool.waypoint_store is None or tool.map_graph is None:
+        return []
+    try:
+        if tool.waypoint_store.held_waypoints():
+            nodes = tool.map_graph.whole()
+            if nodes is None:
+                tool.log_warning("⚠️ Граф карты не ответил: точки остались там, где их назвали")
+            else:
+                for name, shift in map_hold.settle(tool.waypoint_store, nodes).items():
+                    tool.log_info(f"📍 Точка '{name}' встала на место, сдвиг {shift:.2f} м")
+        return [point["name"] for point in tool.waypoint_store.list_waypoints()]
+    except Exception as exc:  # noqa: BLE001 - карта записана, из-за точек её завершение не срывается
+        tool.log_warning(f"⚠️ Точки карты не переставлены: {exc}")
+        return []
 
 
 def _start_data(map_id, new_location, map_name: str, db_path: str) -> dict:
@@ -536,10 +615,12 @@ class FinishMappingTool(MCPTool):
 
     event_source = "srv:/rtabmap/rtabmap/set_mode_localization"
 
-    def __init__(self, node, waypoint_store: Optional["WaypointAdapter"] = None, mapping_state=None):
+    def __init__(self, node, waypoint_store: Optional["WaypointAdapter"] = None, mapping_state=None,
+                 map_graph: Optional[MapGraph] = None):
         super().__init__(node)
         self.waypoint_store = waypoint_store
         self.mapping_state = mapping_state
+        self.map_graph = map_graph
         self._service_cb_group = ReentrantCallbackGroup() if ReentrantCallbackGroup is not None else None
         # Динамический импорт во время выполнения
         from std_srvs.srv import Empty
@@ -614,6 +695,8 @@ class FinishMappingTool(MCPTool):
             )
         self.log_info("Режим localization активирован")
 
+        points = _listed(_settle_points(self))
+
         # Публикация карты вторична: режим уже переключён, но о провале говорим честно.
         publish = _call_service(self.publish_map_client, self._publish_map_request, 15.0, "RTABMap publish_map")
         if publish.success:
@@ -629,11 +712,12 @@ class FinishMappingTool(MCPTool):
         # Имя сохранённой карты - из владельца (после переименования), без него - названное в вызове.
         saved_name = _active_name(self.waypoint_store) if self.waypoint_store else (map_name or "").strip()
         suffix = f" Карта: '{saved_name}'." if saved_name else ""
+        known = f" Точки на ней: {points}." if points else ""
         note = "" if publish.success else " Но карту на экран опубликовать не удалось."
         return MCPToolResult(
             success=True,
-            message=f"Заканчиваю исследование. Переключаюсь в режим навигации.{suffix}{note}",
-            data={kn.MAP_NAME_FIELD: saved_name or None},
+            message=f"Заканчиваю исследование. Переключаюсь в режим навигации.{suffix}{known}{note}",
+            data={kn.MAP_NAME_FIELD: saved_name or None, kn.MAP_POINTS_FIELD: points},
         )
 
 
@@ -642,8 +726,10 @@ class OptimizeMapTool(MCPTool):
 
     event_source = "srv:/rtabmap/rtabmap/detect_more_loop_closures"
 
-    def __init__(self, node):
+    def __init__(self, node, waypoint_store: Optional["WaypointAdapter"] = None, map_graph: Optional[MapGraph] = None):
         super().__init__(node)
+        self.waypoint_store = waypoint_store
+        self.map_graph = map_graph
         self._service_cb_group = ReentrantCallbackGroup() if ReentrantCallbackGroup is not None else None
         from std_srvs.srv import Empty
         try:
@@ -782,6 +868,7 @@ class OptimizeMapTool(MCPTool):
                 data={"outcome": reason, "reason": reason, "failed": failed},
             )
 
+        _settle_points(self)
         result_msg = f"Оптимизация карты завершена: {', '.join(completed)}."
         if failed:
             result_msg += f" Не удалось: {', '.join(failed)}."

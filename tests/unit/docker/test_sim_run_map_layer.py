@@ -123,6 +123,7 @@ case "$call" in
     *"map_item_trips "*)
         touch "$FAKE_LOG.driven"
         cp "$SIM_RESULTS_DIR/layer/laps" "$SIM_RESULTS_DIR/${call##*/}" ;;
+    *"name_rooms_ride "*) echo "[rooms] 12 комнат"; echo "лишнее"; touch "$SIM_RESULTS_DIR/${call##*/}" ;;
     *"patrol_ride "*)
         touch "$FAKE_LOG.driven"
         echo "лишнее"; echo "[patrol] 498 с"
@@ -199,6 +200,7 @@ class Bench:
             (r"map_layer_bench lap (\w+) --seed (\d) ", "lap {0} {1}"),
             (r"map_item_trips ", "trips"),
             (r"patrol_ride ", "patrol"),
+            (r"name_rooms_ride ", "rooms"),
             (r"set_pose", "carry"),
         )
         found = [(re.search(pattern, call), step) for call in self.calls() for pattern, step in told]
@@ -259,6 +261,16 @@ def test_patrol_needs_only_the_map(tmp_path):
         assert done.stdout.endswith("[patrol] 498 с\n") and "лишнее" not in done.stdout
     assert (bench.out / "patrol" / "patrol.json").read_text(encoding="utf-8").strip() == "floor"
     assert " down " in bench.calls()[-1]
+
+
+@needs_bash
+def test_rooms_are_named_on_a_survey_of_their_own(tmp_path):
+    bench = Bench(tmp_path, floor="прежняя")
+    done = bench.run("rooms")
+    assert done.returncode == 0, done.stderr
+    assert bench.steps() == ["up mapping", "rooms"]
+    assert done.stdout.endswith("[rooms] 12 комнат\n") and "лишнее" not in done.stdout
+    assert bench.floor.read_text(encoding="utf-8") == "прежняя", "готовую карту этажа она не трогает"
 
 
 @needs_bash

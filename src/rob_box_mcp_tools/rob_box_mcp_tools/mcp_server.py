@@ -108,6 +108,7 @@ from .tools import (
     LoadMapTool,
     ListMapsTool,
     DeleteMapTool,
+    MapGraph,
     PlayAnimationTool,
     PlaySoundTool,
     GetSoundInfoTool,
@@ -892,9 +893,8 @@ class MCPServer(Node):
         stop_navigation = StopNavigationTool(self)
         self.registry.register(stop_navigation)
         self.registry.register(ListWaypointsTool(self, self.waypoint_store, self.map_pose_source))
-        self.registry.register(
-            SaveWaypointTool(self, self.waypoint_store, self.map_pose_source, self.mapping_state)
-        )
+        map_graph = MapGraph(self)  # узлы карты rtabmap: точка, названная посреди съёмки, встаёт на место вместе с ними
+        self.registry.register(SaveWaypointTool(self, self.waypoint_store, self.map_pose_source, map_graph))
         self.registry.register(DeleteWaypointTool(self, self.waypoint_store))
         self.registry.register(ClearWaypointsTool(self, self.waypoint_store))
         self.registry.register(GetCurrentPoseTool(self, self.map_pose_source))
@@ -950,8 +950,8 @@ class MCPServer(Node):
         # Mapping tools
         self.registry.register(StartMappingTool(self, self.waypoint_store, self.mapping_state))
         self.registry.register(ContinueMappingTool(self))
-        self.registry.register(FinishMappingTool(self, self.waypoint_store, self.mapping_state))
-        self.registry.register(OptimizeMapTool(self))
+        self.registry.register(FinishMappingTool(self, self.waypoint_store, self.mapping_state, map_graph))
+        self.registry.register(OptimizeMapTool(self, self.waypoint_store, map_graph))
         self.registry.register(LoadMapTool(self, self.waypoint_store, self.mapping_state))
         self.registry.register(ListMapsTool(self, self.waypoint_store))
         self.registry.register(DeleteMapTool(self, self.waypoint_store))
