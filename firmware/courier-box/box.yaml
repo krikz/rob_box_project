@@ -1,0 +1,115 @@
+# Прошивка ящика курьера: весы, замок и свет на плате WT32-ETH01. Провода и сборка -
+# docs/architecture/cad/payload/box/README.md, как залить и говорить с ящиком - README.md рядом.
+
+substitutions:
+  address: 10.1.1.40
+
+packages:
+  logic: !include logic.yaml
+
+esphome:
+  name: robbox-box
+  friendly_name: robbox box
+  min_version: 2026.8.0
+
+esp32:
+  board: wt32-eth01
+  framework:
+    type: esp-idf
+
+ethernet:
+  type: LAN8720
+  mdc_pin: GPIO23
+  mdio_pin: GPIO18
+  clk:
+    pin: GPIO0
+    mode: CLK_EXT_IN
+  phy_addr: 1
+  power_pin: GPIO16
+  manual_ip:
+    static_ip: ${address}
+    gateway: 10.1.1.1
+    subnet: 255.255.255.0
+
+logger:
+
+ota:
+  - platform: esphome
+    password: !secret box_password
+
+# Страница и команды: http://10.1.1.40/ - пароль нужен и роботу, и человеку, иначе ящик откроет любой в этой сети.
+web_server:
+  port: 80
+  local: true
+  auth:
+    type: digest
+    username: robot
+    password: !secret box_password
+
+sensor:
+  - platform: hx711
+    id: raw
+    dout_pin: GPIO35
+    clk_pin: GPIO4
+    gain: 128
+    update_interval: 100ms
+    internal: true
+    filters:
+      - median:
+          window_size: 9
+          send_every: 3
+          send_first_at: 3
+
+output:
+  - platform: gpio
+    id: latch
+    pin: GPIO32
+
+binary_sensor:
+  # Крышка закрыта - контакт замка замыкает вход на минус.
+  - platform: gpio
+    id: contact
+    internal: true
+    pin:
+      number: GPIO36
+      inverted: true
+    filters:
+      - delayed_on_off: 50ms
+
+light:
+  - platform: esp32_rmt_led_strip
+    id: slit
+    internal: true
+    pin: GPIO33
+    chipset: WS2812
+    channel_colors: GRB
+    num_leds: 78
+    # Полная яркость - почти 5 А, а преобразователь на 3: треть её и глазу хватает
+    color_correct: [35%, 35%, 35%]
+    default_transition_length: 200ms
+    effects:
+      - addressable_lambda:
+          name: wait
+          update_interval: 40ms
+          lambda: |-
+            const float breath = 0.25f + 0.15f * sinf(millis() / 900.0f);
+            it.all() = Color(255, 170, 90) * uint8_t(255 * breath);
+      - addressable_lambda:
+          name: carry
+          update_interval: 25ms
+          lambda: |-
+            const int head = (millis() / 25) % it.size();
+            it.all() = Color(0, 40, 50);
+            for (int tail = 0; tail < 14; tail++)
+              it[(head - tail + it.size()) % it.size()] = Color(0, 200, 255) * uint8_t(255 - 17 * tail);
+      - addressable_lambda:
+          name: take
+          update_interval: 40ms
+          lambda: |-
+            const float breath = 0.6f + 0.4f * sinf(millis() / 350.0f);
+            it.all() = Color(0, 255, 60) * uint8_t(255 * breath);
+      - addressable_lambda:
+          name: alarm
+          update_interval: 40ms
+          lambda: |-
+            it.all() = (millis() / 250) % 2 ? Color(255, 0, 0) : Color::BLACK;

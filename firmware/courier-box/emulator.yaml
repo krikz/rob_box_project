@@ -1,0 +1,89 @@
+# Тот же ящик без железа: чип в QEMU, сеть OPENETH, а вместо датчиков, контакта и ленты - числа, которые двигает check_box.py.
+
+packages:
+  logic: !include logic.yaml
+
+esphome:
+  name: robbox-box-emu
+  friendly_name: robbox box
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+ethernet:
+  type: OPENETH
+
+logger:
+  level: DEBUG
+
+web_server:
+  port: 80
+  local: true
+  auth:
+    type: digest
+    username: robot
+    password: emulator
+
+number:
+  - platform: template
+    id: fake_raw
+    name: fake raw
+    mode: box
+    min_value: -8000000
+    max_value: 8000000
+    step: 1
+    initial_value: 0
+    optimistic: true
+
+switch:
+  - platform: template
+    id: fake_lid
+    name: fake lid
+    optimistic: true
+    restore_mode: ALWAYS_ON
+
+sensor:
+  - platform: template
+    id: raw
+    internal: true
+    update_interval: 100ms
+    lambda: return id(fake_raw).state;
+
+binary_sensor:
+  - platform: template
+    id: contact
+    internal: true
+    lambda: return id(fake_lid).state;
+
+output:
+  - platform: template
+    id: latch
+    type: binary
+    write_action:
+      - logger.log:
+          format: "ток замка: %s"
+          args: ['state ? "есть" : "нет"']
+  - platform: template
+    id: fake_led
+    type: float
+    write_action:
+      - lambda: ""
+
+light:
+  - platform: rgb
+    id: slit
+    internal: true
+    red: fake_led
+    green: fake_led
+    blue: fake_led
+    effects:
+      - pulse:
+          name: wait
+      - pulse:
+          name: carry
+      - pulse:
+          name: take
+      - strobe:
+          name: alarm
