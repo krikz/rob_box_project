@@ -222,7 +222,7 @@
 						(color 226 245 240 1)
 					)
 				)
-				(text "MINI на 58 В"
+				(text "Littelfuse 505"
 					(at 15.24 -7.366 0)
 					(effects
 						(font
@@ -352,7 +352,7 @@
 						(color 226 245 240 1)
 					)
 				)
-				(text "MINI на 58 В"
+				(text "Littelfuse 314"
 					(at 10.16 -8.636 0)
 					(effects
 						(font
@@ -648,7 +648,7 @@
 						(color 226 245 240 1)
 					)
 				)
-				(text "115×90 мм\n\nпредохранитель\nна каждой ветке\n\nключ: кнопка\nвключает,\nхаб выключает\n\nдиоды в обоих\nвходах заряда\n\nблок 12 В, 2,5 А\n\nдатчик тока"
+				(text "115×90 мм\n\nпредохранитель\nна каждой ветке\n\nключ: кнопка\nвключает,\nхаб выключает\n\nдиоды в обоих\nвходах заряда\n\nблок 12 В\n\nдатчик тока"
 					(at 39.37 -63.5 0)
 					(effects
 						(font
@@ -2054,7 +2054,7 @@
 					(justify left top)
 				)
 			)
-			(property "Value" "TURB4805YMD-30WR3"
+			(property "Value" "URB4805YMD-30WR3"
 				(at 30.48 -3.048 0)
 				(show_name no)
 				(do_not_autoplace yes)
@@ -2087,7 +2087,7 @@
 					)
 				)
 			)
-			(property "Description" "TURB4805YMD-30WR3"
+			(property "Description" "URB4805YMD-30WR3"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace yes)
@@ -3815,7 +3815,7 @@
 						(color 226 245 240 1)
 					)
 				)
-				(text "MINI, у борта"
+				(text "314, у борта"
 					(at 12.7 -7.112 0)
 					(effects
 						(font
@@ -3945,7 +3945,7 @@
 						(color 226 245 240 1)
 					)
 				)
-				(text "питание насадки, 4 контакта:\n1± есть всегда, до 2,5 А\n2± вместе с моторами, до 7,5 А\nсеть — гнездо RJ45, к свитчу"
+				(text "питание насадки, 4 контакта:\n1± есть всегда, до 2 А\n2± вместе с моторами, до 7,5 А\nсеть — гнездо RJ45, к свитчу"
 					(at 27.94 -8.636 0)
 					(effects
 						(font
@@ -5580,7 +5580,7 @@
 				(justify left top)
 			)
 		)
-		(property "Value" "TURB4805YMD-30WR3"
+		(property "Value" "URB4805YMD-30WR3"
 			(at 289.56 80.518 0)
 			(effects
 				(font
@@ -5607,7 +5607,7 @@
 			)
 			(hide yes)
 		)
-		(property "Description" "TURB4805YMD-30WR3"
+		(property "Description" "URB4805YMD-30WR3"
 			(at 259.08 77.47 0)
 			(effects
 				(font
@@ -5737,7 +5737,7 @@
 				(justify left top)
 			)
 		)
-		(property "Value" "TURB4805YMD-30WR3"
+		(property "Value" "URB4805YMD-30WR3"
 			(at 289.56 99.568 0)
 			(effects
 				(font
@@ -5764,7 +5764,7 @@
 			)
 			(hide yes)
 		)
-		(property "Description" "TURB4805YMD-30WR3"
+		(property "Description" "URB4805YMD-30WR3"
 			(at 259.08 96.52 0)
 			(effects
 				(font
@@ -5894,7 +5894,7 @@
 				(justify left top)
 			)
 		)
-		(property "Value" "TURB4805YMD-30WR3"
+		(property "Value" "URB4805YMD-30WR3"
 			(at 289.56 124.968 0)
 			(effects
 				(font
@@ -5921,7 +5921,7 @@
 			)
 			(hide yes)
 		)
-		(property "Description" "TURB4805YMD-30WR3"
+		(property "Description" "URB4805YMD-30WR3"
 			(at 259.08 121.92 0)
 			(effects
 				(font
@@ -6051,7 +6051,7 @@
 				(justify left top)
 			)
 		)
-		(property "Value" "TURB4805YMD-30WR3"
+		(property "Value" "URB4805YMD-30WR3"
 			(at 289.56 144.018 0)
 			(effects
 				(font
@@ -6078,7 +6078,7 @@
 			)
 			(hide yes)
 		)
-		(property "Description" "TURB4805YMD-30WR3"
+		(property "Description" "URB4805YMD-30WR3"
 			(at 259.08 140.97 0)
 			(effects
 				(font
@@ -7020,7 +7020,7 @@
 		)
 		(uuid "e94a9adc-273d-499b-b809-700df79381a7")
 	)
-	(text "2,5 А"
+	(text "2 А"
 		(exclude_from_sim no)
 		(at 219.964 81.026 0)
 		(effects
@@ -7031,7 +7031,7 @@
 		)
 		(uuid "a3002dc3-cc88-4c6d-9f9b-a892e0f634d5")
 	)
-	(text "2,5 А"
+	(text "2 А"
 		(exclude_from_sim no)
 		(at 219.964 125.476 0)
 		(effects
@@ -7042,7 +7042,7 @@
 		)
 		(uuid "7ae2e7c0-fd1b-4c9d-b874-cc5c922efdb7")
 	)
-	(text "1 А"
+	(text "2 А"
 		(exclude_from_sim no)
 		(at 219.964 188.976 0)
 		(effects
@@ -7064,7 +7064,7 @@
 		)
 		(uuid "86a9af27-d91a-4116-952b-7e8f0fdd0a98")
 	)
-	(text "2,5 А"
+	(text "2 А"
 		(exclude_from_sim no)
 		(at 219.964 233.426 0)
 		(effects
@@ -7075,7 +7075,7 @@
 		)
 		(uuid "0678fffe-b7a2-4418-b953-fab211590fc8")
 	)
-	(text "2,5 А"
+	(text "2 А"
 		(exclude_from_sim no)
 		(at 219.964 241.3 0)
 		(effects
