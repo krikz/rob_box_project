@@ -68,8 +68,11 @@ class HubJournal:
     def notes(self, session: HubSession) -> None:
         """Передать то, что плата сказала словами, и её отказы на команды."""
         for log in session.pending_logs:
-            write = self._logger.warning if log.level >= LOG_LEVEL_WARNING else self._logger.info
-            write(f'sensor hub: {log.text}')
+            # Две строки, а не одна: rclpy помнит важность по месту вызова и на другой бросает ValueError.
+            if log.level >= LOG_LEVEL_WARNING:
+                self._logger.warning(f'sensor hub: {log.text}')
+            else:
+                self._logger.info(f'sensor hub: {log.text}')
         for text in session.pending_texts:
             self._logger.info(f'sensor hub says: {text}')
         for ack in session.rejected:
