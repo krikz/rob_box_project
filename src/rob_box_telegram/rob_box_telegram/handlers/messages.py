@@ -25,6 +25,7 @@ from ..auth import authorized, is_authorized
 from ..inbox import (
     SAVE_ATTACHMENTS_FOR,
     attachment_error,
+    download_file,
     for_session,
     log_incoming,
     quote_of,
@@ -310,14 +311,11 @@ async def voice_message_handler(update: Update, context: ContextTypes.DEFAULT_TY
 
     # Download voice file
     try:
-        voice_file = await context.bot.get_file(voice.file_id)
-        ogg_bytes = await voice_file.download_as_bytearray()
+        ogg_bytes = await download_file(context.bot, voice.file_id)
     except Exception as e:
         logger.error("Failed to download voice message: %s", e)
         await update.message.reply_text("⚠️ Не удалось загрузить голосовое сообщение.")
         return
-
-    ogg_bytes = bytes(ogg_bytes)
 
     # ─── Mode 1: /radio on — рация (AV-23) ────────────────────────────────
     # Per-chat sticky state; не ломаем playvoice/STT-пути.

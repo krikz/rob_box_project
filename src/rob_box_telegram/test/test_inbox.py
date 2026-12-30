@@ -10,10 +10,10 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
-from rob_box_telegram.inbox import (KEEP_FILES, MAX_FILE_BYTES, TG_IN_MARK, attachment_of, hide_secrets, log_incoming,
-                                    quote_of, save_attachment, stash_attachment, stash_secret, tg_in_line)
+from rob_box_telegram.inbox import (KEEP_FILES, MAX_FILE_BYTES, RETRY_PAUSES_S, TG_IN_MARK, attachment_of, hide_secrets,
+                                    log_incoming, quote_of, save_attachment, stash_attachment, stash_secret, tg_in_line)
 
 
 class TestTgInLine(unittest.TestCase):
@@ -164,7 +164,7 @@ class TestAttachments(unittest.TestCase):
                 self.assertEqual(file_id, "big")
                 tg_file = MagicMock()
 
-                async def download():
+                async def download(read_timeout):
                     return bytearray(b"jpegbytes")
 
                 tg_file.download_as_bytearray = download
@@ -174,6 +174,29 @@ class TestAttachments(unittest.TestCase):
             path = asyncio.run(stash_attachment(bot, message, 495039871, root))
             self.assertTrue(path.startswith(root) and path.endswith("_9.jpg"))
             self.assertEqual(open(path, "rb").read(), b"jpegbytes")
+
+    def download_after(self, *failures):
+        """Путь вложения, если скачивание сперва кончается этими отказами; паузы между попытками."""
+        answers = [*failures, bytearray(b"jpegbytes")]
+        bot = MagicMock()
+        bot.get_file = AsyncMock(return_value=SimpleNamespace(download_as_bytearray=AsyncMock(side_effect=answers)))
+        message = SimpleNamespace(photo=[SimpleNamespace(file_id="big")], message_id=9)
+        with tempfile.TemporaryDirectory() as root, patch("asyncio.sleep", new_callable=AsyncMock) as sleep, \
+                self.assertLogs("rob_box_telegram.inbox", level=logging.WARNING):
+            path = asyncio.run(stash_attachment(bot, message, 495039871, root))
+        return path, [call.args[0] for call in sleep.call_args_list]
+
+    def test_blink_of_the_network_does_not_lose_the_photo(self):
+        """29.12.2026 так пропали два снимка владельца: TimedOut и NetworkError."""
+        timed_out, network = type("TimedOut", (Exception,), {}), type("NetworkError", (Exception,), {})
+        path, pauses = self.download_after(timed_out(), network())
+        self.assertTrue(path.endswith("_9.jpg"))
+        self.assertEqual(pauses, list(RETRY_PAUSES_S))
+        self.assertEqual(self.download_after(timed_out(), timed_out(), timed_out())[0], "")
+
+    def test_refusal_is_not_repeated(self):
+        path, pauses = self.download_after(type("BadRequest", (Exception,), {})())
+        self.assertEqual((path, pauses), ("", []))
 
     def test_video_and_gif_are_mp4_and_a_gif_is_not_taken_twice(self):
         video, gif = SimpleNamespace(file_id="v"), SimpleNamespace(file_id="g")
