@@ -2,7 +2,8 @@
 
 Робот **как он есть** на 30.12.2026: [`robbox-body.FCStd`](robbox-body.FCStd), FreeCAD 1.1. Предложений по переделке здесь нет.
 Исходник был в Fusion 360; старые `f3d` без него не открыть, поэтому корпус собран заново.
-Насадки на крышку — отдельно, в [payload/](payload/README.md); каким хотим сделать робота — в [next/](next/README.md).
+Насадки на крышку — отдельно, в [payload/](payload/README.md); каким хотим сделать робота — в [next/](next/README.md), там же
+[12 вариантов верха](next/head/README.md).
 
 ![Робот с закрытой крышкой](robbox-body-1-closed.png)
 

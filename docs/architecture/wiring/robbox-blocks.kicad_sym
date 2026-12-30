@@ -896,7 +896,7 @@
 		(property "Description" "30 А" (at 0 0 0) (show_name no) (do_not_autoplace yes) (hide yes) (effects (font (size 1.27 1.27))))
 		(symbol "Main_Fuse_0_1"
 			(rectangle (start 0 0) (end 30.48 -12.7) (stroke (width 0.35) (type solid)) (fill (type color) (color 226 245 240 1)))
-			(text "MIDI на 70 В" (at 15.24 -7.366 0) (effects (font (size 1.7 1.7)) (justify top)))
+			(text "MINI на 58 В" (at 15.24 -7.366 0) (effects (font (size 1.7 1.7)) (justify top)))
 		)
 		(symbol "Main_Fuse_1_1"
 			(pin passive line (at -2.54 -6.35 0) (length 2.54) (name "" (effects (font (size 1.9 1.9)))) (number "1" (effects (font (size 1.27 1.27)))))
@@ -1365,10 +1365,10 @@
 		(exclude_from_sim no) (in_bom yes) (on_board yes) (in_pos_files yes)
 		(duplicate_pin_numbers_are_jumpers no)
 		(property "Reference" "FU" (at 0.9 -0.8 0) (show_name no) (do_not_autoplace yes) (effects (font (size 1.4 1.4)) (justify left top)))
-		(property "Value" "7,5 А" (at 12.7 -3.048 0) (show_name no) (do_not_autoplace yes) (effects (font (size 2.4 2.4) (bold yes))))
+		(property "Value" "10 А" (at 12.7 -3.048 0) (show_name no) (do_not_autoplace yes) (effects (font (size 2.4 2.4) (bold yes))))
 		(property "Footprint" "" (at 0 0 0) (show_name no) (do_not_autoplace yes) (hide yes) (effects (font (size 1.27 1.27))))
 		(property "Datasheet" "" (at 0 0 0) (show_name no) (do_not_autoplace yes) (hide yes) (effects (font (size 1.27 1.27))))
-		(property "Description" "7,5 А" (at 0 0 0) (show_name no) (do_not_autoplace yes) (hide yes) (effects (font (size 1.27 1.27))))
+		(property "Description" "10 А" (at 0 0 0) (show_name no) (do_not_autoplace yes) (hide yes) (effects (font (size 1.27 1.27))))
 		(symbol "Port_Fuse_0_1"
 			(rectangle (start 0 0) (end 25.4 -11.43) (stroke (width 0.35) (type solid)) (fill (type color) (color 226 245 240 1)))
 			(text "MINI, у борта" (at 12.7 -7.112 0) (effects (font (size 1.6 1.6)) (justify top)))
