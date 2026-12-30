@@ -8,7 +8,9 @@ perception_bridge.py - мост платы датчиков робота в ROS 
 * ``/sensors/data`` - снимок показаний платы, JSON, на каждое сообщение Status (раз в секунду);
 * ``/perception/health`` - здоровье самого моста, JSON;
 * ``/tof/points`` и ``/tof/clear`` - облака дальномеров у пола (``tof_clouds``), если они есть: их читают
-  карты Nav2 и сторож близости.
+  карты Nav2 и сторож близости;
+* ``/hub/notice`` - вода внутри, газ и жар у батареи, вставший кулер (``hazard_watch``): хозяину в чат, шлёт
+  бот (telegram_node). То же самое - вслух, просьбой владельцу речи.
 
 Дальномеры включает переменная ``TOF_SENSORS`` (``0`` | ``2`` | ``4`` | ``8`` - сколько их стоит): мост просит
 плату их опрашивать. По умолчанию выключены.
@@ -35,6 +37,9 @@ from typing import Any, Dict, List, Optional
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+from rob_box_core import speech_client
+from rob_box_core.utterance import Utterance
+from rob_box_perception.hazard_watch import HazardWatch, Notice, reading_of
 from rob_box_perception.sensor_hub import messages as hub
 from rob_box_perception.hub_journal import HubJournal
 from rob_box_perception.power_cut import PowerCut
@@ -141,6 +146,8 @@ class PerceptionBridge(Node):
         self._health_pub = self.create_publisher(
             String, '/perception/health', 10
         )
+        self._notice_pub = self.create_publisher(String, '/hub/notice', 10)
+        speech_client.prepare(self, 'request')
 
         # ---- Timers -------------------------------------------------------
         # A missing UART is an intentional development stub.  Avoid creating
@@ -186,6 +193,7 @@ class PerceptionBridge(Node):
         """Начать обмен с чистого листа: плата новая, вернулась или могла перезагрузиться."""
         self._session = HubSession()
         self._journal = HubJournal(self.get_logger())
+        self._hazards = HazardWatch()
         self._apply_simulation_parameter()
         if self._rangefinders is not None:
             self._session.desired_tof = self._rangefinders.request
@@ -225,6 +233,7 @@ class PerceptionBridge(Node):
         elif isinstance(message, hub.Status):
             self._journal.status(message)
             self._publish_snapshot(now)
+            self._watch_hazards(message, now)
         elif isinstance(message, hub.Tof) and self._rangefinders is not None:
             if self._session.compatible is not False:
                 self._rangefinders.publish(message, now)
@@ -239,6 +248,22 @@ class PerceptionBridge(Node):
         msg.data = json.dumps(snapshot, separators=(',', ':'))
         self._sensor_pub.publish(msg)
         self._published += 1
+
+    def _watch_hazards(self, status: hub.Status, now: float) -> None:
+        """Вода, газ, жар, вставший кулер: сказать людям. Имитация платы никого не пугает."""
+        if status.simulation or self._session.compatible is False:
+            self._hazards = HazardWatch()
+            return
+        for notice in self._hazards.step(reading_of(self._session), now):
+            self._tell(notice)
+
+    def _tell(self, notice: Notice) -> None:
+        """Сказать вслух и написать хозяину."""
+        self.get_logger().warning(f'hazard: {notice.written or notice.spoken}')
+        if notice.written is not None:
+            self._notice_pub.publish(String(data=notice.written))
+        if notice.spoken is not None:
+            speech_client.say(self, Utterance(text=notice.spoken), agent=speech_client.SYSTEM_AGENT)
 
     def _port_failed(self, action: str, exc: Exception) -> None:
         self._port_failures += 1

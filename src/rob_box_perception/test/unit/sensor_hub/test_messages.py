@@ -49,6 +49,16 @@ def test_status_of_the_power_board():
     assert m.error_names(status.errors) == ['power_off']
 
 
+def test_hazard():
+    dry = m.parse(frame(m.Msg.HAZARD, struct.pack('<BHH', 0, 30123, 90)))
+    assert dry == m.Hazard(water=(False, False), gas_raw=30123, gas_heated_s=90)
+    wet = m.parse(frame(m.Msg.HAZARD, struct.pack('<BHH', 0b10, m.GAS_NONE, 0)))
+    assert wet.water == (False, True) and wet.gas_raw is None
+    payload = struct.pack('<IHHhHHHBB', 1, m.FLAG_WATER, m.ERR_GAS_SENSOR, 0, 0, 0, 0, 0, 0)
+    status = m.parse(frame(m.Msg.STATUS, payload))
+    assert status.water and m.error_names(status.errors) == ['gas_sensor']
+
+
 def test_error_names_keep_bits_this_host_does_not_know():
     assert m.error_names(m.ERR_ADC_REFERENCE | m.ERR_TOF_SENSOR) == ['adc_reference', 'tof_sensor']
     assert m.error_names(m.ERR_TEMP_MUX | (1 << 15)) == ['temp_mux', 'bit15']

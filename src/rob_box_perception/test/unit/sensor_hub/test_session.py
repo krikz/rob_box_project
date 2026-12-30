@@ -272,6 +272,7 @@ def test_snapshot_from_full_state():
                 battery_v=38.5, dock_v=42.0, current_a=2.0, soc=60, docked=True, charging=True
             ),
             hub.load(grams=123.4),
+            hub.hazard(water=(False, True), gas=29500),
             hub.tof(3, [900, 0, 850] + [1200] * 13),
             hub.status(uptime_ms=5000, flags=m.FLAG_SIMULATION, errors=m.ERR_FAN1_STALLED),
         ]
@@ -296,6 +297,8 @@ def test_snapshot_from_full_state():
             {'rpm': 1200, 'duty_pct': 50.2, 'auto': True, 'stalled': False, 'failsafe': False},
             {'rpm': 0, 'duty_pct': 25.1, 'auto': True, 'stalled': False, 'failsafe': False},
         ],
+        'water': [False, True],
+        'gas_raw': 29500,
         'load_present': True,
         'load_g': 123.4,
         'tof_nearest_mm': [None, None, None, 850, None, None, None, None],

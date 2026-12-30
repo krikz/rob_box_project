@@ -555,7 +555,8 @@ services:
       - PYTHONUNBUFFERED=1
       # Каталог тулов продукта (#4932 шаг 3): пишет tools/gen_tool_catalog.py, ядро читает на импорте (rob_box_core.tool_catalog).
       - ROB_BOX_TOOL_CATALOG=/config/tool_catalog.json
-      # Чат хозяина: туда робот сам пишет, что садится батарея (/battery/notice). Тот же, что у health-alert ниже.
+      # Чат хозяина: туда робот сам пишет, что садится батарея (/battery/notice) и что внутри беда (/hub/notice).
+      # Тот же, что у health-alert ниже.
       - HEALTH_ALERT_CHAT_ID=${HEALTH_ALERT_CHAT_ID:-495039871}
       - *stop-process-group  # SIGINT всей группе: обёртке `ros2 run` и узлу
     env_file:

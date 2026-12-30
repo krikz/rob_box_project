@@ -55,6 +55,13 @@ def _power(power: Optional[m.Power]) -> Dict[str, Any]:
     }
 
 
+def _hazard(hazard: Optional[m.Hazard]) -> Dict[str, Any]:
+    """Вода на дне и газ у батареи; прошивка до 3.5 их не шлёт."""
+    if hazard is None:
+        return {'water': None, 'gas_raw': None}
+    return {'water': list(hazard.water), 'gas_raw': hazard.gas_raw}
+
+
 def _nearest(frame: Optional[m.Tof]) -> Optional[int]:
     if frame is None:
         return None
@@ -93,4 +100,5 @@ def build_snapshot(session: HubSession, seq: int, wall_time: float, now: float) 
         'tof_nearest_mm': [_nearest(tof.get(sensor)) for sensor in range(m.TOF_SENSORS)],
     }
     snapshot.update(_power(session.power))
+    snapshot.update(_hazard(session.hazard))
     return snapshot
