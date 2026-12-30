@@ -15,7 +15,9 @@
 Зона — конус 5.6°, а не луч, и расстояние у неё одно. Пол под острым углом датчик видит по ближнему краю зоны, там
 сигнал сильнее. Точка ставится на ось зоны, поэтому пол «всплывает» — до 6 см у ровно стоящего робота, до 8 см при
 клевке на 2°. Порогом высоты такое не отрезать, не потеряв низкие предметы. Пол вычитается по зонам
-(``floor_limits``): цель не ближе, чем зона достала бы до пола при клевке ``FLOOR_TILT_RAD``, — пол.
+(``floor_limits``): цель не ближе, чем зона достала бы до пола при клевке ``FLOOR_TILT_RAD``, — пол. Порог в двери
+наклоняет корпус на 3–4°: тогда допуск отсчитывается от наклона, который показывает гироскоп. Это и отсев шума —
+``FloorFilter``: ему отдают кадры по одному.
 
 Расчёт один на двоих: в симуляторе расстояния зон даёт Gazebo (``rob_box_sim.tof_cloud``), на роботе — плата датчиков
 (``rob_box_perception.tof_clouds``). Порядок зон здесь: строки снизу вверх, в строке — справа налево. Оси кадра
@@ -27,6 +29,7 @@ from __future__ import annotations
 
 import array
 import math
+from typing import Any, Optional
 
 import numpy as np
 
@@ -46,6 +49,11 @@ SENSORS = (
     "right_front",
     "right_rear",
 )
+#: Куда смотрит датчик на корпусе, рад, плюс — влево. Те же углы у звеньев датчиков в rob_box.xacro.
+SENSOR_YAW = {
+    name: {"front": 0.0, "rear": math.pi, "left": math.pi / 2, "right": -math.pi / 2}[name.split("_")[0]]
+    for name in SENSORS
+}
 #: Зон на сторону и угол одной зоны, рад: поле 45° из восьми.
 ZONES = 8
 ZONE_RAD = math.radians(45.0 / ZONES)
@@ -53,6 +61,13 @@ ZONE_RAD = math.radians(45.0 / ZONES)
 #: опускается. Допуск больше — теряются низкие предметы, меньше — порог или торможение рисуют стену перед роботом.
 FLOOR_TILT_RAD = math.radians(2.0)
 TILT_LEVER_M = 0.46
+#: Измеренный наклон меньше этого, рад, границу пола не двигает: столько набегает от уклона пола и смещений датчика,
+#: а низкие предметы терять незачем.
+LEAN_FROM_RAD = math.radians(1.0)
+#: Больше этого наклона, рад, на полу не бывает: порог в 40 мм. Робота поднимают — пол тут ни при чём.
+MOST_LEAN_RAD = math.radians(8.0)
+#: Кадр говорит о последних стольких секундах: копится 0.2, дорога до узла — ещё около 0.1.
+FRAME_SPAN_S = 0.35
 #: Предел дальности, м (серая цель 17 % в темноте по паспорту ST), высота над полом, м, и наклон вниз, град. Те же
 #: высота и наклон стоят у звеньев датчиков в rob_box.xacro.
 DEFAULT_RANGE_M = 1.3
@@ -82,7 +97,8 @@ def zone_directions(elevation_shift: float = 0.0, azimuth_shift: float = 0.0) ->
 def floor_limits(height: float, pitch: float, tilt: float = FLOOR_TILT_RAD) -> np.ndarray:
     """С какого расстояния, м, цель зоны может быть полом; ``inf`` — зона пола не видит.
 
-    ``height`` — датчик над полом, м; ``pitch`` — его наклон вниз, рад; ``tilt`` — клевок корпуса, рад."""
+    ``height`` — датчик над полом, м; ``pitch`` — его наклон вниз, рад; ``tilt`` — клевок корпуса, рад: число или
+    свой у каждой зоны."""
     half = ZONE_RAD / 2
     down = []
     for elevation in (-half, 0.0, half):
@@ -90,7 +106,7 @@ def floor_limits(height: float, pitch: float, tilt: float = FLOOR_TILT_RAD) -> n
             ray = zone_directions(elevation, azimuth)
             down.append(np.arcsin(math.sin(pitch) * ray[:, 0] - math.cos(pitch) * ray[:, 2]))
     steepest = np.max(down, axis=0) + tilt
-    lowered = height - TILT_LEVER_M * math.tan(tilt)
+    lowered = height - TILT_LEVER_M * np.tan(tilt)
     with np.errstate(divide="ignore"):
         return np.where(steepest > 0, lowered / np.sin(np.maximum(steepest, 0.0)), np.inf)
 
@@ -102,6 +118,57 @@ def split(distances: np.ndarray, reach: float, floor: np.ndarray) -> tuple[np.nd
     seen = known & (distances <= reach) & (distances < floor)
     ends = np.minimum(distances[known], reach)
     return directions[seen] * distances[seen, None], directions[known] * ends[:, None]
+
+
+class FloorFilter:
+    """``split`` для потока кадров: помнит наклон корпуса и прошлый кадр каждого датчика.
+
+    * **Пол на пороге.** У ровно стоящего робота граница пола одна, на пороге она сдвигается вслед за корпусом.
+      ``tilt`` — ``hull_tilt.ImuTilt``; без него, и пока IMU молчит, корпус считается ровным.
+    * **Одиночка — шум.** Зоне, у которой нет соседки с препятствием ни в этом кадре, ни в прошлом, верить рано:
+      порог 20 мм вблизи даёт такую в одном кадре из пятнадцати, и робот вставал перед ним. Предмет от 7 см занимает
+      не меньше двух зон или виден и в следующем кадре.
+    """
+
+    def __init__(self, height: float, pitch: float, reach: float = DEFAULT_RANGE_M, tilt: Optional[Any] = None) -> None:
+        self._height, self._pitch, self._reach, self._tilt = height, pitch, reach, tilt
+        self._level = floor_limits(height, pitch)
+        ray = zone_directions()
+        down = math.sin(pitch) * ray[:, 0] - math.cos(pitch) * ray[:, 2]
+        #: Дальше этого точка зоны ниже ``LOWEST_OBSTACLE_M``: карты и сторож её не возьмут, и соседкой ей не быть.
+        with np.errstate(divide="ignore"):
+            self._low = np.where(down > 0, (height - LOWEST_OBSTACLE_M) / np.maximum(down, 0.0), np.inf)
+        self._before: dict[str, np.ndarray] = {}
+        #: Известен ли был наклон корпуса на последнем кадре.
+        self.tilt_known = False
+
+    def split(self, sensor: str, stamp: float, distances: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Препятствия и концы лучей кадра датчика ``sensor``; ``stamp`` — когда кадр пришёл, с."""
+        limits = np.minimum(self._floor(sensor, stamp), self._low)
+        seen = (distances <= self._reach) & (distances < limits)
+        around = _around(seen)
+        trusted = (around > 1) | self._before.get(sensor, np.zeros_like(seen))
+        self._before[sensor] = around > 0
+        return split(distances, self._reach, np.where(trusted, limits, 0.0))
+
+    def _floor(self, sensor: str, stamp: float) -> np.ndarray:
+        """Граница пола по наклону корпуса за время кадра."""
+        if self._tilt is None:
+            return self._level
+        across = (np.arange(ZONES) - (ZONES - 1) / 2) * ZONE_RAD
+        lean = self._tilt.towards(SENSOR_YAW[sensor] + np.tile(across, ZONES), stamp - FRAME_SPAN_S)
+        self.tilt_known = lean is not None
+        if lean is None or lean.max() <= LEAN_FROM_RAD:
+            return self._level
+        lean = np.where(lean > LEAN_FROM_RAD, np.minimum(lean, MOST_LEAN_RAD), 0.0)
+        return floor_limits(self._height, self._pitch, FLOOR_TILT_RAD + lean)
+
+
+def _around(seen: np.ndarray) -> np.ndarray:
+    """Сколько зон из ``seen`` в квадрате 3×3 вокруг каждой, она сама — тоже."""
+    grid = np.pad(seen.reshape(ZONES, ZONES), 1).astype(int)
+    rows = grid[:-2] + grid[1:-1] + grid[2:]
+    return (rows[:, :-2] + rows[:, 1:-1] + rows[:, 2:]).ravel()
 
 
 def read_points(cloud) -> np.ndarray:

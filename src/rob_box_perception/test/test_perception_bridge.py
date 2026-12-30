@@ -105,7 +105,7 @@ class _FakeNode:
         return timer
 
     def get_clock(self) -> _types.SimpleNamespace:
-        stamp = _types.SimpleNamespace(to_msg=lambda: 'stamp')
+        stamp = _types.SimpleNamespace(to_msg=lambda: 'stamp', nanoseconds=5_000_000_000)
         return _types.SimpleNamespace(now=lambda: stamp)
 
     def get_name(self) -> str:
@@ -738,6 +738,18 @@ class TestPerceptionBridge(_BridgeCase):
 NOTHING = m.TOF_NO_TARGET
 
 
+class _CameraTilt:
+    """Наклон корпуса понарошку: ``lean`` - уклон вниз во все стороны, рад; ``None`` - IMU молчит."""
+
+    lean = None
+
+    def __init__(self, node: Any) -> None:
+        self.node = node
+
+    def towards(self, azimuths: Any, since: float) -> Any:
+        return None if self.lean is None else 0.0 * azimuths + self.lean
+
+
 class TestFloorRangefinders(_BridgeCase):
     """
     Четыре дальномера у пола: два спереди и два сзади.
@@ -749,9 +761,13 @@ class TestFloorRangefinders(_BridgeCase):
     tof_sensors = '4'
 
     def setUp(self) -> None:
-        stubs = patch.dict(sys.modules, _MESSAGE_STUBS)   # облако собирается уже во время проверки
+        # облако собирается уже во время проверки, а подписки на IMU мосту нужны только настоящему
+        tilt_module = _types.ModuleType('rob_box_perception.camera_tilt')
+        tilt_module.CameraTilt = type('CameraTilt', (_CameraTilt,), {})
+        stubs = patch.dict(sys.modules, {**_MESSAGE_STUBS, tilt_module.__name__: tilt_module})
         stubs.start()
         self.addCleanup(stubs.stop)
+        self.tilt = tilt_module.CameraTilt
         super().setUp()
         self.obstacles = self.node._publishers[tof_zones.POINTS_TOPIC].published
         self.clear = self.node._publishers[tof_zones.CLEAR_TOPIC].published
@@ -761,8 +777,9 @@ class TestFloorRangefinders(_BridgeCase):
         return [self.hub.tof(sensor, [NOTHING] * 64, simulated=False) for sensor in sensors]
 
     def _see(self, distances: Sequence[int], sensor: int = 0) -> tuple:
-        """Плата прислала кадр; вернуть точки обоих облаков."""
-        self._tick(self.hub.tof(sensor, distances, simulated=False))
+        """Плата прислала кадр дважды: одиночной зоне верят со второго; вернуть точки обоих облаков."""
+        for _ in range(2):
+            self._tick(self.hub.tof(sensor, distances, simulated=False))
         return tof_zones.read_points(self.obstacles[-1]), tof_zones.read_points(self.clear[-1])
 
     # ------------------------------------------------------------ просьба
@@ -827,6 +844,34 @@ class TestFloorRangefinders(_BridgeCase):
         self.assertEqual(len(clear), 64)
         obstacles, _ = self._see([330] * 8 + [NOTHING] * 56)   # то же расстояние вверху - предмет
         self.assertEqual(len(obstacles), 8)
+
+    def test_lone_zone_is_believed_from_the_second_frame(self) -> None:
+        for expected in (0, 1):
+            self._tick(self.hub.tof(0, [500] + [NOTHING] * 63, simulated=False))
+            self.assertEqual(len(tof_zones.read_points(self.obstacles[-1])), expected)
+
+    def test_floor_ahead_of_a_door_sill_is_not_an_obstacle_when_the_lean_is_known(self) -> None:
+        # Задние колёса на пороге 20 мм: корпус клюнул на 4 градуса, третья снизу строка видит пол в 34 см.
+        distances = [NOTHING] * 40 + [340] * 8 + [NOTHING] * 16
+        obstacles, _ = self._see(distances)
+        self.assertEqual(len(obstacles), 8)
+        self.tilt.lean = 0.07
+        obstacles, clear = self._see(distances)
+        self.assertEqual((len(obstacles), len(clear)), (0, 64))
+
+    def test_silent_camera_imu_is_named_once_and_so_is_its_return(self) -> None:
+        def told(level: str) -> List[str]:
+            return [text for text in self._logged(level) if 'hull tilt' in text]
+
+        self._tick(*self._frames(0))
+        self.assertEqual(told('warning'), [], 'первые секунды IMU ещё может прийти')
+        for _ in range(2):
+            self._tick(*self._frames(0), advance=tof_clouds.TILT_SILENT_AFTER + 1.0)
+        self.assertEqual(len(told('warning')), 1)
+        self.tilt.lean = 0.0
+        for _ in range(2):
+            self._tick(*self._frames(0))
+        self.assertEqual(told('info'), ['floor rangefinders: hull tilt is known again'])
 
     def test_zone_without_data_says_nothing(self) -> None:
         obstacles, clear = self._see([m.TOF_NO_DATA] * 8 + [NOTHING] * 56)
