@@ -307,7 +307,9 @@ topics:
     owner: tts_node
     type: rob_box_dialog_msgs/SpeechEnvelope
     status: live
-    writers_allowed: [tts_node]
+    # sound_node - голос человека на рации (/avatar/voice_in, #7525): у него свой speech_id «radio-…», с репликами
+    # робота не пересекается
+    writers_allowed: [tts_node, sound_node]
     readers: [face_node]
   /voice/expression/request:
     owner: dialog_node
