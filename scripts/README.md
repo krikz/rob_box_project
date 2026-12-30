@@ -28,6 +28,7 @@
 | [`scan3d/`](scan3d/) | Облако точек и план комнаты из записи OAK-D, считает на ПК | `build_cloud.py` |
 | [`setup/`](setup/) | Настройка платы с нуля | `setup_node.sh` |
 | [`station/`](station/) | Осмотр колонки, на которую ставят чат робота. Только чтение | `inventory.sh` |
+| [`survey/`](survey/) | Карта прибора: где робот был и что прибор там показал. Пока один прибор — Wi-Fi | `wifi_survey.py` |
 | [`studio/`](studio/) | Доступ студии к платам и сборочной машине, только чтение. Порядок — [runbook](../docs/runbooks/studio-ro-access.md) | `install_ro_key.sh` |
 | [`telegram/`](telegram/) | Студия и канал @robbox_project: посты, картинки, ролики | `channel_post.py`, `studio_install.sh` |
 | [`testing/`](testing/) | Проверки конфигов и голосового прогона для CI, установка ядра диалога | `install_dialog_core.sh` |
