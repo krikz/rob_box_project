@@ -544,6 +544,8 @@ services:
       # #6158: наблюдение «понаблюдай» (узел observe_node в этом контейнере): потолок вызовов модели в час и
       # архив роликов и мозаик (узел чистит сам: старше недели и сверх 500 МБ).
       - OBSERVE_VLM_MAX_PER_HOUR=${OBSERVE_VLM_MAX_PER_HOUR:-}
+      # ...а у обхода («обойди дом») потолок свой: круг в каждой комнате - шесть вызовов.
+      - PATROL_VLM_MAX_PER_HOUR=${PATROL_VLM_MAX_PER_HOUR:-}
       - OBSERVE_DIR=/data/observations
     env_file:
       - path: .env.secrets

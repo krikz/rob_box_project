@@ -1,0 +1,103 @@
+"""Взгляд на комнату на обходе: кадр, ответ модели по схеме и снимок, который отдадут хозяину."""
+
+import json
+
+import numpy as np
+import pytest
+
+from rob_box_perception import observe_runner as runner
+from rob_box_perception import room_look
+from rob_box_perception.read_text import View
+
+pytestmark = pytest.mark.unit
+
+CLEAN = {"window": "no", "water": "no", "light": "no"}
+
+
+class Budget:
+    def __init__(self, left=9):
+        self.left = left
+
+    def try_acquire(self, _now):
+        self.left -= 1
+        return self.left >= 0
+
+
+def a_look(rgb=None, describe=lambda jpeg, prompt, schema: json.dumps(CLEAN), budget=None):
+    ticks = iter(range(100))
+    view = None if rgb is None else View(rgb=rgb, stamp=1.0)
+    return room_look.RoomLook(
+        view=lambda: view,
+        describe=describe,
+        budget=budget or Budget(),
+        clock=lambda: float(next(ticks)),
+        sleep=lambda _seconds: None,
+        log=lambda _line: None,
+    )
+
+
+def a_scene(top):
+    """Комната с ярким пятном: самые светлые точки - ``top``."""
+    rgb = np.full((90, 160, 3), top // 4, np.uint8)
+    rgb[20:60, 30:80] = top
+    return rgb
+
+
+def test_a_dark_room_is_brightened_and_a_lit_one_is_left_as_it_is():
+    dark, lit = a_scene(12), a_scene(200)
+    seen = room_look.brightened(dark)
+    assert seen.dtype == np.uint8 and seen.shape == dark.shape
+    assert seen.max() > 230 and seen[5, 5, 0] > dark[5, 5, 0] * 5
+    assert room_look.brightened(lit) is lit
+
+
+@pytest.mark.parametrize(("said", "answers"), [
+    ('{"window": "yes", "water": "no", "light": "not_visible"}', {"window": "yes", "water": "no", "light": "not_visible"}),
+    ('```json\n{"window": "no", "water": "no", "light": "yes"}\n```', {"window": "no", "water": "no", "light": "yes"}),
+    ('{"window": "наверное", "light": "yes"}', {"window": "not_visible", "water": "not_visible", "light": "yes"}),
+    ('{"window": ["yes"], "light": null}', {"window": "not_visible", "water": "not_visible", "light": "not_visible"}),
+    ("Окно открыто", None),
+    ("{битый", None),
+    ("[1]", None),
+])
+def test_only_answers_from_the_scheme_count(said, answers):
+    assert room_look.parse_answers(said) == answers
+
+
+def test_a_shot_is_a_jpeg_and_a_silent_camera_is_none():
+    assert a_look(a_scene(200)).shoot()[:2] == b"\xff\xd8"
+    assert a_look().shoot() is None
+
+
+def test_the_answer_goes_with_the_photo_the_owner_can_get(tmp_path):
+    asked = []
+
+    def describe(jpeg, prompt, schema):
+        asked.append((jpeg, prompt, schema))
+        return json.dumps({**CLEAN, "window": "yes"})
+
+    archive = runner.Archive(str(tmp_path), "обход кухня", 1_767_052_800.0)
+    result = a_look(describe=describe).judge(b"\xff\xd8room", archive)
+    assert result["ok"] and result["answers"] == {**CLEAN, "window": "yes"}
+    (jpeg, prompt, schema), = asked
+    assert jpeg == b"\xff\xd8room" and all(question in prompt for question in schema)
+    ok, _reason, info, photo = runner.clip_reply(str(tmp_path), result["id"], runner.CLIP_VIDEO)
+    assert ok and photo == b"\xff\xd8room" and info["kind"] == "mosaic"
+    assert result["id"].endswith("Z_обход_кухня")
+
+
+def test_every_trouble_is_named_and_keeps_the_photo(tmp_path):
+    def broken(*_):
+        raise TimeoutError("20 с")
+
+    looks = [
+        (a_look(describe=None), runner.REASON_NO_MODEL),
+        (a_look(budget=Budget(0)), runner.REASON_BUDGET),
+        (a_look(describe=broken), room_look.REASON_MODEL_FAILED),
+        (a_look(describe=lambda *_: "не знаю"), room_look.REASON_BAD_ANSWER),
+    ]
+    for second, (look, reason) in enumerate(looks):
+        archive = runner.Archive(str(tmp_path), "обход", 1_767_052_800.0 + second)
+        result = look.judge(b"\xff\xd8room", archive)
+        assert (result["ok"], result["reason"]) == (False, reason)
+        assert runner.clip_reply(str(tmp_path), result["id"], runner.CLIP_VIDEO)[0]

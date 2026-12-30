@@ -259,6 +259,23 @@ def enlarged(rgb: Any) -> Optional[bytes]:
     return encode_crop(cv2.resize(rgb, size, interpolation=cv2.INTER_CUBIC), None, max_side=max(size))
 
 
+def collect_views(
+    view: Callable[[], Optional[View]], clock: Callable[[], float], sleep: Callable[[float], None]
+) -> List[View]:
+    """Разные кадры за окно; камера молчит - пусто. Глубина догоняет кадр: берём последнее, что о нём знаем."""
+    views: List[View] = []
+    deadline = clock() + FRAMES_WINDOW_S
+    while True:
+        latest = view()
+        if latest is not None and views and latest.stamp == views[-1].stamp:
+            views[-1] = latest
+        elif latest is not None:
+            views.append(latest)
+        if clock() >= deadline:
+            return views
+        sleep(FRAMES_POLL_S)
+
+
 class TextReader:
     """Ответ на «что тут написано?»: собрать кадры, выбрать резкие, прочесть их, сверить чтения, вернуть итог."""
 
@@ -286,7 +303,7 @@ class TextReader:
         """Прочитать по запросу ``{what}``; итог - словарь для темы результата: ``texts`` либо ``reason``."""
         if self._describe is None:
             return {"ok": False, "reason": REASON_NO_MODEL}
-        views = self._collect()
+        views = collect_views(self._view, self._clock, self._sleep)
         if not views:
             return {"ok": False, "reason": REASON_CAMERA_SILENT}
         sharp = sorted(views, key=lambda view: sharpness(view.rgb), reverse=True)
@@ -305,20 +322,6 @@ class TextReader:
                 row["place"] = ", ".join(filter(None, (row["place"], "видна не вся")))
         self._keep(result, archive, frames[0])
         return result
-
-    def _collect(self) -> List[View]:
-        """Разные кадры за окно; камера молчит - пусто. Глубина догоняет кадр: берём последнее, что о нём знаем."""
-        views: List[View] = []
-        deadline = self._clock() + FRAMES_WINDOW_S
-        while True:
-            view = self._view()
-            if view is not None and views and view.stamp == views[-1].stamp:
-                views[-1] = view
-            elif view is not None:
-                views.append(view)
-            if self._clock() >= deadline:
-                return views
-            self._sleep(FRAMES_POLL_S)
 
     def _ask(self, frames: Sequence[bytes], what: str) -> Dict[str, Any]:
         """Прочесть кадры разом и свести чтения; не вышло ни одно - отказ с причиной, а не «надписей нет»."""
