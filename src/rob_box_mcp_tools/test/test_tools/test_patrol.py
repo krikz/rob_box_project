@@ -79,7 +79,7 @@ def walk(monkeypatch):
     monkeypatch.setattr(tool_module, "SHOT_WAIT_S", 0.05)
     monkeypatch.setattr(tool_module, "ANSWERS_WAIT_S", 0.05)
 
-    def go(eyes=None, wheels=None, points=(KITCHEN, HALL), places="", pose=START, lock=None):
+    def go(eyes=None, wheels=None, points=(KITCHEN, HALL), places="", pose=START, lock=None, times=1):
         eyes, wheels = eyes or Eyes(), wheels or Wheels()
         monkeypatch.setattr(tool_module, "_send_nav_goal", wheels)
         waypoints, posted = MagicMock(), []
@@ -90,7 +90,8 @@ def walk(monkeypatch):
         tool.twist_locks = MagicMock()
         tool.twist_locks.block.return_value = lock
         eyes.box = tool._box
-        return tool.execute(places=places), [(chat, json.loads(body), kind) for chat, body, kind in posted]
+        results = [tool.execute(places=places) for _ in range(times)]
+        return results[-1], [(chat, json.loads(body), kind) for chat, body, kind in posted]
 
     return go
 
@@ -122,6 +123,18 @@ def test_what_is_wrong_comes_first_and_its_photo_goes_to_the_owner(walk):
     (chat, photo, kind), = posted
     assert (chat, kind) == ("telegram:owner", "video")
     assert photo == {"id": "20261230T060010Z_обход", "caption": "Кухня: открыто окно."}, "первый снимок, где видно"
+
+
+def test_that_the_floor_is_not_seen_is_said_once_and_kept_in_the_data(walk):
+    """С нынешней камеры пола рядом не видно: каждый вечер одно и то же слушать ни к чему, а спросят про воду - ответ в данных."""
+    def seen(place, look):
+        return {**SPOTLESS, "water": "not_visible"}
+
+    first, _ = walk(Eyes(seen))
+    assert first.data["summary"].endswith(patrol.FLOOR_UNSEEN) and first.data["floor_seen"] is False
+    second, _ = walk(Eyes(seen), times=2)
+    assert second.data["summary"] == "Зал, кухня: окна закрыты, свет выключен." and second.data["floor_seen"] is False
+    assert walk()[0].data["floor_seen"] is True
 
 
 def test_only_the_places_that_were_named(walk):

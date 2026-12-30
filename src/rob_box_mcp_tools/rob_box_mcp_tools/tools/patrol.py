@@ -106,6 +106,8 @@ class PatrolTool(MCPTool):
         self.twist_locks = twist_mux_locks(node)
         self.goal_watch = nav_goal_watch(node)
         self._waypoints = waypoint_store
+        #: Сказали ли уже, что пола с этой камеры не видно: каждый вечер слушать одно и то же ни к чему.
+        self._floor_told = False
         self._pose_source = pose_source
         self._post = post
         self._box = ResultBox()
@@ -268,13 +270,15 @@ class PatrolTool(MCPTool):
 
     def _told(self, rooms: List[patrol.Room], failed: Optional[MCPToolResult]) -> MCPToolResult:
         """Доклад; обход прервали - и чем."""
-        told = patrol.report(rooms)
+        told, floor_seen = patrol.report(rooms), patrol.floor_seen(rooms)
+        if not floor_seen and not self._floor_told:
+            told, self._floor_told = f"{told} {patrol.FLOOR_UNSEEN}", True
         self.log_info(f"🚶 обход кончен: {told}")
         seen = [{"name": room.name, "seen": room.words(), "looks": len(room.looks)} for room in rooms]
         if failed is None:
-            data = {kn.NAV_OUTCOME_FIELD: NAV_SUCCEEDED, "rooms": seen, "summary": told}
+            data = {kn.NAV_OUTCOME_FIELD: NAV_SUCCEEDED, "rooms": seen, "floor_seen": floor_seen, "summary": told}
             return MCPToolResult(success=True, message=told, data=data)
-        data = {**(failed.data or {}), "rooms": seen, "summary": f"Обход прервал. {told}"}
+        data = {**(failed.data or {}), "rooms": seen, "floor_seen": floor_seen, "summary": f"Обход прервал. {told}"}
         return MCPToolResult(success=False, error=failed.error, message=data["summary"], data=data)
 
 
