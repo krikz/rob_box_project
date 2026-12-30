@@ -39,12 +39,12 @@ from rob_box_dialog import knowledge as kn
 
 from ..tts_normalizer import spell_out
 from .demand_timer import DemandTimer
+from .envelope import FRAME_MS, envelope_levels
 from .lips import LOOK_BACK_S, Lips, lip_model
 from .on_bars import downbeat_s
 from .speech_timing import PREFETCH_PROVIDER, Presynth, at_delay_s
 from .voice_owner import agent_voice
 
-FRAME_MS = 40
 #: ``SpeechCancel.boundary``: резать по границе из запроса (``boundary=sentence`` — на конце предложения) или сразу.
 CANCEL_AS_REQUESTED, CANCEL_NOW = 0, 1
 #: Шаг таймера владельца: прогресс по предложениям и отмена на границе. Таймер тикает, только пока реплика играет
@@ -75,19 +75,6 @@ def sentence_ends(text: str) -> Tuple[int, ...]:
     if not ends or ends[-1] != len(text):
         ends.append(len(text))
     return tuple(ends)
-
-
-def envelope_levels(audio: Any, sample_rate: int, frame_ms: int = FRAME_MS) -> List[float]:
-    """RMS 0..1 по окнам ``frame_ms`` (стерео - по первому каналу)."""
-    samples = np.asarray(audio, dtype=np.float32)
-    if samples.ndim > 1:
-        samples = samples[:, 0]
-    win = max(1, int(sample_rate * frame_ms / 1000))
-    count = -(-samples.size // win)
-    padded = np.zeros(count * win, dtype=np.float32)
-    padded[: samples.size] = samples
-    rms = np.sqrt(np.mean(np.square(padded.reshape(count, win)), axis=1)) if count else []
-    return [round(float(v), 4) for v in np.clip(rms, 0.0, 1.0)]
 
 
 @dataclass

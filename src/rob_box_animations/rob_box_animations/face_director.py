@@ -63,6 +63,9 @@ REQUEST_MAX_S = 60.0
 #: ближе ``SEEN_APART_S`` — один и тот же кадр.
 SEEN_APART_S = 0.3
 SEEN_AGAIN_S = 1.5
+#: Начало ``SpeechEnvelope.speech_id``, когда динамиком робота говорит человек: рация из шлема или Telegram
+#: (``rob_box_voice.core.radio_mouth.SPEECH_ID``).
+RADIO_SPEECH = 'radio'
 
 
 def parse_animation_request(text: str) -> Tuple[str, Optional[float]]:
@@ -306,6 +309,7 @@ class FaceDirector:
         self.social_sleep_after_s = SOCIAL_SLEEP_AFTER_S
         self._frame_clear = False       # no successful empty frame yet: absence is not "nobody"
         self._someone_at = now          # a face in frame or an utterance; the 10 min count from here
+        self._radio = ''                # the last session of the radio: a person speaks through the robot
         self._glimpse_at = -math.inf    # the last frame with a person, trusted or not yet
         self._wake_until = now + SCENES['wakeup'].period
         self._request: Optional[Tuple[str, float]] = None
@@ -376,7 +380,12 @@ class FaceDirector:
             self._speech_hang_until = now + self.speaking_hang_s
 
     def on_envelope(self, speech_id: str, t0: float, frame_ms: int, levels, vowels, now: float) -> None:
+        """Windows of a voice. On the radio it is a person far away: the face wakes as if spoken to, and at once,
+        without the scene of waking up — the words are already sounding."""
         self.voice_seen(now)
+        if speech_id.startswith(RADIO_SPEECH) and speech_id != self._radio:
+            self._radio, self._asleep = speech_id, False
+            self.note_utterance(now)
         self.mouth.add(speech_id, t0, frame_ms, levels, vowels, now)
 
     def on_music_state(self, raw: str, now: float) -> bool:
