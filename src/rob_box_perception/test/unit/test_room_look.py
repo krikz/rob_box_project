@@ -86,6 +86,22 @@ def test_the_answer_goes_with_the_photo_the_owner_can_get(tmp_path):
     assert result["id"].endswith("Z_обход_кухня")
 
 
+def test_a_lost_answer_is_asked_for_once_more():
+    replies = [TimeoutError("20 с"), "не знаю", json.dumps(CLEAN)]
+
+    def describe(*_):
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    lost = a_look(describe=describe).judge(b"room", None)
+    assert (lost["ok"], lost["reason"]) == (False, room_look.REASON_BAD_ANSWER), "две попытки, не больше"
+    assert a_look(describe=describe).judge(b"room", None)["answers"] == CLEAN
+    replies[:] = [TimeoutError("20 с"), json.dumps(CLEAN)]
+    assert a_look(describe=describe).judge(b"room", None)["ok"]
+
+
 def test_every_trouble_is_named_and_keeps_the_photo(tmp_path):
     def broken(*_):
         raise TimeoutError("20 с")

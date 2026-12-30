@@ -41,6 +41,9 @@ PROMPT = "Ты робот, ночью обходишь здание. На сни
 SCHEMA: Dict[str, Any] = {name: " | ".join((YES, NO, NOT_VISIBLE)) for name in QUESTIONS}
 
 FRAME_SIDE = 1280
+#: Модель не ответила в срок или ответила не по схеме - спросить ещё раз: робот уже едет дальше, время есть. Живая проба
+#: 30.12.2026: сорвался один ответ из 13, а в комнате их шесть.
+TRIES = 2
 #: Свой потолок запросов в час: круг - шесть, обход восьми комнат - полсотни, а у наблюдения на всё - 60.
 ENV_MAX_PER_HOUR = "PATROL_VLM_MAX_PER_HOUR"
 DEFAULT_MAX_PER_HOUR = 150
@@ -114,11 +117,19 @@ class RoomLook:
     def _ask(self, jpeg: bytes) -> Dict[str, Any]:
         if self._describe is None:
             return {"ok": False, "reason": REASON_NO_MODEL}
-        if not self._budget.try_acquire(self._wall()):
-            return {"ok": False, "reason": REASON_BUDGET}
+        said: Dict[str, Any] = {}
+        for _ in range(TRIES):
+            if not self._budget.try_acquire(self._wall()):
+                return {"ok": False, "reason": REASON_BUDGET}
+            said = self._ask_once(self._describe, jpeg)
+            if said["ok"]:
+                break
+        return said
+
+    def _ask_once(self, describe: Describe, jpeg: bytes) -> Dict[str, Any]:
         started = self._clock()
         try:
-            said = self._describe(jpeg, PROMPT, SCHEMA)
+            said = describe(jpeg, PROMPT, SCHEMA)
         except Exception as error:  # noqa: BLE001 - сеть или модель упали: причина в журнал, обход идёт дальше
             self._log(f"комната: модель не ответила: {type(error).__name__}: {str(error)[:200]}")
             return {"ok": False, "reason": REASON_MODEL_FAILED}

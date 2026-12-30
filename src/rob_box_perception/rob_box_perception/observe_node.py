@@ -204,7 +204,7 @@ class ObserveNode(Node):
             result = {"ok": False, "reason": "error", "error": str(exc)[:200]}
         finally:
             self._busy.release()
-        outcome = f"надписей {len(result['texts'])}" if "texts" in result else result.get("answer")
+        outcome = f"надписей {len(result['texts'])}" if "texts" in result else result.get("answer") or "снимок"
         self.get_logger().info(f"#6158 итог {request_id}: {outcome} ({result.get('reason') or 'ok'})")
         publish(request_id, result)
 
