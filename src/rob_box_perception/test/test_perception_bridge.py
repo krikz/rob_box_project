@@ -754,8 +754,8 @@ class TestFloorRangefinders(_BridgeCase):
     """
     Четыре дальномера у пола: два спереди и два сзади.
 
-    Порядок зон в кадре платы - как у модуля VL53L5CX: первая зона - правый верхний угол
-    того, что он видит, дальше влево, потом вниз.
+    Порядок зон в кадре платы - как у модуля VL53L5CX, который стоит штырьками вниз: первая зона - правый
+    нижний угол того, что видно с робота, дальше влево, потом вверх.
     """
 
     tof_sensors = '4'
@@ -816,7 +816,9 @@ class TestFloorRangefinders(_BridgeCase):
 
     # ------------------------------------------------------------- облака
     def test_zone_becomes_a_point_on_its_ray(self) -> None:
-        obstacles, clear = self._see([500] + [NOTHING] * 63, sensor=2)
+        distances = [NOTHING] * 64
+        distances[56] = 500      # первая в верхней строке: вправо и вверх
+        obstacles, clear = self._see(distances, sensor=2)
         self.assertEqual(self.obstacles[-1].header.frame_id, 'tof_rear_left')
         self.assertEqual(self.clear[-1].header.frame_id, 'tof_rear_left')
         self.assertEqual(self.clear[-1].header.stamp, 'stamp')
@@ -824,35 +826,40 @@ class TestFloorRangefinders(_BridgeCase):
         forward, left, up = obstacles[0]
         self.assertAlmostEqual(float((obstacles[0] ** 2).sum()) ** 0.5, 0.5, places=4)
         self.assertGreater(forward, 0.4)
-        self.assertLess(left, 0.0, 'первая зона модуля смотрит вправо')
-        self.assertGreater(up, 0.0, 'первая зона модуля смотрит вверх')
+        self.assertLess(left, 0.0, 'строка начинается справа, если смотреть с робота')
+        self.assertGreater(up, 0.0, 'последняя строка верхняя')
         self.assertEqual(clear.shape, (64, 3))
         reach = (clear ** 2).sum(axis=1) ** 0.5
         self.assertEqual(int((reach > 1.299).sum()), 63, 'где цели нет, луч чист до предела дальности')
 
-    def test_zones_go_left_then_down(self) -> None:
+    def test_zones_go_left_then_up(self) -> None:
         distances = [NOTHING] * 64
-        distances[7] = 500       # последняя в верхней строке: влево и вверх
+        distances[63] = 500      # последняя в верхней строке: влево и вверх
         obstacles, _ = self._see(distances)
         self.assertGreater(obstacles[0][1], 0.0)
         self.assertGreater(obstacles[0][2], 0.0)
+        distances = [NOTHING] * 64
+        distances[0] = 200       # первая зона: вправо и вниз, ближе пола
+        obstacles, _ = self._see(distances)
+        self.assertLess(obstacles[0][1], 0.0)
+        self.assertLess(obstacles[0][2], 0.0)
 
     def test_floor_is_not_an_obstacle_but_clears_the_way(self) -> None:
-        near_floor = [NOTHING] * 56 + [330] * 8     # нижняя строка достаёт до пола в 33 см
+        near_floor = [330] * 8 + [NOTHING] * 56     # нижняя строка достаёт до пола в 33 см
         obstacles, clear = self._see(near_floor)
         self.assertEqual(len(obstacles), 0)
         self.assertEqual(len(clear), 64)
-        obstacles, _ = self._see([330] * 8 + [NOTHING] * 56)   # то же расстояние вверху - предмет
+        obstacles, _ = self._see([NOTHING] * 56 + [330] * 8)   # то же расстояние вверху - предмет
         self.assertEqual(len(obstacles), 8)
 
     def test_lone_zone_is_believed_from_the_second_frame(self) -> None:
         for expected in (0, 1):
-            self._tick(self.hub.tof(0, [500] + [NOTHING] * 63, simulated=False))
+            self._tick(self.hub.tof(0, [NOTHING] * 63 + [500], simulated=False))
             self.assertEqual(len(tof_zones.read_points(self.obstacles[-1])), expected)
 
     def test_floor_ahead_of_a_door_sill_is_not_an_obstacle_when_the_lean_is_known(self) -> None:
         # Задние колёса на пороге 20 мм: корпус клюнул на 4 градуса, третья снизу строка видит пол в 34 см.
-        distances = [NOTHING] * 40 + [340] * 8 + [NOTHING] * 16
+        distances = [NOTHING] * 16 + [340] * 8 + [NOTHING] * 40
         obstacles, _ = self._see(distances)
         self.assertEqual(len(obstacles), 8)
         self.tilt.lean = 0.07
@@ -880,7 +887,7 @@ class TestFloorRangefinders(_BridgeCase):
     def test_frame_without_data_is_not_an_empty_view(self) -> None:
         self._tick(self.hub.tof(0, [m.TOF_NO_DATA] * 64, simulated=False))
         self.assertEqual((self.obstacles, self.clear), ([], []))
-        obstacles, clear = self._see([700] + [m.TOF_NO_DATA] * 63)
+        obstacles, clear = self._see([m.TOF_NO_DATA] * 63 + [700])
         self.assertEqual((len(obstacles), len(clear)), (1, 1), 'одной измеренной зоны хватает')
 
     def test_only_real_frames_of_expected_sensors_become_clouds(self) -> None:

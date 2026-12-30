@@ -26,10 +26,14 @@ TILT_SILENT_AFTER = 10.0
 
 
 def zone_distances(frame: hub.Tof) -> np.ndarray:
-    """Расстояния зон, м, в порядке ``tof_zones``: ``nan`` - данных нет, ``inf`` - цели нет."""
-    # Строки у модуля идут сверху вниз, у облаков - снизу вверх; внутри строки порядок один - справа налево.
-    side = zones.ZONES
-    distances = np.array(frame.distances_mm, dtype=float).reshape(side, side)[::-1].ravel()
+    """
+    Расстояния зон, м, в порядке ``tof_zones``: ``nan`` - данных нет, ``inf`` - цели нет.
+
+    Модуль стоит штырьками вниз, и переставлять ничего не надо. У ST зона 0 смотрит вправо и вверх, если штырьки
+    сверху, а смотреть на датчик спереди (UM2884, 2.2). Штырьками вниз и с робота это вправо и вниз, дальше зоны
+    идут влево, потом вверх - как в ``tof_zones``. Проверка на роботе - рукой: low-obstacles-tof.md, раздел 10.
+    """
+    distances = np.array(frame.distances_mm, dtype=float)
     distances[distances == hub.TOF_NO_DATA] = np.nan
     distances[distances == hub.TOF_NO_TARGET] = np.inf
     return distances / 1000.0
