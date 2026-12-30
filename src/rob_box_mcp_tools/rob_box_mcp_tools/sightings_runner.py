@@ -100,6 +100,13 @@ class SightingsRunner:
             self.write(visit)
 
     def write(self, visit: Visit) -> None:
+        try:
+            self._write(visit)
+        except sqlite3.Error as error:
+            # База занята или не открылась: теряем одну встречу, а не узел со всеми открытыми.
+            self.log("warning", f"📍 встречу не записал: {type(error).__name__}: {error}")
+
+    def _write(self, visit: Visit) -> None:
         row = visit.summary()
         map_id = self.store.active_map_id()
         if not map_id:

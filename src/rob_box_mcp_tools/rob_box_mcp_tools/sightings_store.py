@@ -15,7 +15,8 @@ from __future__ import annotations
 import sqlite3
 import threading
 import time
-from typing import Dict, Iterable, List, Optional
+from contextlib import closing, contextmanager
+from typing import Dict, Iterable, Iterator, List, Optional
 
 from rob_box_core.tools_db import waypoint_db_path
 
@@ -57,17 +58,23 @@ class SightingsStore:
         self.db_path = db_path or waypoint_db_path()
         self.keep_per_person = int(keep_per_person)
         self._lock = threading.Lock()
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             conn.executescript(_DDL)
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=5.0)
-        conn.row_factory = sqlite3.Row
-        return conn
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        """Соединение на вызов, под замком: запись закрепить, файл закрыть.
+
+        ``with sqlite3.connect(...)`` только закрепляет. Закрытие доставалось сборщику мусора, тот не успевал: за 15 часов
+        узел набрал 1024 открытых файла базы и упал (30.12.2026).
+        """
+        with self._lock, closing(sqlite3.connect(self.db_path, timeout=5.0)) as conn, conn:
+            conn.row_factory = sqlite3.Row
+            yield conn
 
     def active_map_id(self) -> Optional[str]:
         """``map_id`` активной карты реестра (таблица ``maps`` ``WaypointStore``); нет таблицы или карты - ``None``."""
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             try:
                 row = conn.execute("SELECT map_id FROM maps WHERE is_active = 1 ORDER BY created_at DESC LIMIT 1").fetchone()
             except sqlite3.Error:
@@ -79,7 +86,7 @@ class SightingsStore:
         values = [map_id] + [row.get(column) for column in _COLUMNS[1:]]
         created = time.time() if now is None else float(now)
         placeholders = ", ".join("?" for _ in range(len(_COLUMNS) + 1))
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             cursor = conn.execute(
                 f"INSERT INTO {TABLE} ({', '.join(_COLUMNS)}, created_at) VALUES ({placeholders})",
                 values + [created],
@@ -99,7 +106,7 @@ class SightingsStore:
             return []
         clauses = " OR ".join("person_id LIKE ?" for _ in ids)
         params = [map_id] + [f"{pid}%" for pid in ids]
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             rows = conn.execute(
                 f"SELECT * FROM {TABLE} WHERE map_id = ? AND ({clauses}) ORDER BY t_end DESC", params
             ).fetchall()
@@ -112,12 +119,12 @@ class SightingsStore:
         if not full:
             return 0
         ids = [*full, *(pid[:8] for pid in full)]
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             places = ", ".join("?" for _ in ids)
             return int(conn.execute(f"DELETE FROM {TABLE} WHERE person_id IN ({places})", ids).rowcount)
 
     def count(self, map_id: Optional[str] = None) -> int:
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             if map_id is None:
                 return int(conn.execute(f"SELECT COUNT(*) FROM {TABLE}").fetchone()[0])
             return int(conn.execute(f"SELECT COUNT(*) FROM {TABLE} WHERE map_id = ?", (map_id,)).fetchone()[0])
