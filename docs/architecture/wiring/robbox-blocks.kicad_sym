@@ -1391,7 +1391,7 @@
 		(property "Description" "Порт на крышке" (at 0 0 0) (show_name no) (do_not_autoplace yes) (hide yes) (effects (font (size 1.27 1.27))))
 		(symbol "Expansion_Port_0_1"
 			(rectangle (start 0 0) (end 76.2 -27.94) (stroke (width 0.35) (type solid)) (fill (type color) (color 226 245 240 1)))
-			(text "speakON NL4 — питание насадки:\n1± есть всегда, до 2,5 А\n2± вместе с моторами, до 7,5 А\netherCON — сеть, к свитчу" (at 27.94 -8.636 0) (effects (font (size 1.7 1.7)) (justify left top)))
+			(text "питание насадки, 4 контакта:\n1± есть всегда, до 2,5 А\n2± вместе с моторами, до 7,5 А\nсеть — гнездо RJ45, к свитчу" (at 27.94 -8.636 0) (effects (font (size 1.7 1.7)) (justify left top)))
 		)
 		(symbol "Expansion_Port_1_1"
 			(pin passive line (at -2.54 -15.24 0) (length 2.54) (name "2+" (effects (font (size 1.9 1.9)))) (number "1" (effects (font (size 1.27 1.27)))))
