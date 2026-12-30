@@ -18,16 +18,24 @@ import io
 import json
 import logging
 import os
-from typing import Optional
+from typing import Dict, Optional
 
 import aiohttp
 
-from .voice_transcode import VoiceTranscodeError, ogg_to_pcm16k
+from .voice_transcode import (
+    TARGET_SAMPLE_RATE_HZ,
+    VoiceTranscodeError,
+    ogg_duration_s,
+    ogg_to_pcm16k,
+    split_at_pauses,
+)
 
 logger = logging.getLogger(__name__)
 
 # Yandex STT REST endpoint (short audio, synchronous)
 YANDEX_STT_URL = "https://stt.api.cloud.yandex.net/speech/v1/stt:recognize"
+# It refuses anything of 30 s and longer: "audio duration should be less than 30s".
+YANDEX_PART_MAX_S = 29.0
 
 # Whisper-compatible STT endpoint. Override via the WHISPER_URL env var to
 # point at any deployment that exposes the multipart upload contract.
@@ -74,22 +82,57 @@ async def _transcribe_yandex(ogg_bytes: bytes, language: str) -> Optional[str]:
     """Transcribe using Yandex SpeechKit REST API.
 
     Requires YANDEX_API_KEY or YANDEX_IAM_TOKEN env var.
-    OGG/Opus is natively supported — no conversion needed.
+    OGG/Opus is natively supported — no conversion needed. A recording
+    longer than the API accepts goes in parts, cut at the pauses.
     """
-    api_key = os.getenv("YANDEX_API_KEY", "")
-    folder_id = os.getenv("YANDEX_FOLDER_ID", "")
-
-    if not api_key:
+    if not os.getenv("YANDEX_API_KEY", ""):
         logger.error("YANDEX_API_KEY not set, cannot transcribe voice")
         return None
+    if ogg_duration_s(ogg_bytes) > YANDEX_PART_MAX_S:
+        return await _transcribe_yandex_long(ogg_bytes, language)
 
+    text = await _ask_yandex(ogg_bytes, language, {"format": "oggopus"})
+    if text:
+        logger.info("Yandex STT: '%s'", text)
+        return text
+    if text is not None:
+        logger.warning("Yandex STT returned empty result")
+    return None
+
+
+async def _transcribe_yandex_long(ogg_bytes: bytes, language: str) -> Optional[str]:
+    """Same for a long recording: parts are recognized at once and joined.
+
+    A part Yandex did not answer about is read by the local Vosk model, so
+    one lost request does not cost the good text of all the others.
+    """
+    try:
+        pcm = await asyncio.to_thread(ogg_to_pcm16k, ogg_bytes)
+    except VoiceTranscodeError as e:
+        logger.error("Yandex STT: OGG→PCM transcode of a long voice failed: %s", e)
+        return None
+
+    parts = split_at_pauses(pcm, YANDEX_PART_MAX_S)
+    lpcm = {"format": "lpcm", "sampleRateHertz": str(TARGET_SAMPLE_RATE_HZ)}
+    texts = await asyncio.gather(*(_ask_yandex(part, language, lpcm) for part in parts))
+    lost = sum(text is None for text in texts)
+    if lost == len(parts):
+        return None
+    texts = [await _vosk_text(part) if text is None else text for part, text in zip(parts, texts)]
+    joined = " ".join(filter(None, texts))
+    logger.info("Yandex STT, %d parts (%d via Vosk): '%s'", len(parts), lost, joined)
+    return joined or None
+
+
+async def _ask_yandex(audio: bytes, language: str, audio_format: Dict[str, str]) -> Optional[str]:
+    """One request. Text (empty for silence), or None if there is no answer."""
     params = {
         "lang": language,
-        "format": "oggopus",
-        "folderId": folder_id,
+        "folderId": os.getenv("YANDEX_FOLDER_ID", ""),
+        **audio_format,
     }
     headers = {
-        "Authorization": f"Api-Key {api_key}",
+        "Authorization": f"Api-Key {os.getenv('YANDEX_API_KEY', '')}",
     }
 
     try:
@@ -98,21 +141,13 @@ async def _transcribe_yandex(ogg_bytes: bytes, language: str) -> Optional[str]:
                 YANDEX_STT_URL,
                 params=params,
                 headers=headers,
-                data=ogg_bytes,
+                data=audio,
                 timeout=aiohttp.ClientTimeout(total=15),
             ) as resp:
                 if resp.status == 200:
-                    result = await resp.json()
-                    text = result.get("result", "")
-                    if text:
-                        logger.info("Yandex STT: '%s'", text)
-                        return text
-                    logger.warning("Yandex STT returned empty result")
-                    return None
-                else:
-                    body = await resp.text()
-                    logger.error("Yandex STT error %d: %s", resp.status, body)
-                    return None
+                    return (await resp.json()).get("result", "")
+                logger.error("Yandex STT error %d: %s", resp.status, await resp.text())
+                return None
     except Exception as e:
         logger.error("Yandex STT request failed: %s", e)
         return None
@@ -186,6 +221,11 @@ async def _transcribe_vosk(ogg_bytes: bytes) -> Optional[str]:
         logger.error("Vosk fallback: OGG→PCM transcode failed: %s", e)
         return None
 
+    return await _vosk_text(pcm)
+
+
+async def _vosk_text(pcm: bytes) -> Optional[str]:
+    """Local Vosk text of a PCM recording, None if nothing was recognized."""
     try:
         text = await asyncio.to_thread(_recognize_vosk_sync, pcm)
     except Exception as e:
