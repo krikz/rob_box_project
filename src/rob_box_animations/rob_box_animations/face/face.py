@@ -365,3 +365,23 @@ def gaze_px(deg: float) -> float:
     """Direction to the speaker (degrees off the robot's nose, + = robot's left)
     -> pupil offset in viewer space: the robot's left is the viewer's right (+)."""
     return clamp(deg / GAZE_FULL_DEG * GAZE_MAX_PX, -GAZE_MAX_PX, GAZE_MAX_PX)
+
+
+GAZE_FULL_UP_DEG = 35.0       # a head raised this far -> pupils at the upper edge
+GAZE_MAX_UP_PX = 1.8
+
+
+def gaze_up_px(deg: float) -> float:
+    """How far up to look (degrees, + = up) -> pupil offset down the panel, so up is minus."""
+    return clamp(-deg / GAZE_FULL_UP_DEG * GAZE_MAX_UP_PX, -GAZE_MAX_UP_PX, GAZE_MAX_UP_PX)
+
+
+def led_gaze(ctx, gx: float, gy: float, keep: float = 0.0):
+    """Where the pupils go when the scene itself looks at (gx, gy). Behind the operator's head
+    (``ctx.gaze_up_deg`` is known) - exactly there; at a speaker - at them, keeping the ``keep`` share of the scene's
+    own sideways life; nobody to look at - as the scene drew it."""
+    if ctx.gaze_deg is None:
+        return gx, gy
+    if ctx.gaze_up_deg is None:
+        return gaze_px(ctx.gaze_deg) + gx * keep, gy
+    return gaze_px(ctx.gaze_deg), gaze_up_px(ctx.gaze_up_deg)

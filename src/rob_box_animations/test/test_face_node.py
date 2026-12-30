@@ -275,6 +275,18 @@ def test_session_speaker_azimuth_holds_the_gaze_over_raw_doa():
     assert node.director.gaze._speaker == looked
 
 
+def test_operator_head_comes_in_radians_about_the_body_axes_and_turns_the_eyes():
+    import math
+    import time
+
+    node = _face_node()
+    assert '/avatar/head_pose' in {t for t, _ in node.subscriptions}
+    node._on_head(types.SimpleNamespace(x=0.0, y=math.radians(-10.0), z=math.radians(30.0)))
+    assert node.director.gaze.led(time.time()) == pytest.approx((30.0, 10.0))
+    node._on_head(types.SimpleNamespace(x=0.0, y=math.nan, z=0.0))
+    assert node.director.gaze.led(time.time()) == pytest.approx((30.0, 10.0))
+
+
 def test_tint_is_logged_on_a_key_change_and_not_repeated_while_it_holds():
     """#5143: оттенок вайба — в строке смены ключа, и только когда слот сам изменился.
 

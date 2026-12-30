@@ -12,7 +12,7 @@ from dataclasses import replace
 import numpy as np
 
 from . import eye_effects as FX
-from .face import (Eye, Frame, Mouth, apply_blink, blink_curve, col, draw_eye, draw_mouth, ease_io, gaze_at, gaze_px,
+from .face import (Eye, Frame, Mouth, apply_blink, blink_curve, col, draw_eye, draw_mouth, ease_io, gaze_at, led_gaze,
                    schedule_saccades)
 from .voice import VoiceLine, VoiceNow
 
@@ -116,7 +116,8 @@ def talking(ticks, seed=6, T=10.0, mood='neutral', phrase_pause=(0.45, 0.8)):
             (level, wide), voice = preview.lips(t), preview.moment(t)
         e = actor.eye(t, voice, level, Eye(**{'top': LID, **TONE_EYES.get(md, {})}))
         if c.gaze_deg is not None:
-            e = replace(e, gx=gaze_px(c.gaze_deg) + e.gx * 0.5)
+            gx, gy = led_gaze(c, e.gx, e.gy, 0.5)
+            e = replace(e, gx=gx, gy=gy)
         f = Frame()
         draw_eye(f.eye_l, e, 'l')
         draw_eye(f.eye_r, e, 'r')

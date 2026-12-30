@@ -667,6 +667,50 @@ def test_gaze_follows_doa_only_while_someone_speaks():
     assert flipped.gaze(0.0) == pytest.approx(-30.0)
 
 
+def test_the_operators_head_leads_the_eyes_and_the_speaker_waits():
+    g = GazeTrack()
+    g.on_vad(True, 1.0)
+    g.on_direction(-40.0, 1.0)
+    g.lead(30.0, 10.0, 1.2)
+    assert g.gaze(1.2) == pytest.approx(30.0) and g.led(1.2) == pytest.approx((30.0, 10.0))
+    g.lead(50.0, -20.0, 1.4)
+    assert 30.0 < g.gaze(1.46) < 50.0                   # between messages the eyes travel, not jump
+    assert g.led(1.6) == pytest.approx((50.0, -20.0))
+    assert g.led(3.0) is None                           # the helmet is off or the link is gone
+    assert g.gaze(3.0) == pytest.approx(-40.0)
+
+
+def test_behind_the_operators_head_the_pupils_have_no_life_of_their_own():
+    from rob_box_animations.face.face import led_gaze
+    from rob_box_animations.face.scene import FaceContext
+
+    assert led_gaze(FaceContext(), 1.0, 0.5, 0.25) == (1.0, 0.5)
+    assert led_gaze(FaceContext(gaze_deg=30.0), 1.0, 0.5, 0.25) == pytest.approx((1.35, 0.5))
+    assert led_gaze(FaceContext(gaze_deg=30.0, gaze_up_deg=35.0), 1.0, 0.5, 0.25) == pytest.approx((1.1, -1.8))
+    assert led_gaze(FaceContext(gaze_deg=-170.0, gaze_up_deg=-80.0), 1.0, 0.5) == pytest.approx((-2.2, 1.8))
+
+
+def test_a_nod_of_the_operator_reaches_the_frame_in_every_scene_that_looks():
+    for prepare in (lambda d: None, lambda d: d.request('listening', 8.0, T0 + 8.0), lambda d: d.set_silenced(True),
+                    lambda d: speech(d, STARTED, T0 + 8.0), lambda d: d.apply_face({'eyes': 'open'}, 20.0, T0 + 8.0)):
+        eyes = []
+        for up in (30.0, -30.0):
+            d = awake()
+            prepare(d)
+            d.on_head(0.0, up, T0 + 8.0)
+            eyes.append(np.asarray(d.tick(T0 + 8.0).eye_l))
+        assert not np.array_equal(*eyes), d.key
+
+
+def test_the_face_neither_sleeps_nor_gets_bored_while_the_operator_is_in_the_helmet():
+    d = awake(idle_bored_every_s=60.0)
+    d.note_frame(True, T0 + 7.0)                         # nobody in front of the robot
+    for s in range(8, 8 + 11 * 60):
+        d.voice_seen(T0 + s)
+        d.on_head(0.0, 0.0, T0 + s)
+        assert d.choose(T0 + s)[0] == 'idle_stare', s
+
+
 def test_idle_gets_bored_and_comes_back():
     d = awake(idle_bored_every_s=60.0)
     d.tick(T0 + 7.0)

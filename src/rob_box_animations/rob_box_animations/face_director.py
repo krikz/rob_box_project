@@ -240,14 +240,36 @@ def _music_style(bpm: Optional[float]) -> str:
     return next((style for limit, style in zip(limits, _VIBE_STYLE) if tempo < limit), _VIBE_STYLE[-1])
 
 
+#: Поворот головы оператора приходит несколько раз в секунду: старше этого — шлем сняли или связь пропала, и глаза
+#: снова живут сами. Между приходами глаза доезжают до места плавно.
+LEAD_FRESH_S = 1.5
+LEAD_EASE_S = 0.12
+
+
 class GazeTrack:
-    """Speaker direction: DOA counts only while VAD says someone speaks (TV noise has a DOA too)."""
+    """Where to look. The operator's head in the helmet leads while it is fresh; without it - the speaker: DOA counts
+    only while VAD says someone speaks (TV noise has a DOA too)."""
 
     def __init__(self, front_deg: float = 0.0, ccw: bool = True, hold_s: float = 8.0, fresh_s: float = 1.5) -> None:
         self.front_deg, self.ccw, self.hold_s, self.fresh_s = front_deg, ccw, hold_s, fresh_s
         self._doa: Optional[Tuple[float, float]] = None
         self._vad = False
         self._speaker: Optional[Tuple[float, float]] = None
+        #: (откуда, куда, когда пришло): градусы влево от носа и вверх
+        self._lead: Optional[Tuple[Tuple[float, float], Tuple[float, float], float]] = None
+
+    def lead(self, left_deg: float, up_deg: float, now: float) -> None:
+        """Голова оператора: градусы от носа робота, влево и вверх — плюс."""
+        target = (float(left_deg), float(up_deg))
+        self._lead = (self.led(now) or target, target, now)
+
+    def led(self, now: float) -> Optional[Tuple[float, float]]:
+        """Куда смотрит оператор (влево, вверх); ``None`` — шлема нет."""
+        if self._lead is None or now - self._lead[2] > LEAD_FRESH_S:
+            return None
+        start, target, at = self._lead
+        k = min(1.0, max(0.0, now - at) / LEAD_EASE_S)
+        return start[0] + (target[0] - start[0]) * k, start[1] + (target[1] - start[1]) * k
 
     def _relative(self, deg: float) -> float:
         rel = (deg - self.front_deg + 180.0) % 360.0 - 180.0
@@ -268,6 +290,9 @@ class GazeTrack:
             self._speaker = (self._doa[0], now)
 
     def gaze(self, now: float) -> Optional[float]:
+        led = self.led(now)
+        if led is not None:
+            return led[0]
         if self._speaker is None:
             return None
         rel, at = self._speaker
@@ -475,6 +500,11 @@ class FaceDirector:
         self.theme.note_feedback(False, now)
         if not self._ask_holds(now):
             self.vibe.hint('glitch', now, self._feedback_at)
+
+    def on_head(self, left_deg: float, up_deg: float, now: float) -> None:
+        """Голова оператора в шлеме: глаза идут за ней. За роботом есть человек — лицо не спит и не скучает."""
+        self.gaze.lead(left_deg, up_deg, now)
+        self._someone_at = now
 
     def set_silenced(self, silenced: bool) -> bool:
         """Silence scene is on the session stack (#3984): the face is the taped mouth until it ends; entering it takes
@@ -685,7 +715,7 @@ class FaceDirector:
                            bands=self.levels.at(now) if music else None, clear_mouth=level is not None)
 
     def _idle(self, now: float) -> str:
-        if not self.key.startswith('idle_'):
+        if not self.key.startswith('idle_') or self.gaze.led(now) is not None:
             self._idle_since = now
         bored_for = SCENES['idle_bored'].period
         since = now - self._idle_since
@@ -700,6 +730,9 @@ class FaceDirector:
             self.key = 'test_pattern'
             return sides_frame()
         key, ctx = self.choose(now)
+        led = self.gaze.led(now)
+        if led is not None and ctx.gaze_deg is not None:
+            ctx = replace(ctx, gaze_up_deg=led[1])
         if key != self.key or self._cur is None or self._replay:
             self._replay = False
             self._prev = self._cur

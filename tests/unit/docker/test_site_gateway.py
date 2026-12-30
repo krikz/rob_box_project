@@ -221,6 +221,7 @@ EXTERNAL_TYPE_HAS_BUFFER = {
     "geometry_msgs/Pose": False,
     "geometry_msgs/PoseWithCovarianceStamped": False,
     "geometry_msgs/Twist": False,
+    "geometry_msgs/Vector3": False,
     "nav_msgs/OccupancyGrid": False,
     "nav_msgs/Odometry": False,
     "nav_msgs/Path": False,

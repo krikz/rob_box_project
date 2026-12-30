@@ -300,6 +300,7 @@ map ──(rtabmap)──► icp_odom ──(odom_tf_ahead)──► odom ──
 | `/tof/points` | Низкие препятствия от дальномеров у пола; пока выключены | `sensor-bridge` | `nav2`, `proximity-guard` |
 | `/tof/clear` | Докуда у пола свободно: по этим лучам карты стирают метки | `sensor-bridge` | `nav2` |
 | `/avatar/state` | Кто держит руль и право на голос | `avatar-arbiter` | консоль шлема |
+| `/avatar/head_pose` | Куда повёрнута голова оператора в шлеме: туда смотрят глаза робота | консоль шлема | `led-matrix` |
 | `/panel_image` | Кадр лица для панелей | `led-matrix` | драйвер панелей |
 
 Топики голоса, музыки, Telegram и ТАРСа с владельцем каждого — в [`architecture/ownership.yml`](../../architecture/ownership.yml); кто пишет топик не по этой карте, того не пропустит CI.

@@ -23,6 +23,8 @@ to_robot:
   - /cmd_vel_quest
   - /cmd_vel_emergency
   - /teleop_heartbeat
+  # Поворот головы оператора в шлеме для глаз робота: до десяти сообщений в секунду по 24 байта, терять можно.
+  - /avatar/head_pose
   - /avatar/voice_in
   - /audio/quest_in
   - /audio/quest_wake

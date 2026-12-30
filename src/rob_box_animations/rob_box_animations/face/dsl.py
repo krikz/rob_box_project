@@ -14,7 +14,7 @@ from dataclasses import replace
 
 from . import talk as TK
 from .face import (Eye, Frame, Mouth, Track, apply_blink, blink_curve, clamp, col, draw_eye,
-                   draw_mouth, gaze_at, gaze_px, schedule_blinks, schedule_saccades)
+                   draw_mouth, gaze_at, led_gaze, schedule_blinks, schedule_saccades)
 from .scene import SceneSpec
 from .states import CALM, REST, X_EYE, equalizer
 
@@ -71,11 +71,11 @@ def _eye(arr, side, kind, e, shades_k, glint):
 
 
 def _gaze(slot, ctx, t, sac):
-    """Смещение зрачка (gx, gy) по слоту ``gaze``; ``None`` - на говорящего, если он известен, иначе осмотр."""
+    """Смещение зрачка (gx, gy) по слоту ``gaze``; ``None`` - на говорящего или за головой оператора, иначе осмотр."""
     if slot in GAZE_FIXED:
         return GAZE_FIXED[slot]
     if slot in (None, 'speaker') and ctx.gaze_deg is not None:
-        return gaze_px(ctx.gaze_deg), 0.0
+        return led_gaze(ctx, 0.0, 0.0)
     return gaze_at(sac, t)
 
 
