@@ -75,6 +75,7 @@ from .tools import (
     CameraPhotoTool,
     FindPersonTool,
     ObserveTool,
+    PatrolTool,
     ReadTextTool,
     FollowObjectTool,
     FaceGroupTool,
@@ -905,6 +906,8 @@ class MCPServer(Node):
         self.registry.register(ObserveTool(self))
         # «что тут написано?» - надписи перед роботом, тот же узел на Vision (#7302); ядро знает тул с 0.7.295
         self.registry.register(ReadTextTool(self))
+        # «обойди дом, проверь окна и свет»: точки карты по кругу, глазами того же узла; ядро знает тул с 0.7.380
+        self.registry.register(PatrolTool(self, self.waypoint_store, self.map_pose_source, _chat_post(self)))
         # #6036: ехать за человеком, пока не скажут «стой» или он не пропадёт; ядро знает тул с 0.7.105
         self.registry.register(FollowPersonTool(self, self.map_pose_source))
         # #6074: ехать за предметом (мяч, мишка, собака…); ядро знает тул с 0.7.114
