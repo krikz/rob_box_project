@@ -1,0 +1,77 @@
+# Чертежи короба регуляторов — из модели robbox-driverbox.FCStd.
+#
+# Открыть модель и запустить этот макрос. Он перепишет рядом с собой:
+#   cut/16-gland-plate-2mm-x4.dxf — пластина, на которой сидит ввод кабеля мотора;
+#   drill/07…10-driver-box-….dxf  — что сверлить в покупной коробке: дно, оба торца, верх, крышка.
+# Слои те же, что у next-dxf.FCMacro: OLD — как продают, DRILL — наше. Начало координат — левый нижний угол, 1:1.
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+from pathlib import Path
+
+import FreeCAD as App
+import Part
+
+HERE = Path(__file__).parent
+
+
+def shared():
+    """Запись DXF и сравнение «было — стало» — в соседнем макросе."""
+    loader = SourceFileLoader("next_dxf", str(HERE / "next-dxf.FCMacro"))
+    module = module_from_spec(spec_from_loader("next_dxf", loader))
+    loader.exec_module(module)
+    return module
+
+
+def wall_holes(tools, shape, view, level, outline):
+    """Стенка коробки: наружный контур прямоугольником, отверстия — срез по середине её толщины."""
+    axis, _, flat = tools.VIEWS[view]
+    drawing = tools.Drawing()
+    (left, low), (right, high) = outline
+    corners = [(left, low), (right, low), (right, high), (left, high)]
+    for start, finish in zip(corners, corners[1:] + corners[:1]):
+        drawing.line("OLD", start, finish)
+    for wire in tools.wires_at(shape, axis, level):
+        for edge in wire.Edges:
+            if isinstance(edge.Curve, Part.Circle) and edge.Closed:
+                drawing.edge("DRILL", edge, flat)
+    return drawing
+
+
+def main(document, folder):
+    tools = shared()
+    sheet = document.getObject("Params")
+
+    def size(name):
+        return getattr(sheet, name).Value
+
+    def shape(name):
+        return document.getObject(name).Shape
+
+    # У тел Part Design шаги построения лежат в координатах тела: дно — плоскость x = 0, середина коробки — y = z = 0.
+    case_sold, case = shape("LugHoles"), shape("EscScrewHoles")
+    lid_sold, lid = shape("LidScrewHoles"), shape("LidPorts")
+    depth = size("case_d") - size("lid_t")  # от дна до крышки
+    half_w, half_h = size("case_w") / 2, size("case_h") / 2
+    end_wall = (size("case_w") - size("in_w")) / 2
+    top_wall = (size("case_h") - size("in_h")) / 2
+    made = {
+        "cut/16-gland-plate-2mm-x4": tools.flat_part(shape("GlandPlate"), "справа"),
+        "drill/07-driver-box-bottom": tools.old_part(case, case_sold, "сзади", 2.3),  # глубже скругления у дна
+        "drill/08-driver-box-end-x2": wall_holes(
+            tools, case, "справа", -half_w + end_wall / 2, ((0, -half_h), (depth, half_h)),
+        ),
+        "drill/09-driver-box-top": wall_holes(
+            tools, case, "сверху", half_h - top_wall / 2, ((0, -half_w), (depth, half_w)),
+        ),
+        "drill/10-driver-box-lid": tools.old_part(lid, lid_sold, "спереди", size("lid_t") * 0.75),  # ниже зенковок
+    }
+    cover = made["drill/10-driver-box-lid"]  # зенковки под винты крышки заводские: их не сверлить
+    cover.edges = [("OLD" if layer.startswith("COUNTERSINK") else layer, *rest) for layer, *rest in cover.edges]
+    for name, drawing in made.items():
+        drawing.write(folder / f"{name}.dxf")
+        App.Console.PrintMessage(f"{name}.dxf: кромок {len(drawing.edges)}\n")
+    return made
+
+
+if __name__ == "__main__":
+    main(App.ActiveDocument, HERE)
