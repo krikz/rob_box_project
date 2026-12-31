@@ -637,7 +637,8 @@ docker exec rob-box-sim-gazebo /entrypoint.sh gz topic -t /rob_box/trainees -m g
 
 - Приседает каждый по-своему, углы — в `trainer.TRAINEES`: первая как надо, второй мелко, третий валит спину. Слова
   тренера — `start`, `rest`, `deeper`, `upright`, `cheer` (руки вверх); с именем — одному: `deeper trainee_2`.
-  Поправляется человек со следующего приседания. Движение — `src/trainer.cpp`, образ сима пересобрать.
+  Поправляется человек со следующего приседания. Движение — `src/rob_box_sim/src/trainer.cpp`,
+  образ сима пересобрать.
 - Стоят боком и в 4,7 м: глубину и спину видно только сбоку, а щиколотки в кадре робота — с 3,9 м.
 - Кадры передней камеры на диск — `SIM_CAMERA_SAVE_DIR=/sim_stage/frames/eyes` службам `gazebo` и
   `robot-state-publisher`: `rob_box::base_footprint::oak_rgb_sensor_<n>.png`, кадр `n` снят в `n × шаг`.

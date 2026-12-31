@@ -25,8 +25,9 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import NamedTuple, Optional
 
-from rob_box_sim import stage_interior, stage_mesh, stage_people
 from rob_box_sim.robot_camera import CAMERA_ASPECT, CAMERA_HFOV, CAMERA_TILT, CAMERA_Z
+
+from rob_box_sim import stage_interior, stage_mesh, stage_people
 
 #: Где стоит робот: x, y, курс. За спинами приседающих — ёлка.
 ROBOT = (-3.4, -1.82, math.radians(50))
