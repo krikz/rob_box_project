@@ -24,7 +24,13 @@ target_compile_features(rob_box_trainer PRIVATE cxx_std_17)
 target_link_libraries(rob_box_trainer PRIVATE
   gz-sim::gz-sim gz-plugin::register gz-transport::core gz-msgs::core
 )
-install(TARGETS rob_box_recess rob_box_trainer LIBRARY DESTINATION lib)
+# The choreographer scene: a group dances in front of the robot (rob_box_sim.dancers).
+add_library(rob_box_dancers SHARED src/dancers.cpp)
+target_compile_features(rob_box_dancers PRIVATE cxx_std_17)
+target_link_libraries(rob_box_dancers PRIVATE
+  gz-sim::gz-sim gz-plugin::register gz-transport::core gz-msgs::core
+)
+install(TARGETS rob_box_recess rob_box_trainer rob_box_dancers LIBRARY DESTINATION lib)
 # Let the Gazebo server find the library after sourcing the workspace.
 ament_environment_hooks("${CMAKE_CURRENT_SOURCE_DIR}/recess.dsv.in")
 

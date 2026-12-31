@@ -644,3 +644,27 @@ docker exec rob-box-sim-gazebo /entrypoint.sh gz topic -t /rob_box/trainees -m g
   `robot-state-publisher`: `rob_box::base_footprint::oak_rgb_sensor_<n>.png`, кадр `n` снят в `n × шаг`.
 - [измерено 31.12.2026, веса `yolov8s_pose` из набора Hailo, пять кадров в секунду] люди найдены во всех кадрах; бедро
   внизу приседа 81–88° при заданных 95°, спина 29–30° при 29°. Дальнюю ногу поза угадывает плохо — брать ближнюю.
+
+### 10.8 Робот-хореограф: пятеро танцуют, робот сверяет с образцом
+
+Просьба Шифу 31.12.2026: «а можно как хореограф ещё, например группа что танцует?» Сначала танцует одна, и робот запоминает,
+потом — все, а он смотрит, кто отстал, у кого не та рука и кто не дотягивает. Мир и служба — как у тренера (10.7):
+
+```bash
+PYTHONPATH=src/rob_box_sim python3 -m rob_box_sim.dancers --world src/rob_box_sim/worlds/building.sdf \
+    --out src/rob_box_sim/worlds/local/dancers/hall_dancers.sdf       # печатает, куда ставить робота
+export SIM_WORLD=local/dancers/hall_dancers SIM_CHASE_CAMERA_BACK=1.9 SIM_CHASE_CAMERA_SIDE=0.7 SIM_CHASE_CAMERA_UP=1.05
+export SIM_CHASE_CAMERA_AHEAD=5 SIM_CHASE_CAMERA_FOV=1.25             # остальное — как в 10.7
+gz topic -t /rob_box/dancers -m gz.msgs.StringMsg -p 'data: "music 12.5"'
+gz topic -t /rob_box/dancers -m gz.msgs.StringMsg -p 'data: "dance dancer_1 0 16"'
+```
+
+- Танец — таблица `dancers.DANCE`, поза на долю, 104 удара в минуту; движение — `src/rob_box_sim/src/dancers.cpp`, образ сима
+  пересобрать. Слова: `music`, `dance`, `cheer`, а поправляют человека `sooner`, `other` и `higher` — со следующего такта.
+- `dance` заменяет прежний: пока первая танцует одна, `dance all …` не слать, иначе она остановится.
+- Сверяет `rob_box_perception.dance_check`: на входе поза (`/perception/poses`) и доля — музыку играет сам робот, и он её
+  знает. Стенд звал функцию сам, узла пока нет.
+- [измерено 01.01.2027, веса `yolov8s_pose`, пять кадров в секунду] пока люди ошибались, все 85 выводов верны: «отстаёт» —
+  ровно на полдоли, «не та рука», «руки ниже». Когда поправились и у тех двоих, кто не ошибался, — 438 верных из 443,
+  остальные пять — «не так, а почему, не ясно».
+- С обеими камерами и пятью людьми мир идёт в пять раз медленнее настоящего: минута ролика — пять минут ожидания.

@@ -6,27 +6,14 @@
 //   gz topic -t /rob_box/trainees -m gz.msgs.StringMsg -p 'data: "deeper trainee_2"'
 // Words: "start", "rest", "deeper", "upright", "cheer" (arms up). Without a name the word is for everyone.
 
-#include <gz/sim/Model.hh>
-#include <gz/sim/System.hh>
-#include <gz/sim/World.hh>
-#include <gz/msgs/stringmsg.pb.h>
 #include <gz/plugin/Register.hh>
-#include <gz/transport/Node.hh>
-#include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <map>
 #include <memory>
-#include <mutex>
 #include <sstream>
-#include <stdexcept>
-#include <string>
-#include <vector>
+#include "people_parts.hpp"
 
 namespace rob_box {
-namespace sim = gz::sim;
-using ECM = sim::EntityComponentManager;
-
 constexpr char kTopic[] = "/rob_box/trainees";
 
 // Angles from the vertical at the bottom of a squat, radians: the shin leans forward, the thigh goes back, the chest
@@ -34,16 +21,8 @@ constexpr char kTopic[] = "/rob_box/trainees";
 struct Form { double shin, thigh, lean; };
 constexpr Form kGood{.50, 1.72, .52};
 
-inline double ease(double t) {
-  t = std::clamp(t, 0., 1.);
-  return t*t*(3-2*t);
-}
-
 class Trainee {
-  using V = gz::math::Vector3d;
-  using Q = gz::math::Quaterniond;
-  using P = gz::math::Pose3d;
-  std::map<std::string, sim::Model> models;
+  Parts body;
   P base;
   double scale, period, phase;
   Form form, wanted;
@@ -52,10 +31,7 @@ class Trainee {
   double cheers = -1;    // when the arms went up; -1 — they did not
   int done = 0;
 
-  static P pivot(V joint, double pitch) {
-    Q turn(0, pitch, 0);
-    return P(joint-turn*joint, turn);
-  }
+  static P bend(V joint, double pitch) { return pivot(joint, Q(0, pitch, 0)); }
 
  public:
   std::string name;
@@ -107,46 +83,26 @@ class Trainee {
     // The arms go forward for balance, and up when the coach cheers.
     double reach = 1.45*ease(q*1.5)*(1-joy) + (2.85+.16*std::sin(8.5*now+phase))*joy;
     std::map<std::string, P> parts;
-    P ankle = pivot(V(-.012, 0, .10), shin);
-    P knee = ankle*pivot(V(-.003, 0, .492), -shin-thigh);
-    P hips = knee*pivot(V(-.008, 0, .886), thigh);
-    P torso = hips*pivot(V(-.008, 0, .886), lean);
+    P ankle = bend(V(-.012, 0, .10), shin);
+    P knee = ankle*bend(V(-.003, 0, .492), -shin-thigh);
+    P hips = knee*bend(V(-.008, 0, .886), thigh);
+    P torso = hips*bend(V(-.008, 0, .886), lean);
     for (const char *side : {"_l", "_r"}) {
       parts[std::string("shin")+side] = ankle;
       parts[std::string("thigh")+side] = knee;
-      parts[std::string("arm")+side] = torso*pivot(V(-.006, 0, 1.39), -reach-lean);
+      parts[std::string("arm")+side] = torso*bend(V(-.006, 0, 1.39), -reach-lean);
     }
     parts["torso"] = torso;
-    parts["head"] = torso*pivot(V(-.01, 0, 1.454), -.72*lean + .03*std::sin(.9*now+phase));
-    for (auto &[key, local] : parts) {
-      auto [it, inserted] = models.try_emplace(key);
-      if (inserted) {
-        auto id = world.ModelByName(ecm, name+"_"+key);
-        if (!id) {
-          gzerr << "[trainer] missing " << name << "_" << key << "\n";
-          return false;
-        }
-        it->second = sim::Model(id);
-      }
-      local.Pos() *= scale;
-      it->second.SetWorldPoseCmd(ecm, base*local);
-    }
-    return true;
+    parts["head"] = torso*bend(V(-.01, 0, 1.454), -.72*lean + .03*std::sin(.9*now+phase));
+    return body.place(world, ecm, name, base, scale, parts);
   }
 };
 
 class Trainer : public sim::System, public sim::ISystemConfigure, public sim::ISystemPreUpdate {
   sim::World world;
   std::vector<Trainee> trainees;
-  gz::transport::Node node;
-  std::mutex mutex;
-  std::vector<std::string> words;
+  Words words;
   double last = -1;
-
-  void OnWord(const gz::msgs::StringMsg &message) {
-    std::lock_guard<std::mutex> lock(mutex);
-    words.push_back(message.data());
-  }
 
  public:
   void Configure(const sim::Entity &id, const std::shared_ptr<const sdf::Element> &sdf, ECM &,
@@ -156,8 +112,7 @@ class Trainer : public sim::System, public sim::ISystemConfigure, public sim::IS
     for (auto e = config->FindElement("trainee"); e; e = e->GetNextElement("trainee"))
       trainees.emplace_back(e->Get<std::string>("name"), e->Get<std::string>());
     if (trainees.empty()) throw std::invalid_argument("no trainees");
-    if (!node.Subscribe(kTopic, &Trainer::OnWord, this))
-      throw std::runtime_error(std::string("cannot subscribe to ") + kTopic);
+    words.listen(kTopic);
     gzmsg << "[trainer] " << trainees.size() << " trainees, waiting for " << kTopic << "\n";
   } catch (const std::exception &error) {
     trainees.clear();
@@ -169,12 +124,7 @@ class Trainer : public sim::System, public sim::ISystemConfigure, public sim::IS
     double now = std::chrono::duration<double>(info.simTime).count();
     if (last >= 0 && now >= last && now-last < .01999) return;
     last = now;
-    std::vector<std::string> fresh;
-    {
-      std::lock_guard<std::mutex> lock(mutex);
-      fresh.swap(words);
-    }
-    for (const auto &line : fresh) {
+    for (const auto &line : words.take()) {
       std::istringstream in(line);
       std::string word, who;
       in >> word >> who;
