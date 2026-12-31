@@ -1,0 +1,202 @@
+# Чертежи металла второго корпуса — из модели robbox-metal.FCStd.
+#
+# Открыть модель и запустить этот макрос. Он перепишет рядом с собой в cut/: отсек батареи и его крышку, кожух крышки
+# робота, пластины петель. Гнутое — развёрткой, гиб в слое BEND; у кожуха слой BEND_R… — начало и конец каждой дуги.
+# Развёртка отсека — вид изнутри: все стенки гнуть на себя. Развёртка кожуха — вид снаружи: гнуть от себя.
+import math
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+from pathlib import Path
+
+import FreeCAD as App
+import Part
+
+HERE = Path(__file__).parent
+FLAT = [  # файл, деталь, вид
+    ("25-battery-cover-2mm", "BatteryCover", "сверху"),
+    ("28-hinge-ear-3mm-x2", "HingeEar", "слева"),
+    ("29-hinge-plate-3mm-x2", "LidHingePlate", "слева"),
+]
+UNDER_LIP = 2.0  # насколько верх задней стенки ниже там, где на неё ложатся полки боков
+
+
+def shared():
+    """Запись DXF и плоские детали — в соседнем макросе."""
+    loader = SourceFileLoader("next_dxf", str(HERE / "next-dxf.FCMacro"))
+    module = module_from_spec(spec_from_loader("next_dxf", loader))
+    loader.exec_module(module)
+    return module
+
+
+def holes_across(shape, axis, thickness):
+    """Отверстия в стенке поперёк оси: (центр, диаметр, наружный диаметр зенковки или None)."""
+    found = {}
+    for face in shape.Faces:
+        surface, box = face.Surface, face.BoundBox
+        if not isinstance(surface, (Part.Cylinder, Part.Cone)) or abs(getattr(surface.Axis, axis)) < 0.99:
+            continue
+        if {"x": box.XLength, "z": box.ZLength}[axis] > thickness + 0.1:
+            continue  # это гиб, а не отверстие
+        if min(box.YLength, {"x": box.ZLength, "z": box.XLength}[axis]) < 1.99 * surface.Radius:
+            continue  # и это край гиба: дуга, а не круг
+        # цилиндр и зенковка одного отверстия стоят на разной глубине листа: вдоль оси сравниваем грубо
+        key = tuple(round(value / (10 if name == axis else 1)) for name, value in zip("xyz", box.Center))
+        hole = found.setdefault(key, [box.Center, None, None])
+        if isinstance(surface, Part.Cylinder):
+            hole[1] = 2 * surface.Radius
+        else:
+            hole[2] = max(box.YLength, box.XLength)
+    return [tuple(hole) for hole in found.values()]
+
+
+class Bay:
+    """Развёртка отсека батареи. u — от верха передней стенки вниз, по дну и вверх по задней; v — вправо от оси робота."""
+
+    def __init__(self, tools, shape, size):
+        self.tools, self.size = tools, size
+        self.drawing = tools.Drawing()
+        base = App.Vector(size("bay_x"), 0, 6)
+        shape = shape.copy()
+        shape.translate(base * -1)
+        self.shape = shape
+        self.sheet = size("bay_t")
+        self.setback = size("bay_r") + self.sheet
+        self.arc = math.pi / 2 * (size("bay_r") + float(size("bay_k")) * self.sheet)
+        self.half = size("bay_len") / 2
+        self.side = size("bay_w") / 2
+        height, setback, arc = size("bay_h"), self.setback, self.arc
+        self.floor = height - setback + arc  # где начинается плоское дно
+        self.rear = self.floor + 2 * (self.half - setback) + arc  # где начинается плоская задняя стенка
+        self.end = self.rear + height - setback
+        self.flap = self.side - setback + arc  # v, с которого бок снова плоский
+        self.lip_line = setback - arc / 2  # u середины гиба у полок и язычков
+
+    def outline(self):
+        size, setback, arc = self.size, self.setback, self.arc
+        room = size("tab_w") / 2 + size("tab_gap")
+        tab, hook = size("tab_y"), size("hook_y")
+        slot = setback + 0.5
+        tab_end = setback - arc - (size("tab_len") - setback)
+        lip_end = setback - arc - (size("bay_lip") - setback)
+        hook_end = self.end + size("hook_rise") + arc + size("hook_len") - setback
+        flap_end = self.flap + size("bay_flap") - setback
+        flap_low = size("bay_h") - size("bay_flap_low")
+        body = self.side - self.sheet
+        half = [
+            (0, 0), (0, tab - room), (slot, tab - room), (slot, tab - size("tab_w") / 2),
+            (tab_end, tab - size("tab_w") / 2), (tab_end, tab + size("tab_w") / 2), (slot, tab + size("tab_w") / 2),
+            (slot, tab + room), (0, tab + room), (0, self.flap), (lip_end, self.flap), (lip_end, flap_end),
+            (flap_low, flap_end), (flap_low, body), (self.end - UNDER_LIP, body),
+            (self.end - UNDER_LIP, hook + size("hook_w") / 2), (hook_end, hook + size("hook_w") / 2),
+            (hook_end, hook - size("hook_w") / 2), (self.end, hook - size("hook_w") / 2), (self.end, 0),
+        ]
+        bend_start = size("bay_x") + self.half - setback  # отсюда бок идёт назад плоским
+        plug = [self.flap + bend_start - size(name) for name in ("plug_front", "plug_rear")]
+        plug_deep = setback - arc - (self.side - setback - size("plug_y"))
+        right = list(half)
+        place = right.index((lip_end, self.flap)) + 1
+        right[place:place] = [(lip_end, plug[0]), (plug_deep, plug[0]), (plug_deep, plug[1]), (lip_end, plug[1])]
+        ring = right + [(u, -v) for u, v in reversed(half)]
+        for start, finish in zip(ring, ring[1:] + ring[:1]):
+            if math.dist(start, finish) > 1e-6:
+                self.drawing.line("CUT", start, finish)
+
+        bend = self.side - setback + arc / 2
+        lines = [
+            ((self.floor - arc / 2, -body), (self.floor - arc / 2, body)),
+            ((self.rear - arc / 2, -body), (self.rear - arc / 2, body)),
+        ]
+        for sign in (-1, 1):
+            lines.append(((0, sign * bend), (flap_low, sign * bend)))
+            lines.append(((self.lip_line, sign * self.flap), (self.lip_line, sign * flap_end)))
+            for middle, width, u in (
+                (tab, size("tab_w"), self.lip_line), (hook, size("hook_w"), self.end + size("hook_rise") + arc / 2),
+            ):
+                lines.append(((u, sign * (middle - width / 2)), (u, sign * (middle + width / 2))))
+        for start, finish in lines:
+            self.drawing.line("BEND", start, finish)
+
+    def place(self, point, axis):
+        """Куда на развёртке приходится точка согнутого отсека."""
+        if axis == "x":  # передняя или задняя стенка
+            u = self.size("bay_h") - point.z if point.x > 0 else self.rear + point.z - self.setback
+        elif point.z < self.size("bay_h") / 2:  # дно
+            u = self.floor + self.half - self.setback - point.x
+        else:  # язычок
+            u = self.setback - self.arc - (self.half - self.setback - point.x)
+        return u, -point.y
+
+    def holes(self):
+        for axis in ("x", "z"):
+            for centre, diameter, sunk in holes_across(self.shape, axis, self.sheet):
+                spot = self.place(centre, axis)
+                self.drawing.circle("CUT", spot, diameter / 2)
+                if sunk:
+                    self.drawing.circle(f"COUNTERSINK_{sunk:.1f}_THIS_SIDE", spot, sunk / 2)
+        low, high = self.size("bay_win_low"), self.size("bay_win_low") + self.size("bay_win_h")
+        half = self.size("bay_win_w") / 2
+        corners = [(self.size("bay_h") - z, v) for z, v in ((low, -half), (low, half), (high, half), (high, -half))]
+        for start, finish in zip(corners, corners[1:] + corners[:1]):
+            self.drawing.line("CUT", start, finish)
+
+
+def area(drawing):
+    """Площадь листа по чертежу: контур минус вырезы. Все ломаные замкнуты, круги — отверстия."""
+    lines = [numbers for layer, kind, numbers in drawing.edges if layer == "CUT" and kind == "LINE"]
+    loops, loop = [], [lines[0]]
+    for near in lines[1:]:
+        if math.dist(loop[-1][2:], near[:2]) < 1e-6:
+            loop.append(near)
+        else:
+            loops.append(loop)
+            loop = [near]
+    loops.append(loop)
+    sizes = [abs(sum(x0 * y1 - x1 * y0 for x0, y0, x1, y1 in ring)) / 2 for ring in loops]
+    circles = sum(math.pi * numbers[2] ** 2 for layer, kind, numbers in drawing.edges if layer == "CUT" and kind == "CIRCLE")
+    return 2 * max(sizes) - sum(sizes) - circles
+
+
+def battery_box(tools, shape, size):
+    bay = Bay(tools, shape, size)
+    bay.outline()
+    bay.holes()
+    flat, folded = area(bay.drawing) * bay.sheet, shape.Volume
+    if abs(flat / folded - 1) > 0.02:
+        raise RuntimeError(f"развёртка не сходится с моделью: {flat / 1000:.1f} и {folded / 1000:.1f} см³")
+    return bay.drawing
+
+
+def lid_shell(tools, shape, size):
+    """Кожух крышки: развёртка из модели и по две линии на каждый гиб."""
+    drawing = tools.flat_part(shape, "сверху")
+    box = shape.BoundBox
+    outer = size("lid_r") + size("lid_t")
+    near = size("lid_w") / 2 - outer
+    far = near + math.pi / 2 * (size("lid_r") + float(size("lid_k")) * size("lid_t"))
+    for offset in (-far, -near, near, far):
+        drawing.line(f"BEND_R{size('lid_r'):.0f}", (box.XMin, offset), (box.XMax, offset))
+    return drawing
+
+
+def main(document, folder):
+    tools = shared()
+    sheet = document.getObject("Params")
+
+    def size(name):
+        value = getattr(sheet, name)
+        return getattr(value, "Value", value)
+
+    def shape(name):
+        return document.getObject(name).Shape
+
+    made = {name: tools.flat_part(shape(part), view) for name, part, view in FLAT}
+    made["24-battery-box-1.5mm"] = battery_box(tools, shape("BatteryBox"), size)
+    made["27-lid-shell-2mm"] = lid_shell(tools, shape("LidFlat"), size)
+    for name, drawing in sorted(made.items()):
+        drawing.write(folder / "cut" / f"{name}.dxf")
+        App.Console.PrintMessage(f"cut/{name}.dxf: кромок {len(drawing.edges)}\n")
+    return made
+
+
+if __name__ == "__main__":
+    main(App.ActiveDocument, HERE)
