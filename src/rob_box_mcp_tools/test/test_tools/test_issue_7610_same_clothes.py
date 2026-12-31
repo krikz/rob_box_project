@@ -189,6 +189,14 @@ def test_after_a_gap_the_robot_learns_only_the_same_clothes():
     assert number == 1 and found.clothes != track.clothes
 
 
+def test_a_frame_older_than_the_track_still_tells_how_he_is_dressed():
+    """Кадры, пришедшие, пока робот его искал, места не говорят, а запомнить по ним человека можно."""
+    track = who.Track((2.0, 0.0), 10.0, seen_at=100.0)
+    for stamp in (7.0, 8.0, 9.0):
+        track = who.advance(track, who.Candidate((1.5, 0.3), stamp, look=HIS), seen_at=101.0)
+    assert (track.point, track.stamp) == ((2.0, 0.0), 10.0) and track.clothes.like(HIS) == pytest.approx(1.0)
+
+
 def test_he_turned_around_and_the_robot_learned_his_other_side():
     """Со спины похож не меньше чем на половину - он тот же; через несколько кадров робот знает и его спину."""
     back = _look(UNLIKE + 0.05)

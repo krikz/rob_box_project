@@ -173,7 +173,8 @@ def make_hailo_node_launch(
       extra_params: дополнительные ``{имя: строковый_дефолт}``, которые
         объявляются как launch-аргументы и уезжают в ``parameters``
         ноды как есть. Нужны vision_face под узнавание лица (issue
-        #2599 PR-B, ADR-0123): ``arcface_*``, ``face_*``, пороги Встречи.
+        #2599 PR-B, ADR-0123): ``arcface_*``, ``face_*``, пороги Встречи, —
+        и vision_hailo под вид людей (#7610).
         Держать их здесь, а не отдельным блоком в launch-файле, — то же
         требование DRY, ради которого появилась сама фабрика (ADR-0110).
         Тип параметра выводит launch_ros из строки, ровно как у
@@ -316,14 +317,14 @@ def make_hailo_node_launch(
             'nms_iou_threshold'
         )
 
-    # Дополнительные параметры (узнавание лица — issue #2599 PR-B).
+    # Дополнительные параметры (узнавание лица — issue #2599 PR-B, вид людей — #7610).
     # Объявляем после основных, чтобы порядок аргументов в `ros2 launch
     # --show-args` оставался прежним для уже задеплоенных инструментов.
     for _name, _default in (extra_params or {}).items():
         args.append(DeclareLaunchArgument(
             _name,
             default_value=_default,
-            description=f'Параметр узнавания лица (см. hailo_models.yaml: {_name}).',
+            description=f'Параметр узла, см. hailo_models.yaml: {_name}.',
         ))
         node_parameters[_name] = LaunchConfiguration(_name)
 

@@ -27,6 +27,8 @@ import statistics
 from dataclasses import dataclass, replace
 from typing import Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
+from .person_look import Look
+
 #: Классы детекций, которые значат «человек»: YOLOv8n ``person`` и лицо RetinaFace (``Observation.class_name``).
 PERSON_CLASSES: Tuple[str, ...] = ("person", "face")
 #: Камеры, которые смотрят вперёд (``Observation.source`` - имя адаптера шва «Взгляд»). Потолочная камера людей
@@ -100,7 +102,8 @@ Vec3 = Tuple[float, float, float]
 
 @dataclass(frozen=True)
 class Sighting:
-    """Одно наблюдение детектора (``rob_box_perception_msgs/Observation``), разобранное для подъезда."""
+    """Одно наблюдение детектора (``rob_box_perception_msgs/Observation``), разобранное для подъезда. ``look`` - во что
+    человек одет: только у слежения (``core.sight_queue``) и если зрение это говорит."""
 
     class_name: str
     source: str
@@ -112,6 +115,7 @@ class Sighting:
     candidate_id: str = ""
     base: Optional[Vec3] = None
     map: Optional[Vec3] = None
+    look: Optional[Look] = None
 
     @property
     def base_range(self) -> Optional[float]:
