@@ -582,8 +582,10 @@ services:
       # issue #3655: ``/faces`` берёт список у владельца ``/perception/people``
       # (vision-face на Vision Pi). Том ``./data/faces`` боту не монтируем —
       # копия-снимок отставала от живой галереи и врала «лиц нет».
-    mem_limit: 512m
-    memswap_limit: 640m
+    # mem_limit ADR-0111: 215 MB RSS замер 31.12.2026; ещё 330 MB берёт отдельный процесс Vosk, пока разбирает голосовое,
+    # которое не взял Яндекс (voice_processor.py).
+    mem_limit: 640m
+    memswap_limit: 768m
     command: ["/ros_scripts/ros_with_namespace.sh", "/scripts/start_telegram_bot.sh"]
     depends_on:
       - zenoh-router
