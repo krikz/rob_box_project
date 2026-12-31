@@ -100,6 +100,9 @@
 #      гасит плату (`systemctl poweroff`): робот выключается словами и сам, когда батарея на исходе (#5396). При
 #      первой установке .path включается и сразу запускается. Позже скрипт его не включает и не выключает;
 #      изменённый перезапускается, только если он работает.
+#  17. Вход только по ключу. host/common/ssh/05-keys-only.conf → /etc/ssh/sshd_config.d/ (#5400): по паролю на плату
+#      не зайти. Идёт после шага 14 и только когда список ключей на плате равен чекауту: без ключей на плату было бы
+#      не зайти совсем. Проверки, reload и возврат прежнего — как в шаге 7. Пароль с монитора работает как прежде.
 #
 # Юнит и агента, которых на плате нет, скрипт не ставит: первая установка —
 # дело scripts/setup/setup_node.sh. Файл needrestart ставится и тогда, когда его
@@ -186,7 +189,7 @@ DOCKER_LOG_SCRIPT_DST="$root/usr/local/sbin/robbox-docker-log-repair"
 DOCKER_LOG_UNIT="robbox-docker-log-repair.service"
 SSHD_CONFIG="$root/etc/ssh/sshd_config"
 SSHD_DROPIN_DIR="$root/etc/ssh/sshd_config.d"
-SSHD_IPQOS_SRC="$REPO/host/common/ssh/10-ipqos-none.conf"
+SSHD_SRC="$REPO/host/common/ssh"
 CHRONY_CONF_DST="$root/etc/chrony/chrony.conf"
 CHRONY_SETUP="$REPO/scripts/maintenance/setup_chrony.sh"
 CHRONY_MARKER="# managed-by: scripts/maintenance/setup_chrony.sh (ADR-0137)"
@@ -562,17 +565,17 @@ sshd_reads_dropins() {
         && grep -Eq '^[[:space:]]*[Ii]nclude[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' "$SSHD_CONFIG" 2> /dev/null
 }
 
-# Действующее значение IPQoS: что sshd берёт из всех своих файлов. Для IPQoS sshd слушает последнее
-# значение (замер 12.12.2026 на OpenSSH 8.9, 9.2, 9.6 и 10.2; для большинства настроек — первое).
-# Файл с более поздним именем или строка в sshd_config после Include перебивает наш файл: файл на
-# месте ещё не значит, что действует он.
-sshd_effective_ipqos() { as_root sshd -T -f "$SSHD_CONFIG" 2> /dev/null | sed -n 's/^ipqos //p' | head -n 1; }
+# Действующее значение настройки: что sshd берёт из всех своих файлов. Для IPQoS sshd слушает последнее
+# значение (замер 12.12.2026 на OpenSSH 8.9, 9.2, 9.6 и 10.2), для большинства настроек, и для
+# PasswordAuthentication тоже, — первое. Соседний файл или строка в sshd_config перебивает наш файл:
+# файл на месте ещё не значит, что действует он.
+sshd_effective() { as_root sshd -T -f "$SSHD_CONFIG" 2> /dev/null | sed -n "s/^${1,,} //p" | head -n 1; }
 
 # Отказ после установки файла: каталог sshd_config.d возвращается к состоянию до установки (прежний
 # файл или его отсутствие). Файл из чекаута лежит на плате, только если sshd его принял, значение
 # действует и работающая служба перечитала настройки. Иначе следующий деплой повторит попытку и
 # предупреждение, а не покажет «совпадает».
-sshd_ipqos_undo() {
+sshd_undo() {
     local name="$1" dst="$2" previous="$3" reason="$4" restored=0
     if [ -n "$previous" ]; then
         as_root install -m 0644 "$previous" "$dst" && restored=1
@@ -588,26 +591,28 @@ sshd_ipqos_undo() {
     return 1
 }
 
-sync_sshd_ipqos() {
-    local name="sshd 10-ipqos-none.conf" dst="$SSHD_DROPIN_DIR/10-ipqos-none.conf"
+# Одна настройка sshd одним файлом: sync_sshd_file <файл> <настройка> <нужное значение> <чем плохо без файла>.
+sync_sshd_file() {
+    local file="$1" option="$2" wanted="$3" missing="$4"
+    local name="sshd $file" src="$SSHD_SRC/$file" dst="$SSHD_DROPIN_DIR/$file"
     local previous="" effective reloaded=0
-    if [ ! -f "$SSHD_IPQOS_SRC" ]; then
-        echo "= $name: в чекауте нет host/common/ssh/10-ipqos-none.conf — пропуск"
+    if [ ! -f "$src" ]; then
+        echo "= $name: в чекауте нет host/common/ssh/$file — пропуск"
         return 0
     fi
     if ! sshd_reads_dropins; then
         echo "— $name: sshd на плате не читает /etc/ssh/sshd_config.d (нет каталога или строки Include) — пропуск"
         return 0
     fi
-    if cmp -s "$SSHD_IPQOS_SRC" "$dst"; then
+    if cmp -s "$src" "$dst"; then
         echo "= $name: совпадает с чекаутом"
         return 0
     fi
     if [ -f "$dst" ]; then
         echo "~ $name: отличается от чекаута"
-        diff -u "$dst" "$SSHD_IPQOS_SRC" | sed -e '1,2d' -e 's/^/    /'
+        diff -u "$dst" "$src" | sed -e '1,2d' -e 's/^/    /'
     else
-        echo "~ $name: на плате нет — sshd метит ответы классом обслуживания; если точка доступа Wi-Fi такие кадры не доставляет, ssh на плату висит"
+        echo "~ $name: на плате нет — $missing"
     fi
     if [ "$apply" -ne 1 ]; then
         pending=$((pending + 1))
@@ -621,7 +626,7 @@ sync_sshd_ipqos() {
             return 1
         fi
     fi
-    if ! as_root install -m 0644 "$SSHD_IPQOS_SRC" "$dst"; then
+    if ! as_root install -m 0644 "$src" "$dst"; then
         echo "✗ $name: установка не удалась" >&2
         if [ -n "$previous" ]; then
             rm -f "$previous"
@@ -629,20 +634,20 @@ sync_sshd_ipqos() {
         return 1
     fi
     if ! as_root sshd -t -f "$SSHD_CONFIG"; then
-        sshd_ipqos_undo "$name" "$dst" "$previous" "sshd -t не принял настройки с новым файлом"
+        sshd_undo "$name" "$dst" "$previous" "sshd -t не принял настройки с новым файлом"
         return 1
     fi
-    effective="$(sshd_effective_ipqos)"
-    if [ "$effective" != "none none" ]; then
-        sshd_ipqos_undo "$name" "$dst" "$previous" \
-            "действующее значение IPQoS — «${effective:-не прочитано}», а не «none none»: его задаёт более поздняя строка настроек sshd"
+    effective="$(sshd_effective "$option")"
+    if [ "$effective" != "$wanted" ]; then
+        sshd_undo "$name" "$dst" "$previous" \
+            "действующее значение $option — «${effective:-не прочитано}», а не «$wanted»: его задаёт другая строка настроек sshd"
         return 1
     fi
     # Работающий sshd берёт файл после reload; открытые сеансы, и сеанс деплоя тоже, reload не рвёт.
     # Неактивная служба прочитает файл при старте.
     if [ "$(systemctl is-active ssh 2> /dev/null)" = active ]; then
         if ! as_root systemctl reload ssh; then
-            sshd_ipqos_undo "$name" "$dst" "$previous" "systemctl reload ssh не удался: работающий sshd читает прежние настройки"
+            sshd_undo "$name" "$dst" "$previous" "systemctl reload ssh не удался: работающий sshd читает прежние настройки"
             return 1
         fi
         reloaded=1
@@ -652,10 +657,25 @@ sync_sshd_ipqos() {
     fi
     synced=$((synced + 1))
     if [ "$reloaded" -eq 1 ]; then
-        echo "  установлен $dst; sshd -t принял настройки, действует ipqos none none, reload сделан; открытые сеансы не рвались"
+        echo "  установлен $dst; sshd -t принял настройки, действует ${option,,} $wanted, reload сделан; открытые сеансы не рвались"
     else
-        echo "  установлен $dst; sshd -t принял настройки, действует ipqos none none; служба ssh не активна — файл подействует с её старта"
+        echo "  установлен $dst; sshd -t принял настройки, действует ${option,,} $wanted; служба ssh не активна — файл подействует с её старта"
     fi
+}
+
+sync_sshd_ipqos() {
+    sync_sshd_file 10-ipqos-none.conf IPQoS "none none" \
+        "sshd метит ответы классом обслуживания; если точка доступа Wi-Fi такие кадры не доставляет, ssh на плату висит"
+}
+
+# Без списка ключей вход по паролю не выключаем: на плату было бы не зайти. Поэтому шаг идёт после списка.
+sync_sshd_keys_only() {
+    if ! cmp -s "$AUTHORIZED_KEYS_SRC" "$AUTHORIZED_KEYS_DST"; then
+        echo "— sshd 05-keys-only.conf: список ключей на плате не равен чекауту — вход по паролю пока остаётся"
+        return 0
+    fi
+    sync_sshd_file 05-keys-only.conf PasswordAuthentication no \
+        "плата пускает по паролю, а он есть в истории открытого репозитория"
 }
 
 # Настройки chrony, какими setup_chrony.sh пишет их для роли платы. Адрес сервера времени (клиент)
@@ -1225,11 +1245,12 @@ sync_arp_sysctl || failed=$((failed + 1))
 sync_boot_trace || failed=$((failed + 1))
 sync_masked_units || failed=$((failed + 1))
 sync_authorized_keys || failed=$((failed + 1))
+sync_sshd_keys_only || failed=$((failed + 1))
 sync_sudo_rule || failed=$((failed + 1))
 sync_power_off || failed=$((failed + 1))
 
 if [ "$failed" -ne 0 ]; then
-    echo "sync_host_files: не удалось привести к чекауту: $failed из 16. Плата работает на прежних файлах" >&2
+    echo "sync_host_files: не удалось привести к чекауту: $failed из 17. Плата работает на прежних файлах" >&2
     exit 1
 fi
 if [ "$pending" -ne 0 ]; then
