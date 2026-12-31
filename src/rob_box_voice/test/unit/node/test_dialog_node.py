@@ -523,6 +523,17 @@ def test_clear_stop_interrupt_cancels_speech_of_epoch(node):
     assert _published(node, "/voice/speech/cancel")
 
 
+@pytest.mark.parametrize("words, stops", [("Робот, стой", 1), ("Робот, помолчи", 0), ("Робот, который час", 0)])
+def test_the_wheels_do_not_wait_for_the_whole_phrase(node, words, stops):
+    """Облако отвечает до пяти секунд, а робот едет: ранний «стой» останавливает колёса сам, не дожидаясь своего хода."""
+    msg = M.InterruptRequest()
+    msg.text_partial, msg.utterance_id = words, "u2"
+    node._on_interrupt(msg)
+    assert [one.kind for one in _published(node, "/dialog/intent")] == ["stop_motion"] * stops
+    node._interrupt("стой", "u3", "utterance")  # это уже ход: свой stop_motion он пошлёт сам
+    assert len(_published(node, "/dialog/intent")) == stops
+
+
 def _hear_sound(node, msg):
     """Событие владельца звука — через подписку, которую нода завела сама."""
     (callback,) = [fake.callback for topic, fake in node._subscribers if topic == "/voice/sound/event"]

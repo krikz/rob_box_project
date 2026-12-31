@@ -15,7 +15,7 @@ from __future__ import annotations
 import time
 from typing import Any, Callable, Sequence
 
-from rob_box_dialog.words import has_wake_word
+from rob_box_dialog.words import STOP_CLEAR, has_wake_word, stop_verdict
 
 
 def _stamp(field: Any, moment: float) -> None:
@@ -52,9 +52,11 @@ class InterruptOffer:
         self._publish, self._make_msg = publish, make_msg
         self._wake_words, self._doa_deg, self._clock = wake_words, doa_deg, clock
         self._last = ("", "")
+        self._stopped = ""  # фраза, по которой уже отправлен ясный стоп
 
-    def offer(self, text: str, utterance_id: str, admission: Any = None) -> bool:
-        """Опубликовать запрос, если в сегменте есть вейк и такой текст этой фразы ещё не отправлялся.
+    def offer(self, text: str, utterance_id: str, admission: Any = None, first: bool = False) -> bool:
+        """Опубликовать запрос, если в сегменте есть вейк и такой текст этой фразы ещё не отправлялся. ``first`` - слова
+        от второго распознавателя: стоп по этой фразе уже отправлен - ещё один ни к чему.
 
         ``admission`` - решение эхо-окна по фразе (``echo_window.Admission``): фраза из окна после речи робота или
         короткий обрывок при речи доходит до диалога, только когда её текст стал ясным стопом с вейком
@@ -64,9 +66,11 @@ class InterruptOffer:
         words = self._wake_words()
         if not text or (utterance_id, text) == self._last or not has_wake_word(text, words):
             return False
-        if admission is not None and not admission.keeps(text, words):
+        if admission is not None and not admission.keeps(text, words) or first and self._stopped == utterance_id:
             return False
         self._last = (utterance_id, text)
+        if stop_verdict(text, words) == STOP_CLEAR:
+            self._stopped = utterance_id
         msg = self._make_msg()
         msg.utterance_id = utterance_id or ""
         msg.text_partial = text

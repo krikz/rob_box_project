@@ -10,6 +10,9 @@
 
 Имя знакомого, которое облако услышало другим словом («лейтенанта» вместо «Литвина»), берём у своего распознавания
 (:func:`named`, правило - ``core/own_names.py``). GigaAM ждём только при таком слове и не дольше :data:`NAME_WAIT_S`.
+
+Ясный стоп («Робот, стой») уходит в диалог, как только его услышало своё распознавание: облако отвечает за полсекунды,
+но каждая сороковая фраза ждёт его от двух до пяти секунд, а робот всё это время едет (:func:`_stop_now`).
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ import numpy as np
 from rob_box_dialog.words import name_tokens
 from rob_box_dialog_host.people_registry import PeopleRegistry
 from rob_box_voice.core import own_names, registry_feeds
+from rob_box_voice.core.echo_window import stop_passes
 from rob_box_voice.core.phrase_end import is_called
 from rob_box_voice.core.utterance_id import compute_utterance_id
 
@@ -184,10 +188,26 @@ def start(node: Any, string_type: Any = None) -> Optional[OwnStt]:
 
 
 def beside(node: Any, pcm: bytes) -> None:
-    """Фраза уходит в облако - её же слушает и своё распознавание. Его не ждут."""
+    """Фраза уходит в облако - её же слушает и своё распознавание. Его не ждут, а ясный стоп оно отдаёт диалогу само."""
     own = getattr(node, "_own_stt", None)
-    if own is not None and not own.broken:
-        own.hear(pcm, patient=False)
+    if own is None or own.broken:
+        return
+    phrase = own.hear(pcm, patient=False)
+    if phrase is not None and getattr(node, "_interrupts", None) is not None:
+        key, admission = compute_utterance_id(pcm), node._admission
+        phrase.add_done_callback(lambda done: _stop_now(node, done, key, admission))
+
+
+def _stop_now(node: Any, phrase: Future, key: str, admission: Any) -> None:
+    """«Робот, стой» - в ``/dialog/interrupt_request``, не дожидаясь облака; ход стопа придёт с его текстом, как всегда.
+
+    Правило то же, что у слов облака: вейк, ясный стоп и решение эхо-окна по этой фразе. Опоздали - промолчать: после
+    неё уже сказали другую («стой» - «поезжай на кухню»), или стоп по ней отправлен. В журнал - только время."""
+    if phrase.cancelled() or phrase.exception() is not None or node._active_utterance_id != key:
+        return
+    text, ms = phrase.result()
+    if stop_passes(text, node.wake_words) and node._interrupts.offer(text, key, admission, first=True):
+        node.get_logger().info(f"⚡ [own-stop] стоп услышан своим распознаванием за {ms} мс, облако не ждём")
 
 
 def compare(node: Any, microphone: bool, key: str, attempts: Sequence[Any]) -> None:
