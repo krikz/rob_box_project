@@ -233,8 +233,6 @@ services:
       # Город, о котором «какая завтра погода» без места (rob_box_core.web_search); другой - в .env площадки.
       - HOME_PLACE=${HOME_PLACE:-Москва}
       - *deepseek-via  # мозг: DeepSeek через подписку MiniMax
-      # OpenAI SDK logging (set to debug for HTTP traffic dump, info for request-level, off for silent)
-      - OPENAI_LOG=info
       # Executor spin diagnostics (mcp_server): logs wakeups + ready-entity distribution every ~10s.
       # 1 = on (diagnosing idle CPU spin); 0 = off.
       - MCP_SPIN_DIAG=${MCP_SPIN_DIAG:-0}
