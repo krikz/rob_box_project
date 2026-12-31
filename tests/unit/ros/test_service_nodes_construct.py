@@ -53,6 +53,7 @@ CONSTRUCTS_IN_CI = (
     ("rob_box_perception.health_monitor", "HealthMonitor"),
     ("rob_box_perception.observe_node", "ObserveNode"),
     ("rob_box_perception.perception_bridge", "PerceptionBridge"),
+    ("rob_box_perception.pose_node", "PoseNode"),
     ("rob_box_perception.vision_face_node", "VisionFaceNode"),
     ("rob_box_perception.vision_hailo_node", "VisionHailoNode"),
     ("rob_box_supervisor.arbiter_node", "AvatarArbiter"),

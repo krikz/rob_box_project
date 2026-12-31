@@ -9,7 +9,7 @@
 | `zenoh-router` | связывает контейнеры платы между собой и с другими платами |
 | `oak-d` | камера OAK-D: цвет, глубина и метки AprilTag перед роботом (`/detections`) |
 | `ceiling-camera` | USB-камера в потолок и метки на нём (`/ceiling_tags/seen`) |
-| `vision-hailo` | люди и предметы на ускорителе — `/vision/hailo/events` ([ADR-0089](../../docs/adr/0089-ai-hat-plus-deployment.md)) |
+| `vision-hailo` | люди и предметы на ускорителе — `/vision/hailo/events`; поза людей — `/perception/poses`, выключена ([ADR-0089](../../docs/adr/0089-ai-hat-plus-deployment.md)) |
 | `vision-face` | лица: находит и узнаёт, база — `data/faces` ([ADR-0123](../../docs/adr/0123-face-privacy-modes.md)) |
 | `led-matrix` | лицо робота на матрице светодиодов |
 | `health-agent` | отдаёт сторожу на Sound Pi, какие контейнеры живы |
