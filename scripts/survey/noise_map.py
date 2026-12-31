@@ -6,11 +6,13 @@ Pi); звука в нём нет. Скопировать файл с платы 
 
     python noise_map.py draw sounds.db --walls wifi.jsonl --out noise.png --days 7
     python noise_map.py changes sounds.db --days 7
+    python noise_map.py names sounds.db --days 7
 
 ``--walls`` - запись обхода (``wifi_survey.py record``): из неё берётся план помещения. Без неё - места без стен.
 
 Две панели: днём (7-23 часа) и ночью, как делят санитарные нормы. Цвет - средняя громкость, ``LAeq``; стоит он только
-там, где робот стоял. ``changes`` сравнивает последние дни с прошлыми такими же: где стало громче или тише.
+там, где робот стоял. ``changes`` сравнивает последние дни с прошлыми такими же: где стало громче или тише. ``names``
+говорит, что звучало у каждого места: вода, лай, пылесос.
 
 Громкость в журнале - от полной шкалы микрофона. Сколько прибавить до настоящих децибел (``--zero``), скажет один
 раз шумомер в телефоне рядом с роботом; по паспорту микрофона - около 123.
@@ -19,6 +21,7 @@ Pi); звука в нём нет. Скопировать файл с платы 
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import sqlite3
 import sys
@@ -42,8 +45,29 @@ SAME_PLACE_M = 0.6
 ZERO_DBA = 123.0
 #: Меньше стольких минут в часу и стольких общих часов - судить рано.
 LEAST_MINUTES, LEAST_HOURS = 10, 3
+#: Звук, который слышен здесь такую долю времени, подписываем у места.
+OFTEN_HERE = 0.1
 #: Перемена заметна уху, дБ.
 NOTICEABLE_DB = 3.0
+#: Звуки, которые робот знает по имени (``rob_box_voice.core.sound_tags``), - словами.
+WORDS = {
+    "glass": "стекло",
+    "cry": "плач",
+    "scream": "крик",
+    "bark": "лай",
+    "meow": "кошка",
+    "knock": "стук",
+    "doorbell": "звонок",
+    "phone": "телефон",
+    "alarm": "писк",
+    "siren": "сирена",
+    "water": "вода",
+    "cough": "кашель",
+    "snore": "храп",
+    "vacuum": "пылесос",
+    "clap": "хлопки",
+    "firework": "салют",
+}
 
 #: дБА - цвет - что это. 30 и 40 - нормы для жилой комнаты ночью и днём (СанПиН 1.2.3685-21).
 STEPS: Tuple[Tuple[float, Tuple[int, int, int], str], ...] = (
@@ -67,6 +91,8 @@ class Minute(NamedTuple):
     x: float
     y: float
     level_dba: float
+    #: Что узнал по имени и какую долю минуты оно звучало.
+    sounds: Dict[str, float] = {}
 
     @property
     def hour(self) -> int:
@@ -78,12 +104,13 @@ class Minute(NamedTuple):
 
 
 class Place(NamedTuple):
-    """Место, где робот стоял: средняя громкость и сколько минут слушал."""
+    """Место, где робот стоял: средняя громкость, сколько минут слушал и что там звучит чаще всего."""
 
     x: float
     y: float
     level_dba: float
     minutes: int
+    who: str = ""
 
 
 def read(path: Path, since: float, until: float, zero: float) -> List[Minute]:
@@ -93,10 +120,14 @@ def read(path: Path, since: float, until: float, zero: float) -> List[Minute]:
         if best is None:
             return []
         rows = base.execute(
-            "SELECT t_end, robot_x, robot_y, level_dba FROM sounds WHERE map_id = ? AND t_end >= ? AND t_end < ? ORDER BY t_end",
+            "SELECT t_end, robot_x, robot_y, level_dba, clips, sounds FROM sounds "
+            "WHERE map_id = ? AND t_end >= ? AND t_end < ? ORDER BY t_end",
             (best[0], since, until),
         )
-        return [Minute(ended, x, y, level + zero) for ended, x, y, level in rows]
+        return [
+            Minute(ended, x, y, level + zero, {WORDS.get(name, name): n / clips for name, n in json.loads(sounds).items()})
+            for ended, x, y, level, clips, sounds in rows
+        ]
 
 
 def loudness(levels: Sequence[float]) -> float:
@@ -126,9 +157,23 @@ def middle(group: Sequence[Minute]) -> Tuple[float, float]:
     return sum(one.x for one in group) / len(group), sum(one.y for one in group) / len(group)
 
 
+def sounded(minutes: Iterable[Minute]) -> List[Tuple[str, float]]:
+    """Что звучало и сколько минут; дольше - первым."""
+    total: Dict[str, float] = defaultdict(float)
+    for minute in minutes:
+        for name, share in minute.sounds.items():
+            total[name] += share
+    return sorted(total.items(), key=lambda item: -item[1])
+
+
 def places(minutes: Iterable[Minute]) -> List[Place]:
-    """Места, где робот слушал, и средняя громкость каждого."""
-    return [Place(*middle(group), loudness([one.level_dba for one in group]), len(group)) for group in groups(minutes)]
+    """Места, где робот слушал: средняя громкость и чьё место, если что-то звучит здесь хотя бы :data:`OFTEN_HERE` времени."""
+    found = []
+    for group in groups(minutes):
+        name, spent = (sounded(group) or [("", 0.0)])[0]
+        who = name if spent >= OFTEN_HERE * len(group) else ""
+        found.append(Place(*middle(group), loudness([one.level_dba for one in group]), len(group), who))
+    return found
 
 
 def by_hours(minutes: Iterable[Minute]) -> Dict[int, List[float]]:
@@ -208,7 +253,7 @@ def draw(grid: Optional[survey.Grid], minutes: Sequence[Minute], out: Path, titl
         for place in stood:
             x, y = offset + (place.x - left) / step * zoom, header + caption + (top - place.y) / step * zoom
             pen.ellipse((x - 4, y - 4, x + 4, y + 4), fill=(30, 30, 36))
-            pen.text((x + 8, y - 13), f"{place.level_dba:.0f}", fill=(25, 25, 28), font=survey._font(20))
+            pen.text((x + 8, y - 13), f"{place.level_dba:.0f} {place.who}".rstrip(), fill=(25, 25, 28), font=survey._font(20))
     x, y = margin, header + caption + high + 24
     for _level, shade, words in STEPS:
         pen.rectangle((x, y, x + 26, y + 26), fill=shade)
@@ -232,7 +277,8 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
     drawing.add_argument("--out", type=Path, required=True)
     drawing.add_argument("--title", default="Карта шума")
     comparing = commands.add_parser("changes", help="что стало громче или тише")
-    for command in (drawing, comparing):
+    naming = commands.add_parser("names", help="что где звучало и сколько минут")
+    for command in (drawing, comparing, naming):
         command.add_argument("file", type=Path)
         command.add_argument("--days", type=float, default=7.0)
         command.add_argument("--until", type=float, default=None, help="конец промежутка, unix; по умолчанию - сейчас")
@@ -243,6 +289,11 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
     if not minutes:
         print("за эти дни в журнале пусто", file=sys.stderr)
         return 1
+    if asked.command == "names":
+        for group in groups(minutes):
+            heard = ", ".join(f"{name} - {spent:.0f} мин" for name, spent in sounded(group) if spent >= 0.5)
+            print("({:.1f}, {:.1f}): {}".format(*middle(group), heard or "ничего по имени не узнал"))
+        return 0
     if asked.command == "changes":
         before = read(asked.file, until - 2 * asked.days * DAY_S, until - asked.days * DAY_S, asked.zero)
         lines = [said(*change) for change in changes(before, minutes)]

@@ -23,15 +23,17 @@ NOON = datetime(2027, 1, 20, 12, 0).timestamp()
 DAY = noise.DAY_S
 
 
-def minute(level: float, x: float = 1.0, y: float = 1.0, at: float = NOON):
-    return noise.Minute(at, x, y, level)
+def minute(level: float, x: float = 1.0, y: float = 1.0, at: float = NOON, **sounds: float):
+    return noise.Minute(at, x, y, level, sounds)
 
 
-def journal(path: Path, rows) -> Path:
-    """Журнал с теми колонками, что нужны рисовальщику: ``(карта, когда, x, y, дБА от полной шкалы)``."""
+def journal(path: Path, rows, sounds: str = "{}") -> Path:
+    """Журнал с теми колонками, что нужны рисовальщику: ``(карта, когда, x, y, дБА от полной шкалы)``, в минуте 12 отрезков."""
     with sqlite3.connect(path) as base:
-        base.execute("CREATE TABLE sounds (map_id TEXT, t_end REAL, robot_x REAL, robot_y REAL, level_dba REAL)")
-        base.executemany("INSERT INTO sounds VALUES (?, ?, ?, ?, ?)", rows)
+        base.execute(
+            "CREATE TABLE sounds (map_id TEXT, t_end REAL, robot_x REAL, robot_y REAL, level_dba REAL, clips INTEGER, sounds TEXT)"
+        )
+        base.executemany("INSERT INTO sounds VALUES (?, ?, ?, ?, ?, 12, ?)", [(*row, sounds) for row in rows])
     base.close()
     return path
 
@@ -91,6 +93,20 @@ def test_reads_the_last_map_and_only_the_asked_days(tmp_path: Path) -> None:
     assert one.level_dba == pytest.approx(48.0)
 
 
+def test_a_place_is_named_after_what_sounds_there_often() -> None:
+    sink = [minute(50.0, вода=1.0)] * 3 + [minute(40.0, лай=0.5)] + [minute(40.0)] * 16
+    door = [minute(40.0, x=6.0, лай=0.5)] + [minute(40.0, x=6.0)] * 19
+    assert [place.who for place in noise.places(sink + door)] == ["вода", ""]
+    assert noise.sounded(sink) == [("вода", 3.0), ("лай", 0.5)]
+
+
+def test_names_are_told_place_by_place(tmp_path: Path, capsys) -> None:
+    rows = [("дом", NOON - 60.0 * number, 1.0, 1.0, -75.0) for number in range(1, 9)]
+    path = journal(tmp_path / "sounds.db", rows, sounds='{"water": 6, "bark": 1}')
+    assert noise.main(["names", str(path), "--until", str(NOON)]) == 0
+    assert capsys.readouterr().out == "(1.0, 1.0): вода - 4 мин, лай - 1 мин\n"
+
+
 def test_colour_goes_from_green_to_dark_red() -> None:
     assert noise.colour(20.0) == noise.STEPS[0][1] and noise.colour(90.0) == noise.STEPS[-1][1]
     red, green, _blue = noise.colour(45.0)
@@ -124,5 +140,11 @@ def test_the_robot_writes_the_columns_this_script_reads() -> None:
         if isinstance(node, ast.Assign) and node.targets[0].id in ("COLUMNS", "TABLE", "FILE_NAME")
     }
     assert values["TABLE"] == "sounds" and values["FILE_NAME"] == "sounds.db"
-    assert {"map_id", "t_end", "robot_x", "robot_y", "level_dba"} <= set(values["COLUMNS"])
+    assert {"map_id", "t_end", "robot_x", "robot_y", "level_dba", "clips", "sounds"} <= set(values["COLUMNS"])
     assert math.isclose(noise.ZERO_DBA, 123.0)
+
+
+def test_every_sound_the_robot_knows_has_a_word() -> None:
+    source = (ROOT / "src" / "rob_box_voice" / "rob_box_voice" / "core" / "sound_tags.py").read_text(encoding="utf-8")
+    (table,) = [node.value for node in ast.parse(source).body if isinstance(node, ast.AnnAssign) and node.target.id == "SOUNDS"]
+    assert {key.value for key in table.keys} == set(noise.WORDS)

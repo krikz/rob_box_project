@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """sounds_store.py - журнал звуков: где, когда и насколько громко было вокруг робота (#7608).
 
-Строка - минута на одном месте: средняя громкость, самое тихое и самое громкое в ней и откуда шло. Самого звука нет.
+Строка - минута на одном месте: средняя громкость, самое тихое и самое громкое в ней, откуда шло и что узнал по имени.
+Самого звука нет.
 
 База своя, ``sounds.db`` рядом с реестром карт и точек: за :data:`KEEP_DAYS` набирается 170 тысяч строк, а реестр
 маленький, и копируют его целиком. Каталог общий, поэтому у стенда HIL журнал свой, как и реестр. ``map_id`` активной
@@ -29,7 +30,10 @@ _DAY_S = 86400.0
 
 COLUMNS = (
     "map_id", "t_start", "t_end", "clips", "robot_x", "robot_y", "robot_yaw", "level_dba", "quiet_dba", "loud_dba", "own_known", "sectors",
+    "sounds",
 )
+#: Эти колонки - JSON.
+_LISTS = ("sectors", "sounds")
 
 _DDL = f"""
 CREATE TABLE IF NOT EXISTS {TABLE} (
@@ -45,7 +49,8 @@ CREATE TABLE IF NOT EXISTS {TABLE} (
     quiet_dba REAL NOT NULL,
     loud_dba REAL NOT NULL,
     own_known INTEGER NOT NULL,
-    sectors TEXT NOT NULL
+    sectors TEXT NOT NULL,
+    sounds TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_{TABLE}_time ON {TABLE}(map_id, t_end);
 """
@@ -78,7 +83,8 @@ class SoundsStore:
 
     def add(self, map_id: str, row: Dict[str, Any]) -> None:
         """Записать минуту и забыть то, что старше срока."""
-        values = [map_id, *(row[column] for column in COLUMNS[1:-1]), json.dumps(row["sectors"])]
+        packed = {**row, **{column: json.dumps(row[column], ensure_ascii=False) for column in _LISTS}}
+        values = [map_id, *(packed[column] for column in COLUMNS[1:])]
         with self._connect() as conn:
             conn.execute(f"INSERT INTO {TABLE} ({', '.join(COLUMNS)}) VALUES ({', '.join('?' for _ in COLUMNS)})", values)
             conn.execute(f"DELETE FROM {TABLE} WHERE t_end < ?", (float(row["t_end"]) - self.keep_s,))
@@ -90,4 +96,4 @@ class SoundsStore:
                 f"SELECT {', '.join(COLUMNS)} FROM {TABLE} WHERE map_id = ? AND t_end >= ? AND t_end < ? ORDER BY t_end",
                 (map_id, float(since), float(until)),
             ).fetchall()
-        return [{**dict(row), "sectors": json.loads(row["sectors"])} for row in rows]
+        return [{**dict(row), **{column: json.loads(row[column]) for column in _LISTS}} for row in rows]

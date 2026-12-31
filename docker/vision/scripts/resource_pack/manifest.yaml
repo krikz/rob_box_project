@@ -305,7 +305,7 @@ resources:
     on_missing: degrade
     degrade_note: "Робот не различает звуков вокруг. Речь, музыка и стоп голосом не затронуты."
     consumers:
-      - "src/rob_box_voice/rob_box_voice/core/sound_tags.py (узла пока нет: #7608)"
+      - "ear_node (src/rob_box_voice/rob_box_voice/core/sound_tags.py)"
 
   - name: sound-tags-ced-tiny-labels
     type: open
@@ -319,7 +319,7 @@ resources:
     on_missing: degrade
     degrade_note: "Без имён звуков модель ced-tiny бесполезна: последствия те же, что без неё самой."
     consumers:
-      - "src/rob_box_voice/rob_box_voice/core/sound_tags.py (узла пока нет: #7608)"
+      - "ear_node (src/rob_box_voice/rob_box_voice/core/sound_tags.py)"
 
   # ---------- открытые: Renardo/FoxDot сэмплы (через хук-фетчер) ----------
   # До этой записи сэмплы доставлялись ОТДЕЛЬНЫМ образом voice-resources:

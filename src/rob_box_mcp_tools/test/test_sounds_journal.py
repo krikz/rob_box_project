@@ -41,13 +41,13 @@ def angles(at_deg):
     return tuple(share)
 
 
-def stand(runner, clock, seconds, x=1.0, y=2.0, yaw=0.0, dba=-60.0, at_deg=90.0):
+def stand(runner, clock, seconds, x=1.0, y=2.0, yaw=0.0, dba=-60.0, at_deg=90.0, sounds=()):
     """Робот стоит и слушает: поза раз в секунду, ухо - раз в пять."""
     for second in range(int(seconds)):
         clock.now += 1.0
         runner.on_pose(x, y, yaw)
         if second % 5 == 4:
-            status = HeardStatus(clock.now, 4.0, dba, True, angles(at_deg))
+            status = HeardStatus(clock.now, 4.0, dba, True, angles(at_deg), sounds)
             runner.on_heard(heard_status.payload(status))
 
 
@@ -76,6 +76,15 @@ def test_loudness_is_averaged_as_noise_is_measured(desk):
     row = shelf.rows[0][1]
     assert row["level_dba"] == pytest.approx(-30.0 + 10 * math.log10(3 / 13), abs=0.1)
     assert (row["quiet_dba"], row["loud_dba"]) == (-70.0, -30.0)
+
+
+def test_what_sounded_is_counted(desk):
+    """У раковины минута воды и один раз лай: по журналу видно, кто шумел, а не только сколько."""
+    clock, shelf, _, runner = desk
+    stand(runner, clock, 10, sounds=("bark", "water"))
+    stand(runner, clock, 55, sounds=("water",))
+    row = shelf.rows[0][1]
+    assert row["sounds"] == {"water": 13, "bark": 2} and row["clips"] == 13
 
 
 def test_a_moving_robot_hears_only_itself(desk):
@@ -126,7 +135,8 @@ def test_the_journal_lives_next_to_the_registry_and_forgets_the_old(tmp_path):
     assert store.active_map_id() == "дом"
     clock = Clock()
     runner = SoundsRunner(store, lambda level, line: None, clock)
-    stand(runner, clock, 65)
+    stand(runner, clock, 65, sounds=("water",))
+    assert store.minutes("дом", 0.0, clock.now + 1)[0]["sounds"] == {"water": 13}
     clock.now += 9 * 86400.0
     stand(runner, clock, 65, dba=-50.0)
     assert [row["level_dba"] for row in store.minutes("дом", 0.0, clock.now + 1)] == [-60.0, -50.0]

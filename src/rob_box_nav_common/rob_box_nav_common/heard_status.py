@@ -3,11 +3,12 @@
 Издаёт ``ear_node`` на Sound Pi (``rob_box_voice``) раз в несколько секунд, пока тему слушают. Читает журнал звуков
 (``rob_box_mcp_tools.sounds_runner``) на той же плате. Сообщение - ``std_msgs/String`` с JSON::
 
-    {"v": 1, "t": 1797957123.5, "s": 4.0, "dba": -61.2, "own": true, "angles": [0.0055, …]}
+    {"v": 1, "t": 1797957123.5, "s": 4.0, "dba": -61.2, "own": true, "angles": [0.0055, …], "sounds": ["water"]}
 
 ``t`` - когда кончился отрезок, часы Sound Pi; ``s`` - сколько он длился; ``dba`` - громкость относительно полной шкалы
 микрофона, меньше нуля; ``own`` - вычтен ли шум самого робота: пока он не узнан, ровный звук не ищется; ``angles`` -
-вероятность каждого угла в осях платы микрофонов (``mic_array_link``), против часовой от её оси X, сумма около единицы.
+вероятность каждого угла в осях платы микрофонов (``mic_array_link``), против часовой от её оси X, сумма около единицы;
+``sounds`` - что звучало с прошлого сообщения, имена из ``rob_box_voice.core.sound_tags``; не узнал ничего - пусто.
 
 Звука в сообщении нет и быть не может: по этим числам слов не восстановить.
 """
@@ -30,6 +31,7 @@ class HeardStatus(NamedTuple):
     level_dba: float
     own_known: bool
     angles: Tuple[float, ...]
+    sounds: Tuple[str, ...] = ()
 
 
 def payload(status: HeardStatus) -> str:
@@ -41,6 +43,7 @@ def payload(status: HeardStatus) -> str:
         "dba": round(status.level_dba, 1),
         "own": bool(status.own_known),
         "angles": [round(float(share), 5) for share in status.angles],
+        "sounds": list(status.sounds),
     }
     return json.dumps(body)
 
@@ -52,7 +55,8 @@ def parse(text: Any) -> Optional[HeardStatus]:
         if data["v"] != VERSION:
             return None
         angles = tuple(float(share) for share in data["angles"])
-        status = HeardStatus(float(data["t"]), float(data["s"]), float(data["dba"]), bool(data["own"]), angles)
+        sounds = tuple(str(name) for name in data["sounds"])
+        status = HeardStatus(float(data["t"]), float(data["s"]), float(data["dba"]), bool(data["own"]), angles, sounds)
     except (KeyError, TypeError, ValueError):
         return None
     if not angles or not all(math.isfinite(value) for value in (*status[:3], *angles)):
