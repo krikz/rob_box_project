@@ -62,6 +62,7 @@ CONSTRUCTS_IN_CI = (
     ("rob_box_teleop.proximity_guard_node", "ProximityGuardNode"),
     ("rob_box_voice.command_node", "CommandNode"),
     ("rob_box_voice.dialog_node", "DialogNode"),
+    ("rob_box_voice.ear_node", "EarNode"),
 )
 
 # Чего не хватает в образе CI. Значение - строка, которая должна быть в ошибке создания узла. Модуль назван по имени:

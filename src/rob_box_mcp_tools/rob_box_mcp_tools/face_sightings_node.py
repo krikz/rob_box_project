@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""face_sightings_node - журнал встреч: кого, где и когда робот видел (слово владельца 17.12, «найди человека»).
+"""face_sightings_node - журнал встреч: кого, где и когда робот видел (слово владельца 17.12, «найди человека»), - и
+журнал звуков: где, когда и насколько громко было вокруг (31.12, «карта шума», #7608).
 
 Вход:
   ``/perception/observations`` (``rob_box_perception_msgs/Observation``) - лица с ``candidate_id`` (запись галереи)
   передней камеры; ``position_map`` - точка человека, когда глубина и TF дали её честно (``map_status == "ok"``);
   ``/rtabmap/localization_pose`` (``PoseWithCovarianceStamped``, ~1 Гц) - где стоит робот. TF узел не слушает:
-  постоянный слушатель ``/tf`` в питоне на плате стоит дорого (``map_pose.py``), поза rtabmap - редкая тема.
+  постоянный слушатель ``/tf`` в питоне на плате стоит дорого (``map_pose.py``), поза rtabmap - редкая тема;
+  ``/audio/heard`` (``std_msgs/String``) - угол и громкость числами от ``ear_node``; ухо выключено - журнал звуков пуст.
 Выход: строки журнала в базе реестра карт и точек (:class:`rob_box_mcp_tools.sightings_store.SightingsStore`,
 ``map_id`` активной карты) и строка ``📍 встреча`` в журнал узла. Правила - :mod:`rob_box_mcp_tools.core.sightings`,
 работа без ROS - :mod:`rob_box_mcp_tools.sightings_runner`. База открывается при первой записи: узел создаётся и там,
-где её нет (CI, #5665).
+где её нет (CI, #5665). Звуки - минутами в свою базу рядом: :mod:`rob_box_mcp_tools.sounds_runner`, ``sounds_store``.
 """
 
 from __future__ import annotations
@@ -22,7 +24,9 @@ from geometry_msgs.msg import PoseWithCovarianceStamped
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
+from rob_box_nav_common import heard_status
 from rob_box_perception_msgs.msg import Observation
+from std_msgs.msg import String
 
 from rob_box_mcp_tools.core.sightings import CAMERA_HFOV_DEG, VISIT_GAP_S, VISIT_MAX_S, VISIT_MIN_SAMPLES, VisitTracker
 from rob_box_mcp_tools.ros_exit import shutdown_rclpy
@@ -35,6 +39,8 @@ from rob_box_mcp_tools.sightings_runner import (
     yaw_from_quaternion,
 )
 from rob_box_mcp_tools.sightings_store import SightingsStore
+from rob_box_mcp_tools.sounds_runner import SoundsRunner
+from rob_box_mcp_tools.sounds_store import SoundsStore
 
 OBSERVATIONS_TOPIC = "/perception/observations"
 POSE_TOPIC = "/rtabmap/localization_pose"
@@ -60,11 +66,13 @@ class FaceSightingsNode(Node):
             hfov_deg=float(declare("camera_hfov_deg", CAMERA_HFOV_DEG).value),
             sources=list(declare("sources", list(FRONT_SOURCES)).value),
         )
+        self.sounds = SoundsRunner(LazyStore(lambda: SoundsStore(db_path), self._log, "звуков"), self._log)
         if not self.enabled:
             self.get_logger().info("face_sightings выключен (enabled=false): журнал встреч не веду")
             return
         self.create_subscription(PoseWithCovarianceStamped, POSE_TOPIC, self._on_pose, 5)
         self.create_subscription(Observation, OBSERVATIONS_TOPIC, self._on_observation, qos_profile_sensor_data)
+        self.create_subscription(String, heard_status.TOPIC, lambda message: self.sounds.on_heard(message.data), 5)
         self.create_timer(1.0, self.runner.tick)
         self.get_logger().info(
             f"📍 журнал встреч: база {db_path or 'реестра карт и точек'}, встреча закрывается паузой {tracker.gap_s:.0f} с"
@@ -80,7 +88,9 @@ class FaceSightingsNode(Node):
     def _on_pose(self, message: Any) -> None:
         pose = message.pose.pose
         q = pose.orientation
-        self.runner.on_pose(pose.position.x, pose.position.y, yaw_from_quaternion(q.x, q.y, q.z, q.w))
+        where = (pose.position.x, pose.position.y, yaw_from_quaternion(q.x, q.y, q.z, q.w))
+        self.runner.on_pose(*where)
+        self.sounds.on_pose(*where)
 
     def _on_observation(self, message: Any) -> None:
         if message.class_name != FACE_CLASS or not message.candidate_id:
@@ -92,9 +102,10 @@ class FaceSightingsNode(Node):
                             message.bbox_w_px, int(message.image_width), map_point)
 
     def destroy_node(self) -> None:
-        # Остановка - открытые встречи дописываем.
+        # Остановка - открытые встречи и начатую минуту дописываем.
         if self.enabled:
             self.runner.flush()
+            self.sounds.flush()
         super().destroy_node()
 
 
