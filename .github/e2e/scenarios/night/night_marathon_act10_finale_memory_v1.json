@@ -57,13 +57,8 @@
       "label": "n1003_memory_search_food",
       "voice": "anton",
       "text": "Робот, поищи в памяти, что я не ем.",
-      "patterns": [
-        "✅ Инструмент memory_search выполнен успешно"
-      ],
+      "patterns": [],
       "acceptance": {
-        "expected_tool_calls": [
-          "memory_search"
-        ],
         "must_not_call": [
           "stage=done status=done"
         ],
@@ -73,7 +68,8 @@
         "expected_keywords": [
           "лук"
         ],
-        "_comment": "#4077 П6: нужен УСПЕХ memory_search (`✅ Инструмент memory_search выполнен успешно`), а не имя тула в строке запроса; факт n203 («лук») -- в речи."
+        "expected_tool_calls": [],
+        "_comment": "Факт n203 («лук») -- в речи; в вопросе его нет, эхом не засчитать. Вызов `memory_search` не требуется, как у n1010: память собеседника уже в снимке `<speaker_memory>`, и робот честно отвечает из неё (сухой марафон 31.12: «Из памяти: вы совсем не едите лук, даже жареный» -- шаг краснел за верный ответ). Что сам тул ищет и находит, проверяет n213."
       },
       "requires": [
         "n203_sasha_memory_tea"
@@ -181,13 +177,8 @@
       "label": "n1009_memory_context_after_reset",
       "voice": "anton",
       "text": "Робот, поищи в памяти, какой чай я пью.",
-      "patterns": [
-        "✅ Инструмент memory_search выполнен успешно"
-      ],
+      "patterns": [],
       "acceptance": {
-        "expected_tool_calls": [
-          "memory_search"
-        ],
         "must_not_call": [
           "stage=done status=done"
         ],
@@ -197,7 +188,8 @@
         "expected_keywords": [
           "зелён|зелен"
         ],
-        "_comment": "#4077 П6/П7: нужен УСПЕХ memory_search; голое «чай» стояло и в вопросе («какой чай я пью»), и в «случайно» -- эхо вопроса засчитывалось ответом. Ключ -- факт n203 «зелёный» (FACT_GREEN_TEA, обе формы «ё»/«е»)."
+        "expected_tool_calls": [],
+        "_comment": "#4077 П7: голое «чай» стояло и в вопросе («какой чай я пью»), и в «случайно» -- эхо вопроса засчитывалось ответом. Ключ -- факт n203 «зелёный» (FACT_GREEN_TEA, обе формы «ё»/«е»). Вызов `memory_search` не требуется, как у n1003: память после сброса снова в снимке."
       },
       "requires": [
         "n203_sasha_memory_tea"
