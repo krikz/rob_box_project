@@ -290,6 +290,37 @@ resources:
     consumers:
       - "stt_node (own_stt, src/rob_box_voice/rob_box_voice/core/own_stt.py)"
 
+  # Что звучит вокруг: стекло, плач, лай, писк датчика дыма (#7610). CED-tiny, int8 (Xiaomi, Apache-2.0; перевод в ONNX -
+  # k2-fsa/sherpa-onnx). Чем проверено - docs/dialog/sound_tags.md. Адрес закреплён за коммитом.
+  - name: sound-tags-ced-tiny
+    type: open
+    kind: model-file
+    url: https://huggingface.co/k2-fsa/sherpa-onnx-ced-tiny-audio-tagging-2024-04-19/resolve/efe3a5cfad74e56598d855d055006903adc00e38/model.int8.onnx
+    # Снято 31.12.2026 с файла, на котором сделан экзамен.
+    sha256: "73aa22e783115f6a4ae169b36089907e07d0fd44795595eddea9c1bfc74cc945"
+    size_bytes: 6133417
+    unpack: none
+    target: /opt/rob_box/models/ced-tiny/model.int8.onnx
+    required: soft
+    on_missing: degrade
+    degrade_note: "Робот не различает звуков вокруг. Речь, музыка и стоп голосом не затронуты."
+    consumers:
+      - "src/rob_box_voice/rob_box_voice/core/sound_tags.py (узла пока нет: #7608)"
+
+  - name: sound-tags-ced-tiny-labels
+    type: open
+    kind: model-file
+    url: https://huggingface.co/k2-fsa/sherpa-onnx-ced-tiny-audio-tagging-2024-04-19/resolve/efe3a5cfad74e56598d855d055006903adc00e38/class_labels_indices.csv
+    sha256: "cdd1049833c4b86127c2773ac0d14a2754b6a6d0d1798002ed5c66e699708429"
+    size_bytes: 14675
+    unpack: none
+    target: /opt/rob_box/models/ced-tiny/class_labels_indices.csv
+    required: soft
+    on_missing: degrade
+    degrade_note: "Без имён звуков модель ced-tiny бесполезна: последствия те же, что без неё самой."
+    consumers:
+      - "src/rob_box_voice/rob_box_voice/core/sound_tags.py (узла пока нет: #7608)"
+
   # ---------- открытые: Renardo/FoxDot сэмплы (через хук-фетчер) ----------
   # До этой записи сэмплы доставлялись ОТДЕЛЬНЫМ образом voice-resources:
   # Dockerfile качал их на этапе сборки, init-контейнер voice-resources-init
