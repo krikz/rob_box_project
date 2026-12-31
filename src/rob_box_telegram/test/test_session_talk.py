@@ -77,6 +77,14 @@ class TestSessionTalk(unittest.TestCase):
             self._takes("и ещё", quoted="🎤 Распознано: клод вектор, глянь"), "повтор голосового - не слова робота"
         )
 
+    def test_the_map_is_drawn_only_by_the_robot(self) -> None:
+        for text in ("покажи карту", "где ты на карте?"):
+            self._takes(CALL)
+            self.assertFalse(self._takes(text), text)
+        self._takes(CALL)
+        for text in ("покажи карту проводки", "вернись к этому завтра", "поехали дальше"):
+            self.assertTrue(self._takes(text), "без имени робот не едет: " + text)
+
     def test_a_short_stop_always_reaches_the_robot(self) -> None:
         self._takes(CALL)
         for text in ("стоп", "Стой!", "всё, хватит", "остановись"):
