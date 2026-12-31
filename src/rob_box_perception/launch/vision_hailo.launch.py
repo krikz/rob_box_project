@@ -34,15 +34,17 @@ Touchpoints:
 
 from launch import LaunchDescription
 
-from rob_box_perception.launch_factory import make_hailo_node_launch
+from rob_box_perception.launch_factory import add_pose_node, make_hailo_node_launch
 
 
 def generate_launch_description() -> LaunchDescription:
-    """Сформировать launch-описание vision_hailo_node."""
-    return make_hailo_node_launch(
+    """Сформировать launch-описание vision_hailo_node и узла позы (#7602)."""
+    description = make_hailo_node_launch(
         executable='vision_hailo',
         confidence_threshold_default='0.5',
         include_nms_iou=False,
         include_input_topic=True,
         preflight_prefix='vision_hailo',
     )
+    add_pose_node(description)
+    return description

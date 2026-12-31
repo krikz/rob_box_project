@@ -32,11 +32,9 @@ Touchpoints:
 """
 
 from launch import LaunchDescription
-from launch.actions import RegisterEventHandler, Shutdown
-from launch.event_handlers import OnProcessExit
 from launch_ros.actions import Node
 
-from rob_box_perception.launch_factory import make_hailo_node_launch
+from rob_box_perception.launch_factory import add_companion, make_hailo_node_launch
 
 #: Параметры узнавания лица (issue #2599 PR-B, ADR-0123).
 #:
@@ -101,18 +99,8 @@ def generate_launch_description() -> LaunchDescription:
         preflight_prefix='vision_face',
         extra_params=FACE_RECOGNITION_PARAMS,
     )
-    face_node = next(entity for entity in description.entities if isinstance(entity, Node))
-    # Смерть vision_face гасит весь launch (испытание Lyrical 20.12.2026, #6302). observe_node живёт в том же
-    # launch, и без этого обработчика launch переживал узел лиц: после fail-fast «камера не дала кадр за 10 с»
-    # (ADR-0018) контейнер не выходил, `restart: unless-stopped` не срабатывал, по unhealthy Docker сам не
-    # перезапускает - лиц не было до ручного перезапуска (10:50:58Z -> 12:54Z). Теперь как у vision-hailo:
-    # узел умер -> launch завершается -> Docker перезапускает контейнер, и тот ждёт камеру заново.
-    description.add_action(RegisterEventHandler(OnProcessExit(
-        target_action=face_node,
-        on_exit=[Shutdown(reason='vision_face завершился - launch гаснет, контейнер перезапустится')],
-    )))
     # #6158: «понаблюдай» - камера и детектор только на время наблюдения, модель - та же vision-LLM, что у кличек.
-    description.add_action(Node(
+    add_companion(description, Node(
         package='rob_box_perception',
         executable='observe_node',
         name='observe_node',

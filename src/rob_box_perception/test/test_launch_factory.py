@@ -290,3 +290,40 @@ def test_vision_face_launch_shuts_down_when_face_node_exits():
     assert not any(handler.matches(observe_exit) for handler in handlers), (
         'падение observe_node не должно гасить узел лиц'
     )
+
+
+def test_vision_hailo_launch_starts_the_pose_node_only_when_asked():
+    """Поза (#7602) — второй процесс рядом с узлом предметов; ``pose_enabled=false`` — его нет."""
+    from launch import LaunchContext
+    from launch.actions import DeclareLaunchArgument
+    from launch.utilities import perform_substitutions
+    from launch_ros.actions import Node
+
+    ld = _load_vision_hailo_launch().generate_launch_description()
+    defaults = {e.name: e.default_value for e in ld.entities if isinstance(e, DeclareLaunchArgument)}
+    assert perform_substitutions(LaunchContext(), defaults['pose_enabled']) == 'false'
+    assert 'pose_hef_path' in defaults
+
+    nodes = {entity.node_executable: entity for entity in ld.entities if isinstance(entity, Node)}
+    assert set(nodes) == {'vision_hailo', 'pose_node'}
+    assert nodes['vision_hailo'].condition is None
+    for word, started in (('true', True), ('false', False)):
+        context = LaunchContext()
+        context.launch_configurations['pose_enabled'] = word
+        assert nodes['pose_node'].condition.evaluate(context) is started
+
+
+def test_pose_node_does_not_keep_the_container_without_vision_hailo():
+    """Как у лиц и ``observe_node`` (#6302): умер главный узел — launch гаснет, умерла поза — нет."""
+    from launch import LaunchContext
+    from launch.actions import RegisterEventHandler, Shutdown
+    from launch_ros.actions import Node
+
+    ld = _load_vision_hailo_launch().generate_launch_description()
+    nodes = {entity.node_executable: entity for entity in ld.entities if isinstance(entity, Node)}
+    handlers = [entity.event_handler for entity in ld.entities if isinstance(entity, RegisterEventHandler)]
+
+    main_exit = _process_exited(nodes['vision_hailo'])
+    (handler,) = [one for one in handlers if one.matches(main_exit)]
+    assert any(isinstance(action, Shutdown) for action in handler.handle(main_exit, LaunchContext()))
+    assert not any(one.matches(_process_exited(nodes['pose_node'])) for one in handlers)

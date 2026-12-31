@@ -428,6 +428,7 @@ class OakDSource:
         node: Any,
         depth_enabled: bool = True,
         depth_sync_tolerance_sec: float = DEFAULT_DEPTH_SYNC_TOLERANCE_SEC,
+        info_enabled: bool = False,
     ) -> None:
         """Подписаться на RGB и (если ``depth_enabled``) на глубину OAK-D.
 
@@ -436,6 +437,8 @@ class OakDSource:
             depth_enabled: подписываться ли на depth + camera_info.
                 False → все кадры с ``depth_status=no_depth_stream``.
             depth_sync_tolerance_sec: допуск |stamp_rgb − stamp_depth|.
+            info_enabled: параметры камеры в ``Frame.intrinsics`` и без глубины
+                (позе человека нужны углы, а не метры — #7602).
         """
         self._node = node
         self._latest: Optional[Frame] = None
@@ -456,21 +459,23 @@ class OakDSource:
             f'[{self.source_name}] subscribed to {self.topic} (sensor_msgs/Image)'
         )
         if self._depth_enabled:
-            from sensor_msgs.msg import CameraInfo  # type: ignore
             self._depth = PullQueue(self._node, self._node.create_subscription(
                 Image, self.depth_topic, never_called, self._DEPTH_QUEUE,
                 callback_group=group,
             ))
+        if self._depth_enabled or info_enabled:
+            from sensor_msgs.msg import CameraInfo  # type: ignore
             self._info = PullQueue(self._node, self._node.create_subscription(
                 CameraInfo, self.camera_info_topic, never_called, 1,
                 callback_group=group,
             ))
+        if self._depth_enabled:
             self._node.get_logger().info(
                 f'[{self.source_name}] depth: {self.depth_topic} + '
                 f'{self.camera_info_topic}, sync tolerance '
                 f'{self._depth_sync_tolerance_sec:.3f}s'
             )
-        else:
+        elif not info_enabled:
             self._node.get_logger().warning(
                 f'[{self.source_name}] depth disabled (depth_enabled=false) — '
                 f'наблюдения без 3D, position_status={STATUS_NO_DEPTH_STREAM}'
@@ -478,11 +483,11 @@ class OakDSource:
 
     def _take_depth(self) -> bool:
         """Забрать накопленные camera_info и глубину. True — глубина новая."""
-        if self._depth is None or self._info is None:
-            return False
-        info = self._info.newest()
+        info = None if self._info is None else self._info.newest()
         if info is not None:
             self._camera_info = _intrinsics_from_camera_info(info)
+        if self._depth is None:
+            return False
         fresh = False
         for msg in self._depth.drain():
             self._depth_buffer.append((_ros_stamp_to_float(msg.header.stamp), msg))
@@ -491,6 +496,10 @@ class OakDSource:
 
     def _attach_depth(self, frame: Frame) -> Frame:
         """Вернуть копию кадра с ближайшей по stamp глубиной и статусом."""
+        info = self._camera_info
+        fits = info is not None and (info[4], info[5]) == (frame.original_w, frame.original_h)
+        if not self._depth_enabled:
+            return dataclasses.replace(frame, intrinsics=info[:4] if fits else None)
         depth_mm = None
         intrinsics = None
         depth_msg, _dt = select_nearest_by_stamp(
@@ -507,10 +516,9 @@ class OakDSource:
             ):
                 depth_mm, status = None, STATUS_DEPTH_SIZE_MISMATCH
         if status == STATUS_OK:
-            info = self._camera_info
             if info is None:
                 status = STATUS_NO_CAMERA_INFO
-            elif (info[4], info[5]) != (frame.original_w, frame.original_h):
+            elif not fits:
                 status = STATUS_CAMERA_INFO_SIZE_MISMATCH
             else:
                 intrinsics = info[:4]

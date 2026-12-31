@@ -110,6 +110,22 @@ resources:
     consumers:
       - "vision-hailo (HEF_PATH env, docker/vision/config/hailo_models.yaml:26-28)"
 
+  - name: yolov8s-pose-hef
+    type: open
+    kind: hef
+    url: https://hailo-model-zoo.s3.eu-west-2.amazonaws.com/ModelZoo/Compiled/v2.14.0/hailo8/yolov8s_pose.hef
+    # Поза людей (#7602). Сумма снята с файла, который 31.12.2026 отдала эта ссылка: вендор сумм не публикует, на
+    # чипе робота файл ещё не запускали.
+    sha256: "4f06be93349a21fcc28ee0a746ca84f1c0e17aee99bfd1f59596a477d5160f99"
+    size_bytes: 10294713
+    unpack: none
+    target: /opt/rob_box/models/yolov8s_pose.hef
+    required: soft
+    on_missing: degrade
+    degrade_note: "Поза людей молчит (/perception/poses пуста); люди, лица и предметы видны по-прежнему."
+    consumers:
+      - "vision-hailo (pose_node, docker/vision/config/hailo_models.yaml:vision_hailo_node.pose_hef_path)"
+
   - name: retinaface-hef
     type: open
     kind: hef

@@ -248,6 +248,24 @@ def test_oak_depth_disabled_subscribes_only_rgb(node):
     assert node.destroyed == [COLOR]
 
 
+def test_oak_tells_the_lens_without_depth(node):
+    """Позе человека нужны параметры камеры, а глубина — 1.8 МБ на кадр — нет (#7602)."""
+    src = gaze.OakDSource(node, depth_enabled=False, info_enabled=True)
+    assert set(node.subs) == {COLOR, INFO}
+    node.receive(COLOR, _color_msg(1.0))
+    assert src.poll_latest().intrinsics is None, 'камера ещё не представилась'
+    node.receive(INFO, _info_msg())
+    node.receive(COLOR, _color_msg(1.2))
+    frame = src.poll_latest()
+    assert frame.intrinsics == (50.0, 50.0, W / 2.0, H / 2.0)
+    assert (frame.depth_mm, frame.depth_status) == (None, geo.STATUS_NO_DEPTH_STREAM)
+    node.receive(INFO, _info_msg(w=2 * W))
+    node.receive(COLOR, _color_msg(1.4))
+    assert src.poll_latest().intrinsics is None, 'параметры от кадра другого размера'
+    src.stop()
+    assert set(node.destroyed) == {COLOR, INFO}
+
+
 def test_oak_attaches_nearest_depth_and_intrinsics(node):
     src = gaze.OakDSource(node)
     node.receive(INFO, _info_msg())
