@@ -92,11 +92,11 @@ fi
 . "$HERE/hil.conf"
 
 HIL_SSH="${HIL_SSH:-ssh}"
-SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3)
-# Вход на песочницу ждём дольше: 19.12.2026 09:37Z песочница под нагрузкой 54–78 и с полной подкачкой отдавала
-# баннер sshd дольше минуты, off упал на «нет ssh до песочницы» и оставил робота в HIL на 23 мин. У ssh побеждает
-# первое значение опции, поэтому ConnectTimeout песочницы стоит перед SSH_OPTS (rsh, rput).
-: "${HIL_SANDBOX_CONNECT_S:=90}"
+# Вход по ssh, с: ждём долго. Песочница под симулятором отвечает медленно, а к платам с машины оператора ходят через
+# неё же (ProxyJump). Дважды off сдавался на входе и оставлял робота в HIL, без моторов: 19.12.2026 на 23 мин
+# (песочница отдавала баннер sshd дольше минуты) и 31.12.2026 на 12 мин (вход на плату — дольше десяти секунд).
+: "${HIL_CONNECT_S:=90}"
+SSH_OPTS=(-o BatchMode=yes -o "ConnectTimeout=$HIL_CONNECT_S" -o ServerAliveInterval=5 -o ServerAliveCountMax=3)
 # Окно старта после off, с: свежий healthcheck этого запуска, не запись прошлой жизни (#5170).
 # 3 минуты — слово товарища Шифу (бриф #5170): нормальный подъём nav2. Дольше не ждём.
 : "${HIL_OFF_READY_S:=180}"
@@ -167,21 +167,12 @@ hil_abort_restore() {
     cmd_off
 }
 
-# Опции ssh узла перед общими: песочнице — долгий вход (HIL_SANDBOX_CONNECT_S), остальным — ничего.
-host_ssh_opts() {  # host_ssh_opts <host>: печатает опции по одной в строке
-    [ "$1" = "$HIL_SANDBOX_HOST" ] || return 0
-    printf '%s\n' -o "ConnectTimeout=$HIL_SANDBOX_CONNECT_S"
-}
 rsh() {  # rsh <host> <команда>
     local host="$1"; shift
-    local host_opts=()
-    mapfile -t host_opts < <(host_ssh_opts "$host")
-    "$HIL_SSH" ${host_opts[@]+"${host_opts[@]}"} "${SSH_OPTS[@]}" "$host" "$*" </dev/null
+    "$HIL_SSH" "${SSH_OPTS[@]}" "$host" "$*" </dev/null
 }
 rput() {  # rput <host> <локальный файл> <удалённый путь>
-    local host_opts=()
-    mapfile -t host_opts < <(host_ssh_opts "$1")
-    "$HIL_SSH" ${host_opts[@]+"${host_opts[@]}"} "${SSH_OPTS[@]}" "$1" "mkdir -p $(q "$(dirname "$3")") && cat > $(q "$3")" <"$2"
+    "$HIL_SSH" "${SSH_OPTS[@]}" "$1" "mkdir -p $(q "$(dirname "$3")") && cat > $(q "$3")" <"$2"
 }
 # Кавычки для удалённой оболочки: 'значение' (одинарная кавычка внутри — '\'').
 q() {
