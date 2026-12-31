@@ -10,7 +10,7 @@ import pytest
 
 from rob_box_perception.gaze import Frame
 from rob_box_perception.people_pose import JOINTS
-from rob_box_perception.vision_pose_loader import GRIDS, SIDE, PoseLoader, decode
+from rob_box_perception.vision_pose_loader import GRIDS, MOST_SQUARES, ROOM, SIDE, PoseLoader, decode, squares
 
 BODY = np.array([(300.0 + 7 * place, 120.0 + 20 * place, 0.5 + 0.02 * place) for place in range(len(JOINTS))])
 BOX = (280.0, 100.0, 440.0, 460.0)
@@ -45,14 +45,15 @@ def put(tables, cells, column, row, score, box=BOX, body=BODY):
 
 
 class Session:
-    """Ускоритель, который на любой кадр отвечает этими таблицами."""
+    """Ускоритель, который отвечает этими таблицами по очереди, а кончились — что людей нет."""
 
-    def __init__(self, tables):
-        self.tables, self.pictures = tables, []
+    def __init__(self, *answers):
+        self.answers, self.pictures = [list(tables) for tables in answers], []
 
     def run(self, picture):
         self.pictures.append(picture)
-        return self.tables
+        count = len(self.pictures)
+        return self.answers[count - 1] if count <= len(self.answers) else list(nothing().values())
 
 
 def frame(width, height):
@@ -137,3 +138,58 @@ def test_points_come_back_to_the_camera_frame():
 def test_nobody_is_an_empty_answer():
     pytest.importorskip("cv2")
     assert PoseLoader(Session(nothing().values())).people(frame(1280, 720)) == ()
+
+
+def test_far_people_are_looked_at_again_without_shrinking():
+    """В целом кадре человек вдвое меньше, и точки грубые; во втором взгляде — на своём месте и точные."""
+    pytest.importorskip("cv2")
+    rough, fine = nothing(), nothing()
+    # Кадр 1280×720 → квадрат: вдвое меньше и 140 сверху. Рамка в кадре — (700, 200)…(860, 560).
+    put(rough, 40, 24, 20, 0.6, box=(350.0, 240.0, 430.0, 420.0), body=BODY * (0.5, 0.5, 1) + (200.0, 180.0, 0.0))
+    left, top, who = squares([(700.0, 200.0, 860.0, 560.0)], 1280, 720)[0]
+    assert who == [0] and left == 460 and top == 60
+    put(fine, 20, 10, 10, 0.9, box=(240.0, 140.0, 400.0, 500.0), body=BODY)
+    session = Session(rough.values(), fine.values())
+    (person,) = PoseLoader(session).people(frame(1280, 720))
+    assert len(session.pictures) == 2 and session.pictures[1].shape == (1, SIDE, SIDE, 3)
+    assert person.box == pytest.approx((700.0, 200.0, 860.0, 560.0), abs=0.05) and person.score == pytest.approx(0.9)
+    x, y, _ = person.joint("left_shoulder")
+    assert (x, y) == pytest.approx((left + BODY[5][0], top + BODY[5][1]), abs=0.05)
+
+
+def test_not_found_the_second_time_stays_as_it_was():
+    """Во втором взгляде — никого или другой человек: остаётся то, что видно в целом кадре."""
+    pytest.importorskip("cv2")
+    rough, stranger = nothing(), nothing()
+    put(rough, 40, 24, 20, 0.6, box=(350.0, 240.0, 430.0, 420.0), body=BODY * (0.5, 0.5, 1))
+    put(stranger, 20, 2, 10, 0.9, box=(10.0, 140.0, 120.0, 500.0))
+    for second in (nothing(), stranger):
+        (person,) = PoseLoader(Session(rough.values(), second.values())).people(frame(1280, 720))
+        assert person.box == pytest.approx((700.0, 200.0, 860.0, 560.0), abs=0.05)
+
+
+def test_everyone_gets_into_a_square_whole():
+    row = [(40.0 + 230 * place, 380.0 - 5 * place, 190.0 + 230 * place, 700.0) for place in range(5)]
+    seen = []
+    for left, top, who in squares(row, 1280, 720):
+        assert 0 <= left <= 1280 - SIDE and 0 <= top <= 720 - SIDE
+        for number in who:
+            box = row[number]
+            assert left <= box[0] and top <= box[1] and box[2] <= left + SIDE and box[3] <= top + SIDE
+        seen += who
+    assert sorted(seen) == [0, 1, 2, 3, 4]
+
+
+def test_who_is_near_and_a_small_frame_need_no_second_look():
+    near = (300.0, 20.0, 800.0, 20.0 + SIDE - 2 * ROOM + 1)
+    assert squares([near], 1280, 720) == []
+    assert squares([(10.0, 10.0, 60.0, 200.0)], 640, 360) == []
+    assert squares([], 1280, 720) == []
+
+
+def test_a_crowd_does_not_take_the_whole_accelerator():
+    crowd = [(20.0 + 700 * place, 100.0, 120.0 + 700 * place, 400.0) for place in range(6)]
+    crowd += [(1500.0, 100.0, 1600.0, 400.0)]
+    chosen = squares(crowd, 4400, 720)
+    assert len(chosen) == MOST_SQUARES and max(len(who) for _, _, who in chosen) == 2
+    assert len(chosen[0][2]) == 2  # сначала туда, где людей больше
