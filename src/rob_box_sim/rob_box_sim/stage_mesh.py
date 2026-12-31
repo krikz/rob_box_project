@@ -423,10 +423,15 @@ def _wrist(sign, seated):
     return 54 + 18 * sign, 214, 857, 0.19
 
 
+def shoulder(outfit: int) -> int:
+    """Плечевой сустав от середины тела, мм."""
+    return 179 if outfit % 2 == 0 else 158
+
+
 def _arm(mesh, outfit, sign, drop, forearm=None):
     _, _, collar, _, _ = _OUTFITS[outfit]
-    shoulder = 179 if outfit % 2 == 0 else 158
-    elbow = shoulder + 26
+    side = shoulder(outfit)
+    elbow = side + 26
     uv = (62, 54, 61, 55, 62, 54, 60, 54)[outfit] * sign
     cuff = (240, 249, 216, 248, 243, 244, 200, 257)[outfit]
     # В кресле предплечья лежат на коленях. У стоящего руки слегка согнуты.
@@ -436,9 +441,9 @@ def _arm(mesh, outfit, sign, drop, forearm=None):
         [
             (0, sign * elbow, 1080 - drop, 51, 40, uv, 184, 7),
             (-17, sign * elbow, 1150 - drop, 59, 42, uv, 163, 8),
-            (-10, sign * (shoulder + 14), 1335 - drop, 69, 53, uv * 0.94, collar + 41, 7),
-            (-6, sign * shoulder, 1390 - drop, 62, 47, uv * 0.86, collar + 24, 7),
-            (-6, sign * shoulder, 1418 - drop, 30, 26, uv * 0.81, collar + 18, 4),
+            (-10, sign * (side + 14), 1335 - drop, 69, 53, uv * 0.94, collar + 41, 7),
+            (-6, sign * side, 1390 - drop, 62, 47, uv * 0.86, collar + 24, 7),
+            (-6, sign * side, 1418 - drop, 30, 26, uv * 0.81, collar + 18, 4),
         ],
     )
     wrist_x, wrist_y, wrist_z, tilt = _wrist(sign, drop)
