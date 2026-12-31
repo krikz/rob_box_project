@@ -360,14 +360,15 @@ def _torso(mesh, outfit, drop):
     )
 
 
-def _leg(mesh, outfit, sign, sits, thigh=None):
-    # Бедро в положении сидя идёт от колена к тазу. Стопы остаются на полу.
+def _leg(mesh, outfit, sign, sits, thigh=None, foot=None):
+    # Бедро в положении сидя идёт от колена к тазу. Стопы остаются на полу; ``foot`` — ботинок отдельной сеткой: голень
+    # приседающего наклоняется, а он стоит.
     x = 349 if sits else -12
     y = 93 * sign
     u = (28 if outfit in (0, 2, 4, 6) else 21) * sign
     a = 0 if outfit != 3 else -9
     _garment(
-        mesh,
+        mesh if foot is None else foot,
         outfit,
         [
             (x + 42, y, 0, 122, 54, u, 476, 10),

@@ -672,6 +672,10 @@
 					<near>0.45</near>
 					<far>15</far>
 				</clip>
+				<!-- SIM_CAMERA_SAVE_DIR - каталог, куда сенсор пишет кадры сам, как камера съёмки ниже: стенд тренера. -->
+				<xacro:if value="${'$(optenv SIM_CAMERA_SAVE_DIR none)' != 'none'}">
+				<save enabled="true"><path>$(optenv SIM_CAMERA_SAVE_DIR none)</path></save>
+				</xacro:if>
 			</camera>
 		</sensor>
 	</gazebo>

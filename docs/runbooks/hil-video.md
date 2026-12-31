@@ -619,3 +619,27 @@ docker exec rob-box-hil-gazebo ffmpeg -y -loglevel error -framerate 10 -start_nu
 Для текстурированных моделей отдельно проверь узнавание через `vision-face`, запас RTF с обеими камерами,
 проезд с `gpu_lidar` (он видит визуалы) и локализацию после перезапуска `rtabmap`. Сеанс дольше получаса
 в эти замеры не входил.
+
+### 10.7 Робот-тренер: новогодний холл, трое приседают
+
+Сцена под просьбу Шифу 31.12.2026 «пусть манекены приседают, а робот считает и следит за качеством» и стенд для позы
+человека на Hailo (#7602). Без HIL и без Nav2: хватает трёх служб.
+
+```bash
+PYTHONPATH=src/rob_box_sim python3 -m rob_box_sim.trainer --world src/rob_box_sim/worlds/building.sdf \
+    --out src/rob_box_sim/worlds/local/trainer/hall_trainer.sdf        # печатает, куда ставить робота
+export SIM_WORLD=local/trainer/hall_trainer SIM_SPAWN_X=-3.4 SIM_SPAWN_Y=-1.82 SIM_SPAWN_YAW=0.8727
+export SIM_CAMERA=true SIM_CAMERA_WIDTH=1280 SIM_CAMERA_HEIGHT=720 SIM_CAMERA_HZ=10 SIM_STAGE_DIR=$HOME/stage
+export SIM_CHASE_CAMERA_BACK=2.35 SIM_CHASE_CAMERA_SIDE=0.85 SIM_CHASE_CAMERA_UP=1.8 SIM_CHASE_CAMERA_AHEAD=3.4
+docker compose -f docker/sim/compose.yaml -f docker/sim/compose.stage.yaml up -d zenoh-router robot-state-publisher gazebo
+docker exec rob-box-sim-gazebo /entrypoint.sh gz topic -t /rob_box/trainees -m gz.msgs.StringMsg -p 'data: "start"'
+```
+
+- Приседает каждый по-своему, углы — в `trainer.TRAINEES`: первая как надо, второй мелко, третий валит спину. Слова
+  тренера — `start`, `rest`, `deeper`, `upright`, `cheer` (руки вверх); с именем — одному: `deeper trainee_2`.
+  Поправляется человек со следующего приседания. Движение — `src/trainer.cpp`, образ сима пересобрать.
+- Стоят боком и в 4,7 м: глубину и спину видно только сбоку, а щиколотки в кадре робота — с 3,9 м.
+- Кадры передней камеры на диск — `SIM_CAMERA_SAVE_DIR=/sim_stage/frames/eyes` службам `gazebo` и
+  `robot-state-publisher`: `rob_box::base_footprint::oak_rgb_sensor_<n>.png`, кадр `n` снят в `n × шаг`.
+- [измерено 31.12.2026, веса `yolov8s_pose` из набора Hailo, пять кадров в секунду] люди найдены во всех кадрах; бедро
+  внизу приседа 81–88° при заданных 95°, спина 29–30° при 29°. Дальнюю ногу поза угадывает плохо — брать ближнюю.
