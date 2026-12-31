@@ -313,6 +313,21 @@ def test_vision_hailo_launch_starts_the_pose_node_only_when_asked():
         assert nodes['pose_node'].condition.evaluate(context) is started
 
 
+def test_vision_hailo_launch_takes_the_person_look_model_and_it_is_off_by_default():
+    """Вид людей (#7610) считает сам узел предметов: путь к модели — его параметр, пусто — выключено."""
+    from launch import LaunchContext
+    from launch.actions import DeclareLaunchArgument
+    from launch.utilities import perform_substitutions
+    from launch_ros.actions import Node
+
+    ld = _load_vision_hailo_launch().generate_launch_description()
+    defaults = {e.name: e.default_value for e in ld.entities if isinstance(e, DeclareLaunchArgument)}
+    assert perform_substitutions(LaunchContext(), defaults['person_look_hef_path']) == ''
+    (main_node,) = [e for e in ld.entities if isinstance(e, Node) and e.node_executable == 'vision_hailo']
+    given = {perform_substitutions(LaunchContext(), name) for name in main_node._Node__parameters[0]}
+    assert 'person_look_hef_path' in given
+
+
 def test_pose_node_does_not_keep_the_container_without_vision_hailo():
     """Как у лиц и ``observe_node`` (#6302): умер главный узел — launch гаснет, умерла поза — нет."""
     from launch import LaunchContext

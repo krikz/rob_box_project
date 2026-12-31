@@ -269,7 +269,7 @@ map ──(rtabmap)──► icp_odom ──(odom_tf_ahead)──► odom ──
 
 - **`oak-d`** — драйвер `depthai_ros_driver` в пространстве имён `/camera/camera`: цвет 1280×720, глубина, IMU. Поиск меток `apriltag` идёт в том же процессе и пишет `/detections`.
 - **`ceiling-camera`** — вторая камера, `/ceiling_camera/…`: смотрит в потолок и ищет метки на нём. Где какая висит, знает `/ceiling_tags/layout` (его публикует `perception` на Main Pi).
-- **`vision-hailo`** и **`vision-face`** берут цветной кадр OAK-D и пишут в одни и те же топики: события `/vision/hailo/events` и наблюдения `/perception/observations`. Знакомых людей ведёт `vision-face`, сервис `/perception/people`. Мебель для карты отдаёт `vision-hailo` — `/perception/frames`; он же описывает её через облачную модель и даёт клички — `/map_layer/portraits`.
+- **`vision-hailo`** и **`vision-face`** берут цветной кадр OAK-D и пишут в одни и те же топики: события `/vision/hailo/events` и наблюдения `/perception/observations`. Знакомых людей ведёт `vision-face`, сервис `/perception/people`. Мебель для карты отдаёт `vision-hailo` — `/perception/frames`; он же описывает её через облачную модель и даёт клички — `/map_layer/portraits`. Ещё он умеет сказать, во что одеты люди в кадре, — `/perception/people_looks`; пока выключено.
 - **`led-matrix`** — `face_node` собирает лицо (настроение, речь, музыка, события зрения) 25 раз в секунду, кадр панелей уходит в `/panel_image`, драйвер выводит его на светодиоды по SPI. Устройство лица — [`rob_box_animations`](../../src/rob_box_animations/README.md).
 
 Как модель попадает на ускоритель — [ADR-0089](../adr/0089-ai-hat-plus-deployment.md) и [ADR-0112](../adr/0112-hailo-accelerator-seam.md).
@@ -290,6 +290,7 @@ map ──(rtabmap)──► icp_odom ──(odom_tf_ahead)──► odom ──
 | `/vision/hailo/events` | События: предмет, человек, лицо | `vision-hailo`, `vision-face` | `perception`, лицо, консоль |
 | `/perception/observations` | Наблюдения: кто и что перед роботом | `vision-hailo`, `vision-face` | `voice-assistant` |
 | `/perception/frames` | Кадр целиком: где камера на карте, какая мебель и люди в нём | `vision-hailo` | `perception` |
+| `/perception/people_looks` | Во что одет каждый в кадре, числами; пока выключено, а считается, только когда слушают | `vision-hailo` | «иди за мной» в `voice-assistant` |
 | `/map_layer/items` | Где на карте стоит мебель и где стены; копит ли узел мебель и почему нет | `perception` | `mcp_server` и `dialog_node` в `voice-assistant`, `vision-hailo`, консоль |
 | `/map_layer/portraits` | Как выглядит предмет карты и какая у него кличка — ответ облачной модели — и сам снимок | `vision-hailo` | `perception` |
 | `/navigation/trip_left` | Поездка началась и сколько метров пути осталось | `mcp_server` в `voice-assistant` | `dialog_node` в `voice-assistant` |

@@ -66,7 +66,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from std_msgs.msg import String
 
-from rob_box_perception import camera_frame, item_portrait
+from rob_box_perception import camera_frame, item_portrait, person_look_stage
 from rob_box_perception.gaze import (
     DEFAULT_DEPTH_SYNC_TOLERANCE_SEC,
     GazeSourceUnavailable,
@@ -182,6 +182,9 @@ class VisionHailoNode(Node):
             встала камера (#6955). Docker healthcheck
             (``healthcheck_frame.sh`` / ``healthcheck_face_frame.sh``)
             проверяет возраст этого файла вместо ``ros2 topic echo``.
+        person_look_hef_path (str, default ""): модель вида людей (#7610) —
+            во что каждый одет, числами, в ``/perception/people_looks``, пока
+            тему слушают (``person_look_stage``). Пусто — выключено.
         infer_failure_exit_sec (float, default 20.0): инференс на реальном
             кадре уже проходил и не проходит столько секунд подряд —
             процесс выходит с кодом 1, docker поднимает контейнер заново
@@ -218,6 +221,8 @@ class VisionHailoNode(Node):
     _exit_process = staticmethod(os._exit)
     #: stamp кадра, на котором узел уже считал. None — кадров ещё не было.
     _last_frame_stamp: Optional[float] = None
+    #: Вид людей (#7610), None — выключен.
+    _looks: Optional[person_look_stage.PersonLookStage] = None
 
     def __init__(self) -> None:
         super().__init__(self.NODE_NAME)
@@ -243,6 +248,7 @@ class VisionHailoNode(Node):
         # NMS IoU. Базовый YOLOv8n-нода не меняет дефолт; сабкласс
         # vision_face_node прокидывает его в make_face_loader.
         self.declare_parameter('nms_iou_threshold', 0.45)
+        self.declare_parameter('person_look_hef_path', '')
         # Heartbeat живости (issue #2703, #2704). Пустая строка = авто
         # (/tmp/{NODE_NAME}_heartbeat).
         self.declare_parameter('heartbeat_path', '')
@@ -384,6 +390,9 @@ class VisionHailoNode(Node):
         )
         #: Кто рассматривает Предметы карты и просит у модели приметы и клички (ADR-0169 §3).
         self._portraits = item_portrait.attach(self, os.environ) if self.FRAMES_TOPIC else None
+        if self._is_real_mode:
+            look_hef = str(self.get_parameter('person_look_hef_path').value).strip()
+            self._looks = person_look_stage.attach(self, look_hef)
 
         # ============ base_link / map для наблюдений ============
         self._frames = self._make_frame_resolver()
@@ -607,6 +616,8 @@ class VisionHailoNode(Node):
             if observation is not None:
                 observations.append(observation)
         camera = self._publish_frame(frame, observations)
+        if frame is not None and self._looks is not None:
+            self._looks.look(frame, observations)
         portraits = getattr(self, '_portraits', None)
         if frame is not None and portraits is not None:
             portraits.look(frame, observations, raw_events, camera)

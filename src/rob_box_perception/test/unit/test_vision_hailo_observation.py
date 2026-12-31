@@ -320,6 +320,24 @@ def test_tick_uses_same_frame_for_infer_and_observation(msgs):
     assert obs.distance_m == pytest.approx(3.0)
 
 
+def test_looks_are_taken_on_the_frame_and_the_boxes_of_the_observations(msgs):
+    """#7610: у вида человека те же штамп и рамка, что у наблюдения, - по ним «иди за мной» их и сводит."""
+    asked = []
+    frame = _frame()
+    node = _bare_node(loader=_FakeLoader([_event(), _event(bbox_cx=0.2)]), frame=frame)
+    node._looks = types.SimpleNamespace(look=lambda *given: asked.append(given))
+    node._tick()
+    [(looked, people)] = asked
+    assert looked is frame
+    told = [(obs.bbox_cx_px, obs.bbox_w_px) for obs in node._observation_publisher.published]
+    assert [(seen['bbox_cx_px'], seen['bbox_w_px']) for seen in people] == told
+
+    node._looks = None  # выключено
+    node._gaze = types.SimpleNamespace(poll_latest=lambda: _frame(stamp=frame.stamp + 0.5))
+    node._tick()
+    assert len(asked) == 1 and len(node._observation_publisher.published) == 4
+
+
 def test_tick_of_a_real_empty_frame_publishes_empty_frame_and_no_observation(msgs):
     """#3780 C: кадр прогнан, людей нет — факт empty_frame, не детекция и не наблюдение."""
     frame = _frame()

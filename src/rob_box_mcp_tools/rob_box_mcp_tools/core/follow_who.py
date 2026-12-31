@@ -245,8 +245,9 @@ def _turn(a: Vec2, b: Vec2, point: Vec2) -> float:
 
 def advance(track: Track, candidate: Candidate, seen_at: float) -> Track:
     """Трек после совпадения: новая точка, ход по свежим наблюдениям, улика лица (если пришла), прежняя точка - в
-    след."""
-    track = replace(track, seen_at=seen_at, course=None, looks=None, looked=(), rounds=0)
+    след. Кадр старше трека человека не двигает, но во что он одет, видно и на нём."""
+    clothes = _dressed(track, candidate)
+    track = replace(track, seen_at=seen_at, course=None, looks=None, looked=(), rounds=0, clothes=clothes)
     if candidate.stamp < track.stamp:
         return track
     trail = track.trail
@@ -262,7 +263,6 @@ def advance(track: Track, candidate: Candidate, seen_at: float) -> Track:
         candidate_id=candidate.candidate_id or track.candidate_id,
         trail=trail,
         steps=steps,
-        clothes=_dressed(track, candidate),
     )
 
 

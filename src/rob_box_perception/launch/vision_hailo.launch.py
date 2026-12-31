@@ -45,6 +45,7 @@ def generate_launch_description() -> LaunchDescription:
         include_nms_iou=False,
         include_input_topic=True,
         preflight_prefix='vision_hailo',
+        extra_params={'person_look_hef_path': ''},
     )
     add_pose_node(description)
     return description

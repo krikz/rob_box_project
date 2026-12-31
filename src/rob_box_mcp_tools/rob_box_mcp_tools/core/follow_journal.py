@@ -22,6 +22,14 @@ def _places(seen: Sequence[fl.Candidate]) -> List[ap.Vec2]:
     return [(round(one.point[0], 2), round(one.point[1], 2)) for one in seen]
 
 
+def _likeness(track: fl.Track, seen: Sequence[fl.Candidate]) -> str:
+    """Насколько каждый одет, как он (#7610); зрение молчит или судить рано - пусто."""
+    likes = [track.clothes.like(one.look) for one in seen]
+    if all(like is None for like in likes):
+        return ""
+    return ", одеты как он на [" + ", ".join("?" if like is None else f"{like:.2f}" for like in likes) + "]"
+
+
 class FollowJournal:
     """Счётчики и строки журнала от принятой Nav2 цели до конца слежения."""
 
@@ -30,7 +38,7 @@ class FollowJournal:
         self._clock = clock
         self._begun = clock()
         self._logged_at = -math.inf
-        self.counts = collections.Counter(frames=0, points=0, matched=0, pose_failures=0)
+        self.counts = collections.Counter(frames=0, points=0, dressed=0, matched=0, pose_failures=0)
 
     def followed_s(self) -> float:
         """Сколько уже едем, с."""
@@ -39,14 +47,15 @@ class FollowJournal:
     def step(self, before: fl.Track, track: fl.Track, frames: int, candidates: Sequence[fl.Candidate]) -> None:
         """Что дал шаг: ``frames`` кадров, ``candidates`` точек; ``before`` и ``track`` - человек до и после него."""
         self.counts["points"] += len(candidates)
+        self.counts["dressed"] += sum(one.look is not None for one in candidates)
         if track.seen_at != before.seen_at:
             self.counts["matched"] += 1
         elif frames:
             strangers = [other.steps[-1] for other in track.others if other.stranger]
             self._line(
                 f"человек не найден: кадров {frames}, точек {len(candidates)}, "
-                f"трек ({track.point[0]:.2f}, {track.point[1]:.2f}), точки {_places(candidates)}, "
-                f"посторонние {_places(strangers)}"
+                f"трек ({track.point[0]:.2f}, {track.point[1]:.2f}), точки {_places(candidates)}"
+                f"{_likeness(track, candidates)}, посторонние {_places(strangers)}"
             )
         self._search(before, track)
 
@@ -56,7 +65,7 @@ class FollowJournal:
         self._line(
             f"робот ({robot[0]:.2f}, {robot[1]:.2f}) человек ({track.point[0]:.2f}, {track.point[1]:.2f}) "
             f"v=({track.velocity[0]:.2f}, {track.velocity[1]:.2f}) "
-            f"цель ({plan.goal[0]:.2f}, {plan.goal[1]:.2f}) {plan.option}"
+            f"цель ({plan.goal[0]:.2f}, {plan.goal[1]:.2f}) {plan.option}{_likeness(track, [track.last])}"
         )
 
     def summary(self) -> Dict[str, Any]:

@@ -15,6 +15,9 @@
 позе на момент кадра (``FollowFeed.scan_at``, ``pose_at``). Без глубины дальность - до него самого
 (``core.box_range``), а не до ближайшего предмета в его боксе, как у подъезда (#7023).
 
+Он ли это. По дороге, а если зрение говорит, во что люди одеты (``/perception/people_looks``, #7610), - и по одежде.
+Слушать это тул начинает раньше, чем искать человека: к старту робот его уже запомнил.
+
 Конец:
 * «стой» / ``stop_navigation`` / кнопка - цель снята (CANCELED) - исход ``stopped``, успех;
 * человека не видно, а робот доехал и не нашёл его (``core.follow.lost``) - цель снимает тул, контроллер гасится -
@@ -40,6 +43,7 @@ import time
 from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
 from rob_box_dialog import knowledge as kn
+from rob_box_nav_common import people_looks
 
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType, shared_publisher, wait_future
 from ..core import action_outcome as ao
@@ -47,6 +51,7 @@ from ..core import approach as ap
 from ..core import box_range
 from ..core import follow as fl
 from ..core.follow_journal import FollowJournal
+from ..core.sight_queue import SightQueue
 from ..map_pose import BASE_FRAME, MAP_FRAME, MapPose, POSE_STATUS_OK, OnDemandTf
 from ..motion_calls import CALLS
 from . import approach as approach_tools
@@ -64,8 +69,6 @@ FOLLOW_MAX_S = 600.0
 POSE_WAIT_S = 0.2
 #: Сколько ждать приёма цели Nav2, с (как у поездки: ``navigation._GOAL_ACCEPT_TIMEOUT_SEC``).
 GOAL_ACCEPT_TIMEOUT_S = 10.0
-#: Последних кадров в буфере между шагами: 5 кадров в секунду на узел зрения, два узла.
-FEED_DEPTH = 64
 #: Скан лидара старше - не скан, с (лидар шлёт 10 в секунду).
 SCAN_MAX_AGE_S = 1.0
 #: Сколько последних сканов помнить: кадр зрения приходит позже своего скана (:meth:`FollowFeed.scan_at`).
@@ -109,27 +112,33 @@ def _follow_result(kind: str, target: str, **data: Any) -> MCPToolResult:
 
 
 class FollowFeed:
-    """Кадры зрения, лидар и слушатель TF - пока едем за человеком; ``close`` снимает всё."""
+    """Кадры зрения, лидар и слушатель TF - пока едем за человеком; ``close`` снимает всё. ``looks`` - слушать и то, во
+    что люди одеты: зрение считает это, только пока его слушают."""
 
-    def __init__(self, node: Any) -> None:
+    def __init__(self, node: Any, looks: bool = True) -> None:
         from rclpy.qos import qos_profile_sensor_data  # noqa: PLC0415 - лениво: модуль импортируется в CI без ROS
         from rob_box_perception_msgs.msg import Observation  # noqa: PLC0415
         from sensor_msgs.msg import LaserScan  # noqa: PLC0415
+        from std_msgs.msg import String  # noqa: PLC0415
 
         self._node = node
         self._lock = threading.Lock()
-        self._sightings: Deque[ap.Sighting] = collections.deque(maxlen=FEED_DEPTH)
+        self._seen = SightQueue()
         self._scans: Deque[ap.Scan] = collections.deque(maxlen=SCAN_DEPTH)
         self._scan_came = -math.inf
         self._static: Dict[str, Any] = {}
         #: Сколько пришло и сколько обратных вызовов упало - в данные исхода (почему потеряли человека).
-        self.counts = collections.Counter(observations=0, scans=0, callback_errors=0)
+        self.counts = collections.Counter(observations=0, looks=0, scans=0, callback_errors=0)
         self._tf = OnDemandTf(node)
         self._subscriptions = [
             node.create_subscription(Observation, approach_tools.OBSERVATIONS_TOPIC, self._on_observation,
                                      qos_profile_sensor_data),
             node.create_subscription(LaserScan, approach_tools.SCAN_TOPIC, self._on_scan, qos_profile_sensor_data),
         ]
+        if looks:
+            self._subscriptions.append(
+                node.create_subscription(String, people_looks.TOPIC, self._on_looks, qos_profile_sensor_data)
+            )
 
     def _on_observation(self, message: Any) -> None:
         # Исключение в обратном вызове поднялось бы в исполнитель и остановило бы узел (mcp_server ловит только
@@ -139,9 +148,16 @@ class FollowFeed:
         except Exception:  # noqa: BLE001
             self.counts["callback_errors"] += 1
             return
-        with self._lock:
-            self._sightings.append(sighting)
-            self.counts["observations"] += 1
+        self._seen.put(sighting)
+        self.counts["observations"] += 1
+
+    def _on_looks(self, message: Any) -> None:
+        looks = people_looks.parse(message.data)
+        if looks is None:
+            self.counts["callback_errors"] += 1
+            return
+        self._seen.put_looks(looks)
+        self.counts["looks"] += 1
 
     def _on_scan(self, message: Any) -> None:
         try:
@@ -155,11 +171,8 @@ class FollowFeed:
             self.counts["scans"] += 1
 
     def drain(self) -> List[ap.Sighting]:
-        """Кадры, пришедшие с прошлого вызова."""
-        with self._lock:
-            sightings = list(self._sightings)
-            self._sightings.clear()
-        return sightings
+        """Кадры, пришедшие с прошлого вызова; люди - с видом, если зрение его считает."""
+        return self._seen.take()
 
     def scan(self) -> Optional[ap.Scan]:
         """Последний скан, если он свежий (:data:`SCAN_MAX_AGE_S`)."""
@@ -247,12 +260,14 @@ class FollowPersonTool(approach_tools.ApproachPersonTool, MCPTool):
     """
 
     event_source = "action:/navigate_to_pose"
+    #: Узнавать и по одежде (``follow_object`` едет не за человеком).
+    by_clothes = True
 
     def __init__(self, node: Any, pose_source=None, people_call=None, sensors=None,
                  open_feed: Optional[Callable[[], Any]] = None, clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep) -> None:
         super().__init__(node, pose_source, people_call, sensors)
-        self._open_feed = open_feed if open_feed is not None else (lambda: FollowFeed(node))
+        self._open_feed = open_feed or (lambda: FollowFeed(node, looks=self.by_clothes))
         self._clock = clock
         self._sleep = sleep
         self._camera: Optional[ap.Intrinsics] = None
@@ -309,16 +324,16 @@ class FollowPersonTool(approach_tools.ApproachPersonTool, MCPTool):
         refusal = approach_tools._lock_refusal(self, f"Слежение ({target}) не начато")
         if refusal is not None:
             return _with_target(refusal, target)
-        found = self._find(said, target)
-        if isinstance(found, MCPToolResult):
-            return found
-        sighting, who, sightings = found
-        located = self._locate(sighting, target, sightings)
-        if isinstance(located, MCPToolResult):
-            return located
-        pose, person, _source = located
         feed = self._open_feed()
         try:
+            found = self._find(said, target)
+            if isinstance(found, MCPToolResult):
+                return found
+            sighting, who, sightings = found
+            located = self._locate(sighting, target, sightings)
+            if isinstance(located, MCPToolResult):
+                return located
+            pose, person, _source = located
             result = self._follow(feed, pose, fl.Track(person, sighting.stamp, self._clock(),
                                                        candidate_id=sighting.candidate_id), stop_m, target)
         finally:
@@ -393,7 +408,7 @@ class FollowPersonTool(approach_tools.ApproachPersonTool, MCPTool):
             pose = _pose_then(feed, sighting.stamp, now)
             point = self._point_of(feed, sighting, people, (pose.x, pose.y), pose.theta or 0.0)
             if point is not None:
-                candidates.append(fl.Candidate(point, sighting.stamp, sighting.candidate_id))
+                candidates.append(fl.Candidate(point, sighting.stamp, sighting.candidate_id, look=sighting.look))
         return candidates
 
     def _point_of(self, feed, sighting: ap.Sighting, people, robot, yaw) -> Optional[ap.Vec2]:

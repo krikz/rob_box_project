@@ -72,6 +72,11 @@ vision_hailo_node:
   pose_enabled: false
   pose_hef_path: /opt/rob_box/models/yolov8s_pose.hef
 
+  # Вид людей (#7610): во что каждый одет, числами, в /perception/people_looks — по ним «иди за мной» не путает
+  # человека с чужими. Считает этот же узел по вырезкам своего кадра, только пока тему слушают.
+  person_look_enabled: false
+  person_look_hef_path: /opt/rob_box/models/repvgg_a0_person_reid_512.hef
+
 # Лицевая нода (ADR-0089 Phase 2, issue #2599 PR-A). Отдельный процесс
 # с retinaface_mobilenet_v1.hef. Публикует VisionEvent event_type="face"
 # на тот же output_topic (embedding_id/display_name пустые — это PR-B).
@@ -244,6 +249,13 @@ models:
     enabled: false
     hef: /opt/rob_box/models/yolov8s_pose.hef
     confidence_threshold: 0.35
+
+  # RepVGG-A0 person re-id — вид человека: 512 чисел по вырезке 256×128 (#7610). Лицензия MIT.
+  # Источник: https://github.com/hailo-ai/hailo_model_zoo (repvgg_a0_person_reid_512)
+  repvgg_a0_person_reid:
+    enabled: false
+    hef: /opt/rob_box/models/repvgg_a0_person_reid_512.hef
+    embedding_dim: 512
 
   # RetinaFace — face detection. 4.6 TOPS, 50+ FPS.
   # Источник: https://github.com/hailo-ai/hailo_model_zoo (retinaface)

@@ -126,6 +126,22 @@ resources:
     consumers:
       - "vision-hailo (pose_node, docker/vision/config/hailo_models.yaml:vision_hailo_node.pose_hef_path)"
 
+  - name: person-reid-hef
+    type: open
+    kind: hef
+    url: https://hailo-model-zoo.s3.eu-west-2.amazonaws.com/ModelZoo/Compiled/v2.14.0/hailo8/repvgg_a0_person_reid_512.hef
+    # Вид человека (#7610). Сумма снята с файла, который 01.01.2027 отдала эта ссылка: вендор сумм не публикует, на
+    # чипе робота файл ещё не запускали.
+    sha256: "8f829dcb6bf9a75655ff4ea432ec26170573200297978a8e0e0a0e8dfdb1371a"
+    size_bytes: 5505882
+    unpack: none
+    target: /opt/rob_box/models/repvgg_a0_person_reid_512.hef
+    required: soft
+    on_missing: degrade
+    degrade_note: "«Иди за мной» узнаёт человека только по дороге, без одежды; остальное зрение работает."
+    consumers:
+      - "vision-hailo (person_look_stage, docker/vision/config/hailo_models.yaml:vision_hailo_node.person_look_hef_path)"
+
   - name: retinaface-hef
     type: open
     kind: hef
