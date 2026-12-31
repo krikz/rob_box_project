@@ -125,7 +125,7 @@ def _send_chat_text(node, chat_id: int, text: str, role: str = "", kind: str = "
 
 
 def _tell_owner(node, msg) -> None:
-    """``/battery/notice``, ``/hub/notice``: робот сам пишет хозяину - в чат сторожа здоровья (``health-alert``)."""
+    """``/battery/notice``, ``/hub/notice``, ``/audio/notice``: робот сам пишет хозяину - в чат сторожа здоровья (``health-alert``)."""
     _send_chat_text(node, camera_photo.owner_chat(), msg.data)
 
 
@@ -340,6 +340,7 @@ class TelegramNode(Node):
         tell_owner = functools.partial(_tell_owner, self)
         self.create_subscription(String, "/battery/notice", tell_owner, _RE, callback_group=g)  # батарея садится
         self.create_subscription(String, "/hub/notice", tell_owner, _RE, callback_group=g)  # вода, газ, жар, кулер
+        self.create_subscription(String, "/audio/notice", tell_owner, _RE, callback_group=g)  # пищит, разбилось, льётся вода
         # Кнопки движения: в лестнице twist_mux это 50 (ADR-0081). Кто рулит выше, говорит self.wheel.
         self.cmd_vel_pub = self.create_publisher(Twist, "/cmd_vel_web", _RE)
         self.wheel = WheelLocks(self, Bool, _RE, callback_group=g)
