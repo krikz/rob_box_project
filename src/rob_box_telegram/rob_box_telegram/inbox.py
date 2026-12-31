@@ -4,8 +4,9 @@
 (``docker logs -f telegram-bot | grep 'tg-in'``, ``docs/process/claude-coordinator-robot-flow.md`` §5): формат строки —
 контракт, его сверяет тест. «Клод …» решает та же таблица, что адресацию (``rob_box_dialog.address``).
 
-Сессии координатора адресованы и сообщения без «Клод» (:func:`for_session`): ответ реплаем на её сообщение и поручение на
-доску сессий. Диалогу робота они не уходят, а в строке стоит ``coordinator=true``.
+Сессии координатора адресованы и сообщения без «Клод»: ответ реплаем на её сообщение, поручение на доску сессий
+(:func:`for_session`) и продолжение разговора с ней (``session_talk``). Диалогу робота они не уходят, а в строке стоит
+``coordinator=true``.
 
 Строка: ``chat_id=<id> coordinator=<bool> [edited=true] [file=<путь>] [reply_to=<цитата>] text=<текст>``. ``text`` -
 последним (в нём бывают пробелы), необязательные поля - перед ним и только когда они есть. ``edited=true`` - человек
@@ -98,20 +99,26 @@ def signed_by_session(text: str) -> bool:
     return signed is not None and signed.group(1) not in _own_leads()
 
 
+def from_bot(message: Any) -> bool:
+    """Ответил ли человек реплаем на сообщение бота (сессии или робота), а не своё."""
+    target = getattr(message, "reply_to_message", None)
+    return getattr(getattr(target, "from_user", None), "is_bot", None) is True
+
+
 def for_session(text: str, message: Any = None) -> bool:
     """Ждёт ли это сообщение сессию координатора, а не робота: «Клод …», ответ реплаем на её сообщение или поручение на
     доску сессий. 29.12.2026 робот ответил на четыре реплая сессиям и на «ещё передай в пук…», записал его в память и
-    пообещал «передам», а владелец каждый раз писал заново - уже с «Клод Вектор»."""
-    target = getattr(message, "reply_to_message", None)
-    from_bot = getattr(getattr(target, "from_user", None), "is_bot", None) is True
-    return is_coordinator_call(text) or from_bot and signed_by_session(quote_of(message)) or bool(_BOARD_RE.search(text))
+    пообещал «передам», а владелец каждый раз писал заново - уже с «Клод Вектор». Продолжение разговора, где имени нет, -
+    ``session_talk``."""
+    signed = from_bot(message) and signed_by_session(quote_of(message))
+    return is_coordinator_call(text) or signed or bool(_BOARD_RE.search(text))
 
 
 def tg_in_line(chat_id: int, text: str, reply_to: str = "", file: str = "", edited: bool = False,
                session: bool = False) -> str:
     """``📨 [tg-in] chat_id=<id> coordinator=<true|false> [edited=true] [file=<путь>] [reply_to=<цитата>] text=<текст>``;
     переводы строк - `` ⏎ `` (одна строка). ``coordinator=true`` - «Клод …» в самом тексте или ``session``
-    (:func:`for_session`: ответ на сообщение сессии, поручение на её доску)."""
+    (``session_talk.SessionTalk.takes``: ответ на сообщение сессии, поручение на её доску, продолжение разговора)."""
     body = _one_line(hide_secrets(text))
     flag = "true" if session or is_coordinator_call(body) else "false"
     fields = f"chat_id={int(chat_id)} coordinator={flag}"
