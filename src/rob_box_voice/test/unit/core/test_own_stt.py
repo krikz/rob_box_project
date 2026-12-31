@@ -14,7 +14,8 @@ import pytest
 _PACKAGE_ROOT = Path(__file__).resolve().parents[3]  # rob_box_voice/
 sys.path.insert(0, str(_PACKAGE_ROOT))
 
-from rob_box_voice.core import own_stt  # noqa: E402
+from rob_box_voice.core import echo_window, own_stt  # noqa: E402
+from rob_box_voice.core.interrupt_request import InterruptOffer  # noqa: E402
 from rob_box_voice.core.own_stt import NAME, OwnStt, adapter, beside, start  # noqa: E402
 
 CLOCK, WEATHER = b"\x05\x00" * 16000, b"\x07\x00" * 8000
@@ -292,3 +293,77 @@ def test_the_names_of_known_people_come_from_the_face_gallery_topic(monkeypatch)
         assert own.people.names() == ("Лотман", "Дениска")
     finally:
         own._pool.shutdown(wait=True)
+
+
+# --- ясный стоп - без облака ---
+
+
+def _on_the_way(own, admission=None, phrase=CLOCK):
+    """Узел, в котором фраза уже началась: её ключ, решение эхо-окна и запросы диалогу (``sent``)."""
+    sent, robot = [], node(own)
+    robot._active_utterance_id, robot._admission = own_stt.compute_utterance_id(phrase), admission or echo_window.OPEN
+    robot._interrupts = InterruptOffer(
+        sent.append, lambda: SimpleNamespace(stamp=SimpleNamespace()), lambda: robot.wake_words, lambda: None)
+    return robot, sent
+
+
+def _heard_out(own):
+    own._pool.submit(lambda: None).result(5)
+
+
+def test_a_clear_stop_does_not_wait_for_the_cloud_and_its_words_stay_out_of_the_journal(heard):
+    own = heard(Model({16000: "робот стой"}))
+    robot, sent = _on_the_way(own)
+    beside(robot, CLOCK)
+    _heard_out(own)
+    assert [(one.text_partial, one.utterance_id) for one in sent] == [("робот стой", robot._active_utterance_id)]
+    [line] = [call.args[0] for call in robot.get_logger().info.call_args_list]
+    assert line.startswith("⚡ [own-stop] ") and "стой" not in line
+    assert robot._interrupts.offer("Робот, стой.", robot._active_utterance_id)  # слова облака идут своим чередом
+
+
+@pytest.mark.parametrize("words", ["робот который час", "стой", "робот спой песню про стоп", ""])
+def test_only_a_clear_stop_with_the_name_goes_ahead_of_the_cloud(heard, words):
+    own = heard(Model({16000: words}))
+    robot, sent = _on_the_way(own)
+    beside(robot, CLOCK)
+    _heard_out(own)
+    assert not sent
+
+
+def test_a_stop_that_came_too_late_is_not_repeated(heard):
+    """Облако успело раньше - или после «стой» уже сказали «поезжай на кухню»: второй стоп оборвал бы новую поездку."""
+    model = Model({16000: "робот стой"})
+    model.gate.clear()
+    own = heard(model)
+    robot, sent = _on_the_way(own)
+    beside(robot, CLOCK)
+    assert robot._interrupts.offer("Робот, стой.", robot._active_utterance_id)
+    model.gate.set()
+    _heard_out(own)
+    assert len(sent) == 1
+    model.gate.clear()
+    own = heard(model)
+    robot, sent = _on_the_way(own)
+    beside(robot, CLOCK)
+    robot._active_utterance_id = own_stt.compute_utterance_id(WEATHER)
+    model.gate.set()
+    _heard_out(own)
+    assert not sent
+
+
+def test_the_echo_window_decides_about_the_own_words_too(heard):
+    dropped = SimpleNamespace(keeps=lambda text, wake_words: False)
+    own = heard(Model({16000: "робот стой"}))
+    robot, sent = _on_the_way(own, dropped)
+    beside(robot, CLOCK)
+    _heard_out(own)
+    assert not sent
+
+
+def test_a_phrase_that_was_not_made_out_stops_nothing(heard):
+    own = heard(Model({}))
+    robot, sent = _on_the_way(own)
+    beside(robot, CLOCK)
+    _heard_out(own)
+    assert not sent and not robot.get_logger().info.called

@@ -983,6 +983,9 @@ class DialogNode(Node):
             self, agent=kn.AGENTS[0], epoch=snap.epoch, reason=f"interrupt:{uid or '-'}", boundary=stop.speech_boundary
         )
         self._stop_sound_answer()
+        if stop.stop_motion and via == "interrupt_request":
+            # Колёса - сразу: свой stop_motion ход стопа пошлёт, когда придёт вся фраза от облака, а это до пяти секунд
+            self._ports.intent("", snap.epoch, "stop_motion")
         cancelled = self._turns.cancel(keep_key=uid)
         record_interrupt()
         self.get_logger().info(
