@@ -7,7 +7,7 @@
 снизу вверх, в строке — справа налево.
 Тест — tests/unit/sim/test_sim_tof_cloud.py.
 
-  python3 -m rob_box_sim.tof_cloud --range 1.3 --height 0.15 --pitch-deg 8
+  python3 -m rob_box_sim.tof_cloud --range 1.3 --pitch-deg 8
 """
 
 from __future__ import annotations
@@ -21,7 +21,6 @@ import numpy as np
 from rob_box_nav_common.hull_tilt import IMU_TOPIC, ImuTilt
 from rob_box_nav_common.tof_zones import (
     CLEAR_TOPIC,
-    DEFAULT_HEIGHT_M,
     DEFAULT_PITCH_DEG,
     DEFAULT_RANGE_M,
     FRAME_PREFIX,
@@ -66,7 +65,7 @@ def zone_noise(distances: np.ndarray) -> np.ndarray:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Облака дальномеров для Nav2: препятствия и свободные лучи")
     ap.add_argument("--range", type=float, default=DEFAULT_RANGE_M, help="предел дальности датчика, м")
-    ap.add_argument("--height", type=float, default=DEFAULT_HEIGHT_M, help="высота датчиков над полом, м")
+    ap.add_argument("--height", type=float, help="высота датчиков над полом, м: одна на всех, без неё - своя у каждого")
     ap.add_argument("--pitch-deg", type=float, default=DEFAULT_PITCH_DEG, help="наклон датчиков вниз, град")
     ap.add_argument("--noise", type=float, default=1.0, help="во сколько раз шум больше паспортного; 0 - без шума")
     args = ap.parse_args(argv)

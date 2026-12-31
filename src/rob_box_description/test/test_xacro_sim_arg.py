@@ -458,6 +458,15 @@ def _floor(urdf: ET.Element) -> float:
     return -float(urdf.find("joint[@name='base_footprint_joint']/origin").get("xyz").split()[2])
 
 
+@pytest.fixture
+def tof_places(monkeypatch):
+    """Места датчиков, от которых считают пол карты Nav2 и сторож близости."""
+    monkeypatch.syspath_prepend(str(PKG.parent / "rob_box_nav_common"))
+    from rob_box_nav_common.tof_zones import PLACES
+
+    return PLACES
+
+
 def _tof(urdf: ET.Element) -> dict[str, tuple[ET.Element, ET.Element]]:
     """Дальномеры сима: место → (соединение с base_link, датчик)."""
     found = {}
@@ -476,7 +485,7 @@ def test_sim_has_no_tof_sensors_by_default(env):
 
 
 @pytest.mark.parametrize("layout,places", TOF_LAYOUTS)
-def test_tof_layout_puts_sensors_on_the_hull_looking_out_and_down(layout, places):
+def test_tof_layout_puts_sensors_where_the_floor_is_counted_from(layout, places, tof_places):
     urdf = ET.fromstring(_xacro_env({"SIM_TOF": layout}, "sim:=true"))
     assert _tof(urdf).keys() == places
     assert _xacro_env({}, "sim:=true", f"sim_tof:={layout}") == _xacro_env({"SIM_TOF": layout}, "sim:=true")
@@ -484,15 +493,9 @@ def test_tof_layout_puts_sensors_on_the_hull_looking_out_and_down(layout, places
         assert joint.get("type") == "fixed" and joint.find("parent").get("link") == "base_link", place
         x, y, z = (float(v) for v in joint.find("origin").get("xyz").split())
         roll, pitch, yaw = (float(v) for v in joint.find("origin").get("rpy").split())
-        assert z - _floor(urdf) == pytest.approx(0.15), place
-        # ось датчика (X звена) смотрит от робота и вниз: до пола 0.15 / tan 8 град = 1.07 м
+        assert (x, y, z - _floor(urdf), yaw) == pytest.approx(tuple(tof_places[place]), abs=1e-6), place
+        # ось датчика (X звена) смотрит вниз: с 0.15 м до пола 0.15 / tan 8 град = 1.07 м
         assert (roll, math.degrees(pitch)) == (0.0, pytest.approx(8.0)), place
-        outward = {"front": 0.0, "rear": math.pi, "left": math.pi / 2, "right": -math.pi / 2}[place.split("_")[0]]
-        assert yaw == pytest.approx(outward), place
-        # снаружи корпуса (вдоль оси x -0.3036...0.3064, поперёк +-0.3025), но вплотную к нему
-        reach = x * math.cos(yaw) + y * math.sin(yaw)
-        hull = {"front": 0.3064, "rear": 0.3036, "left": 0.3025, "right": 0.3025}[place.split("_")[0]]
-        assert 0.0 < reach - hull <= 0.01, place
 
 
 def test_tof_sensor_is_a_grid_of_8x8_zones_over_45_degrees():

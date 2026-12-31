@@ -7,7 +7,6 @@
 Имитация платы в облака не идёт: придуманные расстояния стали бы на картах стенами.
 """
 
-import math
 from typing import Any, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -53,9 +52,7 @@ class FloorRangefinders:
         self._last_frame = dict.fromkeys(self._names, now)
         #: Столько секунд без кадров - датчик молчит.
         self.silent_after = SILENT_AFTER_PER_SENSOR * len(self._names)
-        self._floor = zones.FloorFilter(
-            zones.DEFAULT_HEIGHT_M, math.radians(zones.DEFAULT_PITCH_DEG), zones.DEFAULT_RANGE_M, tilt
-        )
+        self._floor = zones.FloorFilter(tilt=tilt)
         self._tilt_seen: Optional[float] = now
         self._points_pub = node.create_publisher(PointCloud2, zones.POINTS_TOPIC, 10)
         self._clear_pub = node.create_publisher(PointCloud2, zones.CLEAR_TOPIC, 10)

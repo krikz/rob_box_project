@@ -24,13 +24,8 @@ TICK = 0.05
 LIDAR = px.Mount(-0.171, 0.0, 0.0)
 LIDAR_HEIGHT = 0.56
 PITCH = math.radians(zones.DEFAULT_PITCH_DEG)
-#: Звенья дальномеров из rob_box.xacro: x, y, курс.
-MOUNTS = {
-    "tof_front_left": (0.3114, 0.25, 0.0),
-    "tof_front_right": (0.3114, -0.25, 0.0),
-    "tof_rear_left": (-0.3086, 0.25, math.pi),
-    "tof_rear_right": (-0.3086, -0.25, math.pi),
-}
+#: Звенья дальномеров робота: ``zones.Place`` по имени кадра. Те же числа в rob_box.xacro, сверяет test_sim_tof.py.
+MOUNTS = {zones.FRAME_PREFIX + name: zones.PLACES[name] for name in zones.SENSORS[:4]}
 CEILING = 2.5
 NO_SCAN = np.empty((0, 2))
 
@@ -74,13 +69,13 @@ def cloud(frame, points, stamp):
 
 
 def static_tf(mounts):
-    """``/tf_static`` со звеньями дальномеров ``{кадр: (x, y, курс)}`` на высоте и с наклоном из rob_box.xacro."""
+    """``/tf_static`` со звеньями дальномеров ``{кадр: Place}`` и с наклоном из rob_box.xacro."""
     transforms = []
-    for frame, (x, y, yaw) in mounts.items():
+    for frame, (x, y, height, yaw) in mounts.items():
         across, up = math.sin(PITCH / 2), math.cos(PITCH / 2)
         side, ahead = math.sin(yaw / 2), math.cos(yaw / 2)
         rotation = types.SimpleNamespace(x=-side * across, y=ahead * across, z=side * up, w=ahead * up)
-        translation = types.SimpleNamespace(x=x, y=y, z=zones.DEFAULT_HEIGHT_M)
+        translation = types.SimpleNamespace(x=x, y=y, z=height)
         transform = types.SimpleNamespace(translation=translation, rotation=rotation)
         transforms.append(types.SimpleNamespace(child_frame_id=frame, transform=transform))
     return types.SimpleNamespace(transforms=transforms)
@@ -153,7 +148,7 @@ class World:
         self._stopped_since = None
         self._on_the_way = []
         self._noise = np.random.default_rng(6972)
-        self._floor = zones.FloorFilter(zones.DEFAULT_HEIGHT_M, PITCH)
+        self._floor = zones.FloorFilter()
 
     def place(self, *boxes):
         """Теперь вокруг робота стоит это."""
@@ -221,8 +216,8 @@ class World:
         self._on_the_way.append((self.node.clock + late, take, message))
 
     def _frame(self, frame):
-        x, y, yaw = MOUNTS[frame]
-        origin = self._base() + turned(np.array([[x, y, zones.DEFAULT_HEIGHT_M]]), self.yaw)[0]
+        x, y, height, yaw = MOUNTS[frame]
+        origin = self._base() + turned(np.array([[x, y, height]]), self.yaw)[0]
         half = zones.ZONE_RAD / 2
         reached = [
             cast(origin, turned(tilted(zones.zone_directions(up, aside), PITCH), self.yaw + yaw), self.boxes)
@@ -277,7 +272,7 @@ def stops(node):
 
 
 @pytest.mark.parametrize(
-    "size, speed", [(0.10, 0.15), (0.10, 0.5), (0.10, 0.8), (0.15, 1.0), (0.30, 0.15), (0.30, 1.0)]
+    "size, speed", [(0.07, 0.8), (0.10, 0.15), (0.10, 0.5), (0.10, 0.8), (0.15, 1.0), (0.30, 0.15), (0.30, 1.0)]
 )
 def test_robot_stops_before_a_box_and_stays_there_while_the_command_pushes(world, size, speed):
     ride = world(4, box(size, 1.6))
@@ -285,6 +280,18 @@ def test_robot_stops_before_a_box_and_stays_there_while_the_command_pushes(world
     assert ride.node.tracker.stopping
     (line,) = stops(ride.node)
     assert " у пола, лидар её не видит; v=" in line
+
+
+@pytest.mark.parametrize("side", [1, -1])
+def test_box_at_the_inner_side_of_a_turn_is_not_run_over(world, side):
+    """Ради этого датчики развёрнуты наружу: с курсом прямо вперёд робот задевает ящик у внутреннего борта."""
+    ride = world(4, box(0.10, 30.0))
+    radius, from_the_centre = 1.8, 1.8 - 0.26
+    x = ride.node.body.rotation_center_x + from_the_centre * math.sin(0.75)
+    y = side * (radius - from_the_centre * math.cos(0.75))
+    ride.place((x - 0.05, x + 0.05, y - 0.05, y + 0.05, 0.10))
+    assert ride.run(9.0, 0.3, side * 0.3 / radius) > 0.02
+    assert ride.node.tracker.stopping
 
 
 def test_without_rangefinders_the_same_box_is_run_over(world):
@@ -317,7 +324,7 @@ def test_box_is_not_forgotten_however_long_the_command_pushes(world):
 
 
 def test_narrow_thing_is_not_forgotten_on_the_slowest_way(world):
-    """Ножка в 3 см посередине уходит в клин за 0.6 м до корпуса: на 0.05 м/с до неё ещё восемь секунд."""
+    """Ножка в 3 см посередине уходит в клин за полметра до корпуса: на 0.05 м/с до неё ещё десять секунд."""
     ride = world(4, (1.05, 1.08, -0.015, 0.015, 0.10))
     assert ride.run(17.0, 0.05) > 0.05
     assert ride.node.tracker.stopping
@@ -354,8 +361,8 @@ def test_wall_stop_is_the_one_of_the_lidar(world):
 
 def show(node, frame, points, late=0.0):
     """Датчик ``frame`` показал препятствия ``points`` — ``(x, y, z)`` от ``base_footprint``, снято ``late`` с назад."""
-    x, y, yaw = MOUNTS[frame]
-    level = turned(np.array(points, dtype=float).reshape(-1, 3) - (x, y, zones.DEFAULT_HEIGHT_M), -yaw)
+    x, y, height, yaw = MOUNTS[frame]
+    level = turned(np.array(points, dtype=float).reshape(-1, 3) - (x, y, height), -yaw)
     subscription(node, zones.POINTS_TOPIC)(cloud(frame, tilted(level, -PITCH), node.clock - late))
 
 
@@ -449,14 +456,14 @@ def test_box_does_not_leave_with_a_passer_by(guard_with, behind):
 def test_low_thing_the_rays_pass_over_is_remembered(guard_with):
     """Порог в 6 см виден не ближе 0.18 м от датчика: у бампера лучи идут выше него."""
     node = guard_with(4)
-    show(node, "tof_front_left", [(0.9, 0.25, 0.06)])
+    show(node, "tof_front_left", [(0.9, 0.17, 0.06)])
     near(node)
     show(node, "tof_front_left", [], late=-0.8)
-    assert near(node, 0.8, (0.6, 0.0)) == points((0.42, 0.25))
-    show(node, "tof_front_left", [(0.42, 0.25, 0.14)])
+    assert near(node, 0.8, (0.6, 0.0)) == points((0.42, 0.17))
+    show(node, "tof_front_left", [(0.42, 0.17, 0.14)])
     near(node)
     show(node, "tof_front_left", [])
-    assert near(node) == points((0.42, 0.25))  # то, что мелькнуло прямо над порогом, его не стёрло
+    assert near(node) == points((0.42, 0.17))  # то, что мелькнуло прямо над порогом, его не стёрло
 
 
 def test_point_back_in_the_view_is_no_longer_a_memory(guard_with):
@@ -579,7 +586,8 @@ def test_new_urdf_moves_the_sensor(guard_with):
     node = guard_with(4)
     show(node, "tof_front_left", [(0.9, 0.3, 0.1)])
     near(node)
-    subscription(node, "/tf_static")(static_tf({"tof_front_left": (0.3114, 0.35, 0.0)}))
+    moved = MOUNTS["tof_front_left"]._replace(y=0.25)
+    subscription(node, "/tf_static")(static_tf({"tof_front_left": moved}))
     show(node, "tof_front_left", [(0.9, 0.3, 0.1)])
     assert near(node) == points((0.9, 0.4))
 
