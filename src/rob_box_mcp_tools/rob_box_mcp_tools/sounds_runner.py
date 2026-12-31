@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 import sqlite3
 import time
-from collections import deque
+from collections import Counter, deque
 from typing import Any, Callable, Deque, Dict, List, NamedTuple, Optional, Tuple
 
 from rob_box_nav_common import heard_status
@@ -76,6 +76,8 @@ class Minute:
             "loud_dba": max(levels),
             "own_known": int(all(status.own_known for status in self.heard)),
             "sectors": [round(sum(part[n] for part in parts) / len(parts), 3) for n in range(SECTORS)],
+            #: Сколько отрезков из ``clips`` звучало каждое.
+            "sounds": dict(Counter(name for status in self.heard for name in status.sounds)),
         }
 
 

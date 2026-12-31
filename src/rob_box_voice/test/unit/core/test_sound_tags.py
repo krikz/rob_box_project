@@ -48,11 +48,17 @@ def test_quiet_room_is_quiet(ear):
     assert ear.model.asked == [(16000, np.float32, 48000)]
 
 
-def test_the_surest_comes_first_with_its_band(ear):
+def test_the_surest_comes_first(ear):
     ear.model.hears = {"Bark": 0.6, "Dog": 0.7, "Shatter": 0.8, "Screaming": 0.1}
-    glass, bark = ear.tags(SILENCE)
-    assert (glass.name, glass.sure, bark.name, bark.sure) == ("glass", 0.8, "bark", 0.7)
-    assert glass.band == st.SOUNDS["glass"].band  # Кортику: искать, откуда звук, по этим частотам
+    assert ear.hear() == [("glass", 0.8), ("bark", 0.7)]
+
+
+def test_pouring_water_is_not_broken_glass(ear):
+    """Вода звенит, как стекло, и модель слышит оба: верим воде. Стихла - стекло снова стекло."""
+    ear.model.hears = {"Glass": 0.4, "Pour": 0.2}
+    assert ear.hear() == [] and ear.hear() == [("water", 0.2)]
+    ear.model.hears = {"Glass": 0.4, "Pour": 0.1}
+    assert ear.hear() == [("glass", 0.4)]
 
 
 def test_a_beep_is_believed_when_it_goes_on(ear):
@@ -86,8 +92,7 @@ def test_without_files_it_says_which_one(tmp_path, name):
         st.SoundTags(tmp_path)
 
 
-def test_bands_and_borders_make_sense():
+def test_the_table_makes_sense():
     for name, kind in st.SOUNDS.items():
-        low, high = kind.band
-        assert 0 < low < high < st.RATE / 2 and 0.05 <= kind.border <= 0.5 and kind.times in (1, 2), name
+        assert 0.05 <= kind.border <= 0.5 and kind.times in (1, 2) and kind.unless in {"", *st.SOUNDS} - {name}, name
         assert len(set(kind.labels)) == len(kind.labels)

@@ -8,8 +8,9 @@ import numpy as np
 import pytest
 
 from rob_box_voice.core import sound_direction as sd
-from rob_box_voice.core.ear import CHANNELS, NEED_QUIET, SECONDS, Ear, QuietBook
+from rob_box_voice.core.ear import CHANNELS, NEED_QUIET, REPEAT_S, SECONDS, URGENT, Ear, QuietBook
 from rob_box_voice.core.sound_direction import RATE
+from rob_box_voice.core.sound_tags import SOUNDS, Sound
 
 CHUNK = 4096
 START = 1000.0
@@ -49,6 +50,53 @@ def test_a_clip_is_answered_once_and_only_when_it_is_whole():
     assert status.ended == pytest.approx(ended, abs=1e-3)
     assert status.level_dba == pytest.approx(-41.0, abs=2.0)
     assert ear.listen() is None, "второй раз тот же отрезок не считаем"
+
+
+class Tags:
+    """Узнаёт, что велели, и помнит, что ему дали послушать."""
+
+    def __init__(self, *told):
+        self.told = list(told)
+        self.clips = []
+
+    def __call__(self, samples):
+        self.clips.append(samples)
+        return [Sound(name, 0.8) for name in self.told.pop(0)]
+
+
+def seconds_with(*told):
+    """Ухо, которому каждую секунду есть что назвать, и что оно сказало сразу."""
+    tags = Tags(*told)
+    ear = Ear(QuietBook(), tags)
+    at, news = pour(ear, hiss(SECONDS, 0.01, 1)), []
+    for second in range(len(told)):
+        news += [(second, event.name) for event in ear.name()]
+        at = pour(ear, hiss(1.0, 0.01, 10 + second), at)
+    return ear, at, tags, news
+
+
+def test_names_gather_between_the_answers():
+    """Имена спрашивают каждую секунду, ответ - раз в пять: стекло разбилось один раз и до ответа не потерялось."""
+    ear, at, tags, _news = seconds_with([], ["glass"], ["bark"], ["bark"])
+    assert ear.listen().sounds == ("bark", "glass")
+    pour(ear, hiss(SECONDS, 0.01, 20), at)
+    assert ear.listen().sounds == (), "названное один раз второй раз не повторяем"
+    clip = tags.clips[0]
+    assert clip.dtype == np.float32 and len(clip) == 3 * RATE and np.abs(clip).max() < 1.0
+
+
+def test_glass_is_told_at_once_and_a_running_tap_not_every_second():
+    told = [["water"]] * 33
+    told[5] = ["water", "glass", "bark"]
+    _ear, _at, _tags, news = seconds_with(*told)
+    assert news == [(0, "water"), (5, "glass"), (int(REPEAT_S), "water")], "лай подождёт общего ответа"
+    assert set(URGENT) <= set(SOUNDS)
+
+
+def test_the_robots_own_tale_has_no_names():
+    ear = Ear(QuietBook(), Tags())
+    pour(ear, hiss(SECONDS, 0.1, 1), playing=0.2)
+    assert ear.name() == []  # у Tags нечего ответить: позови его ухо - тест упал бы
 
 
 def test_a_lost_chunk_starts_the_clip_anew():

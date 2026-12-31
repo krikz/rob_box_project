@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
-"""ear_node - откуда и насколько громко звучит вокруг робота: ``/audio/heard`` (#7608).
+"""ear_node - что, откуда и насколько громко звучит вокруг робота (#7608).
 
 Вход: ``/audio/raw`` (``audio_common_msgs/AudioDataStamped``) - четыре сырых микрофона ReSpeaker и то, что играет сам робот;
 издаёт ``audio_node``, пока слушают (``core/raw_microphones.py``).
-Выход: ``/audio/heard`` (``std_msgs/String``) - раз в ``every_s`` угол и громкость числами, звука в ней нет
-(``rob_box_nav_common.heard_status``).
+Выход (``std_msgs/String``), самого звука в нём нет:
 
-Свой процесс, а не поток в ``audio_node``: счёт там отбирал бы время у захвата, и терялась бы речь (#1050). Нет слушателя у
-``/audio/heard`` - узел сам отписывается от микрофонов. Считает :mod:`rob_box_voice.core.ear`.
+* ``/audio/heard`` - раз в ``every_s`` секунд угол, громкость и имена узнанных звуков (``rob_box_nav_common.heard_status``);
+* ``/audio/sound_event`` - стекло, плач, писк датчика дыма: сразу, как узнал (``rob_box_nav_common.sound_event``).
+
+Свой процесс, а не поток в ``audio_node``: счёт там отбирал бы время у захвата, и терялась бы речь (#1050). Никто не слушает
+узел - и он не слушает микрофоны. Считает :mod:`rob_box_voice.core.ear`.
 """
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any, Optional
 
@@ -23,11 +26,14 @@ from rclpy.qos import qos_profile_sensor_data
 from rob_box_mcp_tools.ros_exit import shutdown_rclpy
 from std_msgs.msg import String
 
-from rob_box_nav_common import heard_status
+from rob_box_nav_common import heard_status, sound_event
 from rob_box_voice.core import raw_microphones
 from rob_box_voice.core.ear import SECONDS, Ear, QuietBook
+from rob_box_voice.core.sound_tags import SoundTags
 
-EVERY_S = 5.0
+EVERY_S = 5
+#: Имена звуков спрашиваем каждую секунду, ровно: стекло бьётся один раз.
+TICK_S = 1.0
 OWN_NOISE_PATH = "/data/ear/own_noise.npz"
 
 
@@ -36,19 +42,29 @@ class EarNode(Node):
 
     def __init__(self) -> None:
         super().__init__("ear_node")
-        every_s = max(float(self.declare_parameter("every_s", EVERY_S).value), SECONDS)
+        self._every = max(int(self.declare_parameter("every_s", EVERY_S).value), math.ceil(SECONDS))
         book = str(self.declare_parameter("own_noise_path", OWN_NOISE_PATH).value)
-        self._ear = Ear(QuietBook(Path(book) if book else None, self._say))
+        self._ear = Ear(QuietBook(Path(book) if book else None, self._say), self._names())
         self._heard = self.create_publisher(String, heard_status.TOPIC, 5)
+        self._events = self.create_publisher(String, sound_event.TOPIC, 5)
         self._raw: Optional[Any] = None
-        self.create_timer(every_s, self._tick)
-        self._say(f"👂 ухо: {raw_microphones.TOPIC} → {heard_status.TOPIC} раз в {every_s:.0f} с, пока слушают")
+        self._ticks = 0
+        self.create_timer(TICK_S, self._tick)
+        self._say(f"👂 ухо: {raw_microphones.TOPIC} → {heard_status.TOPIC} раз в {self._every} с, пока слушают")
 
     def _say(self, line: str) -> None:
         self.get_logger().info(line)
 
+    def _names(self) -> Optional[SoundTags]:
+        """Кто узнаёт звуки по имени; модели на плате нет - обходимся без имён."""
+        try:
+            return SoundTags()
+        except FileNotFoundError as error:
+            self._say(f"👂 имён звуков не будет, только угол и громкость: {error}")
+            return None
+
     def _tick(self) -> None:
-        if self._heard.get_subscription_count() == 0:
+        if not self._heard.get_subscription_count() and not self._events.get_subscription_count():
             if self._raw is not None:
                 self.destroy_subscription(self._raw)
                 self._raw = None
@@ -58,7 +74,11 @@ class EarNode(Node):
                 AudioDataStamped, raw_microphones.TOPIC, self._on_raw, qos_profile_sensor_data
             )
             return
-        status = self._ear.listen()
+        self._ticks += 1
+        for event in self._ear.name():
+            self._events.publish(String(data=sound_event.payload(event)))
+            self._say(f"👂 {event.name}, уверенность {event.sure:.2f}")
+        status = self._ear.listen() if self._ticks % self._every == 0 else None
         if status is not None:
             self._heard.publish(String(data=heard_status.payload(status)))
 

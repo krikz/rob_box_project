@@ -5,7 +5,14 @@ import json
 from rob_box_nav_common import heard_status
 from rob_box_nav_common.heard_status import HeardStatus
 
-STATUS = HeardStatus(ended=1797957123.512, seconds=4.0, level_dba=-61.23, own_known=True, angles=(0.25, 0.5, 0.25))
+STATUS = HeardStatus(
+    ended=1797957123.512,
+    seconds=4.0,
+    level_dba=-61.23,
+    own_known=True,
+    angles=(0.25, 0.5, 0.25),
+    sounds=("bark", "water"),
+)
 
 
 def test_there_and_back():
@@ -13,9 +20,9 @@ def test_there_and_back():
     assert heard_status.parse(text) == STATUS._replace(level_dba=-61.2)
 
 
-def test_only_numbers_leave_the_robot():
+def test_the_sound_itself_never_leaves_the_robot():
     body = json.loads(heard_status.payload(STATUS))
-    assert set(body) == {"v", "t", "s", "dba", "own", "angles"}
+    assert set(body) == {"v", "t", "s", "dba", "own", "angles", "sounds"}
 
 
 def test_foreign_and_broken_messages_are_nothing():
