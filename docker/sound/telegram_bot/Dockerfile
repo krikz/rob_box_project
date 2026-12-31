@@ -111,8 +111,8 @@ RUN pip3 install --no-cache-dir \
 # `mkdir -p /models` тоже не нужен: каталог создаёт bind-mount.
 #
 # NB: запуск контейнера БЕЗ этого тома — не молчаливая поломка:
-# _load_vosk_model() пишет в лог «Vosk model not found at ...» и возвращает
-# None (voice_processor.py:133-140), STT остаётся на одном Yandex.
+# _vosk_text() пишет в лог «Vosk model not found at ...» и возвращает
+# None (voice_processor.py), STT остаётся на одном Yandex.
 
 # Копируем ROS 2 пакеты
 # rob_box_dialog_msgs — готовый из общего образа msgs (stage `msgs` в шапке),

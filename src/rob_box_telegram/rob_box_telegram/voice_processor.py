@@ -14,10 +14,10 @@ coupling.
 """
 
 import asyncio
-import io
-import json
 import logging
 import os
+import sys
+from pathlib import Path
 from typing import Dict, Optional
 
 import aiohttp
@@ -46,9 +46,10 @@ WHISPER_URL = os.getenv("WHISPER_URL", _DEFAULT_WHISPER_URL)
 # (see docker/sound/telegram_bot/Dockerfile) so this fallback works fully
 # offline, no Yandex balance/quota/network dependency.
 VOSK_MODEL_PATH = os.getenv("VOSK_MODEL_PATH", "/models/vosk-model-small-ru-0.22")
-VOSK_SAMPLE_RATE_HZ = 16000
+# A 52 s voice takes 8 s on the Sound Pi, the model included.
+VOSK_TIMEOUT_S = 90.0
 
-_vosk_model = None  # lazy singleton — loading is ~1s, do it once per process
+_vosk_turn = asyncio.Lock()
 
 
 async def transcribe_voice(ogg_bytes: bytes, method: str = "yandex", language: str = "ru-RU") -> Optional[str]:
@@ -153,61 +154,6 @@ async def _ask_yandex(audio: bytes, language: str, audio_format: Dict[str, str])
         return None
 
 
-def _load_vosk_model():
-    """Load (once) and cache the local Vosk model. Returns None if unavailable.
-
-    Mirrors stt_node.py's ``initialize_vosk`` fail-fast-with-a-clear-message
-    behaviour instead of the opaque Vosk C++ "Folder does not contain model
-    files" error. Runs in a worker thread (see ``_transcribe_vosk``) since
-    loading is blocking I/O + CPU.
-    """
-    global _vosk_model
-    if _vosk_model is not None:
-        return _vosk_model
-
-    if not os.path.isdir(VOSK_MODEL_PATH):
-        logger.error(
-            'Vosk model not found at "%s" — the model lives on the HOST at '
-            "/opt/rob_box/models and reaches this container through the "
-            "/opt/rob_box/models:/models:ro bind-mount (Resource Pack, "
-            "ADR-0125). Check that the volume is mounted and that the deploy "
-            "step 'Ensure STT/TTS models' ran, or set VOSK_MODEL_PATH. "
-            "Local STT fallback unavailable.",
-            VOSK_MODEL_PATH,
-        )
-        return None
-
-    try:
-        from vosk import Model, SetLogLevel
-
-        SetLogLevel(-1)  # silence Kaldi's stderr spam
-        _vosk_model = Model(VOSK_MODEL_PATH)
-        logger.info("Vosk model loaded from %s (STT fallback ready)", VOSK_MODEL_PATH)
-        return _vosk_model
-    except Exception as e:
-        logger.error("Failed to load Vosk model from %s: %s", VOSK_MODEL_PATH, e)
-        return None
-
-
-def _recognize_vosk_sync(pcm: bytes) -> Optional[str]:
-    """Blocking Vosk recognition — run via asyncio.to_thread."""
-    model = _load_vosk_model()
-    if model is None:
-        return None
-
-    from vosk import KaldiRecognizer
-
-    recognizer = KaldiRecognizer(model, VOSK_SAMPLE_RATE_HZ)
-    recognizer.SetWords(True)
-
-    chunk_size = 4096
-    for i in range(0, len(pcm), chunk_size):
-        recognizer.AcceptWaveform(pcm[i : i + chunk_size])
-
-    result = json.loads(recognizer.FinalResult())
-    return result.get("text", "").strip() or None
-
-
 async def _transcribe_vosk(ogg_bytes: bytes) -> Optional[str]:
     """Transcribe using the local Vosk model (offline fallback).
 
@@ -225,18 +171,51 @@ async def _transcribe_vosk(ogg_bytes: bytes) -> Optional[str]:
 
 
 async def _vosk_text(pcm: bytes) -> Optional[str]:
-    """Local Vosk text of a PCM recording, None if nothing was recognized."""
-    try:
-        text = await asyncio.to_thread(_recognize_vosk_sync, pcm)
-    except Exception as e:
-        logger.error("Vosk recognition failed: %s", e)
+    """Local Vosk text of a PCM recording, None if nothing was recognized.
+
+    The model lives in a process of its own (``vosk_once``) and leaves with
+    it: kept in the bot, it cost 244 MB of the 512 the container has. One
+    voice at a time — two models would not fit.
+    """
+    if not os.path.isdir(VOSK_MODEL_PATH):
+        logger.error(
+            'Vosk model not found at "%s" — the model lives on the HOST at '
+            "/opt/rob_box/models and reaches this container through the "
+            "/opt/rob_box/models:/models:ro bind-mount (Resource Pack, "
+            "ADR-0125). Check that the volume is mounted and that the deploy "
+            "step 'Ensure STT/TTS models' ran, or set VOSK_MODEL_PATH. "
+            "Local STT fallback unavailable.",
+            VOSK_MODEL_PATH,
+        )
         return None
 
+    async with _vosk_turn:
+        child = await asyncio.create_subprocess_exec(
+            sys.executable,
+            str(Path(__file__).with_name("vosk_once.py")),
+            VOSK_MODEL_PATH,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            said, trouble = await asyncio.wait_for(child.communicate(pcm), VOSK_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            logger.error("Vosk recognition took longer than %.0f s", VOSK_TIMEOUT_S)
+            return None
+        finally:
+            if child.returncode is None:  # too long, or the bot itself is stopping
+                child.kill()
+    if child.returncode:
+        logger.error("Vosk recognition failed (%s): %s", child.returncode, trouble.decode("utf-8", "replace")[-500:])
+        return None
+
+    text = said.decode("utf-8").strip()
     if text:
         logger.info("Vosk STT (fallback): '%s'", text)
     else:
         logger.warning("Vosk STT returned empty result")
-    return text
+    return text or None
 
 
 async def _transcribe_whisper(ogg_bytes: bytes, language: str) -> Optional[str]:
