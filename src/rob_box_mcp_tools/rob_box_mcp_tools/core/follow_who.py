@@ -1,7 +1,7 @@
 """Кто из увиденных - тот, за кем едем (#7023): вокруг него стоят и ходят другие.
 
-Модуль без ROS. Человек идёт от робота, лица не видно, одежду камера не сличает - остаётся, где он и как шёл. Поэтому
-робот помнит и остальных (:class:`Other`). Кадр за кадром (:func:`recognise`):
+Модуль без ROS. Человек идёт от робота, лица не видно - остаётся, где он, как шёл и, если зрение это сказало, во что
+одет (``core.person_look``). Поэтому робот помнит и остальных (:class:`Other`). Кадр за кадром (:func:`recognise`):
 
 * у каждого, кого робот знает, в кадре не больше одного наблюдения - ближайшее к его дороге (:func:`_owners`);
 * кто виден вместе с ним - посторонний (``stranger``): за ним робот уже не поедет. Посторонний и тот, кого впервые видно
@@ -12,11 +12,14 @@
   смотреть незачем (:attr:`Around.unseen`);
 * мелькнул в проёме, там уже пусто (:attr:`Other.left`), а дальше, куда он успел бы дойти, стоит один - это тот же
   человек (:func:`_unknown`);
-* двое на равных - робот не гадает: честно потерять человека лучше, чем уехать за чужим.
+* двое на равных - робот не гадает: честно потерять человека лучше, чем уехать за чужим;
+* одет иначе - не он, где бы ни стоял; пропал, а нашёлся один одетый так же, и дойти туда он мог, - это он, даже в
+  стороне от дороги. Вида нет или он ничего не говорит - судим по дороге, как без него.
 
 Стенд 23.12.2026: человек прошёл в дверь комнаты, где стояли трое, и робот оба раза доехал до чужого. В счёте из 160
 сцен с посторонними прежний робот догнал своего в 29 и в 127 уехал за чужим, этот - в 117 и в 16, остальных честно
-потерял.
+потерял. На стенде с одеждой (``rob_box_sim.follow_crowd``, вид - с кадров настоящих прохожих, 160 сцен) без неё он
+догнал 102 и за чужим уехал 17 раз, с ней - 153 и 4: там чужой одет почти так же.
 """
 
 from __future__ import annotations
@@ -27,6 +30,7 @@ from itertools import groupby
 from typing import List, NamedTuple, Optional, Sequence, Tuple
 
 from .approach import Vec2
+from .person_look import ALIKE, UNLIKE, Clothes, Look
 
 #: Человека не видно дольше - он скрылся, с: три кадра подряд при 2 в секунду.
 HIDDEN_S = 1.6
@@ -92,13 +96,14 @@ WALKING_MPS = 0.2
 
 
 class Candidate(NamedTuple):
-    """Наблюдение-кандидат: точка в карте, время кадра, улика лица (``candidate_id``, может быть пустой) и где был
-    робот."""
+    """Наблюдение-кандидат: точка в карте, время кадра, улика лица (``candidate_id``, может быть пустой), где был робот
+    и как человек выглядит (``None`` - зрение не сказало)."""
 
     point: Vec2
     stamp: float
     candidate_id: str = ""
     eye: Optional[Vec2] = None
+    look: Optional[Look] = None
 
     @property
     def reach(self) -> float:
@@ -155,7 +160,7 @@ class Track:
     ``point`` тогда - где его искать), ``looks`` - куда ещё посмотреть, осматриваясь (первым - куда робот смотрит
     сейчас; ``None`` - ещё едет туда, где его видел), ``looked`` - куда уже посмотрел, рад, ``rounds`` - сколько раз
     после осмотра проехал дальше, ``robot`` - поза последнего сдвига робота, ``moved_at`` - когда он двигался или стоял
-    у цели. Все времена - часы тула.
+    у цели. ``clothes`` - во что он одет. Все времена - часы тула.
     """
 
     point: Vec2
@@ -173,6 +178,7 @@ class Track:
     moved_at: float = -math.inf
     steps: Tuple[Candidate, ...] = ()
     others: Tuple[Other, ...] = ()
+    clothes: Clothes = Clothes()
 
     @property
     def last(self) -> Candidate:
@@ -256,7 +262,15 @@ def advance(track: Track, candidate: Candidate, seen_at: float) -> Track:
         candidate_id=candidate.candidate_id or track.candidate_id,
         trail=trail,
         steps=steps,
+        clothes=_dressed(track, candidate),
     )
+
+
+def _dressed(track: Track, him: Candidate) -> Clothes:
+    """Во что он одет, с этим взглядом. После провала взгляд запоминается, только если одет так же: вдруг это не он."""
+    like = track.clothes.like(him.look)
+    known = like is None or like >= (UNLIKE if him.stamp - track.stamp <= NEXT_FRAME_S else ALIKE)
+    return track.clothes.seen(him.look, him.stamp) if known else track.clothes
 
 
 def _steps(steps: Tuple[Candidate, ...], candidate: Candidate) -> Tuple[Candidate, ...]:
@@ -335,6 +349,24 @@ def _same_face(track: Track, candidate: Candidate) -> bool:
     return bool(ours and theirs) and (ours.startswith(theirs) or theirs.startswith(ours))
 
 
+def _dressed_like(track: Track, other: Other) -> Optional[float]:
+    """Насколько другой одет, как он: среднее по свежим взглядам; ``None`` - не сказать."""
+    likes = [like for like in (track.clothes.like(step.look) for step in other.steps) if like is not None]
+    return sum(likes) / len(likes) if likes else None
+
+
+def _same_clothes(track: Track, other: Other) -> bool:
+    """Одет так же."""
+    like = _dressed_like(track, other)
+    return like is not None and like >= ALIKE
+
+
+def _otherwise(track: Track, other: Other) -> bool:
+    """Одет иначе."""
+    like = _dressed_like(track, other)
+    return like is not None and like < UNLIKE
+
+
 def _his(track: Track) -> Tuple[Vec2, Vec2]:
     """Где его видели последний раз и с какой скоростью и куда он шёл."""
     place, pace = _his_going(track.steps or (track.last,))
@@ -384,18 +416,34 @@ def _people(frame: Sequence[Candidate]) -> List[Candidate]:
     return people + bodies
 
 
-def _owners(track: Track, people: Sequence[Candidate], gone: bool) -> List[Optional[int]]:
-    """Чьё каждое наблюдение кадра: -1 - его, номер - одного из ``others``, ``None`` - ничьё. Ближайшие - первыми.
+def _claim(track: Track, one: Candidate, away: float, rivals: Sequence[float], alone: bool) -> Optional[float]:
+    """Насколько вернее считать наблюдение его: меньше - вернее, ``None`` - не его.
 
-    Не точно на его дороге, а рядом с другим - не его: другой там и стоит.
+    ``away`` - насколько оно в стороне от его дороги, ``rivals`` - от мест и дорог других. Не точно на его дороге, а
+    рядом с другим - не его: другой там и стоит. Одет так же - скорее его, иначе - не его; но в следующем же кадре там,
+    где его ждали, - он, каким бы ни вышел: если в кадре один (``alone``) или с ним ещё не знакомы.
     """
+    like = track.clothes.like(one.look)
+    if like is not None and like >= ALIKE:
+        return away - ROAD_M
+    expected = one.stamp - track.stamp <= NEXT_FRAME_S and (alone or not track.clothes.known)
+    if like is not None and like < UNLIKE and not expected:
+        return None
+    if away > 0.5 * ROAD_M and rivals and min(rivals) - away < CLEARLY_M:
+        return None
+    return away
+
+
+def _owners(track: Track, people: Sequence[Candidate], gone: bool) -> List[Optional[int]]:
+    """Чьё каждое наблюдение кадра: -1 - его, номер - одного из ``others``, ``None`` - ничьё. Ближайшие - первыми."""
     pairs = []
     for index, one in enumerate(people):
-        roads = [_off_his_road(track, one, gone), *(_off_road(other, one) for other in track.others)]
-        rivals = [distance for distance in roads[1:] if distance is not None]
-        if roads[0] is not None and roads[0] > 0.5 * ROAD_M and rivals and min(rivals) - roads[0] < CLEARLY_M:
-            roads[0] = None
-        pairs += [(distance, index, owner) for owner, distance in enumerate(roads, -1) if distance is not None]
+        away, theirs = _off_his_road(track, one, gone), [_off_road(other, one) for other in track.others]
+        if away is not None:
+            rivals = [distance for distance in theirs if distance is not None]
+            away = _claim(track, one, away, rivals, alone=len(people) == 1)
+        claims = enumerate((away, *theirs), -1)
+        pairs += [(distance, index, owner) for owner, distance in claims if distance is not None]
     owners: List[Optional[int]] = [None] * len(people)
     for _distance, index, owner in sorted(pairs):
         if owners[index] is None and owner not in owners:
@@ -425,7 +473,8 @@ def _met(track: Track, other: Other, one: Candidate) -> Other:
         return other
     other = replace(other, came=came)
     if other.walks and dot(minus(other.first.point, track.last.point), came) <= 0.0:
-        return replace(other, stranger=other.stranger or _off_his_way(track, other) > ROAD_M)
+        aside_of_him = _off_his_way(track, other) > ROAD_M and not _same_clothes(track, other)
+        return replace(other, stranger=other.stranger or aside_of_him)
     return other
 
 
@@ -444,14 +493,15 @@ def _kept(others: Sequence[Other], stamp: float) -> Tuple[Other, ...]:
 
 
 def _found(track: Track, him: Candidate, now: float) -> Track:
-    """Он в кадре - остальные посторонние. Кроме мелькнувших и тех, кто стоит на его месте: это был он."""
+    """Он в кадре - остальные посторонние. Кроме мелькнувших и тех, кто стоит на его месте, если одеты не иначе: это
+    был он."""
     others = []
     for other in track.others:
         if other.last.stamp == him.stamp:
             his = math.dist(other.last.point, him.point) < SAME_M
         else:
             his = other.times == 1 or _off_road(other, him) is not None
-        if other.stranger or not his:
+        if other.stranger or not his or _otherwise(track, other):
             others.append(replace(other, stranger=True))
     return advance(replace(track, others=tuple(others)), him, now)
 
@@ -469,9 +519,11 @@ class Unknown(NamedTuple):
 
 
 def _unknown(track: Track, turned: Optional[float]) -> List[Unknown]:
-    """Незнакомцы. Где видели одного, уже пусто, а дойти оттуда мог только один другой - это один человек."""
+    """Незнакомцы, кроме одетых иначе. Где видели одного, уже пусто, а дойти оттуда мог только один другой - это один
+    человек."""
     paths: List[List[Other]] = []
-    for one in sorted((one for one in track.others if not one.stranger), key=lambda one: -one.last.stamp):
+    maybe = (one for one in track.others if not one.stranger and not _otherwise(track, one))
+    for one in sorted(maybe, key=lambda one: -one.last.stamp):
         later = [path for path in paths if _went_on(one, path[-1])]
         if one.left and len(later) == 1:
             later[0].append(one)
@@ -553,6 +605,9 @@ def _again(track: Track, around: Around) -> Optional[Other]:
         for one in (_unknown(track, around.turned) if around.gone else [])
         if one.other.times > 1 or newest - one.other.last.stamp <= GLIMPSE_KEEP_S
     ]
+    same = [one.other for one in unknown if one.other.times > 1 and _same_clothes(track, one.other)]
+    if len(same) == 1:
+        return same[0]
     best = _nearest(unknown)
     him = _on_his_road(track, unknown, clear=best is not None)
     return _aside_of_road(track, best, around.unseen) if him is None and best is not None else him
@@ -600,10 +655,13 @@ def _joined(track: Track, him: Other, now: float) -> Track:
 
 
 def glimpsed(track: Track) -> Optional[Vec2]:
-    """Где мелькнул незнакомец, которого робот не рассмотрел: ближайший к его дороге. Может быть, это он."""
+    """Где мелькнул незнакомец, которого робот не рассмотрел: ближайший к его дороге, а одет так же - и вдали от неё.
+    Может быть, это он."""
     unclear = tuple(other for other in track.others if not other.watched or other.came is None or other.left)
-    unseen = [one for one in _unknown(replace(track, others=unclear), None) if one.away <= ASIDE_MAX_M]
-    return min(unseen, key=lambda one: one.away).other.last.point if unseen else None
+    unseen = _unknown(replace(track, others=unclear), None)
+    same = [one for one in unseen if one.away <= FAR_ASIDE_M and _same_clothes(track, one.other)]
+    near = same or [one for one in unseen if one.away <= ASIDE_MAX_M]
+    return min(near, key=lambda one: one.away).other.last.point if near else None
 
 
 def recognise(
