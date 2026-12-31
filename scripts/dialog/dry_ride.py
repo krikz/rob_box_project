@@ -9,7 +9,7 @@
 Настоящие здесь ход, системный промпт, модель, вереница и её сопровождение (сухой стенд ``dry_stand.py``). Выдуманы езда
 - по часам, четверть метра в секунду, новая цель вытесняет прежнюю, как у Nav2, - и речь: начало и конец реплики приходят
 по длине текста. На остановке перед роботом стоит один человек. Идёт в настоящем времени: паузы, «ещё метров 15» и окна
-ответа - как на роботе; сцены идут разом, все вместе - около пяти минут и сотни вызовов модели.
+ответа - как на роботе. Сцены идут по :data:`TOGETHER` разом: все вместе - четверть часа и три сотни вызовов модели.
 
 Зачем: тесты с заготовками ответов не видят, что модель сделает со словами человека посреди маршрута. 27.12.2026 этот
 стенд показал десяток поломок: на «не надо туда ехать» робот отвечал «Понял, не поеду» - и ехал, «сто первую пропускаю» -
@@ -17,7 +17,8 @@
 
 Сцена - слова человека по времени: секунда от начала, ``"talk"`` - как только на остановке открылось окно ответа, или
 ``"talk+15"`` - через 15 с после этого. У сцены есть проверка: куда робот поехал или приехал. Не сошлось - строка «✗» и
-код возврата 1. Ключи - как у консоли (``scripts/dialogue/.env``).
+код возврата 1. Модель не ответила - строка «?»: такая сцена не о роботе, её играют ещё раз. Ключи - как у консоли
+(``scripts/dialogue/.env``).
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ import argparse
 import asyncio
 import itertools
 import json
+import os
 import shutil
 import sys
 import time
@@ -39,6 +41,7 @@ import dry_marathon as dm  # noqa: E402
 from dry_stand import DryStand, LiveClock, ToolResult, new_workdir  # noqa: E402
 from env_files import load_env_files  # noqa: E402
 from rob_box_dialog import knowledge as kn  # noqa: E402
+from rob_box_dialog import phrases  # noqa: E402
 from rob_box_dialog.address import ASK_REPLY, Addressed, NotAddressed, decide_in_session, heard_from  # noqa: E402
 from rob_box_dialog.later import Later  # noqa: E402
 from rob_box_dialog.later_events import LEFT, LEFT_S  # noqa: E402
@@ -67,6 +70,11 @@ SPEECH_START_S = 0.8
 REPLY_AFTER_S = 1.5
 #: Сцена не может идти дольше: маршрут застрял.
 SCENE_MAX_S = 380.0
+#: Сколько сцен идёт разом. Подписка модели держит и частоту вопросов: 31.12.2026 пятьдесят шесть сцен сразу получили
+#: 26 отказов «Token Plan rate limit reached», и пятнадцать не сошлись; по пять разом сошлись все.
+TOGETHER = 8
+#: Этим робот отвечает, когда модель промолчала или отказала.
+NO_ANSWER = phrases.text(kn.PROVIDER_FAILED_PHRASE, provider="").strip()
 #: Кто стоит перед роботом на остановке - ответ ``get_perception_context``.
 ONE_PERSON: Mapping[str, Any] = {"faces": [], "people": [{"face_px": 62, "distance_m": 1.4}], "people_count": 1,
                                  "objects": [], "summary": "один человек стоит перед роботом"}
@@ -555,7 +563,12 @@ async def run_scene(scene: Scene, providers: Sequence[str]) -> Tuple[Ride, List[
     finally:
         stand.close()
         shutil.rmtree(workdir, ignore_errors=True)
-    return ride, wrong
+    return ride, blame_the_model(ride, wrong)
+
+
+def blame_the_model(ride: Ride, wrong: List[str]) -> List[str]:
+    """Не сошлось, а модель по дороге не ответила: о роботе это ничего не говорит."""
+    return ["? модель не ответила"] if wrong and any(NO_ANSWER in text for text in ride.said) else wrong
 
 
 def own_scene(lines: Sequence[str]) -> Scene:
@@ -567,15 +580,24 @@ def own_scene(lines: Sequence[str]) -> Scene:
     return Scene("своя", tuple(said))
 
 
-async def run(scenes: Mapping[str, Scene], providers: Sequence[str]) -> int:
-    results = await asyncio.gather(*(run_scene(scene, providers) for scene in scenes.values()))
-    failed = 0
+async def run(scenes: Mapping[str, Scene], providers: Sequence[str], together: int = TOGETHER) -> int:
+    places = asyncio.Semaphore(together)
+
+    async def in_turn(scene: Scene) -> Tuple[Ride, List[str]]:
+        async with places:
+            return await run_scene(scene, providers)
+
+    results = await asyncio.gather(*(in_turn(scene) for scene in scenes.values()))
+    failed, silent = [], []
     for (name, scene), (ride, wrong) in zip(scenes.items(), results):
         print(f"\n== {name}: {scene.title}")
         print("\n".join(ride.lines + wrong))
-        failed += bool(wrong)
-    print(f"\nсцен {len(scenes)}, не сошлось {failed}")
-    return 1 if failed else 0
+        if wrong:
+            (silent if wrong[0].startswith("?") else failed).append(name)
+    print(f"\nсцен {len(scenes)}, не сошлось {len(failed)}{': ' if failed else ''}{' '.join(failed)}")
+    if silent:
+        print(f"модель не ответила, сыграть ещё раз: {' '.join(silent)}")
+    return 1 if failed or silent else 0
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -585,6 +607,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--providers", default="deepseek", help="цепочка LLM (как llm_providers dialog_node)")
     ap.add_argument("--list", action="store_true", help="только перечень сцен")
     ap.add_argument("--times", type=int, default=1, help="сколько раз играть каждую сцену")
+    ap.add_argument("--together", type=int, default=TOGETHER, help="сколько сцен идёт разом (по умолчанию %(default)s)")
     args = ap.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
     if args.list:
@@ -595,10 +618,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if unknown:
         ap.error(f"нет сцен {unknown}; есть {list(SCENES)}")
     load_env_files([REPO / "scripts" / "dialogue" / ".env", REPO / ".env"])
+    os.environ.setdefault("ROBOT_LLM_VERBOSE", "0")  # запросы к модели целиком - полмегабайта поверх лент сцен
     scenes = {"своя": own_scene(args.say)} if args.say else {name: SCENES[name] for name in args.scenes or SCENES}
     if args.times > 1:
         scenes = {f"{name}#{n + 1}": scene for name, scene in scenes.items() for n in range(args.times)}
-    return asyncio.run(run(scenes, [p.strip() for p in args.providers.split(",") if p.strip()]))
+    return asyncio.run(run(scenes, [p.strip() for p in args.providers.split(",") if p.strip()], args.together))
 
 
 if __name__ == "__main__":
