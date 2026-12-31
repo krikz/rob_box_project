@@ -209,6 +209,22 @@ def test_the_plug_is_watched_by_the_tool_itself(module):
 
 
 @pytest.mark.unit
+def test_the_bark_is_waited_for_only_while_the_ear_is_on(module):
+    """«Когда залает собака, скажи»: ухо выключено - честный отказ, а не обещание, которого робот не сдержит."""
+    node, on = _Node(), [False]
+    tool = module.LaterTool(node, hears=lambda: on[0])
+    tool.listen()
+    bark = {"do": "remind", "when": "когда залает собака", "what": "сказать", "chat": "telegram:7"}
+    reply = tool.execute(**bark)
+    assert (reply.success, reply.error) == (False, "later_deaf") and reply.message.startswith("Звуков я сейчас не различаю")
+    on[0] = True
+    assert tool.execute(**bark).message == "Когда залает собака, напишу сюда."
+    node.heard[meet_watch.TOPIC](Seen("*bark", (), 600.0, 0.0).wire())
+    [due] = [heard(line) for line in node.topics[later_turns.TOPIC].sent]
+    assert (due.chat, due.say) == ("telegram:7", "Слышу лай. Сообщаю, как просили.")
+
+
+@pytest.mark.unit
 def test_a_refusal_is_a_phrase_not_an_error(robot):
     _, tool = robot
     reply = tool.execute(do="act", when="когда Маша уснёт", what="выключи музыку", promise="выключу музыку")

@@ -37,9 +37,10 @@ from rob_box_dialog.later import Due, Later  # noqa: E402
 from rob_box_dialog_host import meet_watch  # noqa: E402
 from rob_box_dialog_host.command_bridge import CommandResponse, for_turn  # noqa: E402
 from rob_box_llm.provider import ToolResult  # noqa: E402
+from rob_box_nav_common import heard_status, sound_event  # noqa: E402
 from rob_box_voice import dialog_node as dn  # noqa: E402
 from rob_box_voice.core import dialog_v2_parity as parity  # noqa: E402
-from rob_box_voice.core import registry_feeds  # noqa: E402
+from rob_box_voice.core import registry_feeds, sound_alarm  # noqa: E402
 
 KETTLE = Due("remind", "выключить чайник", "Напоминаю: выключить чайник.")
 JOKE = Due("act", "расскажи анекдот", asked_at="19:40")
@@ -182,7 +183,7 @@ def test_the_model_knows_what_is_planned(robot):
 
 def _waits_for(node, when):
     """В списке владельца - дело до встречи: диалог узнаёт о нём темой."""
-    book = Later("", tell=lambda deeds: registry_feeds.feeder(node._later_plan)(types.SimpleNamespace(data=deeds)))
+    book = Later("", tell=lambda deeds: registry_feeds.feeder(node._later_plan)(types.SimpleNamespace(data=deeds)), hears=lambda: True)
     book.call({"do": "remind", "when": when, "what": "ужин в холодильнике"})
 
 
@@ -215,6 +216,48 @@ def test_the_cat_that_is_waited_for_is_told_to_the_owner(robot):
     for thing in ("chair", "cat", "chair", "cat", "cat"):
         _sees(node, event_type="object", class_name=thing)
     assert [seen["name"] for seen in _met(node)] == ["*cat"]
+
+
+def _hears(node, *sounds):
+    """Что ухо услышало за пять секунд: тема, которую слушает диалог."""
+    parity.meet_feed.on_heard(node._meets, heard_status.payload(heard_status.HeardStatus(1.0, 5.0, -50.0, True, (1.0,), sounds)))
+
+
+def test_the_bark_that_is_waited_for_is_told_to_the_owner(robot):
+    """«Когда залает собака, скажи»: лай называет ухо; воду, которой никто не ждёт, тул пропустит сам - ему скажут и о ней."""
+    node = robot()
+    _hears(node, "bark")
+    assert _met(node) == [], "никто ничего не ждёт"
+    _waits_for(node, "когда замяукает кошка")
+    _hears(node)
+    _hears(node, "meow")
+    assert "*meow" in [seen["name"] for seen in _met(node)]
+
+
+def test_the_knock_comes_at_once(robot):
+    """Стук, стекло и плач ждать пять секунд не могут: у них своя тема."""
+    node = robot()
+    _waits_for(node, "когда постучат")
+    for line in ("", "не JSON", sound_event.payload(sound_event.SoundEvent(1.0, "knock", 0.7))):
+        parity.meet_feed.on_sound(node._meets, line)
+    assert [seen["name"] for seen in _met(node)] == ["*knock"]
+
+
+def test_a_long_beep_is_told_without_being_asked(robot, monkeypatch):
+    """Датчик дыма: вслух - просьбой владельцу речи, хозяину - темой бота. Просить об этом робота никто не должен."""
+    said = []
+    monkeypatch.setattr(parity.meet_feed.speech_client, "say", lambda node, utterance, agent: said.append((utterance.text, agent)))
+    node = robot()
+    clock = [100.0]
+    monkeypatch.setattr(parity.meet_feed.time, "monotonic", lambda: clock[0])
+    warns = parity.meet_feed._warner(node, node.create_publisher(None, sound_alarm.TOPIC, 10))
+    beep = heard_status.payload(heard_status.HeardStatus(1.0, 5.0, -40.0, True, (1.0,), ("alarm",)))
+    for _ in range(8):
+        parity.meet_feed.on_heard(node._meets, beep, warns)
+        clock[0] += 5
+    parity.meet_feed.on_heard(node._meets, "не JSON", warns)
+    [notice] = _published(node, sound_alarm.TOPIC)
+    assert "датчик ли дыма" in notice.data and said == [(sound_alarm.RULES["alarm"].notice.spoken, "system")]
 
 
 def _empty_room(node, absent="person"):

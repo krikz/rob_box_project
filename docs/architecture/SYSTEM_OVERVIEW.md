@@ -284,6 +284,7 @@ map ──(rtabmap)──► icp_odom ──(odom_tf_ahead)──► odom ──
 | `/rtabmap/map` | Карта | `rtabmap` | `nav2`, консоль |
 | `/battery_state` | Напряжение и заряд | `perception` | лицо, инструменты диалога, консоль |
 | `/battery/notice` | «Батарея садится» хозяину в чат | `perception` | бот Telegram |
+| `/audio/notice` | «Что-то пищит и не умолкает», «разбилось стекло, а рядом никого» хозяину в чат | `dialog_node` в `voice-assistant` | бот Telegram |
 | `/camera/camera/color/image_raw` | Цветной кадр OAK-D | `oak-d` | `vision-hailo`, `vision-face` |
 | `/detections` | Метки в кадре OAK-D | `oak-d` | `rtabmap`, `perception` |
 | `/vision/hailo/events` | События: предмет, человек, лицо | `vision-hailo`, `vision-face` | `perception`, лицо, консоль |
@@ -294,7 +295,7 @@ map ──(rtabmap)──► icp_odom ──(odom_tf_ahead)──► odom ──
 | `/navigation/trip_left` | Поездка началась и сколько метров пути осталось | `mcp_server` в `voice-assistant` | `dialog_node` в `voice-assistant` |
 | `/dialog/later` | Подошёл срок дела на потом: таймер, напоминание, отложенная просьба ([ADR-0182](../adr/0182-later-deeds.md)) | `mcp_server` в `voice-assistant` | `dialog_node` в `voice-assistant` |
 | `/dialog/later/list` | Всё, что запланировано на потом | `mcp_server` в `voice-assistant` | `dialog_node` в `voice-assistant` |
-| `/dialog/met` | Кто рядом с роботом, пока он ждёт встречи: «когда придёт Маша…» | `dialog_node` в `voice-assistant` | `mcp_server` в `voice-assistant` |
+| `/dialog/met` | Кто рядом с роботом и что прозвучало, пока он этого ждёт: «когда придёт Маша…», «когда залает собака…» | `dialog_node` в `voice-assistant` | `mcp_server` в `voice-assistant` |
 | `/perception/context_update` | Сводка обстановки для диалога | `perception` | `mcp_server` в `voice-assistant` |
 | `/sensors/data` | Показания платы датчиков, JSON раз в секунду | `sensor-bridge` | — |
 | `/tof/points` | Низкие препятствия от дальномеров у пола; пока выключены | `sensor-bridge` | `nav2`, `proximity-guard` |

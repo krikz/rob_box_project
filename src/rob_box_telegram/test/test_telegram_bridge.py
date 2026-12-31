@@ -559,7 +559,8 @@ class TestTelegramBridge(unittest.IsolatedAsyncioTestCase):
 
     def test_the_robot_writes_about_its_troubles_to_the_owner(self) -> None:
         """#5396: разговора при этом нет - адрес чата из окружения, того же, что у сторожа здоровья."""
-        troubles = {"/battery/notice": "🔋 Батарея садится.", "/hub/notice": "💧 Внутри робота вода."}
+        troubles = {"/battery/notice": "🔋 Батарея садится.", "/hub/notice": "💧 Внутри робота вода.",
+                    "/audio/notice": "🔔 Кажется, разбилось стекло."}
         for topic, words in troubles.items():
             with self.subTest(topic):
                 loop, queue = MagicMock(), MagicMock()

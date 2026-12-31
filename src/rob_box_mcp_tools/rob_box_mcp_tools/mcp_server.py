@@ -44,6 +44,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from rob_box_music import knowledge as music_kn
 from rob_box_music.diversity import MusicHistory
+from rob_box_nav_common import heard_status
 
 from rob_box_dialog_host.music_player_state import (
     MUSIC_CODE_TOPIC,
@@ -404,8 +405,8 @@ def _stage_backing(request: RequestMusicTool, mood: str) -> Dict[str, Any]:
 
 def _attach_later(node: Any) -> Any:
     """ADR-0182 - ``later``: таймер, напоминание, «через пять минут поезжай в столовую», «когда придёт Маша, передай ей…». Раз в
-    секунду тул смотрит, чей срок подошёл, и отдаёт дело диалогу; кто пришёл, говорит ему диалог. На проводе ли робот - по напряжению
-    тула батареи, играет ли музыка - по деке плеера; батарея молчит или деки нет - ``None``, не известно."""
+    секунду тул смотрит, чей срок подошёл, и отдаёт дело диалогу; кто пришёл и что прозвучало, говорит ему диалог. На проводе ли робот -
+    по напряжению тула батареи, играет ли музыка - по деке плеера; батарея молчит или деки нет - ``None``, не известно."""
 
     def charging() -> Optional[bool]:
         volts = node.battery_tool.volts
@@ -415,7 +416,11 @@ def _attach_later(node: Any) -> Any:
         owner = getattr(node, "_player_owner", None)
         return None if owner is None else owner.is_playing()
 
-    later = LaterTool(node, str(node.get_parameter("later_file").value or ""), charging=charging, playing=playing)
+    def hears() -> bool:
+        return node.count_publishers(heard_status.TOPIC) > 0  # ухо включено (EAR_ENABLED) - у темы есть издатель
+
+    path = str(node.get_parameter("later_file").value or "")
+    later = LaterTool(node, path, charging=charging, playing=playing, hears=hears)
     node.registry.register(later)
     node.create_timer(later.tick_s, later.tick)
     later.listen()
