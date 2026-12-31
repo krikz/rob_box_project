@@ -1,0 +1,93 @@
+"""Что звучит вокруг (``core/sound_tags.py``): кому из звуков верим и с какого раза."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from rob_box_voice.core import sound_tags as st
+
+LABELS = [label for kind in st.SOUNDS.values() for label in kind.labels] + ["Speech", 'Music, "live"']
+SILENCE = np.zeros(int(st.RATE * st.SECONDS), np.float32)
+
+
+class _Model:
+    """Модель на столе: ``hears`` - имя звука и уверенность."""
+
+    def __init__(self) -> None:
+        self.hears, self.asked = {}, []
+
+    def create_stream(self):
+        return SimpleNamespace(
+            accept_waveform=lambda rate, samples: self.asked.append((rate, samples.dtype, len(samples)))
+        )
+
+    def compute(self, _stream, top_k: int) -> list:
+        assert top_k == len(LABELS)  # иначе тихий, но нужный звук не попал бы в ответ
+        return [SimpleNamespace(index=LABELS.index(name), prob=sure) for name, sure in self.hears.items()]
+
+
+@pytest.fixture
+def ear(tmp_path):
+    rows = "".join(
+        f'{number},/m/{number},"{name.replace(chr(34), chr(34) * 2)}"\n' for number, name in enumerate(LABELS)
+    )
+    (tmp_path / st.LABELS).write_text("index,mid,display_name\n" + rows, encoding="utf-8")
+    model = _Model()
+    tags = st.SoundTags(tmp_path, open_model=lambda folder: model)
+
+    def hear(**_none) -> list:
+        return [(sound.name, sound.sure) for sound in tags(SILENCE)]
+
+    return SimpleNamespace(model=model, tags=tags, hear=hear)
+
+
+def test_quiet_room_is_quiet(ear):
+    ear.model.hears = {"Speech": 0.9, "Bark": 0.05}
+    assert ear.hear() == []
+    assert ear.model.asked == [(16000, np.float32, 48000)]
+
+
+def test_the_surest_comes_first_with_its_band(ear):
+    ear.model.hears = {"Bark": 0.6, "Dog": 0.7, "Shatter": 0.8, "Screaming": 0.1}
+    glass, bark = ear.tags(SILENCE)
+    assert (glass.name, glass.sure, bark.name, bark.sure) == ("glass", 0.8, "bark", 0.7)
+    assert glass.band == st.SOUNDS["glass"].band  # Кортику: искать, откуда звук, по этим частотам
+
+
+def test_a_beep_is_believed_when_it_goes_on(ear):
+    """Микроволновка пискнула и замолчала, а датчик дыма пищит, пока не выключат."""
+    ear.model.hears = {"Beep, bleep": 0.5}
+    assert ear.hear() == []
+    ear.model.hears = {}
+    assert ear.hear() == []
+    ear.model.hears = {"Smoke detector, smoke alarm": 0.3}
+    assert ear.hear() == []
+    ear.model.hears = {"Alarm": 0.2}
+    assert ear.hear() == [("alarm", 0.2)] and ear.hear() == [("alarm", 0.2)]
+
+
+def test_a_glass_breaks_once(ear):
+    ear.model.hears = {"Glass": 0.4}
+    assert ear.hear() == [("glass", 0.4)]
+
+
+def test_unknown_name_is_told_at_once(tmp_path):
+    (tmp_path / st.LABELS).write_text("index,mid,display_name\n0,/m/0,Speech\n", encoding="utf-8")
+    with pytest.raises(KeyError):
+        st.SoundTags(tmp_path, open_model=lambda folder: _Model())
+
+
+@pytest.mark.parametrize("name", [st.WEIGHTS, st.LABELS])
+def test_without_files_it_says_which_one(tmp_path, name):
+    for other in {st.WEIGHTS, st.LABELS} - {name}:
+        (tmp_path / other).write_text("", encoding="utf-8")
+    with pytest.raises(FileNotFoundError, match=name):
+        st.SoundTags(tmp_path)
+
+
+def test_bands_and_borders_make_sense():
+    for name, kind in st.SOUNDS.items():
+        low, high = kind.band
+        assert 0 < low < high < st.RATE / 2 and 0.05 <= kind.border <= 0.5 and kind.times in (1, 2), name
+        assert len(set(kind.labels)) == len(kind.labels)
