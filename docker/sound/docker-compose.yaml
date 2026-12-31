@@ -236,6 +236,8 @@ services:
       # Executor spin diagnostics (mcp_server): logs wakeups + ready-entity distribution every ~10s.
       # 1 = on (diagnosing idle CPU spin); 0 = off.
       - MCP_SPIN_DIAG=${MCP_SPIN_DIAG:-0}
+      # Ухо (#7608): true - узел ear_node говорит, откуда и насколько громко звучит вокруг; включать - в .env рядом.
+      - EAR_ENABLED=${EAR_ENABLED:-false}
       # /mcp/execute sender authentication (see rob_box_mcp_tools/mcp_auth.py).
       # dialogue_node and mcp_server run in THIS container, so they share the
       # secret through a file on the /data volume — created automatically on

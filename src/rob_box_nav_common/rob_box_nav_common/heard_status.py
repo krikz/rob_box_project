@@ -1,0 +1,60 @@
+"""Услышанное на шине (#7608): тема, формат, разбор.
+
+Издаёт ``ear_node`` на Sound Pi (``rob_box_voice``) раз в несколько секунд, пока тему слушают. Читает журнал звуков
+(``rob_box_mcp_tools.sounds_runner``) на той же плате. Сообщение - ``std_msgs/String`` с JSON::
+
+    {"v": 1, "t": 1797957123.5, "s": 4.0, "dba": -61.2, "own": true, "angles": [0.0055, …]}
+
+``t`` - когда кончился отрезок, часы Sound Pi; ``s`` - сколько он длился; ``dba`` - громкость относительно полной шкалы
+микрофона, меньше нуля; ``own`` - вычтен ли шум самого робота: пока он не узнан, ровный звук не ищется; ``angles`` -
+вероятность каждого угла в осях платы микрофонов (``mic_array_link``), против часовой от её оси X, сумма около единицы.
+
+Звука в сообщении нет и быть не может: по этим числам слов не восстановить.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from typing import Any, NamedTuple, Optional, Tuple
+
+TOPIC = "/audio/heard"
+VERSION = 1
+
+
+class HeardStatus(NamedTuple):
+    """Что услышано за один отрезок."""
+
+    ended: float
+    seconds: float
+    level_dba: float
+    own_known: bool
+    angles: Tuple[float, ...]
+
+
+def payload(status: HeardStatus) -> str:
+    """Текст сообщения темы."""
+    body = {
+        "v": VERSION,
+        "t": round(status.ended, 3),
+        "s": round(status.seconds, 2),
+        "dba": round(status.level_dba, 1),
+        "own": bool(status.own_known),
+        "angles": [round(float(share), 5) for share in status.angles],
+    }
+    return json.dumps(body)
+
+
+def parse(text: Any) -> Optional[HeardStatus]:
+    """Услышанное из сообщения темы. Не JSON, чужая версия или не числа - ``None``."""
+    try:
+        data = json.loads(text)
+        if data["v"] != VERSION:
+            return None
+        angles = tuple(float(share) for share in data["angles"])
+        status = HeardStatus(float(data["t"]), float(data["s"]), float(data["dba"]), bool(data["own"]), angles)
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not angles or not all(math.isfinite(value) for value in (*status[:3], *angles)):
+        return None
+    return status

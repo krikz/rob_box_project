@@ -62,6 +62,8 @@ setup(
             # Phase 5: Command Recognition
             'command_node = rob_box_voice.command_node:main',
             'speaker_id_node = rob_box_voice.speaker_id_node:main',
+            # Откуда и насколько громко звучит вокруг (#7608)
+            'ear_node = rob_box_voice.ear_node:main',
             # Utilities
             'configure_respeaker_aec = scripts.configure_respeaker_aec:main',
         ],

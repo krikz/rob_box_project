@@ -1,0 +1,108 @@
+"""Ухо: отрезок копится, сам робот не в счёт, а свой шум он узнаёт по тихим минутам и помнит после перезапуска."""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pytest
+
+from rob_box_voice.core import sound_direction as sd
+from rob_box_voice.core.ear import CHANNELS, NEED_QUIET, SECONDS, Ear, QuietBook
+from rob_box_voice.core.sound_direction import RATE
+
+CHUNK = 4096
+START = 1000.0
+
+
+def from_side(turn, samples, loud, seed):
+    """Ровный шум издалека под углом ``turn`` к плате, без комнаты: ``[отсчёты, 4]``."""
+    spectrum = np.fft.rfft(np.random.default_rng(seed).normal(0, 1, samples))
+    freqs = np.fft.rfftfreq(samples, 1 / RATE)
+    toward = np.array([math.cos(turn), math.sin(turn)])
+    late = [-(toward @ np.array(place)) / sd.SOUND_M_S for place in sd.MICROPHONES]
+    ears = np.array([np.fft.irfft(spectrum * np.exp(-2j * math.pi * freqs * delay), samples) for delay in late]).T
+    return ears / ears.std() * loud
+
+
+def pour(ear, sound, at=START, playing=0.0):
+    """Отдать звук уху кусками темы; вернуть время конца."""
+    samples = len(sound)
+    whole = np.zeros((samples, CHANNELS), np.int16)
+    whole[:, :4] = np.clip(sound * 32767, -32767, 32767)
+    whole[:, 4] = playing * 32767 * np.sin(np.arange(samples))
+    for begin in range(0, samples, CHUNK):
+        ear.take(at + begin / RATE, whole[begin : begin + CHUNK].tobytes())
+    return at + samples / RATE
+
+
+def hiss(seconds, loud, seed):
+    return np.random.default_rng(seed).normal(0, loud, (int(seconds * RATE), 4))
+
+
+def test_a_clip_is_answered_once_and_only_when_it_is_whole():
+    ear = Ear(QuietBook())
+    pour(ear, hiss(2.0, 0.01, 1))
+    assert ear.listen() is None
+    ended = pour(ear, hiss(SECONDS, 0.01, 2), at=START + 2.0)
+    status = ear.listen()
+    assert status.ended == pytest.approx(ended, abs=1e-3)
+    assert status.level_dba == pytest.approx(-41.0, abs=2.0)
+    assert ear.listen() is None, "второй раз тот же отрезок не считаем"
+
+
+def test_a_lost_chunk_starts_the_clip_anew():
+    ear = Ear(QuietBook())
+    pour(ear, hiss(3.0, 0.01, 1))
+    pour(ear, hiss(3.0, 0.01, 2), at=START + 5.0)
+    assert ear.listen() is None
+
+
+def test_the_robots_own_voice_is_not_a_sound_around():
+    ear = Ear(QuietBook())
+    pour(ear, hiss(SECONDS, 0.1, 1), playing=0.2)
+    assert ear.listen() is None
+
+
+def test_the_robot_learns_its_own_noise_and_then_hears_a_steady_sound(tmp_path):
+    """Вентилятор справа и тише собственного лидара: пока себя не знает - молчит о нём, узнал - слышит."""
+    side = math.radians(120.0)
+    lidar = 0.01
+    ear = Ear(QuietBook(tmp_path / "own.npz"))
+    at = START
+    samples = int(SECONDS * RATE)
+    assert_heard = []
+    for night in range(NEED_QUIET + 5):
+        at = pour(ear, from_side(0.0, samples, lidar, night), at)
+        assert_heard.append(ear.listen().own_known)
+    assert assert_heard[:NEED_QUIET] == [False] * NEED_QUIET and assert_heard[-1]
+
+    def fan(ear, at):
+        both = from_side(0.0, samples, lidar, 99) + from_side(side, samples, lidar, 100)
+        pour(ear, both, at)
+        return ear.listen()
+
+    heard = fan(ear, at)
+    turn = heard.angles.index(max(heard.angles)) * 360.0 / len(heard.angles)
+    assert turn == pytest.approx(120.0, abs=6.0)
+    again = fan(Ear(QuietBook(tmp_path / "own.npz")), at)
+    assert again.own_known, "после перезапуска себя помнит"
+
+
+def test_a_loud_day_does_not_become_the_robots_own_noise():
+    book = QuietBook()
+    for number in range(12):
+        clip = hiss(SECONDS, 0.001, number).astype(np.float32)
+        book.add(clip, sd.heard(clip).level_dba, START + number)
+    quiet = book.own().power.sum()
+    loud = hiss(SECONDS, 0.1, 50).astype(np.float32)
+    book.add(loud, sd.heard(loud).level_dba, START + 60.0)
+    assert book.own().power.sum() == pytest.approx(quiet)
+
+
+def test_a_broken_book_is_learned_anew(tmp_path):
+    path = tmp_path / "own.npz"
+    path.write_bytes(b"not a book")
+    said = []
+    assert QuietBook(path, said.append).own() is None
+    assert any("заново" in line for line in said)
