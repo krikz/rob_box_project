@@ -36,6 +36,7 @@ import { createDesktopWalk, type WalkPose } from "./input/desktop_walk";
 import { bridgeHotkey } from "./input/bridge_hotkeys";
 import { createXrTeleop, pollXrInput } from "./input/xr_teleop";
 import { armedCue, playHaptic, refusalCue, type HapticCue } from "./input/xr_haptics";
+import { createHeadSender, headTurn } from "./input/head_pose";
 import {
   AUTOPILOT_NOTE,
   AUTOPILOT_TOAST,
@@ -3164,8 +3165,10 @@ export function bootstrap(opts: BootstrapOptions): {
   const inputGuards = {
     teleop: createLoopGuard("руль и кнопки", guardOptions),
     navAim: createLoopGuard("прицел цели", guardOptions),
-    pointer: createLoopGuard("луч указателя", guardOptions)
+    pointer: createLoopGuard("луч указателя", guardOptions),
+    head: createLoopGuard("поворот головы", guardOptions)
   };
+  const sendHead = createHeadSender(sendCmd);
 
   function teleopLoop(): void {
     requestAnimationFrame(teleopLoop);
@@ -3226,6 +3229,11 @@ export function bootstrap(opts: BootstrapOptions): {
         inputGuards.pointer.run(() =>
           bridge.updatePointer(refSpace ? xrPointer.ray(frame, refSpace, xrInputSources) : null)
         );
+        // Глаза робота смотрят туда, куда повёрнута голова.
+        inputGuards.head.run(() => {
+          const viewer = refSpace ? frame.getViewerPose(refSpace) : null;
+          if (viewer) sendHead(headTurn(viewer.transform.orientation), performance.now());
+        });
       };
       xrRafId = session.requestAnimationFrame(xrFrame);
     } catch (err) {

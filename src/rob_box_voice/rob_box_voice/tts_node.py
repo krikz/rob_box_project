@@ -90,7 +90,7 @@ from .audio_playback_manager import AudioPlaybackManager
 # Химера (#5492) — такой же адаптер: свой движок на роботе, три тела — три голоса каталога.
 from .tts_providers import ChimeraTTSProvider, SileroTTSProvider, YandexTTSProvider
 from .tts_providers.yandex import sentences as yandex_sentences
-from .tts_providers.beat import minimax_text
+from .tts_providers.beat import minimax_sound, minimax_text
 from .utils.stderr_silence import silence_alsa_errors
 
 # Очистка текста перед синтезом (issue #988, #3598) и отказ на куске системного шаблона (issue #2175) — один модуль
@@ -751,7 +751,7 @@ def _chimera_audio(node, chimera, prepared: str, used_voice: str, ctx: Dict[str,
     """
     if ctx.get("beat_s", 0.0) > 0:
         ctx["audio_np"] = chimera.verse_np(prepared, ctx["beat_s"], voice=used_voice)
-        ctx["sample_rate"] = chimera.sample_rate
+        ctx["sample_rate"], ctx["result"] = chimera.sample_rate, {"downbeat_s": 0.0}  # начало записи - начало такта
         return "в такт"
     if not ctx.get("stream_ok"):
         ctx["audio_np"] = chimera.synthesize_np(prepared, voice=used_voice)
@@ -1027,8 +1027,8 @@ class TTSNode(Node):
         # #3930 — реплика в динамик синтезируется SSE-потоком и звучит с
         # первых кусков (core.tts_stream); пред-синтез и шлем — HTTP целиком.
         self.declare_parameter("minimax_streaming", True)
-        # ADR-0150 PR-3 (#3688) §5.5.4 — задержка от play_audio до звука в
-        # колонке, мс: t0 огибающей = now + output_latency_ms. Число одно —
+        # ADR-0150 PR-3 (#3688) §5.5.4 — задержка от play_audio до начала записи
+        # в колонке, мс: t0 огибающей = now + output_latency_ms. Число одно —
         # knowledge.SPEECH_OUTPUT_LATENCY_MS (по нему же выступление ставит
         # реплику на такт, PR-7c); параметр — только для переопределения.
         self.declare_parameter("output_latency_ms", SPEECH_OUTPUT_LATENCY_MS)
@@ -3948,7 +3948,7 @@ class TTSNode(Node):
                     language=language,
                     budget_deadline=budget_deadline,
                 )
-            ctx["audio_np"] = result["audio_np"]
+            ctx["audio_np"] = minimax_sound(result, text, ctx.get("beat_s", 0.0), self.get_logger().info)
             ctx["sample_rate"] = result["sample_rate"]
             ctx["used_provider"] = "minimax"
             ctx["used_voice"] = _mm_voice

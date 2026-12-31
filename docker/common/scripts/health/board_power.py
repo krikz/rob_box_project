@@ -7,7 +7,7 @@
 говорят с агентом здоровья своей платы (``container_agent.py``)::
 
     POST /power_off {"reason": "попросил человек", "after_s": 12}   # только со своей платы, 127.0.0.1
-      200 {"off": ["main", "sound", "vision"], "silent": [], "after_s": 12.0}
+      200 {"off": ["main", "sound", "vision"], "silent": [], "after_s": 12.0, "cut": false}
       409 {"refuse": "hil"}
 
 Агент спрашивает соседей, можно ли их гасить (``GET /power_off``), и передаёт им просьбу (``POST /power_off_board``):
@@ -18,6 +18,11 @@
 Кто гасит. Не агент: через ``after_s`` секунд он пишет файл-просьбу, а на хосте его ждёт юнит
 ``robbox-power-off.path`` (``host/common/power/``) и вызывает ``systemctl poweroff``. Плата с голосом гаснет последней,
 чтобы робот договорил.
+
+Кто снимает питание. Плата питания, по сигналу платы датчиков; просит об этом агент той платы, у которой есть мост к
+ней (``HEALTH_AGENT_POWER_CUT_URL``, Sound Pi). Просит заранее, с запасом на выключение, и только если гаснут все:
+молчащая плата может в это время писать на карту. ``cut`` - питание снимут; ``false`` - платы питания нет или она не
+ответила, погасший робот ждёт кнопки.
 
 Где файл-просьба не задан (площадка на katana), выключать нечего: эти адреса отвечают 404.
 
@@ -48,6 +53,10 @@ PICKUP_S = 10.0
 #: Срок ответа соседней платы: провод внутри робота, отвечает она за миллисекунды. Больше нельзя: диалог ждёт тул
 #: три секунды, а потом говорит «не знаю, вышло ли».
 PEER_TIMEOUT_S = 1.5
+#: Через столько после срока своей платы снимать питание. Платы гаснут за 5-13 с.
+CUT_AFTER_S = 60.0
+#: Срок ответа моста платы датчиков: он на этой же плате и сам ждёт её полсекунды.
+CUT_TIMEOUT_S = 0.8
 #: Сколько знаков причины уходит в журналы плат и сколько байт просьбы агент вообще читает.
 REASON_MAX = 200
 BODY_MAX = 4096
@@ -94,6 +103,7 @@ class PowerOff:
         request_file: str,
         boards: Mapping[str, str],
         hil_lock: str = "",
+        cut_url: str = "",
         call: Callable[..., Optional[Dict]] = call_json,
         later: Callable[[float, Callable[[], None]], None] = start_timer,
         log: Callable[[str], None] = log_line,
@@ -103,11 +113,13 @@ class PowerOff:
         self._others = {name: url for name, url in boards.items() if name != host}
         self._known = {OWN_ADDRESS, *(urllib.parse.urlsplit(url).hostname for url in boards.values())}
         self._hil_lock = hil_lock
+        self._cut_url = cut_url
         self._call = call
         self._later = later
         self._log = log
         self._guard = threading.Lock()
         self._going = False
+        self._cut = False
 
     def get(self) -> Reply:
         """Можно ли гасить эту плату: пустое ``refuse`` - можно."""
@@ -119,12 +131,13 @@ class PowerOff:
             ask = json.loads(body.decode("utf-8") or "{}")
             reason = " ".join(str(ask.get("reason") or "без причины").split())[:REASON_MAX]
             seconds = min(max(float(ask.get("after_s", DEFAULT_AFTER_S)), 0.0), MAX_AFTER_S)
+            cut = bool(ask.get("cut"))
         except (AttributeError, TypeError, ValueError):
             return 400, {"error": "нужен JSON: reason, after_s"}
         if client not in (self._known if path == BOARD_PATH else {OWN_ADDRESS}):
             self._log(f"просьба с чужого адреса {client} отклонена: {reason}")
             return 403, {"error": "робота гасят только его платы"}
-        return self._board(reason, seconds) if path == BOARD_PATH else self._robot(reason, seconds)
+        return self._board(reason, seconds, cut) if path == BOARD_PATH else self._robot(reason, seconds)
 
     def _refusal(self) -> str:
         return REFUSE_HIL if self._hil_lock and os.path.exists(self._hil_lock) else ""
@@ -137,15 +150,18 @@ class PowerOff:
         if refusal:
             self._log(f"отказ ({refusal}), робот остаётся включённым; просьба: {reason}")
             return 409, {"refuse": refusal}
-        off, silent = [self._host], []
-        for name, answer in answers.items():
-            ask = {"reason": reason, "after_s": self._term(name, seconds)}
-            told = answer is not None and self._call(f"{self._others[name]}{BOARD_PATH}", ask) is not None
-            (off if told else silent).append(name)
+        off, silent, cut = [self._host], [], False
+        # Плата с голосом последней: питание снимают через неё, а можно ли - видно, когда ответили остальные.
+        for name in sorted(answers, key=VOICE_BOARD.__eq__):
+            ask = {"reason": reason, "after_s": self._term(name, seconds), "cut": not silent}
+            told = None if answers[name] is None else self._call(f"{self._others[name]}{BOARD_PATH}", ask)
+            (silent if told is None else off).append(name)
+            cut = cut or bool(told and told.get("cut"))
         if silent:
             self._log(f"не ответили {', '.join(silent)}: останутся включёнными")
-        self._board(reason, self._term(self._host, seconds))
-        return 200, {"off": sorted(off), "silent": sorted(silent), "after_s": seconds}
+        _, own = self._board(reason, self._term(self._host, seconds), cut=not silent)
+        cut = cut or bool(own.get("cut"))
+        return 200, {"off": sorted(off), "silent": sorted(silent), "after_s": seconds, "cut": cut}
 
     def _ask_others(self) -> Dict[str, Optional[Dict]]:
         """Ответы соседей на «можно гасить?»; спрашивает разом: молчащая плата держит ответ ``PEER_TIMEOUT_S``."""
@@ -157,8 +173,11 @@ class PowerOff:
     def _term(name: str, seconds: float) -> float:
         return seconds + VOICE_EXTRA_S if name == VOICE_BOARD else seconds
 
-    def _board(self, reason: str, seconds: float) -> Reply:
-        """Погасить эту плату через ``seconds``. Вторая просьба подряд срока не меняет."""
+    def _board(self, reason: str, seconds: float, cut: bool) -> Reply:
+        """Погасить эту плату через ``seconds``; ``cut`` - гаснут все, питание можно снять.
+
+        Вторая просьба подряд ничего не меняет.
+        """
         refusal = self._refusal()
         if refusal:
             return 409, {"refuse": refusal}
@@ -166,8 +185,25 @@ class PowerOff:
             repeated, self._going = self._going, True
         if not repeated:
             self._log(f"плата гаснет через {seconds:g} с: {reason}")
+            self._cut = cut and self._ask_cut(seconds + CUT_AFTER_S)  # до таймера: отмена не обгонит просьбу
             self._later(seconds, lambda: self._ask_host(reason))
-        return 200, {"host": self._host, "after_s": seconds}
+        return 200, {"host": self._host, "after_s": seconds, "cut": self._cut}
+
+    def _ask_cut(self, seconds: float) -> bool:
+        """Попросить плату датчиков снять питание со всего робота через ``seconds``: снимет ли."""
+        if not self._cut_url:
+            return False
+        answer = self._call(self._cut_url, {"after_s": seconds}, CUT_TIMEOUT_S) or {"why": "мост не отвечает"}
+        cut = bool(answer.get("cut"))
+        self._log(f"питание снимут через {seconds:g} с" if cut else f"питание снимет кнопка: {answer.get('why')}")
+        return cut
+
+    def _stay_on(self, why: str) -> None:
+        """Плата не гаснет: сказать об этом и не дать снять с неё питание."""
+        self._log(f"{why}, плата остаётся включённой")
+        if self._cut_url:
+            self._call(self._cut_url, {"after_s": 0}, CUT_TIMEOUT_S)
+        self._going = self._cut = False
 
     def _ask_host(self, reason: str) -> None:
         """Записать файл-просьбу целиком (``os.replace``): хост просыпается на его появление."""
@@ -176,8 +212,7 @@ class PowerOff:
                 handle.write(f"{reason}\n")
             os.replace(f"{self._file}.part", self._file)
         except OSError as exc:
-            self._log(f"просьба хосту не записана, плата остаётся включённой: {exc}")
-            self._going = False
+            self._stay_on(f"просьба хосту не записана ({exc})")
             return
         self._later(PICKUP_S, self._check_pickup)
 
@@ -185,7 +220,7 @@ class PowerOff:
         """Хост файл не забрал - убрать: иначе плата погаснет, когда юнит однажды запустят."""
         if os.path.exists(self._file):
             os.unlink(self._file)
-            self._log("хост просьбу не забрал, плата остаётся включённой: нет юнита robbox-power-off.path")
+            self._stay_on("хост просьбу не забрал (нет юнита robbox-power-off.path)")
         self._going = False
 
 
@@ -195,4 +230,5 @@ def from_env(host: str, hil_lock: str, env: Mapping[str, str]) -> Optional[Power
     if not request_file:
         return None
     pairs = (item.partition("=") for item in (env.get("HEALTH_AGENT_BOARDS") or DEFAULT_BOARDS).split(","))
-    return PowerOff(host, request_file, {name.strip(): url.strip() for name, _, url in pairs if url}, hil_lock)
+    boards = {name.strip(): url.strip() for name, _, url in pairs if url}
+    return PowerOff(host, request_file, boards, hil_lock, env.get("HEALTH_AGENT_POWER_CUT_URL", ""))

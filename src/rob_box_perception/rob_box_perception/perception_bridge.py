@@ -8,10 +8,15 @@ perception_bridge.py - мост платы датчиков робота в ROS 
 * ``/sensors/data`` - снимок показаний платы, JSON, на каждое сообщение Status (раз в секунду);
 * ``/perception/health`` - здоровье самого моста, JSON;
 * ``/tof/points`` и ``/tof/clear`` - облака дальномеров у пола (``tof_clouds``), если они есть: их читают
-  карты Nav2 и сторож близости.
+  карты Nav2 и сторож близости;
+* ``/hub/notice`` - вода внутри, газ и жар у батареи, вставший кулер (``hazard_watch``): хозяину в чат, шлёт
+  бот (telegram_node). То же самое - вслух, просьбой владельцу речи.
 
 Дальномеры включает переменная ``TOF_SENSORS`` (``0`` | ``2`` | ``4`` | ``8`` - сколько их стоит): мост просит
 плату их опрашивать. По умолчанию выключены.
+
+Переменная ``POWER_CUT_PORT`` включает приём просьбы «снять питание со всего робота» (``power_cut``): так робот,
+которому сказали «выключайся», обесточивает себя, когда его компьютеры погасли.
 
 Порт задают переменные ``SENSOR_UART_PORT`` и ``SENSOR_UART_BAUD``. Порт назван, а платы нет -
 мост ждёт её: раз в секунду пробует открыть порт и начинает обмен, когда плата появилась. Так же
@@ -32,7 +37,12 @@ from typing import Any, Dict, List, Optional
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+from rob_box_core import speech_client
+from rob_box_core.utterance import Utterance
+from rob_box_perception.hazard_watch import HazardWatch, Notice, reading_of
 from rob_box_perception.sensor_hub import messages as hub
+from rob_box_perception.hub_journal import HubJournal
+from rob_box_perception.power_cut import PowerCut
 from rob_box_perception.ros_exit import shutdown_rclpy
 from rob_box_perception.sensor_hub.session import HubSession
 from rob_box_perception.sensor_hub.snapshot import build_snapshot
@@ -53,23 +63,8 @@ STATUS_HEALTHY = 'HEALTHY'
 STATUS_DEGRADED = 'DEGRADED'
 STATUS_UNKNOWN = 'UNKNOWN'
 SIMULATION_MODES = {'keep': None, 'on': True, 'off': False}
-#: Ошибки платы, которые не делают данные негодными: потери на линии и память о прошлом сбое.
-SOFT_DEVICE_ERRORS = frozenset({'tx_dropped', 'rx_errors', 'watchdog_reset'})
-#: Что делать с ошибкой платы, когда по одному имени этого не понять.
-DEVICE_ERROR_HINTS = {
-    'adc_reference': (
-        'the ADC has no reference voltage, voltages and chip temperature are not measured: '
-        'solder the VREF jumper on the YD-RP2040 module'
-    ),
-}
-#: То же про отказ на команду: ключ - команда и причина отказа.
-REJECTION_HINTS = {
-    (hub.Cmd.SET_TOF, hub.AckStatus.UNAVAILABLE): (
-        'the I2C multiplexer of the floor rangefinders does not answer; asking again. '
-        'Board v1.0 and firmware before 3.3 have no rangefinders: see TOF_SENSORS'
-    ),
-}
-LOG_LEVEL_WARNING = 2
+#: Ошибки платы, которые не делают данные негодными: потери на линии, память о прошлом сбое, неснятое питание.
+SOFT_DEVICE_ERRORS = frozenset({'tx_dropped', 'rx_errors', 'watchdog_reset', 'power_off'})
 
 
 def _open_uart(port: str, baud: int) -> Optional[Any]:
@@ -141,6 +136,7 @@ class PerceptionBridge(Node):
         self._reported_bad_mode: Optional[str] = None
         self._reported_silent: List[str] = []
         self._rangefinders = self._create_rangefinders()
+        self._power_cut = PowerCut()
         self._start_session()
 
         # ---- Publishers ---------------------------------------------------
@@ -150,6 +146,8 @@ class PerceptionBridge(Node):
         self._health_pub = self.create_publisher(
             String, '/perception/health', 10
         )
+        self._notice_pub = self.create_publisher(String, '/hub/notice', 10)
+        speech_client.prepare(self, 'request')
 
         # ---- Timers -------------------------------------------------------
         # A missing UART is an intentional development stub.  Avoid creating
@@ -166,6 +164,7 @@ class PerceptionBridge(Node):
             self._health_timer = self.create_timer(
                 self._health_period, self._publish_health
             )
+            self._power_cut.listen(os.getenv('POWER_CUT_PORT', ''), self.get_logger())
 
         self.get_logger().info(
             f'perception_bridge up (port={port} baud={baud} '
@@ -180,21 +179,21 @@ class PerceptionBridge(Node):
             return None
         # numpy и облака нужны только дальномерам: без них мост их не загружает.
         from rob_box_nav_common.tof_zones import sensors_of
-        from rob_box_perception.tof_clouds import FloorRangefinders
         try:
             names = sensors_of(setting)
         except ValueError as exc:
             self.get_logger().error(f'floor rangefinders are off: {exc}')
             return None
+        from rob_box_perception.camera_tilt import CameraTilt
+        from rob_box_perception.tof_clouds import FloorRangefinders
         self.get_logger().info(f'floor rangefinders are on: {", ".join(names)}')
-        return FloorRangefinders(self, names, time.monotonic())
+        return FloorRangefinders(self, names, time.monotonic(), CameraTilt(self))
 
     def _start_session(self) -> None:
         """Начать обмен с чистого листа: плата новая, вернулась или могла перезагрузиться."""
         self._session = HubSession()
-        self._reported_errors: tuple = ()
-        self._reported_simulation: Optional[bool] = None
-        self._reported_info: Optional[tuple] = None
+        self._journal = HubJournal(self.get_logger())
+        self._hazards = HazardWatch()
         self._apply_simulation_parameter()
         if self._rangefinders is not None:
             self._session.desired_tof = self._rangefinders.request
@@ -205,6 +204,7 @@ class PerceptionBridge(Node):
 
     def _read_sensors(self) -> None:
         if self._uart is None:
+            self._power_cut.pass_on(None)
             return
         now = time.monotonic()
         try:
@@ -215,7 +215,8 @@ class PerceptionBridge(Node):
 
         for message in self._session.feed(data or b'', now):
             self._handle(message, now)
-        self._forward_device_notes()
+        self._journal.notes(self._session)
+        self._power_cut.pass_on(self._session)
 
         try:
             outgoing = self._session.output(now)
@@ -228,13 +229,16 @@ class PerceptionBridge(Node):
 
     def _handle(self, message: Any, now: float) -> None:
         if isinstance(message, hub.Info):
-            self._report_info(message)
+            self._journal.info(message)
         elif isinstance(message, hub.Status):
-            self._report_status(message)
+            self._journal.status(message)
             self._publish_snapshot(now)
+            self._watch_hazards(message, now)
         elif isinstance(message, hub.Tof) and self._rangefinders is not None:
             if self._session.compatible is not False:
                 self._rangefinders.publish(message, now)
+        elif isinstance(message, hub.Ack) and message.command == hub.Cmd.POWER_OFF:
+            self._power_cut.answered(message)
 
     def _publish_snapshot(self, now: float) -> None:
         if self._session.compatible is False:
@@ -244,6 +248,22 @@ class PerceptionBridge(Node):
         msg.data = json.dumps(snapshot, separators=(',', ':'))
         self._sensor_pub.publish(msg)
         self._published += 1
+
+    def _watch_hazards(self, status: hub.Status, now: float) -> None:
+        """Вода, газ, жар, вставший кулер: сказать людям. Имитация платы никого не пугает."""
+        if status.simulation or self._session.compatible is False:
+            self._hazards = HazardWatch()
+            return
+        for notice in self._hazards.step(reading_of(self._session), now):
+            self._tell(notice)
+
+    def _tell(self, notice: Notice) -> None:
+        """Сказать вслух и написать хозяину."""
+        self.get_logger().warning(f'hazard: {notice.written or notice.spoken}')
+        if notice.written is not None:
+            self._notice_pub.publish(String(data=notice.written))
+        if notice.spoken is not None:
+            speech_client.say(self, Utterance(text=notice.spoken), agent=speech_client.SYSTEM_AGENT)
 
     def _port_failed(self, action: str, exc: Exception) -> None:
         self._port_failures += 1
@@ -282,67 +302,6 @@ class PerceptionBridge(Node):
         self._start_session()
         self.get_logger().info(f'Sensor UART {self._port} opened; talking to the sensor hub')
 
-    # -----------------------------------------------------------------------
-    # Что плата рассказала о себе
-    # -----------------------------------------------------------------------
-
-    def _report_info(self, info: Any) -> None:
-        # Плата повторяет Info раз в 10 с: в журнал идут первый ответ и перемены, а не каждая копия (#5611).
-        identity = (info.version_text, info.protocol, info.board, info.reset_reason, info.uid)
-        if identity == self._reported_info:
-            return
-        self._reported_info = identity
-        self.get_logger().info(
-            f'sensor hub: firmware {info.version_text}, protocol {info.protocol}, '
-            f'board {info.board}, reset reason {info.reset_reason}, uid {info.uid}'
-        )
-        if info.protocol != hub.PROTOCOL_VERSION:
-            self.get_logger().error(
-                f'sensor hub speaks protocol {info.protocol}, this bridge understands '
-                f'{hub.PROTOCOL_VERSION}: data is not published'
-            )
-
-    def _report_status(self, status: Any) -> None:
-        errors = tuple(hub.error_names(status.errors))
-        if errors != self._reported_errors:
-            self._reported_errors = errors
-            if errors:
-                names = ', '.join(errors)
-                hints = ''.join(
-                    f' ({DEVICE_ERROR_HINTS[name]})' for name in errors if name in DEVICE_ERROR_HINTS
-                )
-                self.get_logger().warning(f'sensor hub errors: {names}{hints}')
-            else:
-                self.get_logger().info('sensor hub errors cleared')
-        if status.simulation != self._reported_simulation:
-            self._reported_simulation = status.simulation
-            if status.simulation:
-                self.get_logger().warning(
-                    'sensor hub is in SIMULATION mode: /sensors/data carries synthetic values'
-                )
-            else:
-                self.get_logger().info('sensor hub reports real sensors')
-
-    def _forward_device_notes(self) -> None:
-        """Передать в журнал узла то, что плата сказала словами, и отказы на команды."""
-        session = self._session
-        for log in session.pending_logs:
-            if log.level >= LOG_LEVEL_WARNING:
-                self.get_logger().warning(f'sensor hub: {log.text}')
-            else:
-                self.get_logger().info(f'sensor hub: {log.text}')
-        for text in session.pending_texts:
-            self.get_logger().info(f'sensor hub says: {text}')
-        for ack in session.rejected:
-            hint = REJECTION_HINTS.get((ack.command, ack.status))
-            self.get_logger().warning(
-                f'sensor hub rejected command 0x{ack.command:02X} (status {ack.status})'
-                + (f': {hint}' if hint else '')
-            )
-        session.pending_logs.clear()
-        session.pending_texts.clear()
-        session.rejected.clear()
-
     def _apply_simulation_parameter(self) -> None:
         mode = str(self.get_parameter('simulation').value)
         if mode in SIMULATION_MODES:
@@ -380,7 +339,7 @@ class PerceptionBridge(Node):
         bad = session.crc_errors + session.undecodable
         if session.frames == 0 and bad == 0:
             return STATUS_UNKNOWN
-        hard_errors = set(self._reported_errors) - SOFT_DEVICE_ERRORS
+        hard_errors = set(self._journal.errors) - SOFT_DEVICE_ERRORS
         stale = age is None or age > DATA_TIMEOUT
         reasons = [
             session.compatible is False, bad > session.frames, stale, bool(hard_errors), bool(silent)
@@ -410,8 +369,8 @@ class PerceptionBridge(Node):
             'data_age_s': age,
             'fw': None if session.info is None else session.info.version_text,
             'protocol_ok': session.compatible,
-            'simulated': self._reported_simulation,
-            'device_errors': list(self._reported_errors),
+            'simulated': self._journal.simulation,
+            'device_errors': list(self._journal.errors),
             'device_restarts': session.restarts,
             'tof_silent': silent,
             'ts': time.time(),
@@ -433,6 +392,7 @@ class PerceptionBridge(Node):
                 self._health_timer.cancel()
         except Exception:
             pass
+        self._power_cut.close()
         try:
             if self._uart is not None and not self._stub_mode:
                 self._uart.close()

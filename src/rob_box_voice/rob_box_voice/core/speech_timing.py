@@ -9,8 +9,8 @@
   ``/voice/tts/provider_state`` метка не уходит - там провайдер, который
   синтезировал, он хранится вместе с аудио, #4024). Первая реплика выступления
   готова с первым звуком, а не целиком (:meth:`Presynth._opens`).
-* ``at`` (ROS-секунды) - момент, когда звук должен прозвучать: перед
-  ``play_audio`` ждём ``at - now - output_latency_ms``; отмена прерывает ожидание.
+* ``at`` (ROS-секунды) - момент, когда должен прозвучать такт записи (:mod:`.on_bars`: первый удар голоса, а не тишина
+  перед ним): перед ``play_audio`` ждём ``at - такт записи - now - output_latency_ms``; отмена прерывает ожидание.
 * ``boundary=sentence`` - отмена играющей реплики на ближайшей границе
   предложения (см. ``SpeechLedger.schedule_boundary_stop``).
 
@@ -49,7 +49,7 @@ OPENING_HOLD_S = 60.0
 
 
 def at_delay_s(now_s: float, at: float, output_latency_ms: int) -> float:
-    """Сколько ждать перед ``play_audio``, чтобы звук вышел в момент ``at``."""
+    """Сколько ждать перед ``play_audio``, чтобы начало записи вышло в момент ``at``."""
     return min(MAX_AT_WAIT_S, max(0.0, at - now_s - output_latency_ms / 1000.0))
 
 
@@ -59,13 +59,15 @@ _CLOSED = object()  # пул погашен
 
 def held_audio(held: Any) -> Optional[Tuple[Any, int, Dict[str, Any]]]:
     """Готовый пред-синтез: ``(звук, частота, итог синтеза)``; звука нет - ``None``. Поток (``tts_stream.PcmStream``) отдаётся
-    как есть: он доливается, пока звучит, и куски его уже в топике речи (``already_published``)."""
+    как есть: он доливается, пока звучит, и куски его уже в топике речи (``already_published``). От итога целой записи
+    остаётся место её такта (``downbeat_s``, адаптер голоса)."""
     audio, rate = (held.get("audio_np"), held.get("sample_rate")) if isinstance(held, dict) else (None, None)
     if audio is None or rate is None:
         return None
     if isinstance(audio, tts_stream.PcmStream):
         return (audio, int(rate), held["result"]) if len(audio) else None
-    return (np.asarray(audio, dtype=np.float32), int(rate), {}) if getattr(audio, "size", 0) else None
+    told = {key: value for key, value in (held.get("result") or {}).items() if key == "downbeat_s"}
+    return (np.asarray(audio, dtype=np.float32), int(rate), told) if getattr(audio, "size", 0) else None
 
 
 class Presynth:

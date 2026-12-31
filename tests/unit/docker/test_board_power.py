@@ -11,7 +11,7 @@ import sys
 import threading
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -24,6 +24,9 @@ UNITS = REPO / "host" / "common" / "power"
 sys.path.insert(0, str(HEALTH_DIR))
 import board_power  # noqa: E402
 import container_agent as agent  # noqa: E402
+
+sys.path.insert(0, str(REPO / "src" / "rob_box_perception"))
+from rob_box_perception import power_cut  # noqa: E402
 
 DEAD_URL = "http://127.0.0.1:1"
 
@@ -65,6 +68,35 @@ class Board:
         self.server.server_close()
 
 
+class Bridge:
+    """Мост платы датчиков: помнит, через сколько секунд просили снять питание, и отвечает, что велят."""
+
+    def __init__(self) -> None:
+        self.answer: dict = {"cut": True}
+        self.asked: list[float] = []
+        bridge = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802 — имя задаёт http.server
+                bridge.asked.append(json.loads(self.rfile.read(int(self.headers["Content-Length"])))["after_s"])
+                body = json.dumps(bridge.answer).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args) -> None:
+                return None
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/power_cut"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def stop(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
 @pytest.fixture
 def robot(tmp_path):
     boards = {name: Board(name, tmp_path) for name in ("main", "vision", "sound")}
@@ -74,6 +106,15 @@ def robot(tmp_path):
     yield boards
     for board in boards.values():
         board.stop()
+
+
+@pytest.fixture
+def bridge(robot):
+    """Робот с платой питания: просьбу ей передаёт мост на плате с голосом."""
+    bridge = Bridge()
+    robot["sound"].power._cut_url = bridge.url
+    yield bridge
+    bridge.stop()
 
 
 def post(url: str, ask) -> tuple[int, dict]:
@@ -94,7 +135,8 @@ def test_one_request_switches_off_all_three_boards_and_the_voice_goes_last(robot
     """«Робот, выключайся»: тул на Sound Pi просит агента своей платы, остальные две получают просьбу от него."""
     status, answer = post(f"{robot['sound'].url}/power_off", {"reason": "попросил человек", "after_s": 12})
 
-    assert (status, answer) == (200, {"off": ["main", "sound", "vision"], "silent": [], "after_s": 12.0})
+    everyone = {"off": ["main", "sound", "vision"], "silent": [], "after_s": 12.0, "cut": False}
+    assert (status, answer) == (200, everyone)
     assert terms(robot) == {"main": [12.0], "vision": [12.0], "sound": [12.0 + board_power.VOICE_EXTRA_S]}
     assert not any(board.request.exists() for board in robot.values()), "до срока платы не трогают: робот договаривает"
 
@@ -119,7 +161,8 @@ def test_silent_board_is_named_and_the_rest_go_off(robot):
     status, answer = post(f"{robot['sound'].url}/power_off", {"reason": "попросил человек"})
 
     assert status == 200
-    assert answer == {"off": ["main", "sound"], "silent": ["vision"], "after_s": board_power.DEFAULT_AFTER_S}
+    assert answer["off"] == ["main", "sound"] and answer["silent"] == ["vision"]
+    assert answer["after_s"] == board_power.DEFAULT_AFTER_S
     assert terms(robot)["vision"] == [] and terms(robot)["main"] == [board_power.DEFAULT_AFTER_S]
     assert any("не ответили vision" in line for line in robot["sound"].lines)
 
@@ -148,7 +191,8 @@ def test_only_the_boards_of_the_robot_can_switch_it_off(tmp_path):
     assert power.post(board_power.ROBOT_PATH, ask, "10.1.1.12")[0] == 403, "весь робот - по просьбе со своей платы"
     assert timers == [] and "чужого адреса 10.1.1.50" in lines[0]
 
-    assert power.post(board_power.BOARD_PATH, ask, "10.1.1.12") == (200, {"host": "main", "after_s": 5.0})
+    answer = {"host": "main", "after_s": 5.0, "cut": False}
+    assert power.post(board_power.BOARD_PATH, ask, "10.1.1.12") == (200, answer)
     assert len(timers) == 1
 
 
@@ -219,6 +263,83 @@ def test_settings_name_the_boards_by_wire_and_can_be_overridden():
     assert power._others == {"main": "http://10.1.1.10:9108", "vision": "http://10.1.1.11:9108"}
     env = {"HEALTH_AGENT_POWER_FILE": "/x", "HEALTH_AGENT_BOARDS": "main=http://a:1, sound=http://b:2"}
     assert board_power.from_env("sound", "", env)._others == {"main": "http://a:1"}
+
+
+# --- питание после плат ------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("asked", ["sound", "main"])
+def test_the_power_is_cut_a_minute_after_the_last_board(robot, bridge, asked):
+    """Просит голос на Sound Pi или батарея на Main Pi - питание снимут один раз и после того, как погаснут все."""
+    status, answer = post(f"{robot[asked].url}/power_off", {"after_s": 12})
+
+    assert status == 200 and answer["cut"] is True and answer["silent"] == []
+    last_board = 12 + board_power.VOICE_EXTRA_S
+    assert bridge.asked == [last_board + board_power.CUT_AFTER_S]
+    assert board_power.CUT_AFTER_S >= 60, "платы гаснут за 5-13 с, запас - на застрявшую"
+    assert board_power.MAX_AFTER_S + board_power.VOICE_EXTRA_S + board_power.CUT_AFTER_S <= power_cut.MAX_SECONDS
+
+    assert post(f"{robot[asked].url}/power_off", {"after_s": 1})[1]["cut"] is True, "повтор просьбы - тот же ответ"
+    assert len(bridge.asked) == 1, "срок повтор не двигает"
+
+
+@pytest.mark.parametrize("asked", ["sound", "main"])
+def test_the_power_stays_while_a_board_is_silent(robot, bridge, asked):
+    """Молчащая плата может сейчас писать на карту: питание с неё снимет человек, если решит."""
+    robot[asked].power._others["vision"] = DEAD_URL
+
+    _, answer = post(f"{robot[asked].url}/power_off", {})
+
+    assert answer["silent"] == ["vision"] and answer["cut"] is False
+    assert bridge.asked == []
+
+
+@pytest.mark.parametrize("answer, words", [({"cut": False, "why": "no_power_board"}, "no_power_board"), (None, "мост")])
+def test_without_the_power_board_the_robot_waits_for_the_button(robot, bridge, answer, words):
+    """Платы питания нет, прошивка старая или мост не запущен: платы гаснут как раньше."""
+    if answer is None:
+        robot["sound"].power._cut_url = DEAD_URL
+    else:
+        bridge.answer = answer
+
+    status, answer = post(f"{robot['sound'].url}/power_off", {"after_s": 12})
+
+    assert status == 200 and answer["off"] == ["main", "sound", "vision"] and answer["cut"] is False
+    assert terms(robot)["sound"] == [12.0 + board_power.VOICE_EXTRA_S]
+    assert any("питание снимет кнопка" in line and words in line for line in robot["sound"].lines)
+
+
+def test_a_board_that_did_not_go_off_keeps_its_power(robot, bridge):
+    """Хост просьбу не забрал: плата работает, и питание с неё снимать нельзя."""
+    sound = robot["sound"]
+    post(f"{sound.url}/power_off", {"after_s": 0})
+    sound.run_timer()
+    sound.run_timer()
+    assert "хост просьбу не забрал" in sound.lines[-1]
+    assert bridge.asked == [board_power.VOICE_EXTRA_S + board_power.CUT_AFTER_S, 0]
+
+    post(f"{sound.url}/power_off", {"after_s": 0})
+    assert len(bridge.asked) == 3, "новая просьба снова просит и питание"
+    sound.run_timer()
+    sound.request.unlink()  # хост забрал
+    sound.run_timer()
+    assert len(bridge.asked) == 3, "плата гаснет: отменять нечего"
+
+
+def test_the_voice_board_asks_its_own_sensor_bridge_for_the_power():
+    """Адрес и порт записаны в двух службах compose: сойтись они обязаны."""
+    cut_urls = {}
+    for pi in ("main", "vision", "sound"):
+        compose = yaml.safe_load((REPO / "docker" / pi / "docker-compose.yaml").read_text(encoding="utf-8"))
+        environment = dict(item.split("=", 1) for item in compose["services"]["health-agent"]["environment"])
+        cut_urls[pi] = environment.get("HEALTH_AGENT_POWER_CUT_URL", "")
+        assert board_power.from_env(pi, "", environment)._cut_url == cut_urls[pi]
+    bridge_service = compose["services"]["sensor-bridge"]
+    ports = [str(item) for item in bridge_service["environment"] if str(item).startswith("POWER_CUT_PORT=")]
+    port = ports[0].partition("=")[2]
+    assert cut_urls == {"main": "", "vision": "", "sound": f"http://{power_cut.ADDRESS}:{port}{power_cut.PATH}"}
+    assert board_power.CUT_TIMEOUT_S > power_cut.ANSWER_TIMEOUT_S, "мост успевает ответить и о молчащей плате"
+    assert board_power.CUT_TIMEOUT_S < board_power.PEER_TIMEOUT_S, "соседняя плата ждёт этот ответ"
 
 
 # --- compose и юниты хоста: просьба доходит до того, кто гасит ----------------------------------------------------

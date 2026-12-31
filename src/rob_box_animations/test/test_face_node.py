@@ -126,7 +126,7 @@ def test_node_wires_inputs_and_timers():
             '~/scene', '/voice/stt/utterance', '/vision/hailo/events', '/vision/frame_clear'} <= topics
     assert '/voice/animation/request' not in topics     # ADR-0150 PR-3b: v1-топик снят, лицо слушает ExpressionRequest
     assert '/voice/tts/state' not in topics             # PR-15 15-0b: «говорит» — по SpeechEvent
-    assert sorted(p for p, _ in node.timers) == [0.04, 1.0]
+    assert sorted(p for p, _ in node.timers) == [0.02, 1.0]
 
 
 def test_speech_event_through_the_subscription_makes_the_face_talk_and_cancel_shuts_it():
@@ -159,6 +159,33 @@ def _face_node():
         pytest.skip('real rclpy installed: node wiring needs a ROS context')
     from rob_box_animations.face_node import FaceNode
     return FaceNode()
+
+
+def test_a_voice_gets_every_tick_of_the_timer_and_a_calm_face_every_other():
+    """29.12.2026: губы на 25 к/с — ступенька в 40 мс, это целый звук; покою хватает прежнего."""
+    import time
+
+    node = _face_node()
+    ticks = dict((round(period, 3), callback) for period, callback in node.timers)[0.02]
+    now = time.time()
+    node.director.voice_seen(now)
+    node.director._wake_until = now
+    drawn = []
+    node.panels.publish = lambda frame, at: drawn.append(at) or 0.0
+    for _ in range(20):
+        ticks()
+    assert len(drawn) == 10 and node.director.key == 'idle_stare'
+    node.director.on_envelope('s1', time.time(), 40, [0.5] * 250, [1] * 250, time.time())
+    ticks()
+    ticks()                                              # первый кадр речи ещё в общем шаге, дальше — на каждый тик
+    drawn.clear()
+    for _ in range(20):
+        ticks()
+    assert len(drawn) == 20 and node.director.key == 'talk'
+
+
+def test_the_node_reads_the_voice_ahead_of_the_clock_by_the_way_of_a_frame_to_the_leds():
+    assert _face_node().director.lead_s == pytest.approx(0.06)
 
 
 def test_an_utterance_or_a_face_wakes_and_waking_does_not_speak():
@@ -246,6 +273,18 @@ def test_session_speaker_azimuth_holds_the_gaze_over_raw_doa():
     assert node.director.gaze._speaker == looked
     node._on_session(types.SimpleNamespace(speaker_azimuth_deg=math.nan))  # собеседник без азимута — взгляд не трогаем
     assert node.director.gaze._speaker == looked
+
+
+def test_operator_head_comes_in_radians_about_the_body_axes_and_turns_the_eyes():
+    import math
+    import time
+
+    node = _face_node()
+    assert '/avatar/head_pose' in {t for t, _ in node.subscriptions}
+    node._on_head(types.SimpleNamespace(x=0.0, y=math.radians(-10.0), z=math.radians(30.0)))
+    assert node.director.gaze.led(time.time()) == pytest.approx((30.0, 10.0))
+    node._on_head(types.SimpleNamespace(x=0.0, y=math.nan, z=0.0))
+    assert node.director.gaze.led(time.time()) == pytest.approx((30.0, 10.0))
 
 
 def test_tint_is_logged_on_a_key_change_and_not_repeated_while_it_holds():

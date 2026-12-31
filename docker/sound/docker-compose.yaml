@@ -555,7 +555,8 @@ services:
       - PYTHONUNBUFFERED=1
       # Каталог тулов продукта (#4932 шаг 3): пишет tools/gen_tool_catalog.py, ядро читает на импорте (rob_box_core.tool_catalog).
       - ROB_BOX_TOOL_CATALOG=/config/tool_catalog.json
-      # Чат хозяина: туда робот сам пишет, что садится батарея (/battery/notice). Тот же, что у health-alert ниже.
+      # Чат хозяина: туда робот сам пишет, что садится батарея (/battery/notice) и что внутри беда (/hub/notice).
+      # Тот же, что у health-alert ниже.
       - HEALTH_ALERT_CHAT_ID=${HEALTH_ALERT_CHAT_ID:-495039871}
       - *stop-process-group  # SIGINT всей группе: обёртке `ros2 run` и узлу
     env_file:
@@ -581,8 +582,10 @@ services:
       # issue #3655: ``/faces`` берёт список у владельца ``/perception/people``
       # (vision-face на Vision Pi). Том ``./data/faces`` боту не монтируем —
       # копия-снимок отставала от живой галереи и врала «лиц нет».
-    mem_limit: 512m
-    memswap_limit: 640m
+    # mem_limit ADR-0111: 215 MB RSS замер 31.12.2026; ещё 330 MB берёт отдельный процесс Vosk, пока разбирает голосовое,
+    # которое не взял Яндекс (voice_processor.py).
+    mem_limit: 640m
+    memswap_limit: 768m
     command: ["/ros_scripts/ros_with_namespace.sh", "/scripts/start_telegram_bot.sh"]
     depends_on:
       - zenoh-router
@@ -646,6 +649,8 @@ services:
       # Дальномеры у пола (#6972): 2 | 4 | 8 - мост включает их на плате и отдаёт их облака, 0 - плату не трогает.
       # Число - в .env, то же, что в docker/main/.env: там по нему стоят звенья датчиков и читают облака карты.
       - TOF_SENSORS=${TOF_SENSORS:-0}
+      # Просьба снять питание со всего робота, только 127.0.0.1: её шлёт health-agent (power_cut.py).
+      - POWER_CUT_PORT=9109
       - *stop-process-group  # SIGINT всей группе: обёртке `ros2 run` и узлу
     volumes:
       - /dev:/dev:ro
@@ -731,6 +736,8 @@ services:
       - HEALTH_AGENT_PROJECT=sound  # имя compose-проекта этой Pi: чужие контейнеры в снимок не попадают
       # Чистое выключение робота (board_power.py): файл-просьба погасить плату, её исполняет хост.
       - HEALTH_AGENT_POWER_FILE=/run/robbox/power-off
+      # Когда платы погасли, питание снимает плата питания: просьбу ей передаёт sensor-bridge.
+      - HEALTH_AGENT_POWER_CUT_URL=http://127.0.0.1:9109/power_cut
     volumes:
       - ../common/scripts:/ros_scripts:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro

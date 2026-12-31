@@ -111,8 +111,8 @@ RUN pip3 install --no-cache-dir \
 # `mkdir -p /models` тоже не нужен: каталог создаёт bind-mount.
 #
 # NB: запуск контейнера БЕЗ этого тома — не молчаливая поломка:
-# _load_vosk_model() пишет в лог «Vosk model not found at ...» и возвращает
-# None (voice_processor.py:133-140), STT остаётся на одном Yandex.
+# _vosk_text() пишет в лог «Vosk model not found at ...» и возвращает
+# None (voice_processor.py), STT остаётся на одном Yandex.
 
 # Копируем ROS 2 пакеты
 # rob_box_dialog_msgs — готовый из общего образа msgs (stage `msgs` в шапке),
@@ -130,7 +130,7 @@ COPY --from=msgs /ws/install /ws/install
 # из PEP 621-метаданных ядра и отбрасывал direct-URL (#4940). На Lyrical (#6302) слой убран: pip окружения
 # базы - 25.1, метаданные ядра читает, обновлять его незачем.
 RUN pip3 install --no-cache-dir \
-    "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.375"
+    "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.384"
 
 WORKDIR /ws/src
 # ADR-0150 PR-2 (#3687): telegram_node публикует типизированный Utterance

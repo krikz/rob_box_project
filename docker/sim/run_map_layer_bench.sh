@@ -6,7 +6,9 @@
 # Из корня чекаута, образ собран (docker build -f docker/sim/Dockerfile -t rob_box_sim:local .):
 #   SIM_DRI_CARD=/dev/dri/card1 docker/sim/run_map_layer_bench.sh       карта, если её нет, проезды, поездки, таблицы
 #   … docker/sim/run_map_layer_bench.sh trips                           одни поездки: карта и слой — с прошлого прогона
+#   … docker/sim/run_map_layer_bench.sh patrol                          «обойди дом»: тул patrol по той же карте
 #   … docker/sim/run_map_layer_bench.sh map                             снять карту этажа заново
+#   … docker/sim/run_map_layer_bench.sh rooms                           съёмка, на которой комнаты называют по дороге
 #
 # Карта этажа остаётся в building.db. Проезды идут подряд на одной её копии и с одним слоем, стек между ними — как
 # робот между включениями:
@@ -15,6 +17,10 @@
 #   включение 3   S3 — мебель переставили, три проезда.
 # Поездки (S5) — отдельным включением, со слоем, каким он был после S2: мебель ещё на своих местах. Слой этот лежит
 # рядом с картой, в layer/. Возит робота его же тул go_to_map_item (rob_box_sim.map_item_trips).
+# Обход слоя не касается, ему нужны только карта и тулы: пять мест у входа, на каждом круг из шести снимков, и назад
+# (rob_box_sim.patrol_ride, планки - там же).
+# Съёмка с названиями комнат - свой прогон: точку ставит тул save_waypoint посреди съёмки, на место её переставляет
+# finish_mapping (rob_box_sim.name_rooms_ride). Готовую карту этажа она не трогает.
 #
 # Переменные (кроме SIM_IMAGE, SIM_DRI_* из compose.yaml):
 #   MAP_LAYER_OUT   каталог карты и прогонов      (docker/sim/map_layer)
@@ -168,6 +174,25 @@ all_trips() {
     judge
 }
 
+patrol() {
+    [ -s "$root/building.db" ] || map_floor
+    open_run patrol
+    cp "$root/building.db" "$out/maps/rtabmap.db"
+    turn_on on
+    ride patrol rob_box_sim.patrol_ride
+    turn_off
+    grep -a '^\[patrol\]' "$out/logs/patrol.log"
+}
+
+# Съёмка этажа, в каждом кабинете — «это аудитория 205».
+name_rooms() {
+    open_run rooms
+    up mapping
+    ride rooms rob_box_sim.name_rooms_ride
+    turn_off
+    grep -a '^\[rooms\]' "$out/logs/rooms.log"
+}
+
 take_lock "$root/.$project.lock" "прогон слоя карты"
 need_core
 case "${1:-all}:$#" in
@@ -177,5 +202,7 @@ case "${1:-all}:$#" in
         ;;
     map:1) map_floor ;;
     trips:1) all_trips ;;
-    *) die "usage: $0 [map | trips]" ;;
+    patrol:1) patrol ;;
+    rooms:1) name_rooms ;;
+    *) die "usage: $0 [map | rooms | trips | patrol]" ;;
 esac

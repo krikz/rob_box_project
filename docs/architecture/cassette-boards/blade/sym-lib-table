@@ -1,0 +1,4 @@
+(sym_lib_table
+  (version 7)
+  (lib (name "robbox-blade")(type "KiCad")(uri "${KIPRJMOD}/robbox-blade.kicad_sym")(options "")(descr "Символы лезвия"))
+)

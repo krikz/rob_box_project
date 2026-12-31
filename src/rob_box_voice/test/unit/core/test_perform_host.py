@@ -629,6 +629,43 @@ def test_a_reading_cut_short_is_still_this_song(loop):
     assert recited(host) == LINES
 
 
+# --- часы платы переставили посреди сказки --------------------------------------------------------------------------------
+
+SPARROW = Performance(kind="tale", segments=("Жил старый воробей.", "Однажды он опоздал.", "Вот и вся сказка."), backing="none")
+#: На столько chrony перевёл часы колонки в дороге 30.12.2026.
+DAY_S = 83429.0
+
+
+@pytest.mark.parametrize("told, end_reason", [(True, "done"), (False, "lost")], ids=["steady_clock", "as_it_was"])
+def test_the_tale_outlives_the_clock_that_was_set(loop, told, end_reason):
+    """Робота включили без сети, сеть дали посреди сказки: chrony ставит время, батарейки часов нет. Раньше сторож блока видел
+    «нет событий 83429 с» и снимал сказку; теперь выступление едет вместе с часами."""
+    node, tools, events = _Node(), _Tools({}), []
+    steady = types.SimpleNamespace(now_s=5.0)
+    host = PerformHost(node, tools.run, lambda: loop, events.append, kn.SPEECH_OUTPUT_LATENCY_MS,
+                       clock=lambda: node.now_s, steady=(lambda: steady.now_s) if told else None)
+
+    def wait(seconds: float) -> None:
+        node.now_s += seconds
+        steady.now_s += seconds
+        host.tick()
+
+    host.start(SPARROW, "t1")
+    first = node.requests()[0]
+    host.on_speech("synthesized", first.speech_id, duration_ms=2000)
+    host.on_speech("started", first.speech_id, duration_ms=2000)
+    wait(0.5)
+    node.now_s += DAY_S  # сеть появилась
+    wait(0.1)
+    if told:
+        wait(1.4)
+        host.on_speech("finished", first.speech_id, spoken_chars=len(first.text))
+        _read_to_the_end(host, node)
+        assert [plain_text(r.text) for r in node.requests() if r.commit] == list(SPARROW.segments)
+        assert any("часы переставили" in line for line in node.logs)
+    assert host.block.ended and host.block.end_reason == end_reason
+
+
 # --- звери в сказке подают голос: крики - из поставки робота (ADR-0175 §1.1) --------------------------------------------
 
 TALE = Performance(kind="tale", segments=("Жил-был слон Тоша.", "Пришёл к нему енот.", "И стали они дружить.", "Вот и всё."),

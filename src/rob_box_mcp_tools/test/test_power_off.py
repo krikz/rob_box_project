@@ -65,6 +65,15 @@ def test_yes_stops_the_robot_and_switches_the_boards_off():
     assert stopped.wait(2.0), "на ходу робот не гаснет: сначала встаёт"
 
 
+def test_the_robot_with_a_power_board_says_how_to_switch_it_on_again():
+    """Питание робот снял сам, а кнопка осталась нажатой: включать её надо в два нажатия."""
+    tool, _ = tool_with(Agent(answer={**ALL_OFF, "cut": True}))
+    data = tool.execute(confirm=True).data
+    assert data["cut"] is True and data["summary"] == power.BYE_CUT
+    assert "сниму сам" in power.BYE_CUT and "отожми" in power.BYE_CUT
+    assert tool_with(Agent())[0].execute(confirm=True).data["cut"] is False, "агент старой сборки поля не знает"
+
+
 @pytest.mark.parametrize("silent, words", [
     (["vision"], "плата зрения не отвечает, её погасит только кнопка питания"),
     (["main", "vision"], "главная плата и плата зрения не отвечают, их погасит только кнопка питания"),

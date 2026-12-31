@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 from pathlib import Path
 
@@ -18,18 +19,21 @@ from rob_box_sim import dock_bench
 REPO = Path(__file__).resolve().parents[3]
 WORLDS = REPO / "src" / "rob_box_sim" / "worlds"
 PARAMS = REPO / "src" / "rob_box_sim" / "config" / "docking" / "docking_sim.yaml"
+CEILING_PARAMS = PARAMS.with_name("docking_sim_ceiling.yaml")
+CEILING_CALIBRATION = REPO / "docker" / "vision" / "config" / "ceiling-camera" / "ceiling_camera.yaml"
 OVERLAY = REPO / "docker" / "sim" / "compose.dock.yaml"
 
 
-def _docking() -> dict:
-    return yaml.safe_load(PARAMS.read_text(encoding="utf-8"))["docking_server"]["ros__parameters"]
+def _docking(params: Path = PARAMS) -> dict:
+    return yaml.safe_load(params.read_text(encoding="utf-8"))["docking_server"]["ros__parameters"]
 
 
-def test_committed_dock_world_equals_generator(tmp_path):
+@pytest.mark.parametrize("name", ["polygon_dock", "polygon_dock_ceiling"])
+def test_committed_dock_world_equals_generator(tmp_path, name):
     (tmp_path / "polygon.sdf").write_text((WORLDS / "polygon.sdf").read_text(encoding="utf-8"), encoding="utf-8")
-    for path in aw.write_tag_world(tmp_path, "polygon_dock"):
+    for path in aw.write_tag_world(tmp_path, name):
         committed = (WORLDS / path.relative_to(tmp_path)).read_bytes()
-        if path.suffix == ".sdf":
+        if path.suffix in (".sdf", ".json"):
             committed = committed.replace(b"\r\n", b"\n")
         assert committed == path.read_bytes(), f"перегенерируй: python3 -m rob_box_sim.apriltag_world {WORLDS}"
 
@@ -110,8 +114,9 @@ def test_undock_without_motion_is_a_hollow_success():
 def test_overlay_mounts_existing_files_and_runs_server_with_lifecycle_manager():
     compose = yaml.safe_load(OVERLAY.read_text(encoding="utf-8"))
     services = compose["services"]
-    assert {"docking", "dock-tag-pose", "dock-bench"} <= set(services)
-    for name in ("docking", "dock-tag-pose", "dock-bench"):
+    names = ("docking", "dock-tag-pose", "ceiling-apriltag", "dock-ceiling-pose", "dock-bench")
+    assert set(names) <= set(services)
+    for name in names:
         for volume in services[name]["volumes"]:
             src = volume.split(":", 1)[0]
             if src.startswith("${"):
@@ -155,3 +160,86 @@ def test_overlay_services_depend_only_on_services_of_their_profiles():
             assert not theirs or (own and own <= theirs), (
                 f"{name} → {dependency}: {sorted(own)} против {sorted(theirs)}"
             )
+
+
+# ── станция по меткам на потолке (слово владельца 29.12.2026) ─────────────────
+#: Потолочная камера над полом, м: base_link на 0,1086 и её 0,4615 над ним (rob_box.xacro).
+CEILING_CAMERA_Z = 0.57
+#: Насколько дальше заданного начала заезда вставал робот: Nav2 отдаёт цель с допуском (проба 29.12, до 0,23 м).
+STAGING_OVERSHOOT_M = 0.25
+
+
+def _seen_ahead_and_behind(tag_z: float) -> tuple[float, float]:
+    """Сколько метров вперёд и назад от себя видит камера на высоте метки, чтобы плашка попала в кадр целиком.
+
+    Верх кадра - вперёд; фокус и центр - из калибровки камеры робота.
+    """
+    camera = yaml.safe_load(CEILING_CALIBRATION.read_text(encoding="utf-8"))
+    fy, cy = camera["projection_matrix"]["data"][5:7]
+    metres_per_pixel = (tag_z - CEILING_CAMERA_Z) / fy
+    half = aw.TAG_PLATE_M / 2
+    return cy * metres_per_pixel - half, (camera["image_height"] - cy) * metres_per_pixel - half
+
+
+def _dock_layout() -> dict:
+    return json.loads((WORLDS / "polygon_dock_ceiling.dock_tags.json").read_text(encoding="utf-8"))
+
+
+def test_first_ceiling_tag_hangs_over_the_camera_of_the_docked_robot():
+    layout = _dock_layout()
+    assert layout["frame"] == "dock" and layout["size"] == aw.TAG_BLACK_M
+    first = layout["tags"]["40"]
+    assert (first["x"], first["y"]) == pytest.approx(aw.CEILING_CAMERA_IN_BASE, abs=1e-3)
+    assert all(tag["yaw"] == 0.0 for tag in layout["tags"].values()), "верх рисунка - вперёд, как у стоящего робота"
+    # Мир и раскладка - про одно место: метка 40 в мире стоит там же, где её ждёт робот на станции.
+    x, y, yaw = aw.docked_base_pose(aw.POLYGON_DOCK)
+    tag = aw.POLYGON_DOCK_CEILING_TAGS[0]
+    assert yaw == 0.0 and (tag.x - x, tag.y - y) == pytest.approx((first["x"], first["y"]), abs=1e-3)
+    assert tag.pitch == pytest.approx(math.pi / 2), "лицом вниз"
+
+
+def test_some_ceiling_tag_is_in_view_all_the_way_from_staging_to_the_dock():
+    """Без метки в кадре сервер едет по последней позе, а в начале заезда отказывает (проба 29.12 с четырьмя метками)."""
+    tags = [(tag["x"], tag["z"]) for tag in _dock_layout()["tags"].values()]
+    staging = -_docking(CEILING_PARAMS)["simple_charging_dock"]["staging_x_offset"]
+    steps = 200
+    for i in range(steps + 1):
+        robot = (staging + STAGING_OVERSHOOT_M) * i / steps
+        camera = robot + aw.CEILING_CAMERA_IN_BASE[0]
+        ahead, behind = _seen_ahead_and_behind(tags[0][1])
+        assert any(-behind <= x - camera <= ahead for x, _z in tags), f"в {robot:.2f} м от места меток не видно"
+
+
+def test_ceiling_params_back_up_straight_and_take_the_dock_pose_as_is():
+    p = _docking(CEILING_PARAMS)
+    dock_p = p["simple_charging_dock"]
+    assert p["home"]["pose"] == _docking()["home"]["pose"]
+    assert dock_p["dock_direction"] == "backward" and dock_p["rotate_to_dock"] is False
+    assert math.cos(dock_p["staging_yaw_offset"]) == pytest.approx(-1.0, abs=1e-4), "в начало заезда - спиной к станции"
+    offsets = {key: value for key, value in dock_p.items()
+               if key.startswith(("external_detection_translation", "external_detection_rotation"))}
+    assert len(offsets) == 5 and not any(offsets.values()), "узел отдаёт позу станции, а не метки"
+    assert p["fixed_frame"] == "icp_odom" and p["enable_stamped_cmd_vel"] is False
+
+
+def test_ceiling_pose_is_the_robot_node_with_the_layout_of_its_world():
+    services = yaml.safe_load(OVERLAY.read_text(encoding="utf-8"))["services"]
+    node, detector = services["dock-ceiling-pose"], services["ceiling-apriltag"]
+    command = node["command"]
+    assert command[command.index("-m") + 1] == "rob_box_perception.dock_ceiling_pose_node"
+    layout = next(v for v in node["volumes"] if v.endswith(".json:/dock/dock_tags.json:ro"))
+    assert layout.startswith("../../src/rob_box_sim/worlds/polygon_dock_ceiling.dock_tags.json:")
+    assert "layout_file:=/dock/dock_tags.json" in command and "use_sim_time:=true" in command
+    # Детектор - с теми же настройками, что в контейнере потолочной камеры робота.
+    assert "/vision_config/apriltag/ceiling_apriltag.yaml" in detector["command"]
+    assert "/tf:=/ceiling_camera/apriltag/tf" in detector["command"]
+    assert node["profiles"] == detector["profiles"] == ["ceiling"]
+
+
+def test_bench_splits_the_miss_along_and_across():
+    docked = (1.0, 2.0, math.pi / 2)
+    assert dock_bench.miss_axes((1.02, 2.05, 0.0), docked) == pytest.approx((0.05, -0.02))
+    row = {"docked": True, "err_xy_m": 0.05, "err_yaw_deg": 1.0, "time_s": 24.0}
+    rows = [dict(row, err_along_m=0.03, err_across_m=-0.002), dict(row, err_along_m=-0.01, err_across_m=0.001)]
+    assert dock_bench.summary(rows).endswith("|across| median 0.002 max 0.002 m; along -0.010..0.030 m")
+    assert {"err_along_m", "err_across_m", "approach_across_m"} <= set(dock_bench.FIELDS)

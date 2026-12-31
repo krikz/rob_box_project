@@ -27,6 +27,10 @@ Migration ``003_waypoints.sql`` is applied idempotently on first init.
 значение не из ``map_places.is_map_db_path`` (старая раскладка
 ``/maps/<место>/rtabmap.db``, которую узел не открывал) читается как ``NULL``.
 
+За что держится точка: колонка ``waypoints.holders`` — узлы графа rtabmap рядом и
+место точки от каждого (``map_hold``). ``NULL`` — не держится: записана до
+колонки или узел rtabmap не ответил.
+
 NOT on ``/data/harness_voice.db`` (issue #2000 / ADR-0055): the dialogue
 node's ``SQLiteVoiceMemory`` already creates its own ``waypoints`` table
 there with an incompatible schema (``name`` PRIMARY KEY, no ``map_id``).
@@ -90,6 +94,8 @@ def _map_row(row: sqlite3.Row) -> Dict:
 _FRAME_ID_COLUMN = "frame_id"
 #: Колонка пути базы места (#4346); NULL — строка до колонки, путь неизвестен.
 _DB_PATH_COLUMN = "db_path"
+#: Колонка узлов, за которые держится точка (``map_hold``); NULL — не держится.
+_HOLDERS_COLUMN = "holders"
 
 
 class WaypointStore:
@@ -123,6 +129,7 @@ class WaypointStore:
             self._conn.commit()
         self._ensure_frame_id_column()
         self._ensure_db_path_column()
+        self._ensure_column("waypoints", _HOLDERS_COLUMN)
 
     def _ensure_frame_id_column(self) -> None:
         """Добавить ``waypoints.frame_id`` (TEXT NULL), если её нет; старые строки не трогает."""
@@ -316,6 +323,7 @@ class WaypointStore:
                     y = excluded.y,
                     theta = excluded.theta,
                     frame_id = excluded.frame_id,
+                    holders = NULL,
                     updated_at = excluded.updated_at
                 """,
                 (map_id, name_lower, x, y, theta, frame_id, now, now),
@@ -365,6 +373,37 @@ class WaypointStore:
             {"name": r["name"], "x": r["x"], "y": r["y"], "theta": r["theta"]}
             for r in rows
         ]
+
+    def hold_waypoint(self, name: str, x: float, y: float, holders: str) -> bool:
+        """Записать точке ``(x, y)``, за какие узлы графа она держится. ``False`` — её с тех пор переставили."""
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE waypoints SET holders = ? WHERE name = ? AND x = ? AND y = ? "
+                "AND map_id = (SELECT map_id FROM maps WHERE is_active = 1 LIMIT 1)",
+                (holders, name.strip().lower(), x, y),
+            )
+            self._conn.commit()
+        return cur.rowcount > 0
+
+    def held_waypoints(self) -> List[Dict]:
+        """Точки активной карты, которые держатся за узлы графа: имя, место и ``holders``."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT name, x, y, theta, holders FROM waypoints WHERE holders IS NOT NULL "
+                "AND map_id = (SELECT map_id FROM maps WHERE is_active = 1 LIMIT 1) ORDER BY name"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def move_waypoint(self, name: str, x: float, y: float, theta: float) -> bool:
+        """Переставить точку активной карты; за что она держится, не меняется."""
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE waypoints SET x = ?, y = ?, theta = ?, updated_at = ? WHERE name = ? "
+                "AND map_id = (SELECT map_id FROM maps WHERE is_active = 1 LIMIT 1)",
+                (x, y, theta, time.time(), name.strip().lower()),
+            )
+            self._conn.commit()
+        return cur.rowcount > 0
 
     def delete_waypoint(self, name: str) -> bool:
         """Delete a waypoint by name on the active map.  Returns True if deleted."""

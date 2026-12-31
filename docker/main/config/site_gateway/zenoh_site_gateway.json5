@@ -121,6 +121,7 @@
           "robots/*/0/cmd_vel_quest/*/*",
           "robots/*/0/cmd_vel_emergency/*/*",
           "robots/*/0/teleop_heartbeat/*/*",
+          "robots/*/0/avatar/head_pose/*/*",
           "robots/*/0/avatar/voice_in/*/*",
           "robots/*/0/avatar/voice_in/*/*/_buf_cpu",
           "robots/*/0/audio/quest_in/*/*",

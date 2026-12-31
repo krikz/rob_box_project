@@ -1,18 +1,19 @@
 # rob_box_animations — лицо робота
 
 Процедурное LED-лицо Rob Box (ADR-0150 §5.5, PR-3a #3689): сцены рисуются в
-реальном времени, 25 к/с, PNG-кадров нет.
+реальном времени: 25 к/с, пока звучит голос — 50, PNG-кадров нет.
 
 ```
 rob_box_animations/
 ├── rob_box_animations/
 │   ├── face/                 # сцены: face.py (глаз, рот, палитра 0..25, ток), shapes.py (формы глаз и рта),
-│   │                         # layout.py (раскладка ровера), states.py (SCENES), talk.py (губы по гласным),
+│   │                         # layout.py (раскладка ровера), states.py (SCENES), voice.py (голос наперёд: губы,
+│   │                         # фразы, ударения), talk.py (игра глаз под голос),
 │   │                         # effects.py (фон/импульсы на полотне), eye_effects.py (цветы, сердца, слёзы),
 │   │                         # vehicles.py (экстренные, езда), scene.py (Scene.frame), sides.py (тест-кадр)
 │   ├── face_director.py      # что показать: речь, запрос, музыка, покой, сон (чистый Python)
-│   ├── face_sound.py         # голос -> форма губ, уровни музыки -> столбики эквалайзера
-│   └── face_node.py          # ROS-нода: 25 Гц -> /panel_image
+│   ├── face_sound.py         # куски огибающей -> линия голоса, уровни музыки -> столбики эквалайзера
+│   └── face_node.py          # ROS-нода: 25/50 Гц -> /panel_image
 ├── scripts/face_node.py      # точка входа ros2 run
 ├── launch/face_led_matrix.launch.py   # драйвер + композитор ros2leds + face_node
 └── docs/ANIMATIONS.md        # галерея сцен
@@ -28,16 +29,18 @@ rob_box_animations/
 
 Контейнер `led-matrix` на Vision Pi (решение В14): `start_led_matrix.sh`
 запускает `face_led_matrix.launch.py`. Параметры — `docker/vision/config/led_matrix/face_node.yaml`
-(том `/config/led_matrix/`): `thinking_design`, `idle_bored_every_s`,
+(том `/config/led_matrix/`): `fps`, `voice_fps`, `lead_ms` (на столько голос и такт читаются раньше часов:
+кадр идёт до светодиодов ~60 мс), `thinking_design`, `idle_bored_every_s`,
 `voice_timeout_s`, `test_pattern`,
 калибровка DOA `doa_front_deg`/`doa_ccw`, `rear_theme`.
 
 | Вход | Что делает |
 |---|---|
-| `/voice/speech/envelope` | губы по огибающей настоящего TTS: громкость и гласная (`vowel_hint`) |
+| `/voice/speech/envelope` | губы и игра глаз по огибающей голоса: громкость и гласная (`vowel_hint`). Шлют `tts_node` и рация (`sound_node`, `speech_id` начинается с `radio`): говорит человек, и лицо от него просыпается |
 | `/voice/speech/event` | «говорит», пока звучит реплика любого агента (`started` … `finished`, хвост 0,6 с между репликами); `cancelled` — рот закрыт сразу |
 | `/audio/direction` + `/audio/vad` | взгляд на говорящего, пока VAD слышит речь (+ 8 с) |
-| `/voice/music/state` | сцена музыки по `dj.bpm`, фаза от `dj.started_at`; хор — губы по `dj.choir_levels` и `dj.choir_vowels` |
+| `/avatar/head_pose` | взгляд за головой оператора в шлеме, важнее говорящего; тишина 1,5 с — отпускает. Радианы: `z` — влево, `y` — вниз |
+| `/voice/music/state` | сцена музыки по темпу; кивок в долю: `dj.beat_at` — когда слышна первая доля, дальше по `dj.bpm`, у записи — по списку `dj.beats_ms`; хор — губы по `dj.choir_levels` и `dj.choir_vowels` |
 | `/voice/music/levels` | столбики эквалайзера: `UInt8MultiArray`, 8 полос от баса к верхам, 0 — −54 дБ, 255 — −6 дБ |
 | `/voice/expression/request` | `ExpressionRequest` (эмоция/жест; `face_json` — PR-3c) |
 | `/voice/expression/event` (публикует) | `ExpressionEvent{executor=face}`: `started` или `skipped{unknown_scene}` на каждый запрос с эмоцией/жестом |

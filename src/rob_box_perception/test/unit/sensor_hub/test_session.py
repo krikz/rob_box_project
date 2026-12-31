@@ -272,6 +272,7 @@ def test_snapshot_from_full_state():
                 battery_v=38.5, dock_v=42.0, current_a=2.0, soc=60, docked=True, charging=True
             ),
             hub.load(grams=123.4),
+            hub.hazard(water=(False, True), gas=29500),
             hub.tof(3, [900, 0, 850] + [1200] * 13),
             hub.status(uptime_ms=5000, flags=m.FLAG_SIMULATION, errors=m.ERR_FAN1_STALLED),
         ]
@@ -287,6 +288,7 @@ def test_snapshot_from_full_state():
         'uptime_s': 5.0,
         'simulated': True,
         'hub_present': False,
+        'estop': None,
         'errors': ['fan1_stalled'],
         'chip_temp_c': 31.2,
         'temps_c': [25.5, None, None, None, None, None, None, 40.0],
@@ -295,6 +297,8 @@ def test_snapshot_from_full_state():
             {'rpm': 1200, 'duty_pct': 50.2, 'auto': True, 'stalled': False, 'failsafe': False},
             {'rpm': 0, 'duty_pct': 25.1, 'auto': True, 'stalled': False, 'failsafe': False},
         ],
+        'water': [False, True],
+        'gas_raw': 29500,
         'load_present': True,
         'load_g': 123.4,
         'tof_nearest_mm': [None, None, None, 850, None, None, None, None],
@@ -308,6 +312,16 @@ def test_snapshot_from_full_state():
         'charging': True,
     }
     json.dumps(snapshot)
+
+
+def test_emergency_stop_is_known_only_while_the_power_board_is_seen():
+    hub = FakeHub()
+    session = HubSession()
+    seen = []
+    for flags in (0, m.FLAG_ESTOP, m.FLAG_POWER_BOARD, m.FLAG_POWER_BOARD | m.FLAG_ESTOP):
+        session.feed(hub.status(flags=flags), 1.0)
+        seen.append(build_snapshot(session, seq=1, wall_time=0.0, now=1.0)['estop'])
+    assert seen == [None, None, False, True]
 
 
 def test_nearest_distance_skips_zones_without_one():

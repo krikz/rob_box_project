@@ -24,7 +24,6 @@ TICK = 0.05
 LIDAR = px.Mount(-0.171, 0.0, 0.0)
 LIDAR_HEIGHT = 0.56
 PITCH = math.radians(zones.DEFAULT_PITCH_DEG)
-FLOOR = zones.floor_limits(zones.DEFAULT_HEIGHT_M, PITCH)
 #: Звенья дальномеров из rob_box.xacro: x, y, курс.
 MOUNTS = {
     "tof_front_left": (0.3114, 0.25, 0.0),
@@ -154,6 +153,7 @@ class World:
         self._stopped_since = None
         self._on_the_way = []
         self._noise = np.random.default_rng(6972)
+        self._floor = zones.FloorFilter(zones.DEFAULT_HEIGHT_M, PITCH)
 
     def place(self, *boxes):
         """Теперь вокруг робота стоит это."""
@@ -232,7 +232,8 @@ class World:
         distances = np.min(reached, axis=0)
         distances = np.where(distances > zones.DEFAULT_RANGE_M, math.inf, distances)
         distances = distances + self._noise.normal(0.0, 0.02, len(distances))
-        return zones.split(distances, zones.DEFAULT_RANGE_M, FLOOR)[0]
+        sensor = frame.removeprefix(zones.FRAME_PREFIX)
+        return self._floor.split(sensor, self.node.clock, distances)[0]
 
     def _scan(self):
         angles = np.arange(720) * math.tau / 720 - math.pi

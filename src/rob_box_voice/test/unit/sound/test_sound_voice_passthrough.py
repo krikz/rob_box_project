@@ -9,6 +9,7 @@
    стрим; пустой чанк не падает.
 3. Координация с эффектами: триггер эффекта не рвёт активный стрим;
    STOP (/voice/sound/stop) закрывает стрим.
+4. Рот лица: тот же голос уходит в /voice/speech/envelope; сбой губ рацию не рвёт.
 """
 
 import numpy as np
@@ -72,6 +73,13 @@ def test_subscribes_to_avatar_voice_in_best_effort(node):
 
 # План P1 Task 1.2: тишина дольше 300 мс закрывает голосовой стрим.
 SILENCE_TIMEOUT = 0.3
+# Запас тишины перед первым куском: 90 мс.
+PREFILL = 1440
+
+
+def _written(stream):
+    """Сколько отсчётов в каждой записи стрима."""
+    return [call.args[0].shape[0] for call in stream.write.call_args_list]
 
 
 def test_first_chunk_opens_stream(node):
@@ -80,7 +88,7 @@ def test_first_chunk_opens_stream(node):
 
     assert node._voice_stream is not None, "первый чанк должен открыть stream"
     sn_module.sd.OutputStream.assert_called_once_with(samplerate=16000, channels=2, dtype="int16", device=None)
-    node._voice_stream.write.assert_called_once()
+    assert _written(node._voice_stream) == [PREFILL, 320]
 
 
 def test_subsequent_chunks_reuse_stream(node):
@@ -92,7 +100,7 @@ def test_subsequent_chunks_reuse_stream(node):
     node.voice_in_callback(_audio_msg(data))
 
     assert node._voice_stream is stream, "чанки должны идти в один stream"
-    assert stream.write.call_count == 2
+    assert _written(stream) == [PREFILL, 320, 320]
 
 
 def test_mono_duplicated_to_stereo(node):
@@ -157,3 +165,55 @@ def test_stop_closes_voice_stream(node):
     node.sound_stop_callback(_string_msg("STOP"))
 
     assert node._voice_stream is None
+
+
+def _envelopes(node):
+    return [call.args[0] for call in node.envelope_pub.publish.call_args_list]
+
+
+@pytest.fixture
+def talking(node, monkeypatch):
+    """Нода с очередью вывода, как на роботе: 2048 отсчётов, пишем в неё — место убывает."""
+    node.envelope_pub = MagicMock()
+    stream = sn_module.sd.OutputStream.return_value
+    stream.write_available = 2048
+
+    def write(frames):
+        stream.write_available -= frames.shape[0]
+
+    stream.write.side_effect = write
+    monkeypatch.setattr(sn_module.time, "time", lambda: 1000.0)
+    return node
+
+
+def test_the_mouth_of_the_face_gets_the_voice_of_the_operator(talking):
+    """Динамиком говорит человек — огибающая уходит лицу и знает, когда кусок будет слышно."""
+    loud = (np.sin(np.arange(640) / 8.0) * 9000).astype(np.int16)
+
+    talking.voice_in_callback(_audio_msg(loud.tobytes()))
+
+    (envelope,) = _envelopes(talking)
+    assert envelope.speech_id.startswith("radio") and envelope.frame_ms == 40
+    assert len(envelope.levels) == len(envelope.vowel_hint) == 1 and envelope.levels[0] > 0.1
+    heard_at = envelope.t0.sec + envelope.t0.nanosec * 1e-9
+    assert heard_at == pytest.approx(1000.0 + PREFILL / 16000 + sn_module.VOICE_OUTPUT_TAIL_S, abs=1e-3)
+
+
+def test_lips_that_failed_do_not_break_the_radio(talking):
+    talking._radio_mouth = MagicMock()
+    talking._radio_mouth.feed.side_effect = ValueError("губы")
+
+    talking.voice_in_callback(_audio_msg(np.ones(320, dtype=np.int16).tobytes()))
+
+    assert talking._voice_stream is not None and _written(talking._voice_stream) == [PREFILL, 320]
+    assert _envelopes(talking) == []
+
+
+def test_every_press_of_the_grip_is_a_new_reply_for_the_face(talking):
+    chunk = _audio_msg(np.ones(640, dtype=np.int16).tobytes())
+    talking.voice_in_callback(chunk)
+    talking._close_voice_stream()
+    talking.voice_in_callback(chunk)
+
+    first, second = _envelopes(talking)
+    assert first.speech_id != second.speech_id

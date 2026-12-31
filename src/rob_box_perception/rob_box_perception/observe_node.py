@@ -12,8 +12,9 @@
 ``exhibition`` - наблюдение не идёт (кадры с лицами не уходят в облако и не пишутся в архив).
 
 Чтение надписей («что тут написано?», :mod:`read_text`) - тем же порядком: запрос ``/perception/read/request``
-``{"request_id", "what"}``, итог ``/perception/read/result`` ``{"request_id", "ok", "reason", "texts", ...}``. Камера и
-модель общие, поэтому наблюдение и чтение разом не идут: второму - ``busy``.
+``{"request_id", "what"}``, итог ``/perception/read/result`` ``{"request_id", "ok", "reason", "texts", ...}``. Взгляд на
+комнату на обходе (:mod:`room_look`) - тоже: запрос ``/perception/room/request`` ``{"request_id", "who"}``. Камера общая,
+поэтому разом они не идут: второму - ``busy``.
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ from rclpy.node import Node
 from std_msgs.msg import String
 
 from . import observe_runner as orun
-from . import read_text, vision_llm
+from . import read_text, room_look, vision_llm
 from .observation_frames import BASE_FRAME, NoTransform, RigidTransform, Tf2Lookup, TransformStale
 from .ros_exit import shutdown_rclpy
 
@@ -96,15 +97,18 @@ class ObserveNode(Node):
         self._describe, why = vision_llm.describer_from_env(env, on_usage=self.get_logger().info)
         self._read_frame, reader = vision_llm.describer_from_env(env, reading=True, on_usage=self.get_logger().info)
         self._budget = vision_llm.budget_from_env(env, ENV_MAX_PER_HOUR, DEFAULT_MAX_PER_HOUR)
+        self._room_budget = vision_llm.budget_from_env(env, room_look.ENV_MAX_PER_HOUR, room_look.DEFAULT_MAX_PER_HOUR)
         self._privacy = (env.get("FACE_PRIVACY_MODE") or "").strip().lower()
         self._root = orun.observations_root(env)
         self._busy = threading.Lock()
         self._results = self.create_publisher(String, RESULT_TOPIC, 10)
         self._readings = self.create_publisher(String, read_text.RESULT_TOPIC, 10)
+        self._rooms = self.create_publisher(String, room_look.RESULT_TOPIC, 10)
         self._mosaics = self._mosaic_publisher()
         self._clip_srv = self._serve_clips()
         self.create_subscription(String, REQUEST_TOPIC, self._on_request, 10)
         self.create_subscription(String, read_text.REQUEST_TOPIC, self._on_read_request, 10)
+        self.create_subscription(String, room_look.REQUEST_TOPIC, self._on_room_request, 10)
         self.get_logger().info(
             f"#6158 наблюдение: {REQUEST_TOPIC} → {RESULT_TOPIC}; {why}; чтение: {reader}; "
             f"потолок {self._budget.per_window}/ч; архив {self._root} (неделя, ≤500 МБ)"
@@ -169,6 +173,12 @@ class ObserveNode(Node):
     def _on_read_request(self, message: Any) -> None:
         self._take(message, self._read, self._publish_reading)
 
+    def _on_room_request(self, message: Any) -> None:
+        self._take(message, self._shoot_room, self._publish_room)
+
+    def _publish_room(self, request_id: str, result: Dict[str, Any]) -> None:
+        self._rooms.publish(result_message(request_id, result))
+
     def _take(self, message: Any, work: Work, publish: Publish) -> None:
         """Запрос - в свой поток; приватность и занятая камера - отказ сразу."""
         try:
@@ -194,7 +204,7 @@ class ObserveNode(Node):
             result = {"ok": False, "reason": "error", "error": str(exc)[:200]}
         finally:
             self._busy.release()
-        outcome = f"надписей {len(result['texts'])}" if "texts" in result else result.get("answer")
+        outcome = f"надписей {len(result['texts'])}" if "texts" in result else result.get("answer") or "снимок"
         self.get_logger().info(f"#6158 итог {request_id}: {outcome} ({result.get('reason') or 'ok'})")
         publish(request_id, result)
 
@@ -241,6 +251,33 @@ class ObserveNode(Node):
         finally:
             camera.stop()
             frames.close()
+
+    def _shoot_room(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """Снять комнату и отпустить камеру; что на снимке, модель скажет вторым сообщением, своим потоком."""
+        from .gaze import OakDSource  # noqa: PLC0415 - камера только на время съёмки
+
+        if self._describe is None:
+            return {"ok": False, "reason": orun.REASON_NO_MODEL}
+        camera = OakDSource(self, depth_enabled=False)
+        try:
+            self._wait_first_frame(camera)
+            look = room_look.RoomLook(
+                view=lambda: self._view(camera),
+                describe=self._describe,
+                budget=self._room_budget,
+                log=self.get_logger().info,
+            )
+            jpeg = look.shoot()
+        finally:
+            camera.stop()
+        if jpeg is None:
+            return {"ok": False, "reason": orun.REASON_CAMERA_SILENT}
+        threading.Thread(target=self._judge_room, args=(look, jpeg, request), daemon=True).start()
+        return {"ok": True, "reason": ""}
+
+    def _judge_room(self, look: room_look.RoomLook, jpeg: bytes, request: Dict[str, Any]) -> None:
+        archive = orun.Archive(self._root, str(request.get("who") or "room"), time.time())
+        self._publish_room(str(request["request_id"]) + room_look.ANSWER_SUFFIX, look.judge(jpeg, archive))
 
     def _camera_on_robot(self, frames: Any, frame_id: str) -> Optional[RigidTransform]:
         """Как камера стоит на роботе. TF молчит - текст всё равно прочитан, места у надписей не будет."""

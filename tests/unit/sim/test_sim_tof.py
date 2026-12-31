@@ -52,6 +52,13 @@ def test_bridge_carries_every_sensor_of_the_urdf_into_one_topic():
         assert (entry["ros_type_name"], entry["direction"]) == ("sensor_msgs/msg/PointCloud2", "GZ_TO_ROS")
 
 
+def test_sensors_look_where_the_floor_filter_thinks_they_do():
+    """По этим углам наклон корпуса делится на «этот датчик опустился» и «поднялся»."""
+    yaws = dict(re.findall(r'<xacro:tof_sensor name="(\w+)" [^>]*yaw="([^"]+)"/>', XACRO))
+    turned = {"0": 0.0, "${pi}": math.pi, "${pi / 2}": math.pi / 2, "${-pi / 2}": -math.pi / 2}
+    assert {name: turned[yaw] for name, yaw in yaws.items()} == pytest.approx(tof_zones.SENSOR_YAW)
+
+
 def test_defaults_of_the_urdf_compose_and_the_cloud_node_agree():
     environment = _compose("compose.yaml")["x-sim-env"]
     assert environment["SIM_TOF"] == "${SIM_TOF:-}"  # без флага датчиков нет, как на роботе

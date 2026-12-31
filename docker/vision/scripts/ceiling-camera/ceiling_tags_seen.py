@@ -98,6 +98,7 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover — нужен
 
     import rclpy
     from apriltag_msgs.msg import AprilTagDetectionArray
+    from rclpy.executors import ExternalShutdownException
     from rclpy.node import Node
     from std_msgs.msg import String
 
@@ -128,7 +129,7 @@ def main(argv: Optional[list] = None) -> int:  # pragma: no cover — нужен
     node = CeilingTagsSeen()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         stop_node(node, rclpy)

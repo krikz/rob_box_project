@@ -1,0 +1,4 @@
+(version 1)
+(rule "36 В и 12 В"
+  (constraint clearance (min 0.8mm))
+  (condition "A.NetClass == 'Power42' && B.NetClass == 'Low'"))

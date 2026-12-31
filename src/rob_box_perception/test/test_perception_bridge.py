@@ -13,7 +13,8 @@ test_perception_bridge.py — Integration tests for PerceptionBridge.
 3. что мост сам отправляет плате: «представься», «я жив», просьбу об имитации;
 4. битые данные, чужая версия протокола, пропавший и вернувшийся порт, ожидание платы;
 5. заглушка без порта, таймеры, темы, завершение;
-6. дальномеры у пола (``TOF_SENSORS``): кадры платы → облака ``/tof/*``, молчащие датчики, отказ платы.
+6. дальномеры у пола (``TOF_SENSORS``): кадры платы → облака ``/tof/*``, молчащие датчики, отказ платы;
+7. плата питания: просьба снять питание (``POWER_CUT_PORT``) доходит до платы датчиков, грибок - в журнал.
 
 The file installs its own minimal ``rclpy`` / ``std_msgs`` shim when the
 ROS2 runtime is absent, mirroring the pattern used by
@@ -24,7 +25,9 @@ that may or may not have ROS2 installed.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -32,6 +35,7 @@ import types as _types
 from typing import Any, Callable, Dict, List, Sequence
 import unittest
 from unittest.mock import MagicMock, patch
+from urllib.request import Request, urlopen
 
 
 # ── rclpy / std_msgs shim ────────────────────────────────────────────────
@@ -105,7 +109,7 @@ class _FakeNode:
         return timer
 
     def get_clock(self) -> _types.SimpleNamespace:
-        stamp = _types.SimpleNamespace(to_msg=lambda: 'stamp')
+        stamp = _types.SimpleNamespace(to_msg=lambda: 'stamp', nanoseconds=5_000_000_000)
         return _types.SimpleNamespace(now=lambda: stamp)
 
     def get_name(self) -> str:
@@ -285,7 +289,7 @@ class _BridgeCase(unittest.TestCase):
 
     def setUp(self) -> None:
         for name in (
-            'SENSOR_UART_PORT', 'SENSOR_UART_BAUD', 'SENSOR_HUB_SIMULATE', 'TOF_SENSORS',
+            'SENSOR_UART_PORT', 'SENSOR_UART_BAUD', 'SENSOR_HUB_SIMULATE', 'TOF_SENSORS', 'POWER_CUT_PORT',
         ):
             os.environ.pop(name, None)
         if self.tof_sensors is not None:
@@ -294,6 +298,8 @@ class _BridgeCase(unittest.TestCase):
         self.clock = _Clock()
         self._clock_patch = patch.object(bridge_module.time, 'monotonic', self.clock)
         self._clock_patch.start()
+        self.speech = patch.object(bridge_module, 'speech_client').start()
+        self.addCleanup(patch.stopall)
         self.node = PerceptionBridge()
         self.port = _FakePort()
         self.node._uart = self.port
@@ -483,10 +489,10 @@ class TestPerceptionBridge(_BridgeCase):
         self.assertTrue(any('adc_reference' in text and 'VREF jumper' in text for text in warnings))
 
     def test_error_bit_newer_than_this_bridge_is_not_lost(self) -> None:
-        self._tick(self.hub.info(), self.hub.status(errors=1 << 12))
+        self._tick(self.hub.info(), self.hub.status(errors=1 << 15))
         health = self._health()
         self.assertEqual(health['status'], STATUS_DEGRADED)
-        self.assertEqual(health['device_errors'], ['bit12'])
+        self.assertEqual(health['device_errors'], ['bit15'])
 
     def test_link_noise_alone_keeps_health_green(self) -> None:
         self._tick(self.hub.info(), self.hub.status(errors=m.ERR_RX_ERRORS | m.ERR_TX_DROPPED))
@@ -738,20 +744,36 @@ class TestPerceptionBridge(_BridgeCase):
 NOTHING = m.TOF_NO_TARGET
 
 
+class _CameraTilt:
+    """Наклон корпуса понарошку: ``lean`` - уклон вниз во все стороны, рад; ``None`` - IMU молчит."""
+
+    lean = None
+
+    def __init__(self, node: Any) -> None:
+        self.node = node
+
+    def towards(self, azimuths: Any, since: float) -> Any:
+        return None if self.lean is None else 0.0 * azimuths + self.lean
+
+
 class TestFloorRangefinders(_BridgeCase):
     """
     Четыре дальномера у пола: два спереди и два сзади.
 
-    Порядок зон в кадре платы - как у модуля VL53L5CX: первая зона - правый верхний угол
-    того, что он видит, дальше влево, потом вниз.
+    Порядок зон в кадре платы - как у модуля VL53L5CX, который стоит штырьками вниз: первая зона - правый
+    нижний угол того, что видно с робота, дальше влево, потом вверх.
     """
 
     tof_sensors = '4'
 
     def setUp(self) -> None:
-        stubs = patch.dict(sys.modules, _MESSAGE_STUBS)   # облако собирается уже во время проверки
+        # облако собирается уже во время проверки, а подписки на IMU мосту нужны только настоящему
+        tilt_module = _types.ModuleType('rob_box_perception.camera_tilt')
+        tilt_module.CameraTilt = type('CameraTilt', (_CameraTilt,), {})
+        stubs = patch.dict(sys.modules, {**_MESSAGE_STUBS, tilt_module.__name__: tilt_module})
         stubs.start()
         self.addCleanup(stubs.stop)
+        self.tilt = tilt_module.CameraTilt
         super().setUp()
         self.obstacles = self.node._publishers[tof_zones.POINTS_TOPIC].published
         self.clear = self.node._publishers[tof_zones.CLEAR_TOPIC].published
@@ -761,8 +783,9 @@ class TestFloorRangefinders(_BridgeCase):
         return [self.hub.tof(sensor, [NOTHING] * 64, simulated=False) for sensor in sensors]
 
     def _see(self, distances: Sequence[int], sensor: int = 0) -> tuple:
-        """Плата прислала кадр; вернуть точки обоих облаков."""
-        self._tick(self.hub.tof(sensor, distances, simulated=False))
+        """Плата прислала кадр дважды: одиночной зоне верят со второго; вернуть точки обоих облаков."""
+        for _ in range(2):
+            self._tick(self.hub.tof(sensor, distances, simulated=False))
         return tof_zones.read_points(self.obstacles[-1]), tof_zones.read_points(self.clear[-1])
 
     # ------------------------------------------------------------ просьба
@@ -799,7 +822,9 @@ class TestFloorRangefinders(_BridgeCase):
 
     # ------------------------------------------------------------- облака
     def test_zone_becomes_a_point_on_its_ray(self) -> None:
-        obstacles, clear = self._see([500] + [NOTHING] * 63, sensor=2)
+        distances = [NOTHING] * 64
+        distances[56] = 500      # первая в верхней строке: вправо и вверх
+        obstacles, clear = self._see(distances, sensor=2)
         self.assertEqual(self.obstacles[-1].header.frame_id, 'tof_rear_left')
         self.assertEqual(self.clear[-1].header.frame_id, 'tof_rear_left')
         self.assertEqual(self.clear[-1].header.stamp, 'stamp')
@@ -807,26 +832,71 @@ class TestFloorRangefinders(_BridgeCase):
         forward, left, up = obstacles[0]
         self.assertAlmostEqual(float((obstacles[0] ** 2).sum()) ** 0.5, 0.5, places=4)
         self.assertGreater(forward, 0.4)
-        self.assertLess(left, 0.0, 'первая зона модуля смотрит вправо')
-        self.assertGreater(up, 0.0, 'первая зона модуля смотрит вверх')
+        self.assertLess(left, 0.0, 'строка начинается справа, если смотреть с робота')
+        self.assertGreater(up, 0.0, 'последняя строка верхняя')
         self.assertEqual(clear.shape, (64, 3))
         reach = (clear ** 2).sum(axis=1) ** 0.5
         self.assertEqual(int((reach > 1.299).sum()), 63, 'где цели нет, луч чист до предела дальности')
 
-    def test_zones_go_left_then_down(self) -> None:
+    def test_zones_go_left_then_up(self) -> None:
         distances = [NOTHING] * 64
-        distances[7] = 500       # последняя в верхней строке: влево и вверх
+        distances[63] = 500      # последняя в верхней строке: влево и вверх
         obstacles, _ = self._see(distances)
         self.assertGreater(obstacles[0][1], 0.0)
         self.assertGreater(obstacles[0][2], 0.0)
+        distances = [NOTHING] * 64
+        distances[0] = 200       # первая зона: вправо и вниз, ближе пола
+        obstacles, _ = self._see(distances)
+        self.assertLess(obstacles[0][1], 0.0)
+        self.assertLess(obstacles[0][2], 0.0)
+
+    def test_lopsided_view_keeps_its_left_and_its_top(self) -> None:
+        # Слева повыше один предмет, справа пониже два: зеркальный или повёрнутый порядок зон так не ляжет.
+        distances = [NOTHING] * 64
+        distances[8 * 7 + 6] = 500                          # верхняя строка, вторая зона слева
+        distances[8 * 5 + 1] = distances[8 * 5 + 2] = 700   # третья строка сверху, вторая и третья справа
+        obstacles, _ = self._see(distances)
+        angles = sorted(
+            (round(math.degrees(math.atan2(left, forward))), round(math.degrees(math.asin(up / reach))))
+            for (forward, left, up), reach in zip(obstacles, (obstacles ** 2).sum(axis=1) ** 0.5)
+        )
+        self.assertEqual(angles, [(-14, 8), (-8, 8), (14, 20)])
 
     def test_floor_is_not_an_obstacle_but_clears_the_way(self) -> None:
-        near_floor = [NOTHING] * 56 + [330] * 8     # нижняя строка достаёт до пола в 33 см
+        near_floor = [330] * 8 + [NOTHING] * 56     # нижняя строка достаёт до пола в 33 см
         obstacles, clear = self._see(near_floor)
         self.assertEqual(len(obstacles), 0)
         self.assertEqual(len(clear), 64)
-        obstacles, _ = self._see([330] * 8 + [NOTHING] * 56)   # то же расстояние вверху - предмет
+        obstacles, _ = self._see([NOTHING] * 56 + [330] * 8)   # то же расстояние вверху - предмет
         self.assertEqual(len(obstacles), 8)
+
+    def test_lone_zone_is_believed_from_the_second_frame(self) -> None:
+        for expected in (0, 1):
+            self._tick(self.hub.tof(0, [NOTHING] * 63 + [500], simulated=False))
+            self.assertEqual(len(tof_zones.read_points(self.obstacles[-1])), expected)
+
+    def test_floor_ahead_of_a_door_sill_is_not_an_obstacle_when_the_lean_is_known(self) -> None:
+        # Задние колёса на пороге 20 мм: корпус клюнул на 4 градуса, третья снизу строка видит пол в 34 см.
+        distances = [NOTHING] * 16 + [340] * 8 + [NOTHING] * 40
+        obstacles, _ = self._see(distances)
+        self.assertEqual(len(obstacles), 8)
+        self.tilt.lean = 0.07
+        obstacles, clear = self._see(distances)
+        self.assertEqual((len(obstacles), len(clear)), (0, 64))
+
+    def test_silent_camera_imu_is_named_once_and_so_is_its_return(self) -> None:
+        def told(level: str) -> List[str]:
+            return [text for text in self._logged(level) if 'hull tilt' in text]
+
+        self._tick(*self._frames(0))
+        self.assertEqual(told('warning'), [], 'первые секунды IMU ещё может прийти')
+        for _ in range(2):
+            self._tick(*self._frames(0), advance=tof_clouds.TILT_SILENT_AFTER + 1.0)
+        self.assertEqual(len(told('warning')), 1)
+        self.tilt.lean = 0.0
+        for _ in range(2):
+            self._tick(*self._frames(0))
+        self.assertEqual(told('info'), ['floor rangefinders: hull tilt is known again'])
 
     def test_zone_without_data_says_nothing(self) -> None:
         obstacles, clear = self._see([m.TOF_NO_DATA] * 8 + [NOTHING] * 56)
@@ -835,7 +905,7 @@ class TestFloorRangefinders(_BridgeCase):
     def test_frame_without_data_is_not_an_empty_view(self) -> None:
         self._tick(self.hub.tof(0, [m.TOF_NO_DATA] * 64, simulated=False))
         self.assertEqual((self.obstacles, self.clear), ([], []))
-        obstacles, clear = self._see([700] + [m.TOF_NO_DATA] * 63)
+        obstacles, clear = self._see([m.TOF_NO_DATA] * 63 + [700])
         self.assertEqual((len(obstacles), len(clear)), (1, 1), 'одной измеренной зоны хватает')
 
     def test_only_real_frames_of_expected_sensors_become_clouds(self) -> None:
@@ -894,6 +964,113 @@ class TestFloorRangefinders(_BridgeCase):
             names = tof_zones.sensors_of(setting)
             waiting = tof_clouds.FloorRangefinders(self.node, names, 0.0)
             self.assertEqual(waiting.silent(last_started), [], f'датчиков {setting}: ещё запускаются')
+
+
+# ── Плата питания ────────────────────────────────────────────────────────
+
+
+class TestHazards(_BridgeCase):
+    """Вода, газ, жар и вставший кулер: сказать вслух и написать хозяину (``hazard_watch``)."""
+
+    def _notices(self) -> List[str]:
+        return [msg.data for msg in self.node._notice_pub.published]
+
+    def _spoken(self) -> List[str]:
+        return [call.args[1].text for call in self.speech.say.call_args_list]
+
+    def test_water_is_spoken_and_written(self) -> None:
+        self._tick(self.hub.info(version=(3, 5, 0)), self.hub.hazard(), self.hub.status())
+        self.assertEqual((self._spoken(), self._notices()), ([], []))
+        self._tick(self.hub.hazard(water=(True, False)), self.hub.status(uptime_ms=6000, flags=m.FLAG_WATER))
+        self.assertIn('вода', self._spoken()[0])
+        self.assertEqual(len(self._notices()), 1)
+        self.assertEqual(self.speech.say.call_args.kwargs['agent'], self.speech.SYSTEM_AGENT)
+        self.assertEqual(self._published()[-1]['water'], [True, False])
+        self.assertEqual(self._published()[-1]['gas_raw'], 30000)
+
+    def test_stalled_fan_is_told(self) -> None:
+        self._tick(self.hub.info(), self.hub.fans(stalled=(False, True)), self.hub.status())
+        self.assertIn('правый кулер', self._spoken()[0])
+
+    def test_simulated_trouble_scares_nobody(self) -> None:
+        flags = m.FLAG_SIMULATION
+        self._tick(self.hub.info(), self.hub.hazard(water=(True, True)), self.hub.status(flags=flags))
+        self.assertEqual((self._spoken(), self._notices()), ([], []))
+
+    def test_board_with_old_firmware_shows_no_water(self) -> None:
+        self._tick(self.hub.info(), self.hub.status())
+        self.assertIsNone(self._published()[-1]['water'])
+        self.assertIsNone(self._published()[-1]['gas_raw'])
+
+
+class TestPowerBoard(_BridgeCase):
+    """Просьба снять питание со всего робота и аварийный грибок."""
+
+    def _ask(self, seconds: int, status: int) -> Dict[str, Any]:
+        """Попросить мост снять питание; ``status`` - чем ответит плата датчиков."""
+        with ThreadPoolExecutor(max_workers=1) as asker:
+            answer = asker.submit(self.node._power_cut.ask, seconds, 5.0)
+            while not answer.done():
+                self._tick()
+                for frame in commands_in(self.port.take_written()):
+                    if frame.type == m.Cmd.POWER_OFF:
+                        self.assertEqual(frame.payload, m.cmd_power_off(seconds)[1])
+                        self._tick(self.hub.ack(frame.type, frame.seq, status))
+            return answer.result()
+
+    def test_request_to_cut_the_power_reaches_the_board(self) -> None:
+        self._tick(self.hub.info(version=(3, 4, 0)), self.hub.status())
+        self.assertEqual(self._ask(76, m.AckStatus.OK), {'cut': True})
+        self.assertFalse([text for text in self._logged('warning') if 'rejected' in text])
+
+    def test_refusal_of_the_board_is_answered_and_explained_in_the_log(self) -> None:
+        self._tick(self.hub.info(), self.hub.status())
+        for status, why, words in (
+            (m.AckStatus.UNKNOWN_COMMAND, 'old_firmware', 'firmware before 3.4'),
+            (m.AckStatus.UNAVAILABLE, 'no_power_board', 'does not see the power board'),
+        ):
+            self.assertEqual(self._ask(76, status), {'cut': False, 'why': why})
+            self.assertIn(words, self._logged('warning')[-1])
+
+    def test_board_of_another_protocol_is_not_asked(self) -> None:
+        self._tick(self.hub.info(protocol=2))
+        self.assertEqual(self._ask(76, m.AckStatus.OK), {'cut': False, 'why': 'no_hub'})
+
+    def test_service_works_while_the_bridge_waits_for_the_board(self) -> None:
+        with patch.dict(os.environ, {'SENSOR_UART_PORT': '/nowhere/sensor_hub', 'POWER_CUT_PORT': '0'}):
+            node = PerceptionBridge()
+        try:
+            host, port = node._power_cut.server.server_address
+            self.assertEqual(host, '127.0.0.1')
+            request = Request(f'http://{host}:{port}/power_cut', data=b'{"after_s": 76}')
+            with ThreadPoolExecutor(max_workers=1) as asker:
+                reply = asker.submit(lambda: json.loads(urlopen(request, timeout=5).read()))
+                while not reply.done():
+                    node._read_sensors()
+            self.assertEqual(reply.result(), {'cut': False, 'why': 'no_hub'})
+        finally:
+            node.destroy_node()
+
+    def test_service_is_off_by_default_and_a_bad_port_does_not_stop_the_bridge(self) -> None:
+        for port in ('', 'power'):
+            with patch.dict(os.environ, {'SENSOR_UART_PORT': '/nowhere/sensor_hub', 'POWER_CUT_PORT': port}):
+                node = PerceptionBridge()
+            self.assertIsNone(node._power_cut.server)
+            self.assertEqual(node.get_logger().error.called, bool(port))
+            node.destroy_node()
+
+    def test_emergency_stop_is_logged_on_change(self) -> None:
+        released, pressed = m.FLAG_POWER_BOARD, m.FLAG_POWER_BOARD | m.FLAG_ESTOP
+        for second, flags in enumerate((0, released, pressed, pressed, released), 1):
+            self._tick(self.hub.status(uptime_ms=second * 1000, flags=flags))
+        self.assertEqual([snapshot['estop'] for snapshot in self._published()], [None, False, True, True, False])
+        self.assertEqual(len([text for text in self._logged('warning') if 'button is pressed' in text]), 1)
+        self.assertEqual(len([text for text in self._logged('info') if 'button is released' in text]), 2)
+
+    def test_power_that_was_not_cut_does_not_spoil_the_data(self) -> None:
+        self._tick(self.hub.info(), self.hub.status(errors=m.ERR_POWER_OFF))
+        self.assertEqual(self._health()['status'], STATUS_HEALTHY)
+        self.assertIn('12 V of the power board is still here', self._logged('warning')[-1])
 
 
 if __name__ == '__main__':

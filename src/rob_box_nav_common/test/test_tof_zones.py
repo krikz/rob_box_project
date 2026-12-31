@@ -15,7 +15,8 @@ from rob_box_nav_common import tof_zones as tz
 
 INF, NAN = math.inf, math.nan
 NO_FLOOR = np.full(tz.ZONES * tz.ZONES, INF)
-FLOOR = tz.floor_limits(tz.DEFAULT_HEIGHT_M, math.radians(tz.DEFAULT_PITCH_DEG))
+PITCH = math.radians(tz.DEFAULT_PITCH_DEG)
+FLOOR = tz.floor_limits(tz.DEFAULT_HEIGHT_M, PITCH)
 
 
 @pytest.mark.parametrize("setting,count", [("", 0), ("0", 0), (" 2 ", 2), ("4", 4), ("8", 8)])
@@ -85,6 +86,134 @@ def test_points_are_read_by_the_layout_of_the_message():
     fields = [SimpleNamespace(name=name, offset=offset) for name, offset in offsets.items()]
     cloud = SimpleNamespace(fields=fields, point_step=18, width=2, height=1, data=data)
     assert tz.read_points(cloud).tolist() == [list(row) for row in rows]
+
+
+# -- поток кадров: одиночные вспышки и наклон корпуса ----------------------------------------------------
+
+
+def frame(*targets):
+    """Кадр, где цель есть только в зонах ``(строка снизу, столбец справа, расстояние)``."""
+    distances = np.full((tz.ZONES, tz.ZONES), INF)
+    for row, column, distance in targets:
+        distances[row, column] = distance
+    return distances.ravel()
+
+
+@pytest.fixture
+def flow():
+    """Сколько препятствий в очередном кадре датчика: память у датчиков своя."""
+    keeper = tz.FloorFilter(tz.DEFAULT_HEIGHT_M, PITCH)
+    return lambda distances, sensor="front_left": len(keeper.split(sensor, 0.0, distances)[0])
+
+
+def test_a_lone_zone_is_an_obstacle_only_when_the_next_frame_has_it_too(flow):
+    """Шум поднимает кромку порога выше 5 см в одной зоне и на один кадр - перед ним робот не встаёт."""
+    assert [flow(frame((6, 3, 0.8))) for _ in range(3)] == [0, 1, 1]
+    assert flow(frame()) == 0
+    assert flow(frame((6, 3, 0.8))) == 0
+
+
+def test_a_lone_zone_may_move_to_the_neighbour_between_the_frames(flow):
+    """Робот едет, и предмет к следующему кадру уходит в соседнюю зону; через зону - это уже другая вспышка."""
+    assert (flow(frame((6, 3, 0.8))), flow(frame((5, 4, 0.7)))) == (0, 1)
+    assert flow(frame((5, 6, 0.7))) == 0
+
+
+@pytest.mark.parametrize("neighbour", [(6, 4), (5, 3), (5, 2)])
+def test_two_zones_side_by_side_are_an_obstacle_at_once(flow, neighbour):
+    assert flow(frame((6, 3, 0.8), (*neighbour, 0.8))) == 2
+
+
+def test_two_zones_apart_do_not_vouch_for_each_other(flow):
+    assert flow(frame((6, 1, 0.8), (6, 3, 0.8))) == 0
+
+
+def test_sensors_do_not_vouch_for_each_other(flow):
+    assert flow(frame((6, 3, 0.8)), "front_left") == 0
+    assert flow(frame((6, 3, 0.8)), "front_right") == 0
+
+
+def test_a_point_below_the_threshold_of_the_maps_neither_counts_nor_vouches(flow):
+    """Нижняя строка: 5 см над полом - это 0.215 м по оси зоны."""
+    assert flow(frame((0, 3, 0.22), (0, 4, 0.21))) == 0
+    assert flow(frame((0, 3, 0.21), (0, 4, 0.21))) == 2
+
+
+def test_a_lone_zone_still_clears_the_map_up_to_its_target():
+    keeper = tz.FloorFilter(tz.DEFAULT_HEIGHT_M, PITCH)
+    obstacles, ray_ends = keeper.split("front_left", 0.0, frame((6, 3, 0.8)))
+    assert len(obstacles) == 0 and len(ray_ends) == 64
+    assert np.linalg.norm(ray_ends, axis=1).min() == pytest.approx(0.8)
+
+
+class Leaning:
+    """Корпус, наклонённый вниз на ``degrees`` в сторону ``towards_yaw``; помнит, что у него спросили."""
+
+    def __init__(self, degrees, towards_yaw=0.0):
+        self.degrees, self.towards_yaw, self.asked = degrees, towards_yaw, None
+
+    def towards(self, azimuths, since):
+        self.asked = since
+        return None if self.degrees is None else math.radians(self.degrees) * np.cos(azimuths - self.towards_yaw)
+
+
+def floor_frame(lean_deg):
+    """Кадр чистого пола, когда корпус клюнул на ``lean_deg``: у каждой зоны - ближний край пола."""
+    lean = math.radians(lean_deg)
+    height = tz.DEFAULT_HEIGHT_M - tz.TILT_LEVER_M * math.tan(lean)
+    distances = np.full(64, INF)
+    for up in (-tz.ZONE_RAD / 2, 0.0, tz.ZONE_RAD / 2):
+        for aside in (-tz.ZONE_RAD / 2, 0.0, tz.ZONE_RAD / 2):
+            ray = tz.zone_directions(up, aside)
+            down = math.sin(PITCH + lean) * ray[:, 0] - math.cos(PITCH + lean) * ray[:, 2]
+            distances = np.minimum(distances, np.where(down > 0, height / np.where(down > 0, down, 1.0), INF))
+    return np.where(distances > tz.DEFAULT_RANGE_M, INF, distances)
+
+
+def obstacles_on_the_floor(tilt, sensor="front_left", lean_deg=4.0):
+    keeper = tz.FloorFilter(tz.DEFAULT_HEIGHT_M, PITCH, tz.DEFAULT_RANGE_M, tilt)
+    return len(keeper.split(sensor, 100.0, floor_frame(lean_deg))[0])
+
+
+@pytest.mark.parametrize("lean_deg", [2.9, 4.0, 5.3])
+def test_floor_on_a_door_sill_is_no_obstacle_when_the_lean_of_the_hull_is_known(lean_deg):
+    """Порог 15, 20 и 27 мм под задними колёсами клонит корпус вперёд на столько градусов."""
+    assert obstacles_on_the_floor(None, lean_deg=lean_deg) > 0
+    assert obstacles_on_the_floor(Leaning(lean_deg), lean_deg=lean_deg) == 0
+
+
+def test_the_lean_counts_only_for_the_sensors_that_have_sunk():
+    """Корпус клюнул назад: пол ближе у задних датчиков, а передним допуск не расширяется."""
+    backwards = Leaning(4.0, math.pi)
+    assert obstacles_on_the_floor(backwards, "rear_left") == 0
+    assert obstacles_on_the_floor(backwards, "front_left") > 0
+
+
+def test_a_low_box_ahead_is_still_seen_from_the_sill():
+    keeper = tz.FloorFilter(tz.DEFAULT_HEIGHT_M, PITCH, tz.DEFAULT_RANGE_M, Leaning(4.0))
+    box = floor_frame(4.0).reshape(8, 8)
+    box[4:6, 2:6] = 0.355  # 10 см высотой в 0.35 м: две строки зон попадают в переднюю стенку
+    assert len(keeper.split("front_left", 100.0, box.ravel())[0]) == 8
+
+
+@pytest.mark.parametrize("degrees, limit_deg", [(0.9, 2.0), (3.0, 5.0), (8.0, 10.0), (20.0, 10.0)])
+def test_a_small_lean_does_not_move_the_floor_and_a_large_one_moves_it_no_further(degrees, limit_deg):
+    """Меньше градуса - уклон пола и смещение датчика; больше восьми - робота несут в руках."""
+    keeper = tz.FloorFilter(tz.DEFAULT_HEIGHT_M, PITCH, tz.DEFAULT_RANGE_M, Leaning(degrees))
+    ahead = keeper._floor("front_left", 100.0).reshape(8, 8)[0, 3]
+    expected = tz.floor_limits(tz.DEFAULT_HEIGHT_M, PITCH, math.radians(limit_deg)).reshape(8, 8)[0, 3]
+    assert ahead == pytest.approx(expected, rel=0.002)
+
+
+def test_the_lean_is_asked_for_the_time_the_frame_was_gathered_in():
+    leaning = Leaning(None)
+    keeper = tz.FloorFilter(tz.DEFAULT_HEIGHT_M, PITCH, tz.DEFAULT_RANGE_M, leaning)
+    keeper.split("front_left", 100.0, frame())
+    assert leaning.asked == pytest.approx(100.0 - tz.FRAME_SPAN_S)
+    assert not keeper.tilt_known
+    leaning.degrees = 0.0
+    keeper.split("front_left", 100.2, frame())
+    assert keeper.tilt_known
 
 
 @pytest.fixture

@@ -105,3 +105,12 @@ def test_oak_d_optical_axis_forward_and_15_degrees_up(joints):
     rot, _ = _pose_in_base(joints, "camera_color_optical_frame")
     tilt = math.radians(15)
     _assert_dir(_apply(rot, [0, 0, 1]), [math.cos(tilt), 0, math.sin(tilt)], "оптическая ось OAK-D")
+
+
+def test_oak_d_imu_axes_agree_with_gravity_measured_on_the_robot(joints):
+    """Стоящий робот: ускорение из /camera/camera/imu в осях корпуса смотрит вверх. Замер 30.12.2026, м/с², среднее за
+    полминуты; 0.9° расхождения - наклон проставки и пола."""
+    rot, _ = _pose_in_base(joints, "camera_imu_frame")
+    measured = [0.05, -9.47, 2.69]
+    ahead, aside, up = _apply(rot, measured)
+    assert math.degrees(math.atan2(math.hypot(ahead, aside), up)) < 2.0

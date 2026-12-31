@@ -210,8 +210,8 @@ services:
     init: true
     stop_signal: SIGINT
     network_mode: "service:turn-voice"
-    mem_limit: 512m
-    memswap_limit: 640m
+    mem_limit: 640m
+    memswap_limit: 768m
     environment:
       <<: [*trial-ros, *trial-keys]
       TELEGRAM_BOT_TOKEN: "4242:turn-trial-not-a-token"

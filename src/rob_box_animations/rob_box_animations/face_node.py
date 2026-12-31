@@ -7,8 +7,8 @@ for a frame and publishes the panels that changed to ``/panel_image`` as ONE
 
 Inputs: ``/voice/speech/envelope`` (mouth by the real voice) + ``/voice/speech/event``
 («speaking» while a reply sounds; ``cancelled`` shuts the mouth), ``/audio/direction`` +
-``/audio/vad`` (look at the speaker), ``/voice/music/state`` (music scenes by
-tempo), ``/voice/music/levels`` (bars of the equaliser: eight bands of the sound),
+``/audio/vad`` (look at the speaker), ``/avatar/head_pose`` (the operator's head in the helmet leads the eyes),
+``/voice/music/state`` (music scenes by tempo), ``/voice/music/levels`` (bars of the equaliser: eight bands of the sound),
 ``/voice/expression/request`` (``ExpressionRequest``; answered with ``ExpressionEvent{executor=face}``),
 ``/cmd_vel`` (turn signals / brake light; topic = parameter ``cmd_vel_topic``), ``/battery_state``
 (low battery / charging), ``~/scene`` (debug: ``name`` or ``name:seconds``). No voice owner for
@@ -33,7 +33,7 @@ try:
     from rob_box_perception_msgs.msg import VisionEvent
 except ImportError:  # образ без сообщений зрения: лицо в кадре не будит, пустой кадр (String) всё ещё спит
     VisionEvent = None
-from geometry_msgs.msg import Twist
+from geometry_msgs.msg import Twist, Vector3
 from sensor_msgs.msg import BatteryState, Image
 from std_msgs.msg import Bool, Int32, String, UInt8MultiArray
 
@@ -58,6 +58,8 @@ VOICE_PRESENCE_TOPICS = (VOICE_OWNER_TOPIC, '/audio/direction')
 #: Азимут собеседника из ``/dialog/session`` (ADR-0150 §7.5, #3695) держит взгляд столько секунд: сырой DOA
 #: (``/audio/direction``) в это время взгляд не уводит — собеседник важнее последнего звука в комнате.
 SPEAKER_GAZE_HOLD_S = 4.0
+#: Голова оператора в шлеме от консоли: углы вокруг осей корпуса, рад (REP-103: ``z`` — влево, ``y`` — вниз).
+HEAD_TOPIC = '/avatar/head_pose'
 #: ``ExpressionEvent.reason``, когда лицо в тишине не принимает рефлекс стадии (как у кольца и звука).
 SILENCED_REASON = 'silenced'
 
@@ -126,7 +128,7 @@ class FaceNode(Node):
     def __init__(self) -> None:
         super().__init__('face_node')
         p = {
-            'fps': float(FPS), 'thinking_design': 'thinking_teeth',
+            'fps': float(FPS), 'voice_fps': 2.0 * FPS, 'lead_ms': 60.0, 'thinking_design': 'thinking_teeth',
             'idle_bored_every_s': 60.0, 'voice_timeout_s': 7.0, 'test_pattern': False,
             'doa_front_deg': 0.0, 'doa_ccw': True, 'rear_theme': 'default', 'metrics_period_s': 10.0,
             'cmd_vel_topic': '/cmd_vel', 'battery_topic': '/battery_state', 'battery_percent_scale': 100.0,
@@ -142,7 +144,7 @@ class FaceNode(Node):
             idle_bored_every_s=g['idle_bored_every_s'], voice_timeout_s=g['voice_timeout_s'],
             rear_theme=g['rear_theme'], test_pattern=g['test_pattern'],
             gaze=GazeTrack(front_deg=g['doa_front_deg'], ccw=g['doa_ccw']), tz_offset_h=g['tz_offset_h'],
-            themes=bool(g['vibe_themes']))
+            themes=bool(g['vibe_themes']), lead_s=g['lead_ms'] / 1000.0)
         self._battery_scale = g['battery_percent_scale']
         self.panels = PanelPublisher(self)
         self._event_pub = self.create_publisher(ExpressionEvent, '/voice/expression/event', 10)
@@ -155,10 +157,14 @@ class FaceNode(Node):
         self._subscribe(g['cmd_vel_topic'], g['battery_topic'])
         self._metrics_period = g['metrics_period_s']
         self._reset_metrics(time.time())
-        self.create_timer(1.0 / g['fps'], self._on_frame)
+        #: спокойному лицу — каждый такой тик таймера, голосу — все
+        self._calm_every = max(1, round(g['voice_fps'] / g['fps']))
+        self._ticks = 0
+        self.create_timer(1.0 / (g['fps'] * self._calm_every), self._on_tick)
         self.create_timer(1.0, self._check_voice_owner)
         self.get_logger().info(
-            f"face_node: {g['fps']:.0f} fps, thinking={g['thinking_design']}, "
+            f"face_node: {g['fps']:.0f} fps, {g['fps'] * self._calm_every:.0f} with a voice, "
+            f"{g['lead_ms']:.0f} ms ahead of the sound, thinking={g['thinking_design']}, "
             f"test_pattern={g['test_pattern']}, voice_timeout={g['voice_timeout_s']:.0f}s")
 
     def _subscribe(self, cmd_vel_topic: str, battery_topic: str) -> None:
@@ -167,6 +173,8 @@ class FaceNode(Node):
         self.create_subscription(SpeechEvent, VOICE_OWNER_TOPIC, self._on_speech_event, 10)
         self.create_subscription(Int32, '/audio/direction', self._on_direction, 10)
         self.create_subscription(SessionState, '/dialog/session', self._on_session, latched)
+        self.create_subscription(Vector3, HEAD_TOPIC, self._on_head,
+                                 QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
         self.create_subscription(Bool, '/audio/vad', self._on_vad, 10)
         self.create_subscription(String, '/voice/music/state', self._on_music_state, latched)
         self.create_subscription(UInt8MultiArray, '/voice/music/levels', self._on_music_levels, 10)
@@ -203,6 +211,11 @@ class FaceNode(Node):
             now = time.time()
             self._speaker_gaze_at = now
             self.director.gaze.look_at(azimuth, now)
+
+    def _on_head(self, msg) -> None:
+        left, down = math.degrees(msg.z), math.degrees(msg.y)
+        if math.isfinite(left) and math.isfinite(down):
+            self.director.on_head(left, -down, time.time())
 
     def _on_vad(self, msg) -> None:
         self.director.gaze.on_vad(bool(msg.data), time.time())
@@ -304,6 +317,12 @@ class FaceNode(Node):
             self.get_logger().info(f'голосовой стек в графе: {"есть" if present else "нет"} {counts}')
 
     # -- output ---------------------------------------------------------------
+    def _on_tick(self) -> None:
+        """Губы быстрее всего остального на лице: пока звучит голос, кадр на каждый тик, иначе — реже."""
+        self._ticks += 1
+        if self.director.voiced or self._ticks % self._calm_every == 0:
+            self._on_frame()
+
     def _on_frame(self) -> None:
         now = time.time()
         t0 = time.perf_counter()

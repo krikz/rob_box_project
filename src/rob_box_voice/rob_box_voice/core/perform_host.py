@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import itertools
 import logging
 import threading
@@ -36,6 +37,7 @@ from rob_box_dialog.plan.perform import (AskReplace, Cancel, PerformBlock, Say, 
                                          repeats_said, repeats_whole)
 from rob_box_dialog.plan.plan_events import PlanEvent
 from rob_box_dialog.plan.rap_pauses import split_lines
+from rob_box_dialog.plan.step_clock import StepClock, shift
 from rob_box_llm.provider import ToolCall, ToolResult
 from rob_box_mcp_tools.chimera_package import creatures
 
@@ -151,13 +153,15 @@ class PerformHost:
                  clock: Callable[[], float] = time.time, playing: Callable[[], str] = str,
                  on_ask: Callable[[str], None] = lambda title: None,
                  speaking: Callable[[], bool] = lambda: False,
-                 on_start: Callable[[], None] = lambda: None) -> None:
+                 on_start: Callable[[], None] = lambda: None,
+                 steady: Optional[Callable[[], float]] = None) -> None:
         self._latency_ms = int(output_latency_ms)
         #: Блок выступления создан — запустить таймер тика (он стоит, пока выступлений нет, #6604).
         self._on_start = on_start
         #: Голос занят чужой речью (столбец ``speech`` снимка планировщика): сторож выступления её не считает сбоем.
         self._speaking = speaking
-        self._clock = clock
+        #: Стенные часы выступления; ``steady`` — монотонные, по ним видно, что стенные переставили (:func:`_clock_set`).
+        self._clock = StepClock(functools.partial(_clock_set, self), clock, steady)
         self._lock = threading.RLock()
         self._ids = itertools.count(1)
         self.block: Optional[PerformBlock] = None
@@ -328,6 +332,15 @@ class PerformHost:
         effects = block.add_backing(backing, self._clock())
         self._run.apply(effects)
         return bool(effects)
+
+
+def _clock_set(host: "PerformHost", step_s: float) -> None:
+    """Часы платы переставили: батарейки часов нет, и chrony ставит время, когда появится сеть (29.12.2026 — на 910 с).
+    Идущее выступление едет вместе с часами: без этого сторож блока видел «нет событий N с» и снимал сказку посреди слова,
+    как у колонки 30.12.2026. Зовут часы хоста, под его замком. Функция модуля, не метод (ADR-0145)."""
+    block = host.block
+    if block is not None and block.phase not in ("new", "ended"):
+        shift(block, step_s)
 
 
 def heard(host: "PerformHost", speech_id: str, spoken_chars: int) -> Optional[tuple]:

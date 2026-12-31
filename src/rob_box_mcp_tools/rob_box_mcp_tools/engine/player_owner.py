@@ -41,6 +41,7 @@ from rob_box_music.track_brief import track_brief
 from rob_box_dialog_host.music_player_state import build_music_event_payload, build_music_state_payload
 
 from .coming_order import ComingOrders
+from .heard_beats import HeardBeats
 
 _LOG = logging.getLogger(__name__)
 
@@ -48,15 +49,25 @@ _LOG = logging.getLogger(__name__)
 PIECE_SOURCES = ("piece", "melody")
 
 
-def beat_fields(snap: Mapping[str, Any], ts: float) -> Dict[str, Any]:
+def beat_fields(snap: Mapping[str, Any]) -> Dict[str, Any]:
     """Сетка тактов для ``started`` (ADR-0150 §5.6.3, PR-7c ч.2): когда доля старта трека **звучит** (``beat_at``,
-    одна формула — :func:`rob_box_dialog.plan.sync.beat_heard_at`) и длина такта в долях (у вальса — три, #3609). Темпа
-    нет — пусто: выступление честно читает без тактов."""
+    одна формула — :func:`rob_box_dialog.plan.sync.beat_heard_at`) и длина такта в долях (у вальса — три, #3609).
+    ``start_at`` — когда эта доля была на клоке: точно, а не по приходу колбэка. Темпа нет — пусто: выступление честно
+    читает без тактов."""
     bpm = float(snap.get("bpm") or 0.0)
     if bpm <= 0:
         return {}
-    heard = beat_heard_at(ts, float(snap.get("late_beats") or 0.0), bpm, float(snap.get("latency_s") or 0.0))
+    heard = beat_heard_at(float(snap["start_at"]), 0.0, bpm, float(snap.get("latency_s") or 0.0))
     return {"beat_at": round(heard, 4), "bar_beats": float(snap.get("bar_beats") or BEATS_PER_BAR)}
+
+
+def _retimed(current: Mapping[str, Any], bpm: Optional[float], adapter: Any) -> Dict[str, Any]:
+    """Темп играющего трека сменился на ходу: новый ``bpm`` и первая доля, какой она была бы в нём, — от неё фаза верна
+    и дальше. Темп прежний — пусто."""
+    if not bpm or bpm == current.get("bpm"):
+        return {}
+    start_at = adapter.beat_time(float(current["start_beat"]))
+    return {"bpm": bpm, "beat_at": beat_fields({**current, "bpm": bpm, "start_at": start_at})["beat_at"]}
 
 
 def content_field(dj: Mapping[str, Any]) -> Dict[str, str]:
@@ -173,6 +184,8 @@ class PlayerOwner:
         self.extra: Callable[[], Mapping[str, Any]] = dict
         #: Заказы, которые готовятся и встанут на деку сами: их видно в снимке, и стоп их отменяет.
         self.coming = ComingOrders(self.publish_state)
+        #: Когда слышна доля играющего трека: под неё кивает лицо.
+        self.beats = HeardBeats(self.publish_state, logger=self._log)
 
     def play(self, program: Any, dj: Optional[Mapping[str, Any]] = None, *, once: bool = False,
              choir_levels: str = "", choir_vowels: str = "", beats: Optional[float] = None) -> Dict[str, Any]:
@@ -189,6 +202,7 @@ class PlayerOwner:
             self._dj = {**(dj or {}), "enabled": bool((dj or {}).get("enabled"))}
             self._queued, self._pending_dj = None, None
             self._once = program.track_id if once else None
+        self.beats.coming(program)
         try:
             self._adapter.start(program, partial(self.track_started, choir_levels=choir_levels,
                                                  choir_vowels=choir_vowels, beats=beats))
@@ -211,8 +225,8 @@ class PlayerOwner:
                 stale = False
                 self._pending = None
                 now = self._clock()
-                beat = beat_fields(snap, now)
-                self._current = dict(snap, started_at=now, length_beats=length)
+                beat = beat_fields(snap)
+                self._current = dict(snap, started_at=now, length_beats=length, beat_at=beat.get("beat_at"))
                 self._choir = _choir_fields(track_id == self._once, choir_levels, choir_vowels, beat)
                 if self._pending_dj is not None:
                     self._dj, self._pending_dj = _at_clock_tempo(self._pending_dj, snap), None
@@ -223,6 +237,7 @@ class PlayerOwner:
         fields = {k: snap.get(k) for k in ("clock_beat", "start_beat", "phase_in_form", "late_beats",
                                            "bpm", "deck", "form_beats", "players_aligned", "latency_s")}
         fields.update(beat, **content)
+        self.beats.hear(str(track_id))
         _log_started(self._log, snap, f"🎵 [music] started track_id={track_id} "
                      + " ".join(f"{k}={v}" for k, v in fields.items()))
         self._publish_event(build_music_event_payload("started", track_id, ts=now, **fields))
@@ -251,6 +266,8 @@ class PlayerOwner:
         """Трек N+1 отрендерен и проверен — в очередь (одно место), событие ``queued``."""
         with self._lock:
             self._queued = (program, expected_previous)
+        self.beats.coming(program)
+        self.beats.hear(program.track_id)
         self._log.info(f"🎵 [music] queued track_id={program.track_id} expected_previous={expected_previous}")
         self._publish_event(build_music_event_payload(
             "queued", program.track_id, ts=self._clock(), expected_previous=expected_previous))
@@ -353,7 +370,7 @@ class PlayerOwner:
             if current.get("track_id") != track_id or (set_only and not self._dj.get("enabled")):
                 return False
             self._dj = {**self._dj, **fields}
-            current["bpm"] = fields.get("bpm", current.get("bpm"))
+            current.update(_retimed(current, fields.get("bpm"), self._adapter))
         self.publish_state()
         return True
 
@@ -403,7 +420,7 @@ class PlayerOwner:
             passes = int(max(0.0, now - current["started_at"]) // pass_s) + 1
             form_ends_at = current["started_at"] + passes * pass_s
             dj.update(choir)
-        dj.update({**self.extra(), **self.coming.facts()})
+        dj.update({**self.beats.facts(current), **self.extra(), **self.coming.facts()})
         self._publish_state(build_music_state_payload(
             playing=current is not None, track_id=(current or {}).get("track_id"),
             form_ends_at=form_ends_at, dj=dj, finished_track_id=finished_track_id, ts=now))

@@ -10,7 +10,7 @@
 | [`ci/`](ci/) | Что зовут workflow: матрица сборки, проверки образов и плат. В `e2e/` — голосовой прогон на роботе | `run_workflow_job.py` — прогнать задание CI у себя, `e2e/README.md` |
 | [`deploy/`](deploy/) | Что выкатка запускает на платах: замки, скачивание образов, подъём только изменившихся контейнеров | `up_changed.sh` |
 | [`dev/`](dev/) | PR, push и запуск workflow через REST, когда `gh` отвечает ошибкой | `gh-pr-create-via-gh-api.sh`, `push-via-gh-api.sh`, `gh-workflow-dispatch.sh` |
-| [`diagnostics/`](diagnostics/) | Wi-Fi, шина CAN, батарея, питание Main Pi, профиль узла Python, битые ссылки в документах | `wifi_link_check.py`, `vesc_can_plot.py`, `pyspy_profile.sh`, `check_links.py` |
+| [`diagnostics/`](diagnostics/) | Wi-Fi, шина CAN, батарея, питание Main Pi, профиль узла Python, время звука робота, битые ссылки в документах | `wifi_link_check.py`, `vesc_can_plot.py`, `pyspy_profile.sh`, `sound_clock.py`, `check_links.py` |
 | [`dialog/`](dialog/) | Диалог без робота: сухой стенд, сухой марафон, счёт сбоев по журналу, замер понимания | `dry_marathon.py` |
 | [`dialogue/`](dialogue/) | Консоль: поговорить с диалогом робота с клавиатуры | `README.md`, `run.ps1`, `run.sh` |
 | [`docs/`](docs/) | Проверка свода решений владельца и оглавление к нему | `shifu_decisions_tags.py` |
@@ -28,6 +28,7 @@
 | [`scan3d/`](scan3d/) | Облако точек и план комнаты из записи OAK-D, считает на ПК | `build_cloud.py` |
 | [`setup/`](setup/) | Настройка платы с нуля | `setup_node.sh` |
 | [`station/`](station/) | Осмотр колонки, на которую ставят чат робота. Только чтение | `inventory.sh` |
+| [`survey/`](survey/) | Карта прибора: где робот был и что прибор там показал. Пока один прибор — Wi-Fi | `wifi_survey.py` |
 | [`studio/`](studio/) | Доступ студии к платам и сборочной машине, только чтение. Порядок — [runbook](../docs/runbooks/studio-ro-access.md) | `install_ro_key.sh` |
 | [`telegram/`](telegram/) | Студия и канал @robbox_project: посты, картинки, ролики | `channel_post.py`, `studio_install.sh` |
 | [`testing/`](testing/) | Проверки конфигов и голосового прогона для CI, установка ядра диалога | `install_dialog_core.sh` |

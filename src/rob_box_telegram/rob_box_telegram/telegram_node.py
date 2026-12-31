@@ -125,7 +125,7 @@ def _send_chat_text(node, chat_id: int, text: str, role: str = "", kind: str = "
 
 
 def _tell_owner(node, msg) -> None:
-    """``/battery/notice``: робот сам пишет хозяину - в тот же чат, что и сторож здоровья (``health-alert``)."""
+    """``/battery/notice``, ``/hub/notice``: робот сам пишет хозяину - в чат сторожа здоровья (``health-alert``)."""
     _send_chat_text(node, camera_photo.owner_chat(), msg.data)
 
 
@@ -277,6 +277,8 @@ class TelegramNode(Node):
         #: Точки маршрута активной карты (JSON темы ``/navigation/waypoints``): их номера бот ставит
         #: на карте («покажи карту»).
         self.latest_waypoints = None
+        #: Мебель и надписи активной карты (JSON темы ``/map_layer/items``): бот ставит их на ту же картинку.
+        self.latest_map_layer = None
         # Issue #1195 — echo path (LLM replies back into the chat).
         # ``_telegram_loop`` is the asyncio loop owned by the telegram
         # thread; ``_response_queue`` is consumed by ``_chat_echo_worker``
@@ -306,6 +308,7 @@ class TelegramNode(Node):
             OccupancyGrid, "/rtabmap/grid_prob_map", self._on_map, _TL, callback_group=g
         )
         self.create_subscription(String, "/navigation/waypoints", self._on_waypoints, _TL, callback_group=g)
+        self.create_subscription(String, camera_photo.LAYER_TOPIC, self._on_map_layer, _TL, callback_group=g)
         # ADR-0150 PR-2: тот же типизированный топик, что у stt_node; источник
         # (telegram/operator) и chat_id - поля, а не префикс "[TG:id]" в тексте.
         self._stt_pub = self.create_publisher(UtteranceMsg, "/voice/stt/utterance", _RE)
@@ -334,9 +337,9 @@ class TelegramNode(Node):
         )
         # Issue #1195 / PR-12a (#3706) — ответ телеграм-агента идёт в чат очередью (``_chat_echo_worker``).
         self._output_sub = _subscribe_replies(self, g)
-        self.create_subscription(
-            String, "/battery/notice", functools.partial(_tell_owner, self), _RE, callback_group=g
-        )
+        tell_owner = functools.partial(_tell_owner, self)
+        self.create_subscription(String, "/battery/notice", tell_owner, _RE, callback_group=g)  # батарея садится
+        self.create_subscription(String, "/hub/notice", tell_owner, _RE, callback_group=g)  # вода, газ, жар, кулер
         # Кнопки движения: в лестнице twist_mux это 50 (ADR-0081). Кто рулит выше, говорит self.wheel.
         self.cmd_vel_pub = self.create_publisher(Twist, "/cmd_vel_web", _RE)
         self.wheel = WheelLocks(self, Bool, _RE, callback_group=g)
@@ -403,6 +406,9 @@ class TelegramNode(Node):
 
     def _on_waypoints(self, m):
         self.latest_waypoints = m.data
+
+    def _on_map_layer(self, m):
+        self.latest_map_layer = m.data
 
     def request_chat_stop(self, chat_id: int) -> None:
         """Человек нажал «стоп» (#4243): индикатор хода снять, хост диалога попросить отменить ход этого чата.

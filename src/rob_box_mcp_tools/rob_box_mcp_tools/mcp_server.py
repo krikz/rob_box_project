@@ -75,6 +75,7 @@ from .tools import (
     CameraPhotoTool,
     FindPersonTool,
     ObserveTool,
+    PatrolTool,
     ReadTextTool,
     FollowObjectTool,
     FaceGroupTool,
@@ -107,6 +108,7 @@ from .tools import (
     LoadMapTool,
     ListMapsTool,
     DeleteMapTool,
+    MapGraph,
     PlayAnimationTool,
     PlaySoundTool,
     GetSoundInfoTool,
@@ -891,9 +893,8 @@ class MCPServer(Node):
         stop_navigation = StopNavigationTool(self)
         self.registry.register(stop_navigation)
         self.registry.register(ListWaypointsTool(self, self.waypoint_store, self.map_pose_source))
-        self.registry.register(
-            SaveWaypointTool(self, self.waypoint_store, self.map_pose_source, self.mapping_state)
-        )
+        map_graph = MapGraph(self)  # узлы карты rtabmap: точка, названная посреди съёмки, встаёт на место вместе с ними
+        self.registry.register(SaveWaypointTool(self, self.waypoint_store, self.map_pose_source, map_graph))
         self.registry.register(DeleteWaypointTool(self, self.waypoint_store))
         self.registry.register(ClearWaypointsTool(self, self.waypoint_store))
         self.registry.register(GetCurrentPoseTool(self, self.map_pose_source))
@@ -905,6 +906,8 @@ class MCPServer(Node):
         self.registry.register(ObserveTool(self))
         # «что тут написано?» - надписи перед роботом, тот же узел на Vision (#7302); ядро знает тул с 0.7.295
         self.registry.register(ReadTextTool(self))
+        # «обойди дом, проверь окна и свет»: точки карты по кругу, глазами того же узла; ядро знает тул с 0.7.380
+        self.registry.register(PatrolTool(self, self.waypoint_store, self.map_pose_source, _chat_post(self)))
         # #6036: ехать за человеком, пока не скажут «стой» или он не пропадёт; ядро знает тул с 0.7.105
         self.registry.register(FollowPersonTool(self, self.map_pose_source))
         # #6074: ехать за предметом (мяч, мишка, собака…); ядро знает тул с 0.7.114
@@ -928,7 +931,8 @@ class MCPServer(Node):
         self.registry.register(SetVolumeTool(self))
         self.registry.register(SetPitchTool(self))
         self.registry.register(SetSpeedTool(self))
-        self.registry.register(GetRobotStatusTool(self))
+        self.robot_status_tool = GetRobotStatusTool(self)
+        self.registry.register(self.robot_status_tool)
         self.registry.register(GetCurrentTimeTool(self))
         # «робот, выключайся»: встать, попрощаться, погасить платы (агент здоровья); ядро знает тул с 0.7.336
         self.registry.register(PowerOffTool(self, stop=lambda: stop_navigation.execute()))
@@ -946,8 +950,8 @@ class MCPServer(Node):
         # Mapping tools
         self.registry.register(StartMappingTool(self, self.waypoint_store, self.mapping_state))
         self.registry.register(ContinueMappingTool(self))
-        self.registry.register(FinishMappingTool(self, self.waypoint_store, self.mapping_state))
-        self.registry.register(OptimizeMapTool(self))
+        self.registry.register(FinishMappingTool(self, self.waypoint_store, self.mapping_state, map_graph))
+        self.registry.register(OptimizeMapTool(self, self.waypoint_store, map_graph))
         self.registry.register(LoadMapTool(self, self.waypoint_store, self.mapping_state))
         self.registry.register(ListMapsTool(self, self.waypoint_store))
         self.registry.register(DeleteMapTool(self, self.waypoint_store))
@@ -1468,6 +1472,7 @@ class MCPServer(Node):
             context = project_perception_event(msg)
 
             self.battery_tool.update_battery(context["battery_voltage"])
+            self.robot_status_tool.update_systems(context)
             self.perception_context_tool.update_context(context)
 
         except Exception as e:

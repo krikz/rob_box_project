@@ -557,17 +557,20 @@ class TestTelegramBridge(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(args[1][0], 7)
         self.assertIn("Не озвучил", args[1][1])
 
-    def test_the_robot_writes_about_its_battery_to_the_owner(self) -> None:
+    def test_the_robot_writes_about_its_troubles_to_the_owner(self) -> None:
         """#5396: разговора при этом нет - адрес чата из окружения, того же, что у сторожа здоровья."""
-        loop, queue = MagicMock(), MagicMock()
-        self.node._telegram_loop, self.node._response_queue = loop, queue
-        notice = MagicMock(data="🔋 Батарея садится. Сейчас 37,8 В.")
-        with patch.dict(os.environ, {"HEALTH_ALERT_CHAT_ID": "495"}):
-            self._subscription_for("/battery/notice").callback(notice)
-        loop.call_soon_threadsafe.assert_called_once_with(queue.put_nowait, (495, notice.data))
-        with patch.dict(os.environ, {"HEALTH_ALERT_CHAT_ID": ""}):  # некому: строка в журнал, а не сбой
-            self._subscription_for("/battery/notice").callback(notice)
-        loop.call_soon_threadsafe.assert_called_once()
+        troubles = {"/battery/notice": "🔋 Батарея садится.", "/hub/notice": "💧 Внутри робота вода."}
+        for topic, words in troubles.items():
+            with self.subTest(topic):
+                loop, queue = MagicMock(), MagicMock()
+                self.node._telegram_loop, self.node._response_queue = loop, queue
+                notice = MagicMock(data=words)
+                with patch.dict(os.environ, {"HEALTH_ALERT_CHAT_ID": "495"}):
+                    self._subscription_for(topic).callback(notice)
+                loop.call_soon_threadsafe.assert_called_once_with(queue.put_nowait, (495, words))
+                with patch.dict(os.environ, {"HEALTH_ALERT_CHAT_ID": ""}):  # некому: строка в журнал, а не сбой
+                    self._subscription_for(topic).callback(notice)
+                loop.call_soon_threadsafe.assert_called_once()
 
     def test_replies_come_from_dialog_output_only(self) -> None:
         """Эха v1 ``/voice/dialogue/response`` нет (#4354 A3), ответ в чат — ``/dialog/output``."""
@@ -749,6 +752,13 @@ class TestTelegramBridge(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.node.latest_waypoints)
         callback(types.SimpleNamespace(data='{"map": "дом", "waypoints": []}'))
         self.assertEqual(self.node.latest_waypoints, '{"map": "дом", "waypoints": []}')
+
+    def test_map_layer_is_kept_for_the_map(self) -> None:
+        """Мебель и надписи для той же картинки: последнее сообщение слоя карты как есть."""
+        callback = self._subscription_for("/map_layer/items").callback
+        self.assertIsNone(self.node.latest_map_layer)
+        callback(types.SimpleNamespace(data='{"v": 1, "items": []}'))
+        self.assertEqual(self.node.latest_map_layer, '{"v": 1, "items": []}')
 
     # ── Test 4: Telegram bot starts (mock Application) ────────────────
 

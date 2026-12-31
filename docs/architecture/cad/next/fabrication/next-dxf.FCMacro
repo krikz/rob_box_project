@@ -1,0 +1,296 @@
+# Чертежи деталей следующей сборки — из модели ../robbox-next.FCStd.
+#
+# Открыть модель и запустить этот макрос. Он перепишет рядом с собой:
+#   cut/   полосы и косынки рамки щитка, детали кассеты и отсека батареи; у гнутых — развёртка, гиб в слое BEND;
+#   drill/ старые детали, в которых прибавились отверстия: что есть — слой OLD, что сверлить — DRILL.
+# Начало координат — левый нижний угол детали, миллиметры, 1:1. Старое от нового отличает по ../../robbox-body.FCStd.
+import math
+from pathlib import Path
+
+import FreeCAD as App
+import Part
+
+HERE = Path(__file__).parent
+BEND_RADIUS = {2.0: 2.0, 3.0: 3.0}  # внутренний радиус гиба АМг по толщине листа
+K_FACTOR = 0.42
+
+# Как смотрим на деталь: ось поперёк листа, с какого конца этой оси, что по чертежу вправо и вверх.
+VIEWS = {
+    "сверху": ("z", 1, lambda p: (p.x, p.y)),  # нос робота справа
+    "спереди": ("x", 1, lambda p: (p.y, p.z)),
+    "сзади": ("x", -1, lambda p: (-p.y, p.z)),
+    "справа": ("y", -1, lambda p: (p.x, p.z)),
+    "слева": ("y", 1, lambda p: (-p.x, p.z)),
+}
+FLAT = [  # файл, деталь, вид
+    ("07-tray-3mm", "TrayBody", "сверху"),
+    ("08-hold-bar-3mm", "HoldBar", "сверху"),
+    ("11-grip-4mm", "CassetteGrip", "слева"),
+    ("15-rear-rack-2mm", "RearRack", "сверху"),
+]
+WELDED = [  # файл, точка внутри детали, вид: рамка щитка сварная, в модели это одна фигура
+    ("03-strip-6mm-x2", (237, 103, 60), "спереди"),
+    ("05-gusset-6mm-x2", (245, 103, 30), "справа"),
+]
+LINER_SHEET = 2.0  # обшивка отсека: пять слоёв слюды по 0,4 мм; в модели она одним телом
+LINER = [  # файл, вид, стоит ли эта сторона на дне
+    ("12-liner-bottom-mica-x5", "сверху", False),
+    ("13-liner-rear-mica-x5", "сзади", True),
+    ("14-liner-front-mica-x5", "спереди", True),
+]
+OLD_PARTS = [  # файл, деталь в новой модели, она же в нынешней, вид, на какой глубине от ближней к нам стороны резать
+    ("01-side-left", "SideWallLeft", "SideWallLeft", "слева", 3.0),
+    ("02-side-right", "SideWallRight", "SideWallRight", "справа", 3.0),
+    ("03-bottom", "Bottom", "Bottom", "сверху", 3.0),
+    ("04-front-wall", "FrontWallDrill", "FrontWall", "спереди", 3.0),
+    ("05-driver-shelf", "FrontFloor", "FrontFloor", "сверху", 3.0),
+    ("06-battery-box-rear", "AkkBox", "AkkBox", "сзади", 2.35),  # перед стенкой загнут край на 1,6 мм
+]
+SAME = 0.15  # ближе этого, мм, — та же самая кромка
+
+
+def entity(kind, layer, pairs):
+    lines = ["0", kind, "8", layer]
+    for code, value in pairs:
+        lines += [str(code), f"{value:.4f}"]
+    return lines
+
+
+class Drawing:
+    """Плоский чертёж: копит кромки, сдвигает в угол, пишет DXF."""
+
+    def __init__(self):
+        self.edges = []  # (слой, вид, числа)
+
+    def line(self, layer, start, finish):
+        self.edges.append((layer, "LINE", (*start, *finish)))
+
+    def circle(self, layer, centre, radius):
+        self.edges.append((layer, "CIRCLE", (*centre, radius)))
+
+    def edge(self, layer, edge, flat):
+        first, last = edge.ParameterRange
+        start, finish = flat(edge.valueAt(first)), flat(edge.valueAt(last))
+        curve = edge.Curve
+        if not isinstance(curve, Part.Circle):
+            if not hasattr(curve, "Direction"):
+                raise RuntimeError(f"не знаю, как записать кривую {curve}")
+            self.line(layer, start, finish)
+            return
+        centre = flat(curve.Center)
+        if math.dist(start, finish) < 1e-6:
+            self.circle(layer, centre, curve.Radius)
+            return
+
+        def angle(point):
+            return math.degrees(math.atan2(point[1] - centre[1], point[0] - centre[0])) % 360
+
+        begin, end, middle = angle(start), angle(finish), angle(flat(edge.valueAt((first + last) / 2)))
+        if (middle - begin) % 360 > (end - begin) % 360:  # в DXF дуга идёт против часовой стрелки
+            begin, end = end, begin
+        self.edges.append((layer, "ARC", (*centre, curve.Radius, begin, end)))
+
+    def corner(self):
+        xs, ys = [], []
+        for _, kind, numbers in self.edges:
+            if kind == "LINE":
+                xs += [numbers[0], numbers[2]]
+                ys += [numbers[1], numbers[3]]
+            elif kind == "CIRCLE":
+                xs.append(numbers[0] - numbers[2])
+                ys.append(numbers[1] - numbers[2])
+        return min(xs), min(ys)
+
+    def write(self, path):
+        left, low = self.corner()
+        lines = ["0", "SECTION", "2", "ENTITIES"]
+        for layer, kind, numbers in self.edges:
+            if kind == "LINE":
+                pairs = [(10, numbers[0] - left), (20, numbers[1] - low), (11, numbers[2] - left), (21, numbers[3] - low)]
+            else:
+                pairs = [(10, numbers[0] - left), (20, numbers[1] - low), (40, numbers[2])]
+            if kind == "ARC":
+                pairs += [(50, numbers[3]), (51, numbers[4])]
+            lines += entity(kind, layer, pairs)
+        lines += ["0", "ENDSEC", "0", "EOF"]
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(("\r\n".join(lines) + "\r\n").encode("ascii"))
+
+
+def bounds(shape, axis):
+    box = shape.BoundBox
+    return {"x": (box.XMin, box.XMax), "y": (box.YMin, box.YMax), "z": (box.ZMin, box.ZMax)}[axis]
+
+
+def wires_at(shape, axis, level):
+    normal = {"x": App.Vector(1, 0, 0), "y": App.Vector(0, 1, 0), "z": App.Vector(0, 0, 1)}[axis]
+    return shape.slice(normal, level)
+
+
+def gap(point, kind, numbers):
+    """Расстояние от точки до кромки чертежа. У дуги — до всего круга: для сверки этого хватает."""
+    if kind != "LINE":
+        return abs(math.dist(point, numbers[:2]) - numbers[2])
+    start, finish = numbers[:2], numbers[2:]
+    along = (finish[0] - start[0], finish[1] - start[1])
+    part = sum((p - s) * a for p, s, a in zip(point, start, along)) / max(along[0] ** 2 + along[1] ** 2, 1e-9)
+    part = min(1, max(0, part))
+    return math.dist(point, (start[0] + along[0] * part, start[1] + along[1] * part))
+
+
+def was_there(edge, flat, before):
+    """Лежит ли кромка целиком на прежних: длинную прямую FreeCAD мог склеить из кусков, поэтому сверяем точки."""
+    first, last = edge.ParameterRange
+    points = [flat(edge.valueAt(first + (last - first) * part)) for part in (0, 0.25, 0.5, 0.75, 1)]
+    return all(min(gap(point, kind, numbers) for _, kind, numbers in before.edges) < SAME for point in points)
+
+
+def countersinks(drawing, shape, axis, side, flat, level):
+    """Зенковки: круг по наружному диаметру, слой говорит, с какой стороны листа. Само отверстие — по узкому краю."""
+    for face in shape.Faces:
+        cone = face.Surface
+        if not isinstance(cone, Part.Cone) or abs(getattr(cone.Axis, axis)) < 0.99:
+            continue
+        rims = sorted((edge.Curve for edge in face.Edges if isinstance(edge.Curve, Part.Circle)), key=lambda rim: rim.Radius)
+        rim = rims[-1]
+        for index, (layer, kind, numbers) in enumerate(drawing.edges):
+            if kind == "CIRCLE" and math.dist(numbers[:2], flat(rim.Center)) < SAME:
+                drawing.edges[index] = (layer, kind, (*numbers[:2], rims[0].Radius))
+        above = getattr(rim.Center, axis) > level
+        where = "THIS" if above == (side > 0) else "OTHER"
+        drawing.circle(f"COUNTERSINK_{2 * rim.Radius:.1f}_{where}_SIDE", flat(rim.Center), rim.Radius)
+
+
+def flat_part(shape, view, level=None):
+    """Плоская деталь: сечение на высоте level, без неё — посередине толщины."""
+    axis, side, flat = VIEWS[view]
+    if level is None:
+        level = sum(bounds(shape, axis)) / 2
+    drawing = Drawing()
+    for wire in wires_at(shape, axis, level):
+        for edge in wire.Edges:
+            drawing.edge("CUT", edge, flat)
+    countersinks(drawing, shape, axis, side, flat, level)
+    return drawing
+
+
+def solid_at(shape, point):
+    """Одно тело сварной фигуры: то, внутри которого лежит точка."""
+    return next(solid for solid in shape.Solids if solid.isInside(App.Vector(*point), 1e-3, False))
+
+
+def liner_side(shape, view, stands):
+    """Сторона обшивки: дно — во весь контур, стенки стоят на нём и на его толщину ниже."""
+    box = shape.BoundBox
+    if stands:
+        above = App.Vector(box.XMin, box.YMin, box.ZMin + LINER_SHEET)
+        shape = shape.common(Part.makeBox(box.XLength, box.YLength, box.ZLength - LINER_SHEET, above))
+    level = {
+        "сверху": box.ZMin + LINER_SHEET / 2,
+        "сзади": box.XMin + LINER_SHEET / 2,
+        "спереди": box.XMax - LINER_SHEET / 2,
+    }[view]
+    return flat_part(shape, view, level)
+
+
+def bend(thickness):
+    """Гиб на 90°: отступ от угла до начала гиба и длина дуги по нейтральному слою."""
+    radius = BEND_RADIUS[thickness]
+    return radius + thickness, math.pi / 2 * (radius + K_FACTOR * thickness)
+
+
+def unfolded(width, legs, thickness, holes):
+    """Развёртка полосы шириной width из полок legs (размеры снаружи). holes: (полка, от её свободного конца, поперёк, d)."""
+    setback, arc = bend(thickness)
+    drawing = Drawing()
+    straight = [leg - setback * ((index > 0) + (index < len(legs) - 1)) for index, leg in enumerate(legs)]
+    length = sum(straight) + arc * (len(legs) - 1)
+    corners = [(0, 0), (length, 0), (length, width), (0, width)]
+    for start, finish in zip(corners, corners[1:] + corners[:1]):
+        drawing.line("CUT", start, finish)
+    position = 0
+    for size in straight[:-1]:
+        position += size + arc / 2
+        drawing.line("BEND", (position, 0), (position, width))
+        position += arc / 2
+    for leg, along, across, diameter in holes:
+        drawing.circle("CUT", (along if leg == 0 else length - along, across), diameter / 2)
+    return drawing
+
+
+def round_holes(shape, axis):
+    """Сквозные отверстия вдоль оси: (центр, диаметр), без повторов."""
+    found = {}
+    for face in shape.Faces:
+        surface = face.Surface
+        if isinstance(surface, Part.Cylinder) and abs(getattr(surface.Axis, axis)) > 0.99:
+            middle = face.BoundBox.Center
+            key = tuple(round(value, 1) for value in middle)
+            found[key] = (middle, round(2 * surface.Radius, 2))
+    return list(found.values())
+
+
+def hold_bracket(shape):
+    """Уголок планки: стоячая полка на двух заклёпках, лежачая с резьбой М4."""
+    box = shape.BoundBox
+    holes = [(0, centre.z - box.ZMin, centre.x - box.XMin, diameter) for centre, diameter in round_holes(shape, "y")]
+    free = box.YMin if abs(box.YMin) < abs(box.YMax) else box.YMax  # свободный конец лежачей полки — ближе к середине робота
+    holes += [(1, abs(centre.y - free), centre.x - box.XMin, diameter) for centre, diameter in round_holes(shape, "z")]
+    return unfolded(box.XLength, [box.ZLength, box.YLength], 3.0, holes)
+
+
+def cross_post(shape):
+    """Стойка кросс-платы: скоба, обе полки в одну сторону."""
+    box = shape.BoundBox
+    free = box.YMax if abs(box.YMax) > abs(box.YMin) else box.YMin
+    holes = []
+    for centre, diameter in round_holes(shape, "z"):
+        leg = 0 if centre.z < box.Center.z else 1
+        holes.append((leg, abs(centre.y - free), centre.x - box.XMin, diameter))
+    return unfolded(box.XLength, [box.YLength, box.ZLength, box.YLength], 2.0, holes)
+
+
+def old_part(new, old, view, depth):
+    """Старая деталь: контур и свои отверстия — OLD, новые — DRILL."""
+    axis, side, flat = VIEWS[view]
+    low, high = bounds(old, axis)
+    level = high - depth if side > 0 else low + depth
+    before, drawing = Drawing(), Drawing()
+    for wire in wires_at(old, axis, level):
+        for edge in wire.Edges:
+            before.edge("OLD", edge, flat)
+    for wire in wires_at(new, axis, level):
+        for edge in wire.Edges:
+            drawing.edge("OLD" if was_there(edge, flat, before) else "DRILL", edge, flat)
+    countersinks(drawing, new, axis, side, flat, level)
+    return drawing
+
+
+def main(document, today, folder):
+    def shape(name):
+        return document.getObject(name).Shape
+
+    made = {}
+    for name, part, view in FLAT:
+        made[f"cut/{name}"] = flat_part(shape(part), view)
+    for name, point, view in WELDED:
+        made[f"cut/{name}"] = flat_part(solid_at(shape("PanelFrame"), point), view)
+    for name, view, stands in LINER:
+        made[f"cut/{name}"] = liner_side(shape("FireLiner"), view, stands)
+    made["cut/09-hold-bracket-3mm-x2"] = hold_bracket(shape("HoldBracketLeft"))
+    made["cut/10-cross-post-2mm-x2"] = cross_post(shape("CrossPostLeft"))
+    for name, part, before, view, depth in OLD_PARTS:
+        made[f"drill/{name}"] = old_part(shape(part), today.getObject(before).Shape, view, depth)
+    for name, drawing in made.items():
+        drawing.write(folder / f"{name}.dxf")
+        App.Console.PrintMessage(f"{name}.dxf: кромок {len(drawing.edges)}\n")
+    return made
+
+
+if __name__ == "__main__":
+    model = App.ActiveDocument
+    today = App.openDocument(str(HERE.parent.parent / "robbox-body.FCStd"), True)
+    try:
+        main(model, today, HERE)
+    finally:
+        App.closeDocument(today.Name)

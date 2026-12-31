@@ -1,0 +1,21 @@
+PCB ORDER, 5 different boards, 5 pcs of each (25 boards in total)
+Delivery: Russia
+
+No  File                      Size, mm    Quantity
+1   1-pitanie-115x90.zip      115 x 90    5
+2   2-lezvie-180x150.zip      180 x 150   5
+3   3-kross-112x34.zip        112 x 34    5
+4   4-hub-112x80.zip          112 x 80    5
+5   5-stantsiya-50x70.zip     50 x 70     5
+
+The same for all five boards:
+- FR-4, 2 layers, thickness 1.6 mm, copper 1 oz (35 um)
+- solder mask: green, both sides; silkscreen: white, both sides
+- surface finish: HASL (lead free is also OK)
+- single boards, no panel, no V-cut, no stencil, no assembly
+- min track 0.25 mm, min space 0.2 mm, min hole 0.3 mm
+
+Please note:
+- every archive is one board: gerbers (RS-274X) and two drill files, PTH and NPTH
+- board 1 has two plated slots 0.6 x 1.7 mm (connector J1)
+- the text on the boards is in Russian (Cyrillic), please keep it as it is

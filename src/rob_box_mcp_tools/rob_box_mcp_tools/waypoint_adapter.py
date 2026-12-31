@@ -205,6 +205,18 @@ class WaypointAdapter:
         """
         return self._store.save_waypoint(name, x, y, theta, frame_id=frame_id)
 
+    def hold_waypoint(self, name: str, x: float, y: float, holders: str) -> bool:
+        """Remember which graph nodes the point stands by (``map_hold``). Pass-through."""
+        return self._store.hold_waypoint(name, x, y, holders)
+
+    def held_waypoints(self) -> List[Dict[str, Any]]:
+        """Points of the active map that stand by graph nodes. Pass-through."""
+        return self._store.held_waypoints()
+
+    def move_waypoint(self, name: str, x: float, y: float, theta: float) -> bool:
+        """Move a point of the active map with its nodes. Pass-through."""
+        return self._store.move_waypoint(name, x, y, theta)
+
     def delete_waypoint(self, name: str) -> bool:
         """Delete on the active map. ``True`` if a row was deleted."""
         return self._store.delete_waypoint(name)

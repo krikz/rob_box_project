@@ -1053,6 +1053,8 @@ export const DEFAULT_COMMANDS: Readonly<Record<string, MockCommandHandler>> = Ob
   },
   // Сводка и журнал клиента: настоящий сервер пишет их в свой журнал и не отвечает; симулятору писать некуда.
   client_report: () => undefined,
+  // Лица у подставного робота нет: взгляду следовать нечем.
+  head_pose: () => undefined,
   client_journal: () => undefined
 });
 

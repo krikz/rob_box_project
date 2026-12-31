@@ -91,13 +91,13 @@ def _install_ros_stand_ins() -> None:
     node.Node = _Node
     qos = types.ModuleType('rclpy.qos')
     qos.QoSProfile = _Msg
-    qos.ReliabilityPolicy = types.SimpleNamespace(RELIABLE=1)
+    qos.ReliabilityPolicy = types.SimpleNamespace(RELIABLE=1, BEST_EFFORT=2)
     qos.DurabilityPolicy = types.SimpleNamespace(TRANSIENT_LOCAL=1)
     sensor = types.ModuleType('sensor_msgs.msg')
     sensor.Image = _Image
     sensor.BatteryState = _Msg
     geometry = types.ModuleType('geometry_msgs.msg')
-    geometry.Twist = _Msg
+    geometry.Twist = geometry.Vector3 = _Msg
     std = types.ModuleType('std_msgs.msg')
     std.Bool = std.Int32 = std.String = std.UInt8MultiArray = _Msg
     dialog = types.ModuleType('rob_box_dialog_msgs.msg')
