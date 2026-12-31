@@ -7,8 +7,9 @@
 писал дважды, через 79 минут.
 
 Поэтому, пока идёт разговор с сессиями, сообщение без имени - тоже им. Роботу остаются его имя первым или последним словом,
-ответ на его собственное сообщение и короткий «стоп». Обращение к роботу разговор с сессиями кончает. Команды с косой чертой и
-кнопки сюда не заходят: их разбирают свои обработчики.
+ответ на его собственное сообщение, короткий «стоп» и просьба о карте («покажи карту», «где ты на карте?»): карту рисует только
+он. Ехать без имени он тут не поедет: «вернись к этому завтра» и «зайди в репозиторий» словами от поездки не отличить. Обращение
+к роботу разговор с сессиями кончает. Команды с косой чертой и кнопки сюда не заходят: их разбирают свои обработчики.
 
 Чистый модуль: ни ROS, ни Bot API.
 """
@@ -18,6 +19,7 @@ from __future__ import annotations
 import time
 from typing import Any, Callable, Dict, FrozenSet
 
+from rob_box_dialog import map_photo
 from rob_box_dialog.knowledge import STOP_LEAD_WORDS
 from rob_box_dialog.words import STOP_CLEAR, name_tokens, stop_verdict
 
@@ -70,7 +72,7 @@ class SessionTalk:
         ТАРС, и безымянное сообщение - ему."""
         if for_session(text, message):
             return self.begin(chat_id)
-        if _names_robot(text) or _answers_robot(message):
+        if _names_robot(text) or _answers_robot(message) or map_photo.asked(text):
             self._until.pop(int(chat_id), None)
             return False
         if operator or _stops(text) or self._clock() >= self._until.get(int(chat_id), 0.0):
