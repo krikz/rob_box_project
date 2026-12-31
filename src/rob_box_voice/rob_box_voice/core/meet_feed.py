@@ -68,7 +68,9 @@ def _warner(node: Any, publisher: Any) -> Callable[[Sequence[str], float], None]
     def warns(sounds: Sequence[str], alone_s: float) -> None:
         for notice in alarm.heard(sounds, alone_s, time.monotonic()):
             node.get_logger().info(f"🔔 [ear] {notice.written}")
-            publisher.publish(String(data=notice.written))
+            message = String()
+            message.data = notice.written
+            publisher.publish(message)
             if notice.spoken:
                 speech_client.say(node, Utterance(text=notice.spoken), agent=speech_client.SYSTEM_AGENT)
 
