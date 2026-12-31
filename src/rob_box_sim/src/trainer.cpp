@@ -71,7 +71,12 @@ class Trainee {
   }
 
   bool obey(const std::string &word, double now) {
-    if (word == "start") { if (!wants) { wants = true; began = now + phase; } }
+    if (word == "start") {
+      // A squat begun before "rest" is finished first: nobody jumps up between two frames.
+      if (!wants && began < 0) began = now + phase;
+      wants = true;
+      cheers = -1;
+    }
     else if (word == "rest") wants = false;
     else if (word == "deeper") { wanted.shin = kGood.shin; wanted.thigh = kGood.thigh; }
     else if (word == "upright") wanted.lean = kGood.lean;
