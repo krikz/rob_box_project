@@ -218,13 +218,23 @@ def test_lines_of_one_plate_are_one_sign():
     "other",
     [
         _written("дверь", 400, 400),  # далеко внизу
-        _written("дверь", 400, 255, 300.0, 90.0),  # буквы втрое крупнее
+        _written("дверь", 400, 325, 300.0, 200.0),  # буквы в семь раз крупнее
         _written("дверь", 400, 236, angle=25.0),  # висит под другим углом
         _written("дверь", 900, 200),  # рядом, но не вплотную
     ],
 )
 def test_neighbours_are_other_signs(other):
     assert len(local_read.signs_of([_written("Склад", 400, 200), other], 1280, 720)) == 2
+
+
+@pytest.mark.unit
+def test_a_number_and_its_caption_are_one_sign():
+    """Номер кабинета вчетверо крупнее подписи под ним; в «ЭТАЖ   1» между словом и цифрой - просвет."""
+    door = [_written("201", 400, 200, 200.0, 120.0), _written("АУДИТОРИЯ", 400, 285, 200.0)]
+    floor = [_written("ЭТАЖ", 900, 500, 200.0, 60.0), _written("1", 1095, 500, 40.0, 60.0)]
+    signs = local_read.signs_of([*door, *floor], 1280, 720)
+    assert [sign["text"] for sign in signs] == ["201 АУДИТОРИЯ", "ЭТАЖ 1"]
+    assert signs[0]["letter"] == pytest.approx(60 / 720, abs=0.001), "высота самой крупной буквы"
 
 
 @pytest.mark.unit
