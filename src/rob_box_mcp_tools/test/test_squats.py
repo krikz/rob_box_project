@@ -105,6 +105,16 @@ def test_a_knee_below_the_frame_is_not_seen():
 # ---------------------------------------------------------------- подход
 
 
+#: Портрет, что висит у двери, - каким его увидел чип робота 01.01.2027: лицо целиком, а ниже плеч ничего.
+PORTRAIT = Person(
+    0.77,
+    (843.0, 280.0, 1268.0, 720.0),
+    ((1031.0, 414.0, 0.99), (1059.0, 358.0, 0.99), (968.0, 387.0, 0.99), (1122.0, 379.0, 0.91), (927.0, 452.0, 0.83))
+    + ((1242.0, 571.0, 0.33), (939.0, 634.0, 0.59))
+    + ((0.0, 0.0, 0.0),) * 10,
+)
+
+
 class Coached:
     """Подход с тренером, который только записывает, что ему прислали."""
 
@@ -141,6 +151,13 @@ def test_it_says_what_is_missing(people, hint):
     assert coached.said == [squats.HINTS[hint]]
     coached.see(4.0, person())
     assert coached.said[-1] == squats.READY
+
+
+def test_the_portrait_by_the_door_is_not_in_the_way():
+    """В кадре он крупнее человека в четырёх метрах, и робот просил портрет отойти, а человека не считал."""
+    there = person(away=4.0)
+    assert PORTRAIT.box[3] - PORTRAIT.box[1] > there.box[3] - there.box[1]
+    assert Coached().see(3.0, PORTRAIT, there).said == [squats.READY]
 
 
 def test_it_does_not_nag():

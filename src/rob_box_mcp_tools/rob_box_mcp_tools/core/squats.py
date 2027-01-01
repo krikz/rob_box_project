@@ -137,7 +137,7 @@ class Session:
         now = frame.stamp
         if self._began is None:
             self._began = self._hinted_at = now
-        person = self._same(frame) if self.counting else _largest(frame)
+        person = self._same(frame) if self.counting else _nearest(frame)
         seen = spans(frame, person) if person is not None else None
         return self._count(now, person, seen) if self.counting else self._look(now, person, seen)
 
@@ -200,9 +200,10 @@ def _place(person: Person) -> Tuple[float, float, float]:
     return (left + right) / 2, (top + bottom) / 2, bottom - top
 
 
-def _largest(frame: PoseFrame) -> Optional[Person]:
-    """Ближний к камере."""
-    return max(frame.people, key=lambda person: _place(person)[2], default=None)
+def _nearest(frame: PoseFrame) -> Optional[Person]:
+    """Ближний к камере - из тех, кого видно от плеч до коленей: портрет у двери бывает и крупнее человека."""
+    whole = [person for person in frame.people if spans(frame, person) is not None]
+    return max(whole or frame.people, key=lambda person: _place(person)[2], default=None)
 
 
 def row(now: float, leans: Optional[Leans]) -> str:
