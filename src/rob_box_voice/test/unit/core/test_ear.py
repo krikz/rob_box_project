@@ -52,6 +52,27 @@ def test_a_clip_is_answered_once_and_only_when_it_is_whole():
     assert ear.listen() is None, "второй раз тот же отрезок не считаем"
 
 
+def test_clips_follow_one_another_without_a_gap():
+    """Спрашивают раз в секунду, куски приходят по четверти: писку раз в сорок секунд пропасть негде."""
+    ear, at, ends = Ear(QuietBook()), START, []
+    for second in range(24):
+        at = pour(ear, hiss(4 * CHUNK / RATE, 0.01, second), at)
+        status = ear.listen()
+        ends += [] if status is None else [status.ended]
+    assert len(ends) == 4 and np.diff(ends) == pytest.approx([SECONDS] * 3, abs=1e-3)
+
+
+def test_after_its_own_voice_the_robot_listens_as_soon_as_it_can():
+    ear = Ear(QuietBook())
+    at = pour(ear, hiss(SECONDS, 0.01, 1))
+    assert ear.listen() is not None
+    at = pour(ear, hiss(2.0, 0.1, 2), at, playing=0.2)
+    at = pour(ear, hiss(4.0, 0.01, 3), at)
+    assert ear.listen() is None, "в отрезке ещё слышен он сам"
+    at = pour(ear, hiss(1.0, 0.01, 4), at)
+    assert ear.listen().ended == pytest.approx(at, abs=1e-3)
+
+
 class Tags:
     """Узнаёт, что велели, и помнит, что ему дали послушать."""
 
