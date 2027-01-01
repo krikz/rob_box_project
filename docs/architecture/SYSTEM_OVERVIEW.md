@@ -291,6 +291,7 @@ map ──(rtabmap)──► icp_odom ──(odom_tf_ahead)──► odom ──
 | `/perception/observations` | Наблюдения: кто и что перед роботом | `vision-hailo`, `vision-face` | `voice-assistant` |
 | `/perception/frames` | Кадр целиком: где камера на карте, какая мебель и люди в нём | `vision-hailo` | `perception` |
 | `/perception/people_looks` | Во что одет каждый в кадре, числами; пока выключено, а считается, только когда слушают | `vision-hailo` | «иди за мной» в `voice-assistant` |
+| `/perception/poses` | Где у каждого в кадре суставы; пока выключено, а считается, только когда слушают | `vision-hailo` | `mcp_server` в `voice-assistant`: счёт приседаний |
 | `/map_layer/items` | Где на карте стоит мебель и где стены; копит ли узел мебель и почему нет | `perception` | `mcp_server` и `dialog_node` в `voice-assistant`, `vision-hailo`, консоль |
 | `/map_layer/portraits` | Как выглядит предмет карты и какая у него кличка — ответ облачной модели — и сам снимок | `vision-hailo` | `perception` |
 | `/navigation/trip_left` | Поездка началась и сколько метров пути осталось | `mcp_server` в `voice-assistant` | `dialog_node` в `voice-assistant` |

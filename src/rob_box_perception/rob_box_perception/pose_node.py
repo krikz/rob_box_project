@@ -19,9 +19,9 @@ from typing import List, Optional, Tuple
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+from rob_box_nav_common import people_pose
 from std_msgs.msg import String
 
-from rob_box_perception import people_pose
 from rob_box_perception.gaze import Frame, OakDSource
 from rob_box_perception.hef_session import HefSession
 from rob_box_perception.observation_frames import BASE_FRAME, NoTransform, RigidTransform, Tf2Lookup, TransformStale

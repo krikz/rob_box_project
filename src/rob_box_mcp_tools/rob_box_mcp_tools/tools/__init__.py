@@ -25,6 +25,7 @@ from .map_item_name import RenameMapItemTool  # #4369: назвать предм
 from .map_item_photo import MapItemPhotoTool  # #4369: снимок предмета карты - в чат
 from .map_item_trip import GoToMapItemTool  # #4369: подъехать к предмету карты
 from .hear_around import HearAroundTool  # «что ты слышишь?»
+from .count_squats import CountSquatsTool  # «посчитай приседания»
 from .map_items import MapItemsTool  # #4369: что стоит на карте и где
 from .chimera import ChimeraPerformTool  # ADR-0175 §2.1: mcp_server импортирует из .tools
 from .dialogue import *
@@ -70,6 +71,7 @@ __all__ = [
     "ObserveTool",  # #6158
     "ReadTextTool",  # «что тут написано?»
     "HearAroundTool",  # «что ты слышишь?»
+    "CountSquatsTool",  # «посчитай приседания»
     "PatrolTool",  # «обойди дом»
     "FollowPersonTool",  # #6036
     "FollowObjectTool",  # #6074

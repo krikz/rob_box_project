@@ -15,7 +15,7 @@ from typing import List, Optional, Tuple
 
 import numpy as np
 
-from rob_box_perception.people_pose import JOINTS, Camera, Person
+from rob_box_nav_common.people_pose import JOINTS, Camera, Person
 
 #: Что сравниваем: откуда и куда идёт кость. Сначала левая сторона, потом правая, в том же порядке.
 _BONES = ("shoulder elbow", "elbow wrist", "hip knee", "knee ankle")

@@ -68,7 +68,7 @@ vision_hailo_node:
   tf_enabled: true
 
   # Поза людей (#7602): узел pose_node вторым процессом в этом же контейнере, семнадцать точек тела на человека в
-  # /perception/poses. Считает, только пока тему слушают. false — процесса нет вовсе.
+  # /perception/poses. Считает, только пока тему слушают: «посчитай приседания». false — процесса нет вовсе.
   pose_enabled: false
   pose_hef_path: /opt/rob_box/models/yolov8s_pose.hef
 
