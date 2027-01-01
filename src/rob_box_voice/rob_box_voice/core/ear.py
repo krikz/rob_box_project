@@ -21,7 +21,7 @@ import numpy as np
 
 from rob_box_nav_common.heard_status import HeardStatus
 from rob_box_nav_common.sound_event import SoundEvent
-from rob_box_voice.core import chirp, sound_direction
+from rob_box_voice.core import chirp, sound_clean, sound_direction
 from rob_box_voice.core.sound_direction import RATE, OwnNoise
 
 #: Сколько секунд слушаем за раз: ради угла и ради имени. Отрезки ради угла идут встык: датчик с севшей батарейкой пищит раз в
@@ -76,7 +76,7 @@ class QuietBook:
         if len(self._quiet) < NEED_QUIET:
             return None
         return OwnNoise(
-            power=np.mean([quiet.noise.power for quiet in self._quiet], axis=0),
+            each=np.mean([quiet.noise.each for quiet in self._quiet], axis=0),
             pairs=np.mean([quiet.noise.pairs for quiet in self._quiet], axis=0),
         )
 
@@ -113,7 +113,7 @@ class QuietBook:
                 fresh,
                 level=[quiet.level_dba for quiet in self._quiet],
                 at=[quiet.at for quiet in self._quiet],
-                power=[quiet.noise.power for quiet in self._quiet],
+                each=[quiet.noise.each for quiet in self._quiet],
                 pairs=[quiet.noise.pairs for quiet in self._quiet],
             )
             fresh.replace(self._path)
@@ -125,8 +125,8 @@ class QuietBook:
             return []
         try:
             with np.load(self._path) as book:
-                rows = zip(book["level"], book["at"], book["power"], book["pairs"])
-                return [Quiet(float(level), float(at), OwnNoise(power, pairs)) for level, at, power, pairs in rows]
+                rows = zip(book["level"], book["at"], book["each"], book["pairs"])
+                return [Quiet(float(level), float(at), OwnNoise(each, pairs)) for level, at, each, pairs in rows]
         except (OSError, KeyError, ValueError) as error:
             self._log(f"👂 свой шум не прочитан, узнаю заново: {error}")
             return []
@@ -168,7 +168,7 @@ class Ear:
         clip, ended = self._clip(NAMED_S)
         if self._tags is None or clip is None:
             return []
-        sounds = self._tags(clip[:, 0].astype(np.float32) / 32768.0)
+        sounds = self._tags(sound_clean.clean(clip[:, :MICROPHONES], self._book.own()))
         self._named.update(sound.name for sound in sounds)
         news = [one for one in sounds if one.name in URGENT and ended - self._told.get(one.name, 0.0) >= REPEAT_S]
         self._told.update((one.name, ended) for one in news)
@@ -202,7 +202,9 @@ class Ear:
             return None
         own = self._book.own()
         heard = sound_direction.heard(clip[:, :MICROPHONES], own)
-        return HeardStatus(ended, seconds, self._book.around(heard.level_dba), own is not None, tuple(heard.angles.tolist()))
+        return HeardStatus(
+            ended, seconds, self._book.around(heard.level_dba), own is not None, tuple(heard.angles.tolist())
+        )
 
     def _clip(self, seconds: float, until: float = -math.inf) -> Tuple[Optional[np.ndarray], float]:
         """Отрезок, который кончается в ``until``, и его конец; такого уже не помним - последний. Отрезка ещё нет или в нём звучал сам
@@ -212,7 +214,9 @@ class Ear:
             late = (self._ended - until) * RATE
             back = round(late) if late <= self._filled - size else 0
             end = len(self._ring) - back
-            clip, ended = self._ring[end - size : end] if back >= 0 and self._filled >= size else None, self._ended - back / RATE
+            clip, ended = (
+                self._ring[end - size : end] if back >= 0 and self._filled >= size else None
+            ), self._ended - back / RATE
         if clip is None or np.sqrt(np.square(clip[:, MICROPHONES].astype(np.float32)).mean()) > PLAYING:
             return None, ended
         return clip, ended

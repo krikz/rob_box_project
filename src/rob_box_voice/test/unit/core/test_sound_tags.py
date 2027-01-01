@@ -8,7 +8,7 @@ import pytest
 from rob_box_voice.core import sound_tags as st
 
 LABELS = [label for kind in st.SOUNDS.values() for label in kind.labels] + ["Speech", 'Music, "live"']
-SILENCE = np.zeros(int(st.RATE * st.SECONDS), np.float32)
+SOUND = np.full(int(st.RATE * st.SECONDS), 0.05, np.float32)
 
 
 class _Model:
@@ -36,8 +36,8 @@ def ear(tmp_path):
     model = _Model()
     tags = st.SoundTags(tmp_path, open_model=lambda folder: model)
 
-    def hear(**_none) -> list:
-        return [(sound.name, sound.sure) for sound in tags(SILENCE)]
+    def hear(sound=SOUND) -> list:
+        return [(one.name, one.sure) for one in tags(sound)]
 
     return SimpleNamespace(model=model, tags=tags, hear=hear)
 
@@ -48,6 +48,15 @@ def test_quiet_room_is_quiet(ear):
     assert ear.model.asked == [(16000, np.float32, 48000)]
 
 
+def test_silence_is_not_listened_to_and_starts_the_count_anew(ear):
+    """Чужого звука нет (``sound_clean`` отдал нули) - модель не зовём: в тишине ей слышится вода."""
+    ear.model.hears = {"Pour": 0.9}
+    assert ear.hear() == []
+    assert ear.hear(0.0 * SOUND) == [] and len(ear.model.asked) == 1
+    assert ear.hear() == [], "между двумя разами была тишина"
+    assert ear.hear() == [("water", 0.9)]
+
+
 def test_the_surest_comes_first(ear):
     ear.model.hears = {"Bark": 0.6, "Dog": 0.7, "Shatter": 0.8, "Screaming": 0.1}
     assert ear.hear() == [("glass", 0.8), ("bark", 0.7)]
@@ -55,8 +64,8 @@ def test_the_surest_comes_first(ear):
 
 def test_pouring_water_is_not_broken_glass(ear):
     """Вода звенит, как стекло, и модель слышит оба: верим воде. Стихла - стекло снова стекло."""
-    ear.model.hears = {"Glass": 0.4, "Pour": 0.2}
-    assert ear.hear() == [] and ear.hear() == [("water", 0.2)]
+    ear.model.hears = {"Glass": 0.4, "Pour": 0.3}
+    assert ear.hear() == [] and ear.hear() == [("water", 0.3)]
     ear.model.hears = {"Glass": 0.4, "Pour": 0.1}
     assert ear.hear() == [("glass", 0.4)]
 

@@ -6,7 +6,8 @@
 сколько звуков находит - ``docs/dialog/sound_tags.md``.
 
 Ни тем, ни узла здесь нет: на входе звук, на выходе - что слышно. Зовёт ``ear_node`` (#7608), раз в секунду, последними
-тремя секундами сырого микрофона: в обработанном канале вода и вентилятор уже вычтены.
+тремя секундами сырых микрофонов, из которых вычтен шум самого робота (``core/sound_clean.py``): в обработанном канале
+прошивки вместе с ним вычтены и вода, и вентилятор.
 """
 
 from __future__ import annotations
@@ -43,17 +44,17 @@ class Sound(NamedTuple):
 
 SOUNDS: Mapping[str, Kind] = {
     # Льющаяся вода звенит, как битое стекло.
-    "glass": Kind(("Glass", "Shatter", "Breaking", "Smash, crash"), 0.10, unless="water"),
-    "cry": Kind(("Baby cry, infant cry", "Crying, sobbing"), 0.10),
+    "glass": Kind(("Glass", "Shatter", "Breaking", "Smash, crash"), 0.15, unless="water"),
+    "cry": Kind(("Baby cry, infant cry", "Crying, sobbing"), 0.15),
     "scream": Kind(("Screaming",), 0.20),
-    "bark": Kind(("Bark", "Dog", "Bow-wow", "Yip"), 0.30, unless="snore"),
-    "meow": Kind(("Meow", "Cat", "Caterwaul"), 0.30),
+    "bark": Kind(("Bark", "Dog", "Bow-wow", "Yip"), 0.35, unless="snore"),
+    "meow": Kind(("Meow", "Cat", "Caterwaul"), 0.15),
     "knock": Kind(("Knock",), 0.30),
     "doorbell": Kind(("Doorbell", "Ding-dong"), 0.10),
     "phone": Kind(("Telephone bell ringing", "Ringtone"), 0.20),
     # Датчик дыма пищит, пока не выключат, а микроволновка - раз.
     "alarm": Kind(
-        ("Smoke detector, smoke alarm", "Fire alarm", "Alarm", "Alarm clock", "Beep, bleep", "Buzzer"), 0.15, times=2
+        ("Smoke detector, smoke alarm", "Fire alarm", "Alarm", "Alarm clock", "Beep, bleep", "Buzzer"), 0.10, times=2
     ),
     "siren": Kind(
         ("Siren", "Civil defense siren", "Ambulance (siren)", "Police car (siren)", "Fire engine, fire truck (siren)"),
@@ -69,11 +70,11 @@ SOUNDS: Mapping[str, Kind] = {
             "Water",
             "Trickle, dribble",
         ),
-        0.15,
+        0.20,
         times=2,
     ),
-    "cough": Kind(("Cough",), 0.20),
-    "snore": Kind(("Snoring",), 0.30, times=2),
+    "cough": Kind(("Cough",), 0.25),
+    "snore": Kind(("Snoring",), 0.15, times=2),
     "vacuum": Kind(("Vacuum cleaner",), 0.10, times=2),
     "clap": Kind(("Clapping", "Applause"), 0.10),
     "firework": Kind(("Fireworks", "Firecracker"), 0.10),
@@ -109,7 +110,11 @@ class SoundTags:
         self._row = dict.fromkeys(SOUNDS, 0)
 
     def __call__(self, samples: np.ndarray) -> list[Sound]:
-        """Последние :data:`SECONDS` секунды, моно, 16 кГц, от -1 до 1 - что в них слышно, самое верное первым."""
+        """Последние :data:`SECONDS` секунды, моно, 16 кГц, от -1 до 1 - что в них слышно, самое верное первым. Одни нули - тишина:
+        модель не зовём, и «подряд» начинается заново."""
+        if not np.any(samples):
+            self._row = dict.fromkeys(SOUNDS, 0)
+            return []
         stream = self._model.create_stream()
         stream.accept_waveform(RATE, np.asarray(samples, dtype=np.float32))
         sure = {event.index: event.prob for event in self._model.compute(stream, self._count)}

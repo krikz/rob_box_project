@@ -9,6 +9,7 @@ import pytest
 
 from rob_box_nav_common.sound_words import WORDS
 
+from rob_box_voice.core import sound_clean
 from rob_box_voice.core import sound_direction as sd
 from rob_box_voice.core.ear import CHANNELS, NEED_QUIET, REPEAT_S, SECONDS, URGENT, Ear, QuietBook
 from rob_box_voice.core.sound_direction import RATE
@@ -198,6 +199,23 @@ def test_the_robot_learns_its_own_noise_and_then_hears_a_steady_sound(tmp_path):
     assert again.own_known, "после перезапуска себя помнит"
 
 
+def test_names_are_asked_about_what_is_left_without_the_lidar():
+    """Узнал себя - модели отдаёт чужое, и громко; чужого нет - нули. До этого - первый микрофон как есть."""
+    tags = Tags(*[[]] * (NEED_QUIET + 2))
+    ear, at, samples = Ear(QuietBook(), tags), START, int(SECONDS * RATE)
+    for night in range(NEED_QUIET):
+        at = pour(ear, from_side(0.0, samples, 0.01, night), at)
+        ear.name()
+        ear.listen()
+    at = pour(ear, from_side(0.0, samples, 0.01, 98), at)
+    ear.name()
+    pour(ear, from_side(0.0, samples, 0.01, 99) + from_side(math.radians(120.0), samples, 0.01, 100), at)
+    ear.name()
+    loud = [float(np.sqrt(np.square(clip).mean())) for clip in tags.clips]
+    assert loud[:NEED_QUIET] == pytest.approx([0.01] * NEED_QUIET, rel=0.1)
+    assert loud[NEED_QUIET:] == pytest.approx([0.0, sound_clean.LOUD], rel=0.01)
+
+
 def test_the_loudness_around_is_without_the_robot_itself():
     """Тихая комната - не громкость лидара, а тише него; пока себя не знает - слышит всё вместе."""
     book = QuietBook()
@@ -221,9 +239,15 @@ def test_a_loud_day_does_not_become_the_robots_own_noise():
     assert book.own().power.sum() == pytest.approx(quiet)
 
 
-def test_a_broken_book_is_learned_anew(tmp_path):
+def _old_book(path):
+    """Книга до 02.01.2027: мощность одна на всех, у каждого микрофона своей не было."""
+    np.savez(path, level=[-60.0] * 8, at=[START] * 8, power=np.ones((8, 129)), pairs=np.ones((8, 6, 129)))
+
+
+@pytest.mark.parametrize("spoil", [lambda path: path.write_bytes(b"not a book"), _old_book])
+def test_a_broken_or_an_old_book_is_learned_anew(tmp_path, spoil):
     path = tmp_path / "own.npz"
-    path.write_bytes(b"not a book")
+    spoil(path)
     said = []
     assert QuietBook(path, said.append).own() is None
     assert any("заново" in line for line in said)
