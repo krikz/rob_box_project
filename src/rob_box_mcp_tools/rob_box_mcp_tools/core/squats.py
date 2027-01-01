@@ -28,8 +28,8 @@ MEMORY_S, FEWEST = 12.0, 4
 
 #: Столько стоит прямо - можно начинать, с.
 READY_S = 1.0
-#: Сколько ждём, пока человек встанет, и как часто подсказываем, как встать, с.
-LOOK_S, HINT_S = 60.0, 7.0
+#: Сколько ждём, пока человек встанет, и не чаще чего подсказываем, как встать, с; то же самое ещё раз - реже: услышал и с первого.
+LOOK_S, HINT_S, SAME_HINT_S = 60.0, 7.0, 20.0
 #: Не приседает столько - подход кончился, с; перед первым разом ждём дольше.
 REST_S, FIRST_REST_S = 15.0, 30.0
 #: Человека нет в кадре столько - ушёл, с.
@@ -121,7 +121,7 @@ class Session:
         self._began: Optional[float] = None
         self._ready_at: Optional[float] = None
         self._steady_from: Optional[float] = None
-        self._hinted_at = 0.0
+        self._hinted_at, self._hint = 0.0, ""
         self._seen_at = 0.0
         self._busy_at = 0.0
         self.count = 0
@@ -173,8 +173,8 @@ class Session:
                 return [READY]
         if now - self._began >= LOOK_S:
             self.done = True
-        elif missing and now - self._hinted_at >= HINT_S:
-            self._hinted_at = now
+        elif missing and now - self._hinted_at >= (SAME_HINT_S if missing == self._hint else HINT_S):
+            self._hinted_at, self._hint = now, missing
             return [HINTS[missing]]
         return []
 

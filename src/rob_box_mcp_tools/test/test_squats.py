@@ -143,6 +143,15 @@ def test_it_says_what_is_missing(people, hint):
     assert coached.said[-1] == squats.READY
 
 
+def test_it_does_not_nag():
+    """Портрету у двери робот за минуту восемь раз сказал «отойди немного» (01.01.2027, 23:27). Хватит и трёх, а мешает уже другое - скажет сразу."""
+    face_only = person(hidden=("knee",))
+    coached = Coached().see(squats.LOOK_S - 1.0, face_only)
+    assert coached.said == [squats.HINTS[squats.NO_KNEES]] * 3
+    moved = Coached().see(8.0, face_only).see(8.0, person(90, 30, 25))
+    assert moved.said == [squats.HINTS[squats.NO_KNEES], squats.HINTS[squats.BENT]]
+
+
 def test_it_does_not_wait_forever():
     coached = Coached().see(squats.LOOK_S + 1.0)
     assert coached.session.done
