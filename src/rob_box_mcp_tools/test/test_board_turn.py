@@ -97,7 +97,7 @@ def test_talks_teach_and_the_lesson_outlives_a_restart(tmp_path):
     assert off(board_turn.known(str(path))) < 5.0
 
 
-@pytest.mark.parametrize("trouble", [{"faces": 2}, {"spoken": 0.5}, {"moves": 0.5}, {"sure": 0.2}])
+@pytest.mark.parametrize("trouble", [{"faces": 1}, {"spoken": 0.5}, {"moves": 0.5}, {"sure": 0.2}])
 def test_only_a_clear_talk_counts(trouble):
     clock = Clock()
     talks = Talks(None, lambda level, line: None, clock)

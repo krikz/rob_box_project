@@ -30,6 +30,8 @@ from rob_box_voice.core.sound_direction import RATE, OwnNoise
 SECONDS = 5.0
 SPARE_S = 1.5
 NAMED_S = 3.0
+#: Короче этого - не фраза, а стук или кашель, с.
+VOICE_S = 0.5
 MICROPHONES = 4
 #: В сообщении темы после микрофонов идёт опорный канал - то, что играет сам робот.
 CHANNELS = MICROPHONES + 1
@@ -131,7 +133,7 @@ class QuietBook:
 
 
 class Ear:
-    """Последние секунды микрофонов: откуда и насколько громко (:meth:`listen`) и что именно (:meth:`name`).
+    """Последние секунды микрофонов: откуда и насколько громко (:meth:`listen`), что именно (:meth:`name`) и кто говорил (:meth:`voice`).
 
     ``tags`` - имена звуков по отрезку одного микрофона (``SoundTags``); модели на плате нет - ``None``. Куски приносит
     одна нить, спрашивает другая.
@@ -188,6 +190,19 @@ class Ear:
         around = self._book.around(heard.level_dba)
         self._book.add(microphones, heard.level_dba, ended)
         return HeardStatus(ended, SECONDS, around, own is not None, tuple(heard.angles.tolist()), named)
+
+    def voice(self, began: float, ended: float) -> Optional[HeardStatus]:
+        """С какой стороны говорили от ``began`` до ``ended``; от длинной речи - конец. Слишком коротко или говорил сам робот - ``None``."""
+        ended = min(ended, self._ended)
+        seconds = min(ended - began, SECONDS)
+        if seconds < VOICE_S:
+            return None
+        clip, ended = self._clip(seconds, ended)
+        if clip is None:
+            return None
+        own = self._book.own()
+        heard = sound_direction.heard(clip[:, :MICROPHONES], own)
+        return HeardStatus(ended, seconds, self._book.around(heard.level_dba), own is not None, tuple(heard.angles.tolist()))
 
     def _clip(self, seconds: float, until: float = -math.inf) -> Tuple[Optional[np.ndarray], float]:
         """Отрезок, который кончается в ``until``, и его конец; такого уже не помним - последний. Отрезка ещё нет или в нём звучал сам

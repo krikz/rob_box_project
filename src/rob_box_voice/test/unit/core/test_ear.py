@@ -131,6 +131,29 @@ def test_a_beep_every_half_a_minute_is_a_battery_running_out():
     assert {*heard} == {(), ("chirp",)} and "chirp" in WORDS
 
 
+@pytest.mark.parametrize("seconds, side", [(0.8, 120.0), (2.0, 210.0), (4.0, 300.0)])
+def test_who_spoke_is_heard_as_soon_as_he_is_silent(seconds, side):
+    """Слоги с одной стороны поверх лидара: угол - по самой фразе, не дожидаясь пяти секунд."""
+    ear = Ear(QuietBook())
+    before, size = int(1.5 * RATE), int(seconds * RATE)
+    sound = from_side(0.0, before + size, 0.005, 1)
+    syllables = np.clip(np.sin(2 * np.pi * 4.0 * np.arange(size) / RATE), 0.0, 1.0)[:, None]
+    sound[before:] += from_side(math.radians(side), size, 0.03, 2) * syllables
+    ended = pour(ear, sound)
+    voice = ear.voice(ended - seconds, ended + 0.1)
+    turn = voice.angles.index(max(voice.angles)) * 360.0 / len(voice.angles)
+    assert turn == pytest.approx(side, abs=10.0) and voice.seconds == pytest.approx(seconds)
+    assert voice.ended == pytest.approx(ended, abs=1e-3) and voice.sounds == ()
+
+
+def test_a_click_and_the_robots_own_words_are_not_a_call():
+    ear = Ear(QuietBook())
+    ended = pour(ear, hiss(3.0, 0.01, 1))
+    assert ear.voice(ended - 0.3, ended) is None
+    ended = pour(ear, hiss(2.0, 0.1, 2), at=ended, playing=0.2)
+    assert ear.voice(ended - 1.5, ended) is None
+
+
 def test_the_robots_own_tale_has_no_names():
     ear = Ear(QuietBook(), Tags())
     pour(ear, hiss(SECONDS, 0.1, 1), playing=0.2)

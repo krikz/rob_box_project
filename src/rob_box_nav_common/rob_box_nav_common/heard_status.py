@@ -13,6 +13,9 @@
 ничего - пусто.
 
 Звука в сообщении нет и быть не может: по этим числам слов не восстановить.
+
+Тем же форматом ухо говорит, с какой стороны только что говорили (:data:`VOICE_TOPIC`): отрезок - сама фраза, от начала речи до конца,
+``sounds`` пуст. «Робот, подойди ко мне» - из-за спины.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ import math
 from typing import Any, NamedTuple, Optional, Tuple
 
 TOPIC = "/audio/heard"
+VOICE_TOPIC = "/audio/voice"
 VERSION = 1
 
 

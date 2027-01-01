@@ -589,6 +589,67 @@ def test_nobody_in_view(approach, heard, kind):
     assert tool.nav_client.goals == []
 
 
+class _Behind(_Sensors):
+    """Человек виден, только когда робот повернулся."""
+
+    def __init__(self, person, turned):
+        super().__init__()
+        self._person, self._turned = person, turned
+
+    def observations(self, seconds):
+        self.sightings = [self._person] if self._turned else []
+        return super().observations(seconds)
+
+
+def _voice(approach, turned, success=True):
+    def turn():
+        turned.append(True)
+        data = {"turned_to_voice_deg": 160, kn.NAV_OUTCOME_FIELD: "succeeded" if success else "canceled"}
+        return approach.approach.MCPToolResult(success=success, error=None if success else "сняли", data=data)
+
+    return turn
+
+
+@pytest.mark.unit
+def test_called_from_behind_the_robot_turns_to_the_voice_and_comes(approach):
+    """#7608: «подойди ко мне» сзади - поворот на голос, и смотрит снова."""
+    turned = []
+    tool = _tool(approach.approach, _Behind(_sighting(base=(2.2, 0.0, 0.5)), turned))
+    tool._to_voice = _voice(approach, turned)
+    res = tool.execute()
+    assert res.success is True and turned == [True] and len(tool.nav_client.goals) == 1
+
+
+@pytest.mark.unit
+def test_turned_to_the_voice_and_still_nobody(approach):
+    turned = []
+    tool = _tool(approach.approach, _Sensors([_sighting(class_name="chair")]))
+    tool._to_voice = _voice(approach, turned)
+    res = tool.execute()
+    assert turned == [True] and res.data[kn.NAV_OUTCOME_FIELD] == "no_person_in_view" and tool.nav_client.goals == []
+
+
+@pytest.mark.unit
+def test_stopped_while_turning_to_the_voice_does_not_go(approach):
+    """«Стой» посреди поворота - дальше робот не едет, хоть человек уже и виден."""
+    turned = []
+    tool = _tool(approach.approach, _Behind(_sighting(base=(2.2, 0.0, 0.5)), turned))
+    tool._to_voice = _voice(approach, turned, success=False)
+    res = tool.execute()
+    assert res.success is False and res.data[kn.NAV_OUTCOME_FIELD] == "canceled" and tool.nav_client.goals == []
+    assert res.data[kn.NAV_TARGET_FIELD] == "человек"
+
+
+@pytest.mark.unit
+def test_who_is_seen_or_named_needs_no_voice(approach):
+    turned = []
+    for name, sightings in (("", [_sighting(base=(2.0, 0.0, 0.5))]), ("Шифу", [_sighting(base=(2.0, 0.0, 0.5))])):
+        tool = _tool(approach.approach, _Sensors(sightings))
+        tool._to_voice = _voice(approach, turned)
+        tool.execute(name=name)
+    assert turned == []
+
+
 @pytest.mark.unit
 def test_held_wheel_refuses_before_looking(approach):
     sensors = _Sensors([_sighting(base=(2.0, 0.0, 0.5))])
