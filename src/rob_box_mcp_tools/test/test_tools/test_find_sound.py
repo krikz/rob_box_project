@@ -273,10 +273,12 @@ def test_what_it_cannot_do_it_says_before_the_first_trip(robot, spoil, options, 
     assert not result.success and result.data.get("reason") == reason and flat.goals == []
 
 
-def test_the_model_is_offered_every_sound_the_ear_knows(robot):
+def test_the_model_is_offered_every_sound_worth_a_trip(robot):
+    """Редкий писк - тоже «писк», людей ищет find_person, а птицы и гудки - за окном."""
     (sound,) = robot(Flat(source=(3.8, 4.0))).parameters
+    not_sought = {"chirp", "speech", "laugh", "sneeze", "typing", "bird", "crow", "horn", "bell"}
     assert set(sound.enum) - set(WORDS.values()) == {"гул"}
-    assert set(WORDS.values()) - set(sound.enum) == {WORDS["chirp"]}, "редкий писк - тоже «писк»"
+    assert set(WORDS.values()) - set(sound.enum) == {WORDS[name] for name in not_sought}
 
 
 def test_busy_wheel_is_a_refusal(robot):
