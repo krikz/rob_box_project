@@ -26,6 +26,7 @@ TOOL_WORDS: Mapping[str, str] = {
     "hear_around": "прислушался",
     "find_sound": "поиск звука",
     "go_where_pointed": "поездка за рукой",
+    "look_where_pointed": "взгляд за рукой",
     "count_squats": "счёт приседаний",
     "stop_navigation": "стоп поездки",
     "list_waypoints": "список точек",

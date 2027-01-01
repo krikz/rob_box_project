@@ -80,6 +80,7 @@ from .tools import (
     ReadTextTool,
     FindSoundTool,
     GoWherePointedTool,
+    LookWherePointedTool,
     HearAroundTool,
     CountSquatsTool,
     FollowObjectTool,
@@ -942,6 +943,10 @@ class MCPServer(Node):
         # «поезжай туда» - и рука (#7602): предмет, точка или место на полу, на которые показали; ядро знает тул с 0.7.401
         self.registry.register(
             GoWherePointedTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source, _speech_teller(self))
+        )
+        # «посмотри туда», «что это вон там?»: та же рука, но поворот на месте; ядро знает тул с 0.7.405
+        self.registry.register(
+            LookWherePointedTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source, _speech_teller(self))
         )
         # #4369: предметы карты - что где стоит, подъехать, назвать словом человека, прислать снимок в чат;
         # ядро знает эти тулы с 0.7.244, снимок - с 0.7.255

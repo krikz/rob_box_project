@@ -32,6 +32,7 @@ from ..unit.core.test_sound_floor import BODY
 _ros = RosStubs()
 with _ros:
     from rob_box_mcp_tools.tools import go_where_pointed as tool_module
+    from rob_box_mcp_tools.tools import shown_hand
     from rob_box_mcp_tools.tools.approach import PathVerdict
 _ros_stubs = _ros.fixture()
 
@@ -129,8 +130,8 @@ def robot(monkeypatch):
     store.set_active_map(store.create_map("дом", db_path="/maps/place-home.db"))
     store.save_waypoint("кухня", 4.0, 1.5, 0.5, frame_id="map")
     monkeypatch.setattr(ao, "NAV_INSTANT_S", 0.0)
-    monkeypatch.setattr(tool_module, "LOOK_S", 1.5)
-    monkeypatch.setattr(tool_module, "ASK_S", 0.3)
+    monkeypatch.setattr(shown_hand, "LOOK_S", 1.5)
+    monkeypatch.setattr(shown_hand, "ASK_S", 0.3)
 
     def build(room, layer=None):
         node = MagicMock()
@@ -185,17 +186,17 @@ def test_nobody_points_then_he_is_asked_once(robot):
     idle, there = person(MAN, on_floor(3.0, 2.0), hang=True), person(MAN, on_floor(*by_robot(SOFA["x"], SOFA["y"])))
     room = Room(lambda room, number: (there,) if room.said else (idle,))
     assert robot(room).execute().success
-    assert room.said == [tool_module.ASK, "Еду к предмету «диван»."]
+    assert room.said == [shown_hand.ASK, "Еду к предмету «диван»."]
 
 
 @pytest.mark.parametrize(
     "scene, reason, said",
     [
-        (lambda room, number: (), "nobody", tool_module.ASK),
-        (lambda room, number: None, "nobody", tool_module.ASK),
-        (lambda room, number: (person(MAN, on_floor(3.0, 2.0), deep=False),), "no_depth", tool_module.ASK),
-        (lambda room, number: (person(MAN, on_floor(3.0, 2.0), hang=True),), "no_hand", tool_module.ASK),
-        (lambda room, number: (person((1.0, 0.0), on_floor(3.0, 2.0), hang=True),), "too_close", tool_module.STEP_BACK),
+        (lambda room, number: (), "nobody", shown_hand.ASK),
+        (lambda room, number: None, "nobody", shown_hand.ASK),
+        (lambda room, number: (person(MAN, on_floor(3.0, 2.0), deep=False),), "no_depth", shown_hand.ASK),
+        (lambda room, number: (person(MAN, on_floor(3.0, 2.0), hang=True),), "no_hand", shown_hand.ASK),
+        (lambda room, number: (person((1.0, 0.0), on_floor(3.0, 2.0), hang=True),), "too_close", shown_hand.STEP_BACK),
     ],
     ids=["никого", "камера молчит", "без глубины", "рука опущена", "стоит вплотную"],
 )
@@ -203,7 +204,8 @@ def test_why_it_did_not_go(robot, scene, reason, said):
     room = Room(scene)
     result = robot(room).execute()
     assert (result.success, result.error, room.goals, room.listening) == (False, reason, [], 0)
-    assert result.data["summary"].startswith(tool_module.WHY[reason][:20]) and room.said == [said]
+    assert result.data["summary"].startswith(shown_hand.WHY[reason]) and "азови место" in result.data["summary"]
+    assert room.said == [said]
 
 
 def test_the_pose_is_off(robot):
@@ -230,7 +232,7 @@ def test_the_hands_on_the_wheel_are_heard_first(robot):
 
 
 def test_stop_ends_the_waiting_for_the_hand(robot, monkeypatch):
-    monkeypatch.setattr(tool_module, "LOOK_S", 30.0)
+    monkeypatch.setattr(shown_hand, "LOOK_S", 30.0)
     room = Room(lambda room, number: (person(MAN, on_floor(3.0, 2.0), hang=True),))
     tool = robot(room)
     threading.Timer(0.5, motion_calls.CALLS.stop).start()
