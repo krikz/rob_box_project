@@ -740,8 +740,10 @@ class MCPServer(Node):
         # проверки любой пир исполняет инструменты в обход LLM и
         # confirmation gate. См. mcp_auth.py.
         self.authenticator = RequestAuthenticator.from_env(logger=self.get_logger())
-        # Скрипт (harness) не снимает чужую поездку: разбор записи шлема 18.12.2026, motion_owner.py.
-        self.motion_owner = motion_owner.MotionOwner(motion_owner.nav_goal_tools(self.registry))
+        # Скрипт (harness) не снимает чужую поездку: разбор записи шлема 18.12.2026, motion_owner.py. Из чата с провода зарядки не едем.
+        self.motion_owner = motion_owner.MotionOwner(
+            motion_owner.nav_goal_tools(self.registry), on_cable=lambda: on_charger(self.battery_tool.volts)
+        )
 
         # Issue #1998 §6.2 — sender → slice → tool allowlist (ADR-0052).
         # Стоит после auth (HMAC подпись) и до FSM-гарда картографирования:
@@ -1447,7 +1449,7 @@ class MCPServer(Node):
 
             # Выполнить инструмент
             # автор журнала записи в топики (#4516) - подписанный sender, не слова модели; тул движения от скрипта
-            # при чужой поездке - отказ motion_busy вместо исполнения (motion_owner.py, запись шлема 18.12)
+            # при чужой поездке - отказ motion_busy вместо исполнения (motion_owner.py, запись шлема 18.12), из чата на проводе - on_cable
             result = self.motion_owner.run(
                 sender, tool_name, request_id, request.get(motion_owner.TAKEOVER_FIELD) is True,
                 lambda: execute_as(self.registry, sender, tool_name, parameters), _motion_refusal,
