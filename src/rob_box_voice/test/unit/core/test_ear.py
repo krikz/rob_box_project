@@ -216,6 +216,17 @@ def test_names_are_asked_about_what_is_left_without_the_lidar():
     assert loud[NEED_QUIET:] == pytest.approx([0.0, sound_clean.LOUD], rel=0.01)
 
 
+def test_a_silent_room_is_quieter_than_the_robot_itself():
+    """Мерка «тихо ли вокруг» - сам робот: его громкость идёт рядом, и в тишине вокруг тише неё."""
+    ear, at, samples = Ear(QuietBook()), START, int(SECONDS * RATE)
+    told = []
+    for night in range(NEED_QUIET + 1):
+        at = pour(ear, from_side(0.0, samples, 0.01, night), at)
+        told.append(ear.listen())
+    assert [status.own_dba for status in told[:NEED_QUIET]] == [None] * NEED_QUIET
+    assert told[-1].own_dba == pytest.approx(-41.0, abs=2.0) and told[-1].level_dba < told[-1].own_dba - 3.0
+
+
 def test_the_loudness_around_is_without_the_robot_itself():
     """Тихая комната - не громкость лидара, а тише него; пока себя не знает - слышит всё вместе."""
     book = QuietBook()

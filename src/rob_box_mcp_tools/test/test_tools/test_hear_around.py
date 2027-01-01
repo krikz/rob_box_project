@@ -36,19 +36,25 @@ EVERYWHERE = (1.0 / 180,) * 180
 LEFT_BOARD = Turn(math.radians(90.0))
 
 
-def status(ended=NOW + 5.0, dba=-70.0, angles=EVERYWHERE, sounds=()):
-    return HeardStatus(ended, 4.0, dba, True, tuple(angles), tuple(sounds))
+#: Сколько шумит сам робот: столько он услышал у себя 2 января 2027.
+OWN = -55.4
+
+
+def status(ended=NOW + 5.0, above=5.0, angles=EVERYWHERE, sounds=()):
+    """Отрезок, который на ``above`` дБ громче самого робота."""
+    return HeardStatus(ended, 4.0, OWN + above, True, tuple(angles), tuple(sounds), OWN)
 
 
 @pytest.mark.parametrize(("heard", "turn", "said"), [
     (status(angles=beam(0.0), sounds=("water",)), LEFT_BOARD, "Слышу: вода, слева, негромко"),
-    (status(angles=beam(math.radians(180.0)), sounds=("bark", "knock"), dba=-60.0), LEFT_BOARD, "Слышу: лай, стук, справа, громко"),
+    (status(angles=beam(math.radians(180.0)), sounds=("bark", "knock"), above=15.0), LEFT_BOARD, "Слышу: лай, стук, справа, громко"),
     (status(angles=beam(0.0), sounds=("water",)), None, "Слышу: вода, негромко"),
-    (status(angles=beam(math.radians(90.0)), dba=-80.0), LEFT_BOARD, "Слышу: что-то, а что - не узнал, сзади, тихо"),
-    (status(sounds=("alarm",), dba=-40.0), LEFT_BOARD, "Слышу: писк, очень громко"),
-    (status(dba=-85.0), LEFT_BOARD, "Тихо, ничего не слышу"),
-    (status(dba=-65.0), LEFT_BOARD, "Шумно со всех сторон, громко; что это, не узнал"),
-    (status(dba=-65.0)._replace(own_known=False), LEFT_BOARD, words.NOT_USED_TO_ITSELF),
+    (status(angles=beam(math.radians(90.0)), above=-3.0), LEFT_BOARD, "Слышу: что-то, а что - не узнал, сзади, тихо"),
+    (status(sounds=("alarm",), above=30.0), LEFT_BOARD, "Слышу: писк, очень громко"),
+    (status(above=-6.0), LEFT_BOARD, "Тихо, ничего не слышу"),
+    (status(above=15.0), LEFT_BOARD, "Шумно со всех сторон, громко; что это, не узнал"),
+    (status(angles=beam(0.0))._replace(own_known=False, own_dba=None), LEFT_BOARD, words.NOT_USED_TO_ITSELF),
+    (status(angles=beam(0.0), sounds=("water",))._replace(own_known=False, own_dba=None), LEFT_BOARD, "Слышу: вода"),
 ])
 def test_what_is_heard_is_told_in_words(heard, turn, said):
     assert words.told(heard, turn)[0] == said
