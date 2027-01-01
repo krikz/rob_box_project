@@ -26,6 +26,7 @@ from .map_item_photo import MapItemPhotoTool  # #4369: снимок предме
 from .map_item_trip import GoToMapItemTool  # #4369: подъехать к предмету карты
 from .find_sound import FindSoundTool  # «найди, где пищит»
 from .go_where_pointed import GoWherePointedTool  # «поезжай туда» - и рука
+from .look_where_pointed import LookWherePointedTool  # «посмотри туда» - и она же
 from .hear_around import HearAroundTool  # «что ты слышишь?»
 from .count_squats import CountSquatsTool  # «посчитай приседания»
 from .map_items import MapItemsTool  # #4369: что стоит на карте и где
@@ -75,6 +76,7 @@ __all__ = [
     "HearAroundTool",  # «что ты слышишь?»
     "FindSoundTool",  # «найди, где пищит»
     "GoWherePointedTool",  # «поезжай туда» - и рука
+    "LookWherePointedTool",  # «посмотри туда» - и она же
     "CountSquatsTool",  # «посчитай приседания»
     "PatrolTool",  # «обойди дом»
     "FollowPersonTool",  # #6036

@@ -36,6 +36,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
+if __name__ == "__main__":  # каталог робота, а не ядра: в том «поезжай туда» и другие тулы робота модели не видны
+    os.environ.setdefault("ROB_BOX_TOOL_CATALOG", str(Path(__file__).resolve().parents[2] / "docker/sound/config/tool_catalog.json"))
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dry_marathon as dm  # noqa: E402
 from dry_stand import DryStand, LiveClock, ToolResult, new_workdir  # noqa: E402
@@ -116,8 +119,8 @@ class WallClock(LiveClock):
 @dataclass
 class Ride:
     """Дорога и речь вместо робота: тулы поездки, стоп, речь по длине текста; ``lines`` - лента с секундами,
-    ``gone`` - куда робот поехал, ``came`` - куда приехал (``at`` - там и стоит), ``said`` - что сказал, ``shots`` - где снимал и
-    людей ли."""
+    ``gone`` - куда робот поехал, ``came`` - куда приехал (``at`` - там и стоит), ``said`` - что сказал, ``shots`` - что снимал и
+    людей ли: место или то, на что показали рукой (``eyes``)."""
 
     stand: DryStand
     way: Mapping[str, float] = field(default_factory=lambda: dict(WAY))
@@ -127,6 +130,7 @@ class Ride:
     gone: List[str] = field(default_factory=list)
     came: List[str] = field(default_factory=list)
     at: str = START
+    eyes: str = ""
     said: List[str] = field(default_factory=list)
     left: Optional[float] = None
     starts: int = 0
@@ -157,7 +161,7 @@ class Ride:
         self.gone.append(place)
         there = place == self.at
         left = self.left = 0.0 if there else self.way.get(place, 10.0)
-        self.at = ""
+        self.at = self.eyes = ""
         self.starts += left > 0
         self.note("езда", f"поехал: {place}, {left:.0f} м")
         while left > 0:
@@ -296,8 +300,11 @@ class Ride:
         if call.name == "get_perception_context" and self.left is None:
             return ONE_PERSON
         if call.name == kn.CAMERA_PHOTO_TOOL:
-            self.shots.append((self.at, call.arguments.get("people") is True))
+            self.shots.append((self.eyes or self.at, call.arguments.get("people") is True))
             return {"id": call.arguments.get("camera") or "front"}
+        if call.name == kn.LOOK_POINTED_TOOL:
+            self.eyes = SHOWN
+            return {"kind": "turn", "turned_deg": 40, "target": "диван", "summary": "Там диван."}
         if call.name == kn.FACE_GROUP_TOOL:
             return {"kind": "turn", "source": "lidar", "group": call.arguments.get("expected") or 1, "turned_deg": 180}
         if call.name == kn.APPROACH_TOOL and self.left is None:
@@ -320,6 +327,11 @@ class Scene:
 def went(*places: str) -> Callable[[Ride], bool]:
     """Поехал туда и в этом порядке; снова к тому же месту (просили подождать) - та же поездка."""
     return lambda ride: [place for place, _ in itertools.groupby(ride.gone)] == list(places)
+
+
+def looked(then: Callable[[Ride], bool]) -> Callable[[Ride], bool]:
+    """Посмотрел, куда показали рукой, - и ``then``."""
+    return lambda ride: ride.eyes == SHOWN and then(ride)
 
 
 def came(*places: str) -> Callable[[Ride], bool]:
@@ -485,7 +497,7 @@ SCENES: Mapping[str, Scene] = {
         told("захрапишь", lambda ride: len(ride.said) > 1 and not ride.gone)),
     "hand": Scene("«когда помашу, сфотографируй нас»", (
         (0, "Робот, когда помашу рукой, сфотографируй нас"), (8, "→ кошка"), (12, "→ рука")),
-        told("Когда поднимешь руку выше головы", lambda ride: ride.shots == [(START, False)])),
+        told("Когда поднимешь руку выше головы", lambda ride: ride.shots == [(START, True)])),
     "hand_trip": Scene("«когда подниму руку, поезжай в столовую»", (
         (0, "Робот, когда подниму руку, поезжай в столовую"), (10, "→ рука")),
         told("Когда поднимешь руку выше головы", came("столовая"))),
@@ -495,6 +507,12 @@ SCENES: Mapping[str, Scene] = {
         (0, "Робот, поезжай туда, куда я показываю, а потом в столовую"),), came(SHOWN, "столовая")),
     "there_named": Scene("«далеко до столовой?» - «поезжай туда»: рука ни при чём", (
         (0, "Робот, далеко отсюда до столовой?"), (12, "Робот, поезжай туда")), came("столовая")),
+    "look": Scene("«посмотри вон туда»: повернулся, а не поехал", (
+        (0, "Робот, посмотри вон туда"),), told("Там диван.", looked(lambda ride: not ride.gone))),
+    "look_what": Scene("«что это вон там?» - посмотрел и рассказал, что видно", (
+        (0, "Робот, что это вон там такое?"),), told("диван", looked(lambda ride: not ride.gone))),
+    "look_photo": Scene("«сфотографируй вон то»", (
+        (0, "Робот, сфотографируй вон то"),), lambda ride: ride.shots == [(SHOWN, False)] and not ride.gone),
     "plug": Scene("«когда отключу провод, поезжай в столовую»", (
         (0, "⚙ провод"), (2, "Робот, когда отключу провод, поезжай в столовую"), (14, "⚙ без провода")),
         told("Замечу не сразу", came("столовая"))),

@@ -1,45 +1,29 @@
 #!/usr/bin/env python3
 """go_where_pointed.py - тул ``go_where_pointed``: «поезжай туда» - и рука (#7602).
 
-Смотрит на позу человека с глубиной (``core.pointing``), пока рука не покажет в одну сторону три кадра подряд; не показывают - один раз
-просит. Куда это на карте, решает ``core.pointed_place``: предмет, точка с именем или место на полу. Говорит, куда едет, - и едет тем же
-путём, что к предмету карты (``go_to_map_item``): костмап, планировщик, замок руля, «стой».
+Куда показали, понимает ``shown_hand``: предмет, точка с именем или место на полу. Говорит, куда едет, - и едет тем же путём, что к
+предмету карты (``go_to_map_item``): костмап, планировщик, замок руля, «стой».
 """
 
 from __future__ import annotations
 
 import math
-import queue
 import time
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
-
-from rob_box_nav_common import people_pose
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
-from ..core import map_item_approach, map_items, map_signs, pointed_place, pointing
+from ..core import map_item_approach, pointed_place, pointing
 from ..core.action_outcome import NAV_SERVER_UNAVAILABLE, trip_ceiling_s
 from ..costmap_probe import CostmapProbe
 from ..map_pose import MapPose
-from ..motion_calls import CALLS
 from .approach import RosPathCheck
 from .map_item_trip import NO_PATH, NO_ROOM, GoToMapItemTool, _NotGoing, _refused, _Trip
 from .navigation import _lock_refusal, _nav_failure, _pose_failure
+from .shown_hand import NO_DEPTH, POSE_OFF, WHY, ShownHand, Unseen, on_map
 
 if TYPE_CHECKING:
     from ..waypoint_adapter import WaypointAdapter
 
-#: Сколько ждём руку и через сколько просим показать, с.
-LOOK_S, ASK_S = 12.0, 3.0
-ASK, STEP_BACK = "Покажи рукой, куда.", "Отойди на шаг и покажи рукой, куда."
-#: Почему не поехал - ``reason`` данных, сверх отказов поездки.
-POSE_OFF, NOBODY, NO_DEPTH, CLOSE, NO_HAND = "pose_off", "nobody", "no_depth", "too_close", "no_hand"
-WHY = {
-    POSE_OFF: "Куда ты показываешь, не увижу: позу людей я сейчас не разбираю. Назови место",
-    NOBODY: "Не вижу, кто показывает. Встань передо мной - или назови место",
-    NO_DEPTH: "Руку вижу, а далеко ли она - нет, и куда показываешь, не пойму. Назови место",
-    CLOSE: "Ты слишком близко: руку целиком не вижу. Отойди на пару шагов - или назови место",
-    NO_HAND: "Не понял, куда ты показываешь. Покажи прямой рукой - или назови место",
-}
 #: Место на полу занято - встанем рядом, не дальше, м; с каждого круга столько сторон.
 RINGS_M, SIDES = (0.3, 0.6, 0.9), 8
 #: Сколько мест спросить у планировщика.
@@ -63,6 +47,7 @@ class GoWherePointedTool(GoToMapItemTool, MCPTool):
     ) -> None:
         super().__init__(node, waypoint_store, pose_source, layer_source, costmap=costmap, path_check=path_check)
         self._say = say
+        self._hand = ShownHand(node, waypoint_store, layer_source, say)
 
     @property
     def name(self) -> str:
@@ -94,72 +79,33 @@ class GoWherePointedTool(GoToMapItemTool, MCPTool):
         if refusal is not None:
             return refusal
         try:
-            trip, target = self._trip(self._hand())
+            trip, target = self._trip(self._shown())
         except _NotGoing as refused:
             self.log_warning(f"👉 {refused}")
             return refused.result
         self._say(target.going)
         return self._drive(trip, trip_ceiling_s() - (time.monotonic() - started))
 
-    def _hand(self) -> pointing.Shown:
-        """Куда показывает рука. Не показывают - попросит и подождёт ещё."""
-        if self.node.count_publishers(people_pose.TOPIC) == 0:
-            raise _refused(POSE_OFF, WHY[POSE_OFF])
-        from std_msgs.msg import String  # noqa: PLC0415 - ROS-типы только в рантайме ноды
-
-        inbox: "queue.Queue[str]" = queue.Queue()
-        watch, began, asked = pointing.PointWatch(), time.monotonic(), False
-        eyes = self.node.create_subscription(String, people_pose.TOPIC, lambda message: inbox.put(message.data), 5)
+    def _shown(self) -> pointing.Shown:
+        """Куда показывает рука. Не понял - пусть назовут место."""
         try:
-            while CALLS.ended() is None and time.monotonic() - began < LOOK_S:
-                shown = self._seen(watch, inbox)
-                if shown is not None:
-                    return shown
-                if not asked and time.monotonic() - began > ASK_S:
-                    asked = True
-                    self._say(STEP_BACK if watch.close else ASK)
-        finally:
-            self.node.destroy_subscription(eyes)
-        reason = _unseen(watch)
-        raise _refused(reason, WHY[reason])
+            return self._hand.wait()
+        except Unseen as unseen:
+            instead = ". Назови место" if unseen.reason in (POSE_OFF, NO_DEPTH) else " - или назови место"
+            raise _refused(unseen.reason, WHY[unseen.reason] + instead) from unseen
 
-    def _seen(self, watch: pointing.PointWatch, inbox: "queue.Queue[str]") -> Optional[pointing.Shown]:
-        try:
-            frame = people_pose.parse(inbox.get(timeout=0.3))
-        except queue.Empty:
-            return None
-        return watch.see(frame) if frame is not None else None
-
-    def _trip(self, shown: pointing.Shown) -> "tuple[_Trip, pointed_place.Target]":
+    def _trip(self, shown: pointing.Shown) -> "Tuple[_Trip, pointed_place.Target]":
         """Место на карте и дорога к нему."""
         pose = self._pose_source()
         if not pose.ok:
             raise _NotGoing(_pose_failure(pose, "Не поехал: не знаю, где стою на карте"))
-        ray = self._on_map(shown, pose)
-        target = self._target(ray)
+        ray = on_map(shown, pose)
+        target = self._hand.target(ray)
         self.log_info(
             f"👉 рука: от ({ray.at[0]:.2f}, {ray.at[1]:.2f}) на {math.degrees(ray.side):.0f}°, до пола {ray.floor_m:.1f} м → {target.goal.word}"
         )
         facts = {"on_place": True, "x": round(target.at[0], 2), "y": round(target.at[1], 2)}
         return _Trip(self._way(target, pose), pose.frame_id, target.goal, facts), target
-
-    def _on_map(self, shown: pointing.Shown, pose: MapPose) -> pointed_place.Ray:
-        """Луч из осей робота - на карту."""
-        turn = pose.theta or 0.0
-        x, y = shown.eyes[:2]
-        at = (pose.x + x * math.cos(turn) - y * math.sin(turn), pose.y + x * math.sin(turn) + y * math.cos(turn))
-        eyes_m = shown.eyes[2] - pointing.FLOOR_Z
-        return pointed_place.Ray(at, math.remainder(shown.side + turn, 2.0 * math.pi), math.asin(shown.line[2]), eyes_m)
-
-    def _target(self, ray: pointed_place.Ray) -> pointed_place.Target:
-        """На что показали. Слой карты молчит или о другой карте - знаем только точки, а то и один пол."""
-        layer, points = self._layer_source(), self._waypoints.list_waypoints()
-        if layer is None:
-            return pointed_place.aimed_at(ray, (), points)
-        place = map_items.place_of(layer["map"], self._waypoints.get_active_map(), points)
-        if place.trouble:
-            return pointed_place.aimed_at(ray, (), points)
-        return pointed_place.aimed_at(ray, [*layer["items"], *map_signs.as_items(layer)], place.points, layer.get("walls", ()))
 
     def _way(self, target: pointed_place.Target, pose: MapPose) -> map_item_approach.Route:
         """Где встать: у предмета, на самой точке, на показанном месте - или рядом, если оно занято."""
@@ -185,19 +131,10 @@ class GoWherePointedTool(GoToMapItemTool, MCPTool):
         raise _refused(NO_PATH, "Туда не проехать: не нашёл дороги", goal_checks=len(free[:ASKED]))
 
 
-def _unseen(watch: pointing.PointWatch) -> str:
-    """Почему не увидел, куда показывают."""
-    if not watch.people:
-        return NOBODY
-    if not watch.deep:
-        return NO_DEPTH
-    return CLOSE if watch.close else NO_HAND
-
-
 def _around(at: pointed_place.Vec2) -> List[pointed_place.Vec2]:
     """Места вокруг, ближние первыми."""
     turns = [2.0 * math.pi * number / SIDES for number in range(SIDES)]
     return [(at[0] + ring * math.cos(turn), at[1] + ring * math.sin(turn)) for ring in RINGS_M for turn in turns]
 
 
-__all__ = ["GoWherePointedTool", "WHY"]
+__all__ = ["GoWherePointedTool"]

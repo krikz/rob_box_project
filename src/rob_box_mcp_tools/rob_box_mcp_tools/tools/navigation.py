@@ -1297,6 +1297,17 @@ def clamp_turn_degrees(value: Any) -> float:
     return min(MAX_TURN_DEG, max(MIN_TURN_DEG, degrees))
 
 
+def clear_navigation(tool: Any, name: str, label: str) -> None:
+    """Снять идущую поездку перед поворотом или шагом тула ``tool``: контроллер и behavior_server не должны вести робота разом."""
+    client = getattr(tool, "nav_cancel_client", None)
+    if client is None:
+        return
+    call, response = _cancel_all_goals(client, _CANCEL_ALL_LABEL, _CANCEL_ALL_TIMEOUT_SEC)
+    if call.success and classify_cancel_response(response).kind == CANCEL_CONFIRMED:
+        tool.log_warning(f"{label}: шла поездка — снял её перед поворотом/шагом")
+        tool.controller_halt(name, rounds=1)
+
+
 class MoveDirectionTool(MCPTool):
     """Инструмент для движения в направлении."""
 
@@ -1467,14 +1478,7 @@ class MoveDirectionTool(MCPTool):
         return self._finish(result, direction, distance, turn_deg, {"via": (result.data or {}).get("behavior")})
 
     def _clear_navigation(self, direction: str) -> None:
-        """Снять идущую поездку перед действием: контроллер и behavior_server не должны вести робота разом."""
-        client = getattr(self, "nav_cancel_client", None)
-        if client is None:
-            return
-        call, response = _cancel_all_goals(client, _CANCEL_ALL_LABEL, _CANCEL_ALL_TIMEOUT_SEC)
-        if call.success and classify_cancel_response(response).kind == CANCEL_CONFIRMED:
-            self.log_warning(f"#6137 {direction}: шла поездка — снял её перед поворотом/шагом")
-            self.controller_halt("move_direction", rounds=1)
+        clear_navigation(self, "move_direction", f"#6137 {direction}")
 
     def _finish(self, result: MCPToolResult, direction: str, distance: float, turn_deg: Optional[float],
                 extra: Dict[str, Any]) -> MCPToolResult:

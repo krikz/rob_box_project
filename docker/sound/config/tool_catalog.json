@@ -1558,6 +1558,32 @@
     {
       "llm_visible": true,
       "operator_visible": false,
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "starts_music": false,
+      "execution_type": "long",
+      "event_source": "action:/navigate_to_pose",
+      "name": "look_where_pointed",
+      "description": "Посмотреть туда, куда человек показывает рукой: повернуться на месте и сказать, что там. Звать на «посмотри туда», «что это вон там?», «повернись туда», «сфотографируй вон то», «прочитай, что вон там написано». Сам посмотрит на руку, повернётся и назовёт предмет, если знает его. Снять, прочитать или рассказать, что там видно, - поручением then: робот уже смотрит туда. Ехать туда - go_where_pointed.",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "signature": {
+        "params": [],
+        "required": [],
+        "accepts_kwargs": false
+      },
+      "skill": [
+        "navigation"
+      ]
+    },
+    {
+      "llm_visible": true,
+      "operator_visible": false,
       "read_only": true,
       "destructive": false,
       "idempotent": false,
