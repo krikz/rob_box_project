@@ -66,7 +66,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from std_msgs.msg import String
 
-from rob_box_perception import camera_frame, item_portrait, person_look_stage
+from rob_box_perception import camera_frame, item_portrait, night_sight, person_look_stage
 from rob_box_perception.gaze import (
     DEFAULT_DEPTH_SYNC_TOLERANCE_SEC,
     GazeSourceUnavailable,
@@ -90,7 +90,6 @@ from rob_box_perception.vision_hailo_loader import (
     HEFLoader,
     VISION_EVENT_FIELDS,
     empty_frame_event,
-    filter_by_confidence,
     frame_clear,
     is_stub_event,
     make_loader,
@@ -221,6 +220,9 @@ class VisionHailoNode(Node):
     _exit_process = staticmethod(os._exit)
     #: stamp кадра, на котором узел уже считал. None — кадров ещё не было.
     _last_frame_stamp: Optional[float] = None
+    #: Средняя яркость этого кадра, доля белого, и действуют ли правила темноты (``night_sight``).
+    _light: float = 1.0
+    _night_sight: bool = False
     #: Вид людей (#7610), None — выключен.
     _looks: Optional[person_look_stage.PersonLookStage] = None
 
@@ -310,6 +312,8 @@ class VisionHailoNode(Node):
         # использовать одну и ту же переменную. Старый код считал mode
         # двумя разными способами и мог лгать ("mode=real" при _is_real_mode=False).
         self._is_real_mode = bool(self.hailo_enabled and self.hef_path)
+
+        self._night_sight = night_sight.enabled(os.environ)
 
         # ============ HEF loader ============
         # Phase 1.5: stub vs real через make_loader (не зависит от gaze).
@@ -505,6 +509,7 @@ class VisionHailoNode(Node):
         self._has_received_frame = True
         self._last_frame_id = frame.frame_id
         self._last_frame_stamp = frame.stamp
+        self._light = night_sight.brightness(frame.rgb)
         return frame
 
     def _tick(self) -> None:
@@ -611,7 +616,8 @@ class VisionHailoNode(Node):
         stamp = self.get_clock().now().to_msg()
         self._publish_frame_clear(raw_events, frame, stamp)
         observations = []
-        for event_dict in filter_by_confidence(raw_events, self.confidence_threshold):
+        light = self._light if self._night_sight else 1.0
+        for event_dict in night_sight.believed(raw_events, self.confidence_threshold, light):
             observation = self._publish_event(event_dict, frame, stamp)
             if observation is not None:
                 observations.append(observation)
