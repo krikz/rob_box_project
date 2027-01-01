@@ -357,6 +357,62 @@ def test_unresolvable_rebase_fails_loudly(
 
 
 # --------------------------------------------------------------------------- #
+# 5б. Сеть пропала посреди rebase (прогон 53097542395, 01.01.2027). Чекаут раннера неполный, недостающие файлы rebase
+#     докачивает сам и умирает - бывает, что уже на чужом коммите. Это не конфликт: попытку повторяют, свой коммит цел.
+# --------------------------------------------------------------------------- #
+
+
+def _git_dying_in_rebase(tmp_path: Path, times: int) -> Path:
+    """Обёртка ``git``: первые ``times`` rebase переходят на чужой коммит и умирают, как без сети."""
+    real_git = shutil.which("git")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    wrapper = bin_dir / "git"
+    wrapper.write_text(
+        textwrap.dedent(
+            f"""\
+            #!/usr/bin/env bash
+            if [ "${{1:-}}" = "rebase" ] && [ "${{2#origin/}}" != "${{2:-}}" ]; then
+              echo x >> "{tmp_path}/died"
+              if [ "$(wc -l < "{tmp_path}/died")" -le {times} ]; then
+                {real_git} checkout --quiet --detach "$2"
+                echo 'fatal: could not fetch ca01502fc20f from promisor remote' >&2
+                exit 128
+              fi
+            fi
+            exec {real_git} "$@"
+            """
+        )
+    )
+    wrapper.chmod(0o755)
+    return bin_dir
+
+
+@pytest.mark.parametrize("times, code", [(1, 0), (9, 1)])
+def test_network_lost_inside_the_rebase_is_tried_again(
+    dual_clone: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, times: int, code: int
+) -> None:
+    work, origin = dual_clone
+    versions = work / "docker" / "sound" / ".image-versions.dev"
+    _commit_and_stage(work, versions, "VOICE_ASSISTANT_TAG=dev-330daa4\n")
+    _git(work, "commit", "--message=ci: sound SHA tags → dev-330daa4 [skip ci]")
+    other = _spawn_rival(tmp_path, origin)
+    _commit_and_stage(other, other / "docker" / "main" / ".image-versions.dev", "NAV2_TAG=dev-330daa4\n")
+    _git(other, "commit", "--message=ci: main SHA tags → dev-330daa4 [skip ci]")
+    _git(other, "push", "origin", "HEAD:develop")
+
+    monkeypatch.setenv("PATH", str(_git_dying_in_rebase(tmp_path, times)) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("IMAGE_VERSIONS_PUSH_ATTEMPTS", "3")
+    monkeypatch.setenv("IMAGE_VERSIONS_PUSH_RETRY_DELAY", "0")
+    result = _run(work, "bash", str(SCRIPT), "develop", "sound", "VOICE_ASSISTANT_TAG")
+
+    assert result.returncode == code, result.stdout + result.stderr
+    log = _git(origin, "log", "develop", "--pretty=%s")
+    assert "main SHA tags" in log and ("sound SHA tags" in log) == (code == 0), "или записано, или честный отказ"
+    assert "sound SHA tags" in _git(work, "log", "-1", "--pretty=%s"), "свой коммит не потерян"
+
+
+# --------------------------------------------------------------------------- #
 # 6. Argument validation: bad inputs must fail fast, before touching git.
 # --------------------------------------------------------------------------- #
 
