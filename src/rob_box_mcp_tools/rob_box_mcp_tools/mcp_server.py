@@ -179,6 +179,7 @@ except ImportError as _exc:  # noqa: BLE001
 from .mcp_auth import RequestAuthenticator
 from .slice_authority import ToolSliceAuthority, load_default_authority
 from .ear_feed import EarFeed
+from .voice_turn import VoiceTurn
 from .thing_memory import ThingMemory
 from .things_store import ThingsStore
 from .waypoint_store import WaypointStore
@@ -914,8 +915,10 @@ class MCPServer(Node):
         self.registry.register(ClearWaypointsTool(self, self.waypoint_store))
         self.registry.register(GetCurrentPoseTool(self, self.map_pose_source))
         # #6035: подъехать к человеку в кадре; поза - тот же сеанс TF, что у «где ты». Ядро знает тул с 0.7.102
+        ear = EarFeed(self)
         self.registry.register(ApproachPersonTool(self, self.map_pose_source, waypoint_store=self.waypoint_store,
-                                                  raised=lambda: self._later.look.place()))  # кто звал рукой (#7602)
+                                                  raised=lambda: self._later.look.place(),  # кто звал рукой (#7602)
+                                                  to_voice=VoiceTurn(self, ear.caller)))  # ...и голосом, из-за спины (#7608)
         # «найди Максима»: кадр, затем места из журнала встреч (#6146) и подъезд; ядро знает тул с 0.7.130
         self.registry.register(FindPersonTool(self, self.map_pose_source, waypoint_store=self.waypoint_store))
         # #6158: «понаблюдай» - вопрос по серии кадров (узел observe_node на Vision); ядро знает тул с 0.7.133
@@ -923,7 +926,6 @@ class MCPServer(Node):
         # «что тут написано?» - надписи перед роботом, тот же узел на Vision (#7302); ядро знает тул с 0.7.295
         self.registry.register(ReadTextTool(self))
         # «что ты слышишь?», «откуда звук?» - ухо робота (#7608); ядро знает тул с 0.7.394
-        ear = EarFeed(self)
         self.registry.register(HearAroundTool(self, ear))
         # «найди, где пищит»: прислушался, отъехал, прислушался ещё, подъехал; ядро знает тул с 0.7.395
         self.registry.register(

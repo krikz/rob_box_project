@@ -380,6 +380,23 @@ class RosPathCheck:
         return PathVerdict(True, ap.path_length(path), path)
 
 
+def look_around(tool: "ApproachPersonTool", said: str, ids: Optional[Sequence[str]]):
+    """``(к кому ехать, все наблюдения, живо ли зрение)``. Никого не видно, а звали «ко мне» - повернуться на голос и посмотреть ещё раз
+    (``voice_turn``, #7608); не повернулся - его отказ. Функция модуля - бюджет класса, ADR-0145."""
+    sightings, heard = tool._sensors.observations(LOOK_S)
+    place = None if said else tool._raised()
+    sighting = ap.pick_target(sightings, ids, place)
+    if sighting is not None and place is not None:
+        tool.log_info(f"✋ подъезжаю к тому, кто поднял руку: место в кадре {place:+.2f}")
+    turned = tool._to_voice() if sighting is None and heard and not said else None
+    if turned is None:
+        return sighting, sightings, heard
+    if not turned.success:
+        return turned
+    sightings, heard = tool._sensors.observations(LOOK_S)
+    return ap.pick_target(sightings), sightings, heard
+
+
 # ============================================================
 # ApproachPersonTool
 # ============================================================
@@ -393,6 +410,8 @@ class ApproachPersonTool(MCPTool):
     localization_watch: Optional[LocalizationWatch] = None
     #: Где в кадре тот, кто только что поднял руку (``hand_look.HandLook.place``); ставит ``__init__``.
     _raised: Callable[[], Optional[float]] = staticmethod(lambda: None)
+    #: Никого не видно - повернуться туда, откуда позвали (``voice_turn.VoiceTurn``); ставит ``__init__``.
+    _to_voice: Callable[[], Optional[MCPToolResult]] = staticmethod(lambda: None)
 
     def __init__(
         self,
@@ -404,9 +423,11 @@ class ApproachPersonTool(MCPTool):
         waypoint_store: Any = None,
         journal_factory: Optional[Callable[[], Any]] = None,
         raised: Callable[[], Optional[float]] = lambda: None,
+        to_voice: Callable[[], Optional[MCPToolResult]] = lambda: None,
     ) -> None:
         super().__init__(node)
         self._raised = raised
+        self._to_voice = to_voice
         self.nav_client = ActionClient(node, NavigateToPose, "navigate_to_pose")
         self.controller_halt = ControllerHalt(node)
         self.localization_watch = LocalizationWatch(node)
@@ -430,9 +451,9 @@ class ApproachPersonTool(MCPTool):
     def description(self) -> str:
         return (
             "Подъехать к человеку, которого робот видит передней камерой, и встать к нему лицом. "
-            "Звать на «подъедь ко мне», «подъезжай к человеку», «подойди к Маше». "
+            "Звать на «подъедь ко мне», «иди сюда», «подъезжай к человеку», «подойди к Маше». "
             "name - имя или кличка знакомого человека; «ко мне», «к человеку», «к нему» - без имени: тогда ближайший "
-            "в кадре. "
+            "в кадре, а позвали сбоку или сзади - сам повернётся на голос. "
             "Человека не видно - тул так и скажет (и когда и где видел его последний раз), сам не ищет: искать - "
             "find_person. "
             "Человек на другой точке («поезжай в аудиторию 101 и подъедь к человеку») - одной командой: сначала "
@@ -594,12 +615,11 @@ class ApproachPersonTool(MCPTool):
             if isinstance(named, MCPToolResult):
                 return named
             who, ids = named
-        sightings, heard = self._sensors.observations(LOOK_S)
-        place = None if said else self._raised()
-        sighting = ap.pick_target(sightings, ids, place)
+        looked = look_around(self, said, ids)
+        if isinstance(looked, MCPToolResult):
+            return _with_target(looked, target)
+        sighting, sightings, heard = looked
         if sighting is not None:
-            if place is not None:
-                self.log_info(f"✋ подъезжаю к тому, кто поднял руку: место в кадре {place:+.2f}")
             return sighting, who, sightings
         if not heard:
             return _failure(APPROACH_VISION_SILENT, target)

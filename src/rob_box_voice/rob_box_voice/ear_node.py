@@ -2,11 +2,12 @@
 """ear_node - что, откуда и насколько громко звучит вокруг робота (#7608).
 
 Вход: ``/audio/raw`` (``audio_common_msgs/AudioDataStamped``) - четыре сырых микрофона ReSpeaker и то, что играет сам робот;
-издаёт ``audio_node``, пока слушают (``core/raw_microphones.py``).
+издаёт ``audio_node``, пока слушают (``core/raw_microphones.py``); ``/audio/vad`` (``std_msgs/Bool``) - заговорили и замолчали.
 Выход (``std_msgs/String``), самого звука в нём нет:
 
 * ``/audio/heard`` - раз в ``every_s`` секунд угол, громкость и имена узнанных звуков (``rob_box_nav_common.heard_status``);
-* ``/audio/sound_event`` - стекло, плач, писк датчика дыма: сразу, как узнал (``rob_box_nav_common.sound_event``).
+* ``/audio/sound_event`` - стекло, плач, писк датчика дыма: сразу, как узнал (``rob_box_nav_common.sound_event``);
+* ``/audio/voice`` - с какой стороны только что говорили: тем же форматом, как замолчали.
 
 Свой процесс, а не поток в ``audio_node``: счёт там отбирал бы время у захвата, и терялась бы речь (#1050). Никто не слушает
 узел - и он не слушает микрофоны. Считает :mod:`rob_box_voice.core.ear`.
@@ -24,7 +25,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rob_box_mcp_tools.ros_exit import shutdown_rclpy
-from std_msgs.msg import String
+from std_msgs.msg import Bool, String
 
 from rob_box_nav_common import heard_status, sound_event
 from rob_box_voice.core import raw_microphones
@@ -35,6 +36,7 @@ EVERY_S = 5
 #: Имена звуков спрашиваем каждую секунду, ровно: стекло бьётся один раз.
 TICK_S = 1.0
 OWN_NOISE_PATH = "/data/ear/own_noise.npz"
+VAD_TOPIC = "/audio/vad"
 
 
 class EarNode(Node):
@@ -47,6 +49,9 @@ class EarNode(Node):
         self._ear = Ear(QuietBook(Path(book) if book else None, self._say), self._names())
         self._heard = self.create_publisher(String, heard_status.TOPIC, 5)
         self._events = self.create_publisher(String, sound_event.TOPIC, 5)
+        self._voices = self.create_publisher(String, heard_status.VOICE_TOPIC, 5)
+        self._speech_began: Optional[float] = None
+        self.create_subscription(Bool, VAD_TOPIC, lambda message: self._on_vad(bool(message.data)), 10)
         self._raw: Optional[Any] = None
         self._ticks = 0
         self.create_timer(TICK_S, self._tick)
@@ -64,7 +69,7 @@ class EarNode(Node):
             return None
 
     def _tick(self) -> None:
-        if not self._heard.get_subscription_count() and not self._events.get_subscription_count():
+        if not any(topic.get_subscription_count() for topic in (self._heard, self._events, self._voices)):
             if self._raw is not None:
                 self.destroy_subscription(self._raw)
                 self._raw = None
@@ -82,6 +87,14 @@ class EarNode(Node):
         if status is not None:
             self._ticks = 0
             self._heard.publish(String(data=heard_status.payload(status)))
+
+    def _on_vad(self, speaking: bool) -> None:
+        """Человек замолчал - сразу сказать, откуда говорил: через секунду ответит робот, и слышно будет его."""
+        now = self.get_clock().now().nanoseconds * 1e-9
+        began, self._speech_began = self._speech_began, now if speaking else None
+        voice = self._ear.voice(began, now) if began is not None and not speaking else None
+        if voice is not None:
+            self._voices.publish(String(data=heard_status.payload(voice)))
 
     def _on_raw(self, message: Any) -> None:
         stamp = message.header.stamp

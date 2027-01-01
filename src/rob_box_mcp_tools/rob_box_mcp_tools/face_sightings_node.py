@@ -8,6 +8,7 @@
   ``/rtabmap/localization_pose`` (``PoseWithCovarianceStamped``, ~1 Гц) - где стоит робот. TF узел не слушает:
   постоянный слушатель ``/tf`` в питоне на плате стоит дорого (``map_pose.py``), поза rtabmap - редкая тема;
   ``/audio/heard`` (``std_msgs/String``) - угол и громкость числами от ``ear_node``; ухо выключено - журнал звуков пуст;
+  ``/audio/voice`` (``std_msgs/String``) - с какой стороны только что говорили, от него же;
   ``/audio/vad`` (``std_msgs/Bool``) - человек заговорил и замолчал.
 Выход: строки журнала в базе реестра карт и точек (:class:`rob_box_mcp_tools.sightings_store.SightingsStore`,
 ``map_id`` активной карты) и строка ``📍 встреча`` в журнал узла. Правила - :mod:`rob_box_mcp_tools.core.sightings`,
@@ -85,7 +86,8 @@ class FaceSightingsNode(Node):
             return
         self.create_subscription(PoseWithCovarianceStamped, POSE_TOPIC, self._on_pose, 5)
         self.create_subscription(Observation, OBSERVATIONS_TOPIC, self._on_observation, qos_profile_sensor_data)
-        self.create_subscription(String, heard_status.TOPIC, lambda message: self._on_heard(message.data), 5)
+        self.create_subscription(String, heard_status.TOPIC, lambda message: self.sounds.on_heard(message.data), 5)
+        self.create_subscription(String, heard_status.VOICE_TOPIC, lambda message: self._on_voice(message.data), 5)
         self.create_subscription(Bool, "/audio/vad", lambda message: self.talks.on_vad(bool(message.data)), 10)
         self.create_timer(1.0, self.runner.tick)
         self.get_logger().info(
@@ -106,8 +108,7 @@ class FaceSightingsNode(Node):
         self.runner.on_pose(*where)
         self.sounds.on_pose(*where)
 
-    def _on_heard(self, text: str) -> None:
-        self.sounds.on_heard(text)
+    def _on_voice(self, text: str) -> None:
         status = heard_status.parse(text)
         if status is not None:
             self.talks.on_heard(status)

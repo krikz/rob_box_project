@@ -28,10 +28,10 @@ STRANGERS = 0.3
 #: Во сколько раз поворот должен объяснять услышанное лучше отговорок и со скольких отрезков судим.
 SURE = 100.0
 NEED, KEEP = 12, 200
-#: Отрезок годится: говорили хотя бы столько секунд, лицо стояло на месте, а звук - из одной стороны. Речь длиннее
+#: Фраза годится: говорили хотя бы столько секунд, лицо стояло на месте, а звук - из одной стороны. Речь длиннее
 #: :data:`LONGEST_S` - не речь, а потерянное «замолчал».
 SPOKEN_S, LONGEST_S = 1.0, 30.0
-FACES, STILL_RAD = 4, math.radians(10.0)
+FACES, STILL_RAD = 3, math.radians(10.0)
 ONE_SIDE, SIDE_RAD = 0.5, math.radians(10.0)
 
 
@@ -107,7 +107,7 @@ class Talks:
             self._speech[-1][1] = min(self._speech[-1][1], now)
 
     def on_heard(self, status: HeardStatus) -> None:
-        """Отрезок услышанного; был это разговор с тем, кто в кадре, - ещё одна пара."""
+        """С какой стороны только что говорили (``/audio/voice``); был это разговор с тем, кто в кадре, - ещё одна пара."""
         began = status.ended - status.seconds
         faces = [bearing for at, bearing in self._faces if began <= at <= status.ended]
         spoken = sum(max(0.0, min(end, status.ended) - max(start, began)) for start, end in self._speech)
