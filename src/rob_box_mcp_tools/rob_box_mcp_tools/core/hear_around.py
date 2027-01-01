@@ -30,7 +30,7 @@ def told(status: HeardStatus, turn: Optional[Turn]) -> Tuple[str, Dict[str, Any]
     above = None if status.own_dba is None else status.level_dba - status.own_dba
     loud = "" if above is None else next((word for limit, word in LOUDNESS if above < limit), VERY_LOUD)
     names = [WORDS.get(name, name) for name in status.sounds]
-    at = side(status.angles)
+    at = None if above is None else side(status.angles)  # себя не узнал - показал бы на собственный лидар
     where = side_word(turn.on_robot(at)) if turn is not None and at is not None else ""
     data = {"sounds": names, "side": where, "loudness": loud, "one_side": at is not None}
     if not names and at is None:

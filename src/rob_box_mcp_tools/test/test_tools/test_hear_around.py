@@ -53,8 +53,8 @@ def status(ended=NOW + 5.0, above=5.0, angles=EVERYWHERE, sounds=()):
     (status(sounds=("alarm",), above=30.0), LEFT_BOARD, "Слышу: писк, очень громко"),
     (status(above=-6.0), LEFT_BOARD, "Тихо, ничего не слышу"),
     (status(above=15.0), LEFT_BOARD, "Шумно со всех сторон, громко; что это, не узнал"),
-    (status()._replace(own_known=False, own_dba=None), LEFT_BOARD, words.NOT_USED_TO_ITSELF),
-    (status(sounds=("water",))._replace(own_known=False, own_dba=None), LEFT_BOARD, "Слышу: вода"),
+    (status(angles=beam(0.0))._replace(own_known=False, own_dba=None), LEFT_BOARD, words.NOT_USED_TO_ITSELF),
+    (status(angles=beam(0.0), sounds=("water",))._replace(own_known=False, own_dba=None), LEFT_BOARD, "Слышу: вода"),
 ])
 def test_what_is_heard_is_told_in_words(heard, turn, said):
     assert words.told(heard, turn)[0] == said
