@@ -25,6 +25,7 @@ from .map_item_name import RenameMapItemTool  # #4369: назвать предм
 from .map_item_photo import MapItemPhotoTool  # #4369: снимок предмета карты - в чат
 from .map_item_trip import GoToMapItemTool  # #4369: подъехать к предмету карты
 from .find_sound import FindSoundTool  # «найди, где пищит»
+from .go_where_pointed import GoWherePointedTool  # «поезжай туда» - и рука
 from .hear_around import HearAroundTool  # «что ты слышишь?»
 from .count_squats import CountSquatsTool  # «посчитай приседания»
 from .map_items import MapItemsTool  # #4369: что стоит на карте и где
@@ -73,6 +74,7 @@ __all__ = [
     "ReadTextTool",  # «что тут написано?»
     "HearAroundTool",  # «что ты слышишь?»
     "FindSoundTool",  # «найди, где пищит»
+    "GoWherePointedTool",  # «поезжай туда» - и рука
     "CountSquatsTool",  # «посчитай приседания»
     "PatrolTool",  # «обойди дом»
     "FollowPersonTool",  # #6036

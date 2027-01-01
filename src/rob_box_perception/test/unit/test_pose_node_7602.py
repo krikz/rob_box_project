@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 import types
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -108,6 +109,24 @@ def test_a_listener_gets_every_frame_once(node):
     assert Look.opened == [look], "подписка одна на всё время"
 
 
+def test_depth_of_the_frame_becomes_distance_to_the_joints(node, monkeypatch):
+    """Глубина у кадра есть - есть и метры до суставов; не пришла - поза идёт без них."""
+    asked = []
+
+    def joint_depths(depth_mm, person, focal):
+        asked.append((depth_mm.shape, person, focal))
+        return (3.0,) * 17
+
+    monkeypatch.setattr(pose_node, "joint_depths", joint_depths)
+    node._poses.listeners = 1
+    node._tick()
+    Look.opened[0].frames = [replace(frame(1.0), depth_mm=np.full((720, 1280), 3000, np.uint16)), frame(1.2)]
+    node._tick()
+    node._tick()
+    assert [sent.people[0].deep for sent in node._poses.sent] == [(3.0,) * 17, ()]
+    assert asked == [((720, 1280), PERSON, 919.0)]
+
+
 def test_the_last_listener_left_and_the_camera_is_let_go(node):
     node._poses.listeners = 1
     node._tick()
@@ -164,6 +183,7 @@ def test_the_mount_is_asked_until_known_and_then_forgotten(monkeypatch):
     assert look.camera(frame(1.0)) is None
     seen = look.camera(frame(1.2))
     assert (seen.fx, seen.cx) == (919.0, 640.0)
+    assert seen.mount == (*tilted_up(15.0).translation, *tilted_up(15.0).rotation)
     look.camera(frame(1.4))
     look.close()
     assert asked == [("base_link", "camera_color_optical_frame")] * 2 and closed == [1]

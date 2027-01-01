@@ -55,7 +55,9 @@ from rob_box_dialog_host.trip_confirm_store import TripConfirmStore  # noqa: E40
 REPO = Path(__file__).resolve().parents[2]
 #: Точки карты и сколько до каждой ехать, м.
 WAY: Mapping[str, float] = {"столовая": 9.0, "аудитория 101": 8.0, "холл": 10.0, "кухня": 6.0}
-DRIVES: Tuple[str, ...] = ("navigate_to_waypoint", "navigate_to_coordinates")
+DRIVES: Tuple[str, ...] = ("navigate_to_waypoint", "navigate_to_coordinates", kn.POINTED_TOOL)
+#: «Поезжай туда» и рука: показали на диван, а среди точек карты его нет.
+SHOWN = "куда показали"
 #: Где на карте робот стоит в начале сцены и где точки: туда он ездит по координатам («вернись сюда», ``way_back``).
 START = "откуда послали"
 SPOTS: Mapping[str, Tuple[float, float, float]] = {
@@ -147,7 +149,8 @@ class Ride:
 
     async def drive(self, call: Any) -> ToolResult:
         place = str(call.arguments.get(kn.NAV_WAYPOINT_ARG) or "") or self.place_at(call.arguments)
-        if place not in self.way and place != START:
+        place = SHOWN if call.name == kn.POINTED_TOOL else place
+        if place not in self.way and place not in (START, SHOWN):
             return self.answer(call, False, {"outcome": "unknown_target", "reason": "unknown_target", "target": place})
         self.halt(kn.NAV_PREEMPTED)
         mine = self.goal = asyncio.get_running_loop().create_future()
@@ -167,7 +170,8 @@ class Ride:
         self.came.append(place)
         self.note("езда", f"приехал: {place}")
         arrival = kn.NAV_ALREADY_THERE if there else kn.NAV_ARRIVED
-        return self.answer(call, True, {"outcome": "succeeded", "arrival": arrival, "target": place})
+        words = {"summary": "Подъехал к предмету «диван»."} if place == SHOWN else {}  # куда приехал, здесь говорит сам тул
+        return self.answer(call, True, {"outcome": "succeeded", "arrival": arrival, "target": place, **words})
 
     @staticmethod
     def place_at(goal: Mapping[str, Any]) -> str:
@@ -485,6 +489,12 @@ SCENES: Mapping[str, Scene] = {
     "hand_trip": Scene("«когда подниму руку, поезжай в столовую»", (
         (0, "Робот, когда подниму руку, поезжай в столовую"), (10, "→ рука")),
         told("Когда поднимешь руку выше головы", came("столовая"))),
+    "there": Scene("«поезжай вон туда» - и рука", (
+        (0, "Робот, поезжай вон туда"),), told("Подъехал к предмету «диван».", came(SHOWN))),
+    "there_next": Scene("«поезжай туда, куда показываю, а потом в столовую»", (
+        (0, "Робот, поезжай туда, куда я показываю, а потом в столовую"),), came(SHOWN, "столовая")),
+    "there_named": Scene("«далеко до столовой?» - «поезжай туда»: рука ни при чём", (
+        (0, "Робот, далеко отсюда до столовой?"), (12, "Робот, поезжай туда")), came("столовая")),
     "plug": Scene("«когда отключу провод, поезжай в столовую»", (
         (0, "⚙ провод"), (2, "Робот, когда отключу провод, поезжай в столовую"), (14, "⚙ без провода")),
         told("Замечу не сразу", came("столовая"))),

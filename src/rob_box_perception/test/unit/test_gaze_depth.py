@@ -266,6 +266,15 @@ def test_oak_tells_the_lens_without_depth(node):
     assert set(node.destroyed) == {COLOR, INFO}
 
 
+def test_oak_tells_the_lens_when_the_depth_is_late(node):
+    """Поза идёт и без глубины, а углы ей нужны всегда: параметры камеры — у каждого кадра (#7602)."""
+    src = gaze.OakDSource(node, info_enabled=True)
+    node.receive(INFO, _info_msg())
+    node.receive(COLOR, _color_msg(1.0))
+    frame = src.poll_latest()
+    assert (frame.depth_mm, frame.intrinsics) == (None, (50.0, 50.0, W / 2.0, H / 2.0))
+
+
 def test_oak_attaches_nearest_depth_and_intrinsics(node):
     src = gaze.OakDSource(node)
     node.receive(INFO, _info_msg())

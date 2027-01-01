@@ -3,13 +3,16 @@
 Издатель — ``pose_node`` на Vision Pi, читатели — правила: тренер, жесты. Сообщение — один посчитанный кадр целиком, и
 пустой тоже: что человек ушёл, видно только по кадру, где его нет.
 
-Здесь только где у человека суставы. Что он делает, решают правила в коде (ADR-0148).
+Здесь только где у человека суставы — в кадре и, если камера видит глубину, как далеко. Что он делает, решают правила
+в коде (ADR-0148).
 
 Сообщение — ``std_msgs/String`` с JSON из полей этих классов и номера версии::
 
-    {"v": 1, "stamp": 1798737226.52, "width": 1280, "height": 720,
-     "camera": {"fx": 919.0, "fy": 919.0, "cx": 640.0, "cy": 360.0, "up": [0.0, -0.966, 0.259]},
-     "people": [{"score": 0.91, "box": [410.0, 96.5, 640.2, 702.0], "points": [[512.3, 130.8, 0.98], ...]}]}
+    {"v": 2, "stamp": 1798737226.52, "width": 1280, "height": 720,
+     "camera": {"fx": 919.0, "fy": 919.0, "cx": 640.0, "cy": 360.0, "up": [0.0, -0.966, 0.259],
+                "mount": [-0.108, 0.0, 0.441, 0.43, -0.43, 0.561, -0.561]},
+     "people": [{"score": 0.91, "box": [410.0, 96.5, 640.2, 702.0], "points": [[512.3, 130.8, 0.98], ...],
+                 "deep": [3.12, null, ...]}]}
 """
 
 from __future__ import annotations
@@ -20,7 +23,7 @@ from dataclasses import asdict, dataclass
 from typing import Any, Dict, Optional, Tuple
 
 TOPIC = "/perception/poses"
-VERSION = 1
+VERSION = 2
 
 #: Точки тела по порядку, как их отдаёт модель (COCO). Лево и право — самого человека, а не кадра.
 JOINTS: Tuple[str, ...] = (
@@ -57,6 +60,9 @@ class Person:
     box: Tuple[float, float, float, float]
     #: По точке на каждое имя из ``JOINTS``.
     points: Tuple[Point, ...]
+    #: Сколько метров до каждого сустава вдоль оси камеры, а у пяти точек головы — до глаз; не измерено — ``None``. Нет
+    #: глубины во всём кадре — пусто.
+    deep: Tuple[Optional[float], ...] = ()
 
     def joint(self, name: str) -> Point:
         """Точка по имени из ``JOINTS``."""
@@ -76,6 +82,8 @@ class Camera:
     cx: float
     cy: float
     up: Tuple[float, float, float]
+    #: Как камера стоит на роботе: сдвиг, м, и поворот кватернионом x, y, z, w — из осей снимка в оси корпуса (``base_link``).
+    mount: Optional[Tuple[float, ...]] = None
 
     def rise(self, x: float, y: float) -> float:
         """Насколько точка кадра выше камеры, в долях расстояния до неё по полу. Отсчёт - от отвеса, а не от края кадра."""
@@ -118,15 +126,18 @@ def _camera(body: Optional[Dict[str, Any]]) -> Optional[Camera]:
     if body is None:
         return None
     x, y, z = body.pop("up")
-    return Camera(up=(x, y, z), **body)
+    mount = body.pop("mount")
+    if mount is not None and len(mount) != 7:
+        raise ValueError(f"крепление камеры - семь чисел, а не {len(mount)}")
+    return Camera(up=(x, y, z), mount=None if mount is None else tuple(mount), **body)
 
 
 def _person(body: Dict[str, Any]) -> Person:
     left, top, right, bottom = body["box"]
-    points = tuple((x, y, seen) for x, y, seen in body["points"])
-    if len(points) != len(JOINTS):
-        raise ValueError(f"точек {len(points)}, а должно быть {len(JOINTS)}")
-    return Person(score=body["score"], box=(left, top, right, bottom), points=points)
+    points, deep = tuple((x, y, seen) for x, y, seen in body["points"]), tuple(body["deep"])
+    if len(points) != len(JOINTS) or len(deep) not in (0, len(JOINTS)):
+        raise ValueError(f"точек {len(points)} и глубин {len(deep)}, а должно быть {len(JOINTS)}")
+    return Person(score=body["score"], box=(left, top, right, bottom), points=points, deep=deep)
 
 
 def _rounded(value: Any) -> Any:

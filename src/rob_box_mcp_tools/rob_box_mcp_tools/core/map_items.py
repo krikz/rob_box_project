@@ -409,10 +409,13 @@ def side_word(turn: float) -> str:
 
 def _beside(item: Dict[str, Any], mark: Dict[str, Any], walls: Iterable[Dict[str, float]]) -> bool:
     """Рядом ли предмет с ориентиром: не дальше :data:`NEAR_WAYPOINT_M` и не за стеной - та уже в другой комнате."""
+    return math.dist((item["x"], item["y"]), (mark["x"], mark["y"])) <= NEAR_WAYPOINT_M and not behind_wall(item, mark, walls)
+
+
+def behind_wall(item: Dict[str, Any], mark: Dict[str, Any], walls: Iterable[Dict[str, float]]) -> bool:
+    """Закрывает ли предмет от ориентира стена; у самих предмета и ориентира её не ищем: край шкафа на карте - тоже стена."""
     distance = math.dist((item["x"], item["y"]), (mark["x"], mark["y"]))
-    if distance > NEAR_WAYPOINT_M:
-        return False
-    return distance <= 2.0 * OWN_FACE_M or not any(_cuts(wall, item, mark, OWN_FACE_M / distance) for wall in walls)
+    return distance > 2.0 * OWN_FACE_M and any(_cuts(wall, item, mark, OWN_FACE_M / distance) for wall in walls)
 
 
 def _cuts(wall: Dict[str, float], item: Dict[str, Any], mark: Dict[str, Any], margin: float) -> bool:
