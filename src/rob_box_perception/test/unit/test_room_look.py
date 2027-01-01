@@ -23,13 +23,14 @@ class Budget:
         return self.left >= 0
 
 
-def a_look(rgb=None, describe=lambda jpeg, prompt, schema: json.dumps(CLEAN), budget=None):
+def a_look(rgb=None, describe=lambda jpeg, prompt, schema: json.dumps(CLEAN), budget=None, enumerate_things=None):
     ticks = iter(range(100))
     view = None if rgb is None else View(rgb=rgb, stamp=1.0)
     return room_look.RoomLook(
         view=lambda: view,
         describe=describe,
         budget=budget or Budget(),
+        enumerate_things=enumerate_things,
         clock=lambda: float(next(ticks)),
         sleep=lambda _seconds: None,
         log=lambda _line: None,
@@ -100,6 +101,37 @@ def test_a_lost_answer_is_asked_for_once_more():
     assert a_look(describe=describe).judge(b"room", None)["answers"] == CLEAN
     replies[:] = [TimeoutError("20 с"), json.dumps(CLEAN)]
     assert a_look(describe=describe).judge(b"room", None)["ok"]
+
+
+BAG = {"name": "рюкзак", "look": "чёрный с жёлтым кантом", "place": "слева у стены"}
+
+
+@pytest.mark.parametrize(("said", "things"), [
+    (json.dumps({"things": [BAG, {"name": "дрель"}]}), [BAG, {"name": "дрель", "look": "", "place": ""}]),
+    ('{"things": []}', []),
+    ('{"things": [{"look": "синяя"}, "сумка", {"name": 7, "place": null}]}', [{"name": "7", "look": "", "place": ""}]),
+    ('{"things": "рюкзак"}', []),
+    ('{"window": "no"}', []),
+    ("Вещей не вижу", []),
+])
+def test_things_are_taken_as_the_scheme_says(said, things):
+    assert room_look.parse_things(said) == things
+
+
+def test_things_come_with_the_answers_and_never_instead_of_them():
+    def things(jpeg, prompt, schema):
+        assert jpeg == b"room" and "ключ" not in prompt and set(schema["things"][0]) == set(BAG)
+        return json.dumps({"things": [BAG]})
+
+    seen = a_look(enumerate_things=things).judge(b"room", None)
+    assert seen["answers"] == CLEAN and seen["things"] == [BAG]
+
+    def broken(*_):
+        raise TimeoutError("20 с")
+
+    assert a_look(enumerate_things=broken).judge(b"room", None) == {"ok": True, "reason": "", "answers": CLEAN, "things": []}
+    blind = a_look(describe=broken, enumerate_things=things).judge(b"room", None)
+    assert not blind["ok"] and blind["things"] == [BAG], "окон не разглядел, а вещи назвал - вещи не пропадают"
 
 
 def test_every_trouble_is_named_and_keeps_the_photo(tmp_path):

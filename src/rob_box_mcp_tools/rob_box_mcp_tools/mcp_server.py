@@ -173,6 +173,7 @@ except ImportError as _exc:  # noqa: BLE001
     _GEN_LIBRARY_IMPORT_ERROR = str(_exc)
 from .mcp_auth import RequestAuthenticator
 from .slice_authority import ToolSliceAuthority, load_default_authority
+from .things_store import ThingsStore
 from .waypoint_store import WaypointStore
 from .waypoint_adapter import WaypointAdapter
 from . import hil_pace, motion_calls, telemetry_feed, waypoints_topic
@@ -912,7 +913,8 @@ class MCPServer(Node):
         # «что тут написано?» - надписи перед роботом, тот же узел на Vision (#7302); ядро знает тул с 0.7.295
         self.registry.register(ReadTextTool(self))
         # «обойди дом, проверь окна и свет»: точки карты по кругу, глазами того же узла; ядро знает тул с 0.7.380
-        self.registry.register(PatrolTool(self, self.waypoint_store, self.map_pose_source, _chat_post(self)))
+        things = ThingsStore()  # что где лежит: пишет обход, отвечает map_items (#7610)
+        self.registry.register(PatrolTool(self, self.waypoint_store, self.map_pose_source, _chat_post(self), things))
         # #6036: ехать за человеком, пока не скажут «стой» или он не пропадёт; ядро знает тул с 0.7.105
         self.registry.register(FollowPersonTool(self, self.map_pose_source))
         # #6074: ехать за предметом (мяч, мишка, собака…); ядро знает тул с 0.7.114
@@ -921,7 +923,9 @@ class MCPServer(Node):
         self.registry.register(FaceGroupTool(self, self.map_pose_source))
         # #4369: предметы карты - что где стоит, подъехать, назвать словом человека, прислать снимок в чат;
         # ядро знает эти тулы с 0.7.244, снимок - с 0.7.255
-        self.registry.register(MapItemsTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source))
+        self.registry.register(
+            MapItemsTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source, things)
+        )
         self.registry.register(
             GoToMapItemTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source)
         )

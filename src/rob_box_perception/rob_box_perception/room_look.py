@@ -1,7 +1,8 @@
-"""room_look.py - взгляд на комнату на обходе: открыто ли окно, горит ли свет, нет ли воды на полу. Без ROS.
+"""room_look.py - взгляд на комнату на обходе: открыто ли окно, горит ли свет, нет ли воды на полу и что где лежит. Без ROS.
 
 Вопросы и осветление - из пробы 30.12.2026 на 63 снимках (docs/research/2026-12-30-what-a-patrol-notices.md): окна 15 из
-16 и ни одной тревоги зря, свет 25 из 25, вода 9 из 11. Модель - та же, что отвечает на «понаблюдай».
+16 и ни одной тревоги зря, свет 25 из 25, вода 9 из 11. Модель - та же, что отвечает на «понаблюдай». Вещи перечисляет та,
+что читает надписи, - для «где мой рюкзак?» (docs/research/2027-01-01-where-are-my-things.md).
 
 Снимок берётся за секунду, а модель думает шесть - за это время робот уже повернулся к следующей стене. Поэтому взгляд из двух
 частей: :meth:`RoomLook.shoot` - кадр, :meth:`RoomLook.judge` - что на нём.
@@ -12,7 +13,8 @@ from __future__ import annotations
 import json
 import re
 import time
-from typing import Any, Callable, Dict, Optional
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Callable, Dict, List, Optional
 
 from .observe import encode_crop
 from .observe_runner import REASON_BUDGET, REASON_NO_MODEL, Archive, Describe
@@ -40,11 +42,24 @@ PROMPT = "Ты робот, ночью обходишь здание. На сни
 )
 SCHEMA: Dict[str, Any] = {name: " | ".join((YES, NO, NOT_VISIBLE)) for name in QUESTIONS}
 
+#: Вещи примером не называть: были в вопросе ключи - и модель видела их на каждом седьмом снимке, где их нет.
+THINGS_PROMPT = (
+    "Это кадр с камеры робота. Он запоминает, что где лежит, чтобы потом ответить хозяину «где моя вещь». Перечисли вещи, "
+    "которые можно взять в руки и унести: одежда, обувь, сумки, инструмент, коробки, посуда, книги, игрушки, техника и "
+    "мелочь. Мебель, то, что стоит на месте, еду, людей и то, что на людях надето, не называй. "
+    "name - что это, одно-два слова в именительном падеже; look - цвет и примета, до четырёх слов; place - где лежит, до "
+    "шести слов. Мелкое тоже смотри внимательно, но не выдумывай: не разобрал - не пиши. Ничего такого нет - пустой список."
+)
+THINGS_FIELDS = ("name", "look", "place")
+THINGS_SCHEMA: Dict[str, Any] = {"things": [dict.fromkeys(THINGS_FIELDS, "string")]}
+#: Вещей с одного снимка и знаков в каждом слове о вещи - не больше.
+THINGS_MAX, WORD_MAX = 40, 60
+
 FRAME_SIDE = 1280
 #: Модель не ответила в срок или ответила не по схеме - спросить ещё раз: робот уже едет дальше, время есть. Живая проба
 #: 30.12.2026: сорвался один ответ из 13, а в комнате их шесть.
 TRIES = 2
-#: Свой потолок запросов в час: круг - шесть, обход восьми комнат - полсотни, а у наблюдения на всё - 60.
+#: Свой потолок запросов в час: круг - двенадцать, обход восьми комнат - сотня, а у наблюдения на всё - 60.
 ENV_MAX_PER_HOUR = "PATROL_VLM_MAX_PER_HOUR"
 DEFAULT_MAX_PER_HOUR = 150
 #: Самые светлые точки кадра ярче этого (из 255) - осветлять незачем.
@@ -76,6 +91,17 @@ def parse_answers(said: str) -> Optional[Dict[str, str]]:
     return {name: answers[name] if answers.get(name) in (YES, NO) else NOT_VISIBLE for name in QUESTIONS}
 
 
+def parse_things(said: str) -> List[Dict[str, str]]:
+    """Что лежит на снимке: ``name``, ``look``, ``place``. Без имени - мимо, не JSON - пусто."""
+    found = re.search(r"\{.*\}", str(said), re.S)
+    try:
+        listed = json.loads(found.group(0))["things"] if found else []
+    except (ValueError, KeyError):
+        return []
+    rows = [one for one in listed if isinstance(one, dict) and one.get("name")] if isinstance(listed, list) else []
+    return [{field: str(one.get(field) or "").strip()[:WORD_MAX] for field in THINGS_FIELDS} for one in rows[:THINGS_MAX]]
+
+
 class RoomLook:
     """Один взгляд: самый резкий кадр за секунду и ответ модели по нему."""
 
@@ -84,6 +110,7 @@ class RoomLook:
         view: Callable[[], Optional[View]],
         describe: Optional[Describe],
         budget: Any,
+        enumerate_things: Optional[Describe] = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         wall: Callable[[], float] = time.time,
@@ -91,6 +118,7 @@ class RoomLook:
     ) -> None:
         self._view = view
         self._describe = describe
+        self._enumerate_things = enumerate_things
         self._budget = budget
         self._clock = clock
         self._sleep = sleep
@@ -106,13 +134,27 @@ class RoomLook:
         return encode_crop(brightened(sharpest.rgb), None, max_side=FRAME_SIDE)
 
     def judge(self, jpeg: bytes, archive: Optional[Archive]) -> Dict[str, Any]:
-        """Что на снимке: ``answers`` - или причина, почему неизвестно. Снимок остаётся в архиве наблюдений."""
-        result = self._ask(jpeg)
+        """Что на снимке: ``answers`` - или причина, почему неизвестно - и ``things``. Снимок остаётся в архиве наблюдений."""
+        with ThreadPoolExecutor(max_workers=1) as aside:
+            things = aside.submit(self._things, jpeg)
+            result = {**self._ask(jpeg), "things": things.result()}
         if archive is not None:
             result["id"] = archive.dir.name
             result["mosaic"] = archive.save("room.jpg", jpeg)  # под этим именем его отдаёт хозяину ``clip_reply``
             archive.close(result)
         return result
+
+    def _things(self, jpeg: bytes) -> List[Dict[str, str]]:
+        """Что лежит в комнате. Не узнал - пусто: обход идёт ради окон и света."""
+        if self._enumerate_things is None or not self._budget.try_acquire(self._wall()):
+            return []
+        try:
+            things = parse_things(self._enumerate_things(jpeg, THINGS_PROMPT, THINGS_SCHEMA))
+        except Exception as error:  # noqa: BLE001 - сеть или модель упали: вещей с этого снимка не будет
+            self._log(f"комната: вещей не перечислил: {type(error).__name__}: {str(error)[:200]}")
+            return []
+        self._log(f"комната: вещей {len(things)}")
+        return things
 
     def _ask(self, jpeg: bytes) -> Dict[str, Any]:
         if self._describe is None:

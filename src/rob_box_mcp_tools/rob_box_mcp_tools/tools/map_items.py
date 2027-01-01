@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """map_items.py - тул ``map_items``: что стоит и что написано на карте и где (#4369, #7302, ADR-0169 §4).
 
-Предметы - последнее слово слоя карты (``map_layer_source``); фразу по ним строит ``core.map_items``.
+Предметы - последнее слово слоя карты (``map_layer_source``); фразу по ним строит ``core.map_items``. Вещи, которые носят, на
+карту не ложатся: нет предмета там - ответит журнал обхода, где вещь видел последний раз (``core.seen_things``, #7610).
 """
 
 from __future__ import annotations
 
+import sqlite3
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
-from ..core import map_items
+from ..core import map_items, seen_things
 from ..map_pose import MapPose
+from ..things_store import ThingsStore
 
 if TYPE_CHECKING:
     from ..waypoint_adapter import WaypointAdapter
@@ -25,11 +28,13 @@ class MapItemsTool(MCPTool):
         waypoint_store: "WaypointAdapter",
         pose_source: Callable[[], MapPose],
         layer_source: Callable[[], Optional[Dict[str, Any]]],
+        things: ThingsStore,
     ) -> None:
         super().__init__(node)
         self._waypoints = waypoint_store
         self._pose_source = pose_source
         self._layer_source = layer_source
+        self._things = things
 
     @property
     def name(self) -> str:
@@ -39,9 +44,10 @@ class MapItemsTool(MCPTool):
     def description(self) -> str:
         return (
             "Что стоит на карте и где: мебель и техника, которые робот раньше видел и отметил (диван, стол, "
-            "холодильник, телевизор, раковина), их приметы и клички, и таблички, которые он прочёл. Для вопросов «где "
-            "диван?», «что у тебя на карте?», «что рядом с кухней?», «где было написано про огнетушитель?», «как там "
-            "Барсик?» - если так зовут предмет. Места - от ближайшей точки карты и от робота. Это память, а не камера: "
+            "холодильник, телевизор, раковина), их приметы и клички, таблички, которые он прочёл, и вещи, которые заметил "
+            "на обходе (рюкзак, коробка, инструмент). Для вопросов «где диван?», «где мой рюкзак?», «что у тебя на карте?», "
+            "«что рядом с кухней?», «где было написано про огнетушитель?», «как там Барсик?» - если так зовут предмет. "
+            "Места - от ближайшей точки карты и от робота. Это память, а не камера: "
             "что видно сейчас, говорит get_perception_context, что написано - read_text, точки для поездок - "
             "list_waypoints."
         )
@@ -82,13 +88,26 @@ class MapItemsTool(MCPTool):
 
     def execute(self, target: str = "", near: str = "") -> MCPToolResult:
         layer = self._layer_source()
+        now = self.node.get_clock().now().nanoseconds / 1e9
         if layer is None:
-            return MCPToolResult(
+            return self._remembered(target, now) or MCPToolResult(
                 success=False,
                 error="слой карты молчит",
                 message="Что стоит на карте, не знаю: слой карты молчит",
             )
         place = map_items.place_of(layer["map"], self._waypoints.get_active_map(), self._waypoints.list_waypoints())
-        now = self.node.get_clock().now().nanoseconds / 1e9
         message, data = map_items.answer(layer, place, self._pose_source, now, target, near)
-        return MCPToolResult(success=True, message=message, data=data)
+        remembered = None if data["items"] else self._remembered(target, now)
+        return remembered or MCPToolResult(success=True, message=message, data=data)
+
+    def _remembered(self, target: str, now: float) -> Optional[MCPToolResult]:
+        """Где вещь ``target`` попалась на обходе; не попадалась - ``None``."""
+        try:
+            seen = self._things.seen()
+        except sqlite3.Error as error:
+            self.log_warning(f"журнал вещей не читается: {error}")
+            return None
+        found = seen_things.find(target, seen)
+        if not found:
+            return None
+        return MCPToolResult(success=True, message=seen_things.told(found, seen, now), data={"things": found})

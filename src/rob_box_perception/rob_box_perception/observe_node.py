@@ -265,6 +265,7 @@ class ObserveNode(Node):
                 view=lambda: self._view(camera),
                 describe=self._describe,
                 budget=self._room_budget,
+                enumerate_things=self._read_frame,
                 log=self.get_logger().info,
             )
             jpeg = look.shoot()
