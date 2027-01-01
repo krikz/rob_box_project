@@ -55,9 +55,9 @@ OWN_DRIFT = 0.5
 #: Источник выше или ниже микрофонов: сдвиги меньше в косинус наклона. Берём лучший из этих, градусы.
 TILTS = (0.0, 25.0, 50.0)
 
-_PAIRS = ((0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3))
-_FIRST = [first for first, _ in _PAIRS]
-_SECOND = [second for _, second in _PAIRS]
+PAIRS = ((0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3))
+_FIRST = [first for first, _ in PAIRS]
+_SECOND = [second for _, second in PAIRS]
 _TINY = 1e-12
 
 
@@ -76,10 +76,15 @@ STEADY = Belief(sharp=40.0, enough=80.0, doubt=0.05)
 
 @dataclass(frozen=True)
 class OwnNoise:
-    """Шум самого робота, снятый в тишине: мощность и взаимные спектры пар микрофонов."""
+    """Шум самого робота, снятый в тишине: мощность у каждого микрофона и взаимные спектры пар."""
 
-    power: np.ndarray  # [частота]
+    each: np.ndarray  # [микрофон, частота]
     pairs: np.ndarray  # [пара, частота]
+
+    @property
+    def power(self) -> np.ndarray:
+        """Мощность в среднем по микрофонам, [частота]."""
+        return self.each.mean(axis=0)
 
 
 @dataclass(frozen=True)
@@ -116,8 +121,8 @@ def _steering() -> np.ndarray:
     return np.exp(2j * math.pi * _frequencies() * tilted[..., None]).astype(np.complex64)
 
 
-def _spectra(clip: np.ndarray) -> np.ndarray:
-    """Спектры коротких кадров: [микрофон, кадр, частота]."""
+def spectra_of(clip: np.ndarray, hop: int = HOP) -> np.ndarray:
+    """Спектры коротких кадров через ``hop`` отсчётов: [микрофон, кадр, частота]."""
     if clip.ndim != 2 or clip.shape[1] != len(MICROPHONES):
         raise ValueError(f"нужны отсчёты четырёх микрофонов, пришло {clip.shape}")
     if len(clip) < FRAME * 4:
@@ -125,14 +130,14 @@ def _spectra(clip: np.ndarray) -> np.ndarray:
     sound = clip.T.astype(np.float32)
     if np.issubdtype(clip.dtype, np.integer):
         sound = sound / 32768.0
-    frames = np.lib.stride_tricks.sliding_window_view(sound, FRAME, axis=1)[:, ::HOP]
+    frames = np.lib.stride_tricks.sliding_window_view(sound, FRAME, axis=1)[:, ::hop]
     return np.fft.rfft(frames * np.hanning(FRAME + 1)[:-1].astype(np.float32), axis=2)
 
 
 def _agreement(pairs: np.ndarray, weight: np.ndarray) -> np.ndarray:
     """Насколько сдвиги фаз согласны с каждым углом, -1..1."""
     score = np.einsum("pf,tapf->ta", pairs, _steering(), optimize=True).real
-    return score.max(axis=0) / (max(float(weight.sum()), _TINY) * len(_PAIRS))
+    return score.max(axis=0) / (max(float(weight.sum()), _TINY) * len(PAIRS))
 
 
 def _believe(agreement: np.ndarray, evidence: float, belief: Belief) -> np.ndarray:
@@ -167,9 +172,9 @@ def _burst(spectra: np.ndarray, own: Optional[OwnNoise]) -> np.ndarray:
 
 def own_noise(clip: np.ndarray) -> OwnNoise:
     """Шум самого робота: отрезок (от десятка секунд), снятый стоя в тишине."""
-    spectra = _spectra(clip)
+    spectra = spectra_of(clip)
     return OwnNoise(
-        power=np.square(np.abs(spectra)).mean(axis=(0, 1)),
+        each=np.square(np.abs(spectra)).mean(axis=1),
         pairs=np.einsum("ptf,ptf->pf", spectra[_FIRST], spectra[_SECOND].conj()) / spectra.shape[1],
     )
 
@@ -179,7 +184,9 @@ def _steady(spectra: np.ndarray, own: OwnNoise) -> np.ndarray:
     power = np.square(np.abs(spectra)).mean(axis=(0, 1))
     rest = np.einsum("ptf,ptf->pf", spectra[_FIRST], spectra[_SECOND].conj()) / spectra.shape[1] - own.pairs
     left = power - own.power
-    weight = np.clip(left - OWN_DRIFT * own.power, 0.0, None) / (np.abs(left) + 2.0 * own.power + _TINY) * _band(STEADY_HZ)
+    weight = (
+        np.clip(left - OWN_DRIFT * own.power, 0.0, None) / (np.abs(left) + 2.0 * own.power + _TINY) * _band(STEADY_HZ)
+    )
     pairs = rest / (np.abs(rest) + _TINY) * weight
     return _believe(_agreement(pairs, weight), float(weight.sum()), STEADY)
 
@@ -215,7 +222,7 @@ def heard(clip: np.ndarray, own: Optional[OwnNoise] = None) -> Heard:
     ``own`` - шум самого робота (:func:`own_noise`). Без него ровный звук не ищется: ближе всех к микрофонам стоит
     лидар, и робот нашёл бы сам себя.
     """
-    spectra = _spectra(clip)
+    spectra = spectra_of(clip)
     angles = _burst(spectra, own)
     if own is not None:
         angles = angles * _steady(spectra, own)
