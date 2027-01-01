@@ -229,6 +229,24 @@ def test_people_of_one_frame_are_counted_by_its_stamp():
     assert 'party' in node.director.theme._facts
 
 
+def test_a_face_in_front_of_the_camera_draws_the_eyes():
+    """Человек слева в кадре - глаза влево; камера под потолком и выдумка заглушки взгляда не ведут."""
+    import time
+
+    node = _face_node()
+    on_event = dict(node.subscriptions)['/vision/hailo/events']
+
+    def face(cx, camera='camera_color_optical_frame'):
+        return types.SimpleNamespace(event_type='face', source_camera=camera, bbox_cx=cx, bbox_w=0.1,
+                                     stamp=types.SimpleNamespace(sec=7, nanosec=int(cx * 1000)))
+
+    on_event(face(0.9, 'ceiling-camera'))
+    on_event(face(0.9, 'stub'))
+    assert node.director.gaze.gaze(time.time()) is None
+    on_event(face(0.25))
+    assert node.director.gaze.gaze(time.time()) == pytest.approx(19.0, abs=0.5)
+
+
 def test_node_listens_to_the_levels_of_the_music():
     """``/voice/music/levels`` (#7274): восемь полос звука доходят до эквалайзера лица как есть."""
     node = _face_node()

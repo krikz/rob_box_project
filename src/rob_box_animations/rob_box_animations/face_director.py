@@ -45,6 +45,7 @@ from .face.voice import REST_WIDE, VoiceLine, VoiceNow
 from .face_events import EntryPulses, dressed, entry_duration
 from .face_sound import BeatClock, MouthTrack, MusicLevels
 from .face_theme import ALONE_AFTER_S, ThemeTrack, wave
+from .face_watch import FaceWatch
 from .face_vibe import ACCESSORY, ASK, VIBE_SLOT, accessory_of, animation_of, held_animation, slots_of, worn
 from .outside import BatteryWatch, DriveTracker, calendar_rear, calendar_scene, local_datetime
 
@@ -247,8 +248,8 @@ LEAD_EASE_S = 0.12
 
 
 class GazeTrack:
-    """Where to look. The operator's head in the helmet leads while it is fresh; without it - the speaker: DOA counts
-    only while VAD says someone speaks (TV noise has a DOA too)."""
+    """Where to look. The operator's head in the helmet leads while it is fresh; without it - the face in front of the camera
+    (``faces``); nobody is seen - the speaker: DOA counts only while VAD says someone speaks (TV noise has a DOA too)."""
 
     def __init__(self, front_deg: float = 0.0, ccw: bool = True, hold_s: float = 8.0, fresh_s: float = 1.5) -> None:
         self.front_deg, self.ccw, self.hold_s, self.fresh_s = front_deg, ccw, hold_s, fresh_s
@@ -257,6 +258,7 @@ class GazeTrack:
         self._speaker: Optional[Tuple[float, float]] = None
         #: (откуда, куда, когда пришло): градусы влево от носа и вверх
         self._lead: Optional[Tuple[Tuple[float, float], Tuple[float, float], float]] = None
+        self.faces = FaceWatch()
 
     def lead(self, left_deg: float, up_deg: float, now: float) -> None:
         """Голова оператора: градусы от носа робота, влево и вверх — плюс."""
@@ -289,10 +291,18 @@ class GazeTrack:
         if self._vad and self._doa and now - self._doa[1] <= self.fresh_s:
             self._speaker = (self._doa[0], now)
 
-    def gaze(self, now: float) -> Optional[float]:
+    def gaze(self, now: float, speaking: bool = False) -> Optional[float]:
+        """Degrees off the nose, + = left; nobody to look at - ``None``. ``speaking`` - the robot itself is talking."""
         led = self.led(now)
         if led is not None:
             return led[0]
+        heard = self._heard(now)
+        face = self.faces.where(now)
+        talk = speaking or self._vad or heard is not None
+        return face if face is not None and (talk or self.faces.glances(now)) else heard
+
+    def _heard(self, now: float) -> Optional[float]:
+        """Where the speaker is by the sound, a while after the last word too."""
         if self._speaker is None:
             return None
         rel, at = self._speaker
@@ -569,7 +579,7 @@ class FaceDirector:
             return 'sleep', base
         if now < self._wake_until:
             return 'wakeup', base
-        gaze = self.gaze.gaze(now)
+        gaze = self.gaze.gaze(now, self.speaking(now))
         if self._overlay and now >= self._overlay[1]:
             self._overlay = None
         if self._overlay:
