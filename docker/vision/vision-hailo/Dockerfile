@@ -332,6 +332,11 @@ RUN if [ "${HAILO_INSTALL_BINDING}" = "whl" ]; then \
     fi && \
     rm -rf /wheels
 
+# Своя читалка надписей (#7610, rob_box_perception/local_read.py): сети PP-OCRv5 считает процессор, модели кладёт на хост
+# Ресурсный пак. --no-deps: numpy - из apt, flatbuffers и protobuf нужны только инструментам пакета, не чтению.
+RUN pip3 install --break-system-packages --retries 5 --timeout 120 --no-cache-dir --no-deps "onnxruntime==1.32.0" && \
+    python3 -c "import onnxruntime; print('onnxruntime', onnxruntime.__version__, onnxruntime.get_available_providers())"
+
 # Сторож старта (#6302): обе службы на этом образе стартуют `exec ros2 launch` — vision-hailo
 # (start_vision_hailo.sh → rob_box_perception vision_hailo.launch.py) и vision-face в compose
 # (start_vision_face.sh → rob_box_perception vision_face.launch.py). Файлы запуска и общая фабрика launch_factory

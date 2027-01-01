@@ -33,10 +33,10 @@ def agreed(first: Sequence[Dict[str, Any]], second: Sequence[Dict[str, Any]]) ->
 
 def _confirmed(row: Dict[str, Any], others: Sequence[Dict[str, Any]]) -> Optional[str]:
     """Текст надписи с «?» вместо букв, которых второе чтение не нашло; подтвердилось мало - ``None``."""
-    written = [(place, _letter(char)) for place, char in enumerate(row["text"]) if _letter(char)]
+    written = [(place, letter_of(char)) for place, char in enumerate(row["text"]) if letter_of(char)]
     mine = "".join(letter for _place, letter in written)
     beside = sorted((other for other in others if _near(row["box"], other["box"])), key=_top)
-    lines = ["".join(map(_letter, other["text"])) for other in beside]
+    lines = ["".join(map(letter_of, other["text"])) for other in beside]
     # Две строки таблички модель отдаёт то одной надписью, то двумя: сверяем и с каждой соседней, и со всеми вместе.
     sure = max((_shared(mine, line) for line in [*lines, "".join(lines)]), key=len)
     if not mine or len(sure) < SURE_SHARE * len(mine):
@@ -53,7 +53,7 @@ def _shared(mine: str, other: str) -> Set[int]:
     return {block.a + step for block in blocks if block.size >= least for step in range(block.size)}
 
 
-def _letter(char: str) -> str:
+def letter_of(char: str) -> str:
     """Буква или цифра для сверки; у знаков - пусто."""
     return char.casefold().translate(_SIMILAR) if char.isalnum() else ""
 
