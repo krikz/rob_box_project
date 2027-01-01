@@ -566,6 +566,23 @@ def _twin_score(db: "SpeakerDatabase", embedding: np.ndarray, twin: Optional[Tup
     return db._score_for(embedding, twin[0]) if twin is not None else None
 
 
+def _short_introduction(
+    db: "SpeakerDatabase", name: str, embedding: np.ndarray, duration_sec: float, speaker_id: Optional[str]
+) -> "RegisterOutcome":
+    """Представились фразой короче эталона: имя получает профиль, заведённый по этому голосу раньше, а его нет —
+    :class:`AudioTooShortError`.
+
+    Гейт длины бережёт эталон, а имя — не эталон: у безымянного профиля он свой, и в галерею короткая фраза не идёт.
+    Марафон 1.01.2027, n721: «…меня зовут Нина, … паяльник» — секунда паузы — «и моток провода». Номер у хода — хвоста в
+    1,3 с, и робот отвечал «Голос не запомнил: фраза слишком короткая», хотя профиль по семи секундам её голоса завёл
+    только что. Порог — слияния (:data:`REGISTER_MATCH_THRESHOLD`); профиль с именем короткой фразе не достаётся.
+    """
+    known = None if speaker_id else db.identify(embedding, threshold=REGISTER_MATCH_THRESHOLD)
+    if known is None or known.named:
+        raise AudioTooShortError(duration_sec, MIN_REGISTER_AUDIO_DURATION_SEC)
+    return db.unnamed.claim(known, name, embedding, duration_sec)
+
+
 class UnnamedProfiles:
     """Профили без имени (#3858, решение Шифу 22.10, «режим мастерской» для голоса).
 
@@ -1048,21 +1065,11 @@ class SpeakerDatabase:
         проверка здесь же (в дополнение к проверке внутри ``register()``)
         экономит бесполезный ``identify()`` по кандидатам на слияние —
         если реплика заведомо отбракуется, незачем искать, с кем её
-        мог бы слить.
-
-        Одно исключение: голос короткой реплики уже есть среди профилей
-        БЕЗ имени, с тем же порогом слияния. Эталон у профиля уже есть, не
-        хватает только имени — и имя не эталон, коротким оно быть может.
-        Марафон 1.01.2027, n721: «…меня зовут Нина, … паяльник» — секунда
-        паузы — «и моток провода»: ход шёл от хвоста в 1,3 с, и робот
-        отвечал «Голос не запомнил: фраза слишком короткая», хотя профиль
-        по семи секундам её голоса завёл только что.
+        мог бы слить. Имя профилю, который по этому голосу уже заведён,
+        достаётся и от короткой: :func:`_short_introduction`.
         """
         if duration_sec is not None and duration_sec < MIN_REGISTER_AUDIO_DURATION_SEC:
-            known = None if speaker_id else self.identify(embedding, threshold=REGISTER_MATCH_THRESHOLD)
-            if known is None or known.named:
-                raise AudioTooShortError(duration_sec, MIN_REGISTER_AUDIO_DURATION_SEC)
-            return self.unnamed.claim(known, name, embedding, duration_sec)
+            return _short_introduction(self, name, embedding, duration_sec, speaker_id)
 
         if speaker_id is not None:
             return RegisterOutcome(
