@@ -183,6 +183,14 @@ def test_another_sound_does_not_lead_astray(robot):
     assert result.success and math.dist((result.data["x"], result.data["y"]), flat.source) < 0.5
 
 
+def test_a_battery_running_out_is_a_beep_too(robot):
+    """Датчик пикает раз в сорок секунд: у уха этому своё имя, а человек говорит «пищит»."""
+    flat = Flat(source=(3.8, 4.0), sounds=("chirp",))
+    flat.statuses = [HeardStatus(NOW, 4.0, -40.0, True, beam(0.3), ("bark",)), None]
+    result = robot(flat).execute(sound="писк")
+    assert result.success and math.dist((result.data["x"], result.data["y"]), flat.source) < 0.5
+
+
 def test_a_sound_it_cannot_name_is_found_too(robot):
     """Имени ухо не узнало, а потом и вовсе затихло: годится то, что было слышно."""
     flat = Flat(source=(3.8, 4.0), sounds=())
@@ -267,7 +275,8 @@ def test_what_it_cannot_do_it_says_before_the_first_trip(robot, spoil, options, 
 
 def test_the_model_is_offered_every_sound_the_ear_knows(robot):
     (sound,) = robot(Flat(source=(3.8, 4.0))).parameters
-    assert set(sound.enum) - set(WORDS.values()) == {"гул"} and set(WORDS.values()) <= set(sound.enum)
+    assert set(sound.enum) - set(WORDS.values()) == {"гул"}
+    assert set(WORDS.values()) - set(sound.enum) == {WORDS["chirp"]}, "редкий писк - тоже «писк»"
 
 
 def test_busy_wheel_is_a_refusal(robot):

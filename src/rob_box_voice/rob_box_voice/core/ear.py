@@ -4,6 +4,8 @@
 тема ``/audio/raw`` (``core/raw_microphones.py``), узел - ``ear_node``. Самого звука наружу не уходит: только числа и
 имена (``rob_box_nav_common.heard_status``, ``sound_event``).
 
+Датчик дыма с севшей батарейкой пищит раз в полминуты - его узнаёт :mod:`rob_box_voice.core.chirp`, по ровным промежуткам.
+
 Шум самого робота - лидар в ладони от микрофонов, вентиляторы - он узнаёт сам, без тишины по расписанию: среднее по самым
 тихим отрезкам последних дней. Тихо бывает хотя бы ночью. Пока себя не узнал, ровные звуки не ищет; отрывистые слышит и так.
 """
@@ -19,7 +21,7 @@ import numpy as np
 
 from rob_box_nav_common.heard_status import HeardStatus
 from rob_box_nav_common.sound_event import SoundEvent
-from rob_box_voice.core import sound_direction
+from rob_box_voice.core import chirp, sound_direction
 from rob_box_voice.core.sound_direction import RATE, OwnNoise
 
 #: Сколько секунд слушаем за раз: ради угла и ради имени. Отрезки ради угла идут встык: датчик с севшей батарейкой пищит раз в
@@ -147,6 +149,7 @@ class Ear:
         #: Что звучало с прошлого ответа и о чём когда сказано сразу.
         self._named: Set[str] = set()
         self._told: Dict[str, float] = {}
+        self._metronome = chirp.Metronome()
 
     def take(self, began: float, data: bytes) -> None:
         """Кусок темы ``/audio/raw``, первый отсчёт которого пришёлся на ``began``."""
@@ -176,8 +179,10 @@ class Ear:
         if clip is None:
             return None
         self._answered = ended
-        named, self._named = tuple(sorted(self._named)), set()
         microphones = clip[:, :MICROPHONES]
+        if self._metronome.hear(chirp.beeps(microphones, ended - SECONDS)):
+            self._named.add(chirp.NAME)
+        named, self._named = tuple(sorted(self._named)), set()
         own = self._book.own()
         heard = sound_direction.heard(microphones, own)
         around = self._book.around(heard.level_dba)
