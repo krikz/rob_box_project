@@ -434,3 +434,14 @@ def test_a_lost_name_is_awaited_no_longer_than_the_limit(heard, monkeypatch):
     finally:
         model.gate.set()
     assert _called(SimpleNamespace(), SimpleNamespace(), "рогат который час") == "рогат который час"  # без модели
+
+
+def test_it_gives_way_to_the_voice_before_the_model_is_loaded(heard, monkeypatch):
+    """Потоки onnxruntime наследуют nice от того, кто создал модель: уступить - раньше, чем её загрузить."""
+    done = []
+    monkeypatch.setattr(own_stt.os, "PRIO_PROCESS", 0, raising=False)
+    monkeypatch.setattr(own_stt.os, "setpriority", lambda *args: done.append(args), raising=False)
+    own = heard(open_model=lambda: done.append(threading.get_native_id()) or Model())
+    own._model.result(5)
+    (_which, thread, nice), loaded_in = done
+    assert thread == loaded_in != threading.get_native_id() and nice == own_stt.NICE > 0

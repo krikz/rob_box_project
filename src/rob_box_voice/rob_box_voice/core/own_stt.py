@@ -20,6 +20,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
 import threading
 import time
 from collections import OrderedDict
@@ -44,6 +46,8 @@ WEIGHTS, TOKENS = "model.int8.onnx", "tokens.txt"
 RATE = 16000
 #: Двух ядер из четырёх хватает: рядом опознание голоса, речь и музыка.
 NUM_THREADS = 2
+#: На сколько уступить им процессор (nice): втрое меньше времени, когда тесно, и ничего, когда свободно.
+NICE = 5
 #: Сколько последних фраз помним: облако отказывает через секунды, а фраза уже разобрана.
 KEEP = 4
 #: Фраз в очереди больше - распознавание отстало от разговора: рядом с облаком такую пропускаем.
@@ -64,6 +68,14 @@ def _open(folder: Path = FOLDER) -> Any:
 
     return sherpa_onnx.OfflineRecognizer.from_nemo_ctc(
         model=str(folder / WEIGHTS), tokens=str(folder / TOKENS), num_threads=NUM_THREADS)
+
+
+def _give_way() -> None:
+    """Поток своего распознавания уступает процессор узнаванию голоса: рядом с ним оно замедлилось с 0,1-0,17 с до
+    0,35-0,5, и голос стал опаздывать за текстом (ADR-0131 §3). В Linux nice - у потока, а потоки onnxruntime берут его
+    у того, кто их создал: поэтому - до загрузки модели."""
+    with contextlib.suppress(AttributeError, OSError):  # не Linux
+        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), NICE)
 
 
 def distance(left: Sequence[str], right: Sequence[str]) -> int:
@@ -89,7 +101,7 @@ class OwnStt:
 
     def __init__(self, log: Any, open_model: Callable[[], Any] = _open) -> None:
         self._log = log
-        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="own-stt")
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="own-stt", initializer=_give_way)
         self._heard: "OrderedDict[str, Future]" = OrderedDict()
         self._lock = threading.Lock()
         self._model: Future = self._pool.submit(open_model)
