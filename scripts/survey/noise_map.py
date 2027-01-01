@@ -34,7 +34,9 @@ from statistics import median
 from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src" / "rob_box_nav_common"))
 import wifi_survey as survey  # noqa: E402 - рисовальщик тот же
+from rob_box_nav_common.sound_words import WORDS  # noqa: E402 - тот же словарь, что у речи робота
 
 DAY_S = 86400.0
 #: Ночь по нормам - с 23 до 7 часов.
@@ -49,25 +51,6 @@ LEAST_MINUTES, LEAST_HOURS = 10, 3
 OFTEN_HERE = 0.1
 #: Перемена заметна уху, дБ.
 NOTICEABLE_DB = 3.0
-#: Звуки, которые робот знает по имени (``rob_box_voice.core.sound_tags``), - словами.
-WORDS = {
-    "glass": "стекло",
-    "cry": "плач",
-    "scream": "крик",
-    "bark": "лай",
-    "meow": "кошка",
-    "knock": "стук",
-    "doorbell": "звонок",
-    "phone": "телефон",
-    "alarm": "писк",
-    "siren": "сирена",
-    "water": "вода",
-    "cough": "кашель",
-    "snore": "храп",
-    "vacuum": "пылесос",
-    "clap": "хлопки",
-    "firework": "салют",
-}
 
 #: дБА - цвет - что это. 30 и 40 - нормы для жилой комнаты ночью и днём (СанПиН 1.2.3685-21).
 STEPS: Tuple[Tuple[float, Tuple[int, int, int], str], ...] = (

@@ -78,6 +78,7 @@ from .tools import (
     ObserveTool,
     PatrolTool,
     ReadTextTool,
+    HearAroundTool,
     FollowObjectTool,
     FaceGroupTool,
     GoToMapItemTool,
@@ -912,6 +913,8 @@ class MCPServer(Node):
         self.registry.register(ObserveTool(self))
         # «что тут написано?» - надписи перед роботом, тот же узел на Vision (#7302); ядро знает тул с 0.7.295
         self.registry.register(ReadTextTool(self))
+        # «что ты слышишь?», «откуда звук?» - ухо робота (#7608); ядро знает тул с 0.7.394
+        self.registry.register(HearAroundTool(self))
         # «обойди дом, проверь окна и свет»: точки карты по кругу, глазами того же узла; ядро знает тул с 0.7.380
         things = ThingsStore()  # что где лежит: пишет обход, отвечает map_items (#7610)
         self.registry.register(PatrolTool(self, self.waypoint_store, self.map_pose_source, _chat_post(self), things))

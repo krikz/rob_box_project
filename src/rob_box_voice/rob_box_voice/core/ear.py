@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import math
 import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
@@ -42,6 +43,8 @@ NEED_QUIET = 3
 QUIET_LASTS_S = 7 * 86400.0
 #: Книгу на диск - не чаще, с: первые часы она меняется всё время.
 SAVE_EVERY_S = 600.0
+#: Что тише собственного шума больше, чем на столько, дБ, не различаем: свой шум и сам гуляет на децибел.
+BELOW_OWN_DB = 6.0
 
 
 class Quiet(NamedTuple):
@@ -69,6 +72,14 @@ class QuietBook:
             power=np.mean([quiet.noise.power for quiet in self._quiet], axis=0),
             pairs=np.mean([quiet.noise.pairs for quiet in self._quiet], axis=0),
         )
+
+    def around(self, level_dba: float) -> float:
+        """Громкость вокруг - без шума самого робота: лидар у микрофонов громче тихой комнаты. Себя не узнал - как есть."""
+        if len(self._quiet) < NEED_QUIET:
+            return level_dba
+        own = float(np.mean([10.0 ** (quiet.level_dba / 10.0) for quiet in self._quiet]))
+        rest = max(10.0 ** (level_dba / 10.0) - own, own * 10.0 ** (-BELOW_OWN_DB / 10.0))
+        return 10.0 * math.log10(rest)
 
     def add(self, clip: np.ndarray, level_dba: float, now: float) -> None:
         """Отрезок без речи робота: тише прочих - запомнить вместо самого громкого."""
@@ -165,8 +176,9 @@ class Ear:
         microphones = clip[:, :MICROPHONES]
         own = self._book.own()
         heard = sound_direction.heard(microphones, own)
+        around = self._book.around(heard.level_dba)
         self._book.add(microphones, heard.level_dba, ended)
-        return HeardStatus(ended, SECONDS, heard.level_dba, own is not None, tuple(heard.angles.tolist()), named)
+        return HeardStatus(ended, SECONDS, around, own is not None, tuple(heard.angles.tolist()), named)
 
     def _last(self, seconds: float) -> Tuple[Optional[np.ndarray], float]:
         """Последние секунды и когда они кончились. Их ещё нет или в них звучал сам робот - ``None``."""

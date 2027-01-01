@@ -7,16 +7,20 @@
   передней камеры; ``position_map`` - точка человека, когда глубина и TF дали её честно (``map_status == "ok"``);
   ``/rtabmap/localization_pose`` (``PoseWithCovarianceStamped``, ~1 Гц) - где стоит робот. TF узел не слушает:
   постоянный слушатель ``/tf`` в питоне на плате стоит дорого (``map_pose.py``), поза rtabmap - редкая тема;
-  ``/audio/heard`` (``std_msgs/String``) - угол и громкость числами от ``ear_node``; ухо выключено - журнал звуков пуст.
+  ``/audio/heard`` (``std_msgs/String``) - угол и громкость числами от ``ear_node``; ухо выключено - журнал звуков пуст;
+  ``/audio/vad`` (``std_msgs/Bool``) - человек заговорил и замолчал.
 Выход: строки журнала в базе реестра карт и точек (:class:`rob_box_mcp_tools.sightings_store.SightingsStore`,
 ``map_id`` активной карты) и строка ``📍 встреча`` в журнал узла. Правила - :mod:`rob_box_mcp_tools.core.sightings`,
 работа без ROS - :mod:`rob_box_mcp_tools.sightings_runner`. База открывается при первой записи: узел создаётся и там,
 где её нет (CI, #5665). Звуки - минутами в свою базу рядом: :mod:`rob_box_mcp_tools.sounds_runner`, ``sounds_store``.
+
+Лицо и звук вместе говорят ещё одно: как плата микрофонов повёрнута на роботе (:mod:`rob_box_mcp_tools.core.board_turn`).
 """
 
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 from typing import Any, Optional
 
 import rclpy
@@ -26,9 +30,17 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rob_box_nav_common import heard_status
 from rob_box_perception_msgs.msg import Observation
-from std_msgs.msg import String
+from std_msgs.msg import Bool, String
 
-from rob_box_mcp_tools.core.sightings import CAMERA_HFOV_DEG, VISIT_GAP_S, VISIT_MAX_S, VISIT_MIN_SAMPLES, VisitTracker
+from rob_box_mcp_tools.core import board_turn
+from rob_box_mcp_tools.core.sightings import (
+    CAMERA_HFOV_DEG,
+    VISIT_GAP_S,
+    VISIT_MAX_S,
+    VISIT_MIN_SAMPLES,
+    VisitTracker,
+    bearing_of,
+)
 from rob_box_mcp_tools.ros_exit import shutdown_rclpy
 from rob_box_mcp_tools.sightings_runner import (
     FACE_CLASS,
@@ -67,12 +79,14 @@ class FaceSightingsNode(Node):
             sources=list(declare("sources", list(FRONT_SOURCES)).value),
         )
         self.sounds = SoundsRunner(LazyStore(lambda: SoundsStore(db_path), self._log, "звуков"), self._log)
+        self.talks = board_turn.Talks(Path(str(declare("board_turn_path", board_turn.PATH).value)), self._log)
         if not self.enabled:
             self.get_logger().info("face_sightings выключен (enabled=false): журнал встреч не веду")
             return
         self.create_subscription(PoseWithCovarianceStamped, POSE_TOPIC, self._on_pose, 5)
         self.create_subscription(Observation, OBSERVATIONS_TOPIC, self._on_observation, qos_profile_sensor_data)
-        self.create_subscription(String, heard_status.TOPIC, lambda message: self.sounds.on_heard(message.data), 5)
+        self.create_subscription(String, heard_status.TOPIC, lambda message: self._on_heard(message.data), 5)
+        self.create_subscription(Bool, "/audio/vad", lambda message: self.talks.on_vad(bool(message.data)), 10)
         self.create_timer(1.0, self.runner.tick)
         self.get_logger().info(
             f"📍 журнал встреч: база {db_path or 'реестра карт и точек'}, встреча закрывается паузой {tracker.gap_s:.0f} с"
@@ -92,8 +106,18 @@ class FaceSightingsNode(Node):
         self.runner.on_pose(*where)
         self.sounds.on_pose(*where)
 
+    def _on_heard(self, text: str) -> None:
+        self.sounds.on_heard(text)
+        status = heard_status.parse(text)
+        if status is not None:
+            self.talks.on_heard(status)
+
     def _on_observation(self, message: Any) -> None:
-        if message.class_name != FACE_CLASS or not message.candidate_id:
+        if message.class_name != FACE_CLASS or message.source not in self.runner.sources:
+            return
+        if message.image_width:
+            self.talks.on_face(bearing_of(message.bbox_cx_px, int(message.image_width), self.runner.hfov_deg))
+        if not message.candidate_id:
             return
         map_point = None
         if getattr(message, "map_status", "") == "ok":
