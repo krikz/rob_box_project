@@ -32,9 +32,12 @@ BESIDE_M, AT_M = 1.0, 3.0
 PEAK = 3.0
 #: Где на роботе микрофоны (``mic_array_xyz`` в URDF), м.
 MICROPHONES = (-0.1707, 0.05)
-#: Звуки, которые ухо путает между собой: стиралка пищит то датчиком дыма, то телефоном.
+#: Звуки, которые ухо путает между собой: стиралка пищит то датчиком дыма, то телефоном. Редкий писк - тоже писк.
 ALIKE = (
-    {"alarm", "siren", "doorbell", "phone"}, {"knock", "clap", "firework", "glass"}, {"cry", "scream", "meow", "bark"}, {"snore", "cough"},
+    {"alarm", "chirp", "siren", "doorbell", "phone"},
+    {"knock", "clap", "firework", "glass"},
+    {"cry", "scream", "meow", "bark"},
+    {"snore", "cough"},
 )
 
 

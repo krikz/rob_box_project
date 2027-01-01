@@ -9,7 +9,8 @@ from pathlib import Path
 import pytest
 from rob_box_dialog.later_events import LEFT_S
 
-from rob_box_voice.core.sound_alarm import AGAIN_S, RULES, SoundAlarm
+from rob_box_voice.core import chirp
+from rob_box_voice.core.sound_alarm import AGAIN_S, CALM_AGAIN_S, DAY, RULES, SoundAlarm
 from rob_box_voice.core.sound_tags import SOUNDS
 
 EVERY_S = 5.0
@@ -17,14 +18,14 @@ BOT = Path(__file__).resolve().parents[4] / "rob_box_telegram" / "rob_box_telegr
 
 
 class House:
-    """Ухо раз в пять секунд говорит, что слышно; ``alone`` - сколько секунд рядом никого."""
+    """Ухо раз в пять секунд говорит, что слышно; ``alone`` - сколько секунд рядом никого, ``hour`` - который час."""
 
-    def __init__(self, alone=0.0):
-        self.alarm, self.now, self.alone, self.said = SoundAlarm(), 1000.0, alone, []
+    def __init__(self, alone=0.0, hour=12):
+        self.alarm, self.now, self.alone, self.hour, self.said = SoundAlarm(), 1000.0, alone, hour, []
 
     def sounds(self, *names, seconds=EVERY_S):
         for _ in range(round(seconds / EVERY_S)):
-            self.said += self.alarm.heard(names, self.alone, self.now)
+            self.said += self.alarm.heard(names, self.alone, self.now, self.hour)
             self.now += EVERY_S
         return self
 
@@ -71,12 +72,31 @@ def test_it_is_not_repeated_every_five_seconds():
     assert len(house.sounds("alarm", seconds=60).said) == 2
 
 
+def test_a_battery_running_out_is_told_once_a_day():
+    house = House()
+    for _ in range(round(CALM_AGAIN_S / 600)):  # пикает весь день
+        house.sounds("chirp").quiet(595)
+    [notice] = house.said
+    assert notice.spoken == "Что-то коротко пикает, раз за разом. Похоже, у датчика дыма садится батарейка."
+    assert notice.written == f"🔋 {notice.spoken}" and notice.sound == "chirp"
+    assert len(house.sounds("chirp").said) == 2
+
+
+def test_a_battery_waits_for_the_morning():
+    house = House(alone=LEFT_S, hour=3).sounds("chirp")
+    assert house.said == []
+    house.hour = DAY[0]
+    [notice] = house.sounds("chirp").said
+    assert notice.spoken == "", "рядом никого - говорить некому"
+    assert notice.written.endswith("садится батарейка."), "что дома никого, здесь неважно"
+
+
 def test_what_people_hear_themselves_is_not_told():
     assert House(alone=LEFT_S).sounds("bark", "knock", "cry", "siren", seconds=900).said == []
 
 
 def test_the_names_are_the_names_of_the_ear():
-    assert set(RULES) <= set(SOUNDS)
+    assert set(RULES) <= {*SOUNDS, chirp.NAME}
 
 
 def test_the_bot_has_a_button_for_each_of_them():

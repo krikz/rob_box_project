@@ -7,6 +7,8 @@ import math
 import numpy as np
 import pytest
 
+from rob_box_nav_common.sound_words import WORDS
+
 from rob_box_voice.core import sound_direction as sd
 from rob_box_voice.core.ear import CHANNELS, NEED_QUIET, REPEAT_S, SECONDS, URGENT, Ear, QuietBook
 from rob_box_voice.core.sound_direction import RATE
@@ -112,6 +114,21 @@ def test_glass_is_told_at_once_and_a_running_tap_not_every_second():
     _ear, _at, _tags, news = seconds_with(*told)
     assert news == [(0, "water"), (5, "glass"), (int(REPEAT_S), "water")], "лай подождёт общего ответа"
     assert set(URGENT) <= set(SOUNDS)
+
+
+def test_a_beep_every_half_a_minute_is_a_battery_running_out():
+    """Узнаёт с четвёртого раза - и дальше каждый раз, а между писками молчит."""
+    ear, at, heard = Ear(QuietBook()), START, []
+    size = int(0.1 * RATE)
+    beep = 0.1 * np.sin(2 * np.pi * 3100.0 * np.arange(size) / RATE) * np.hanning(size)
+    for number in range(33):
+        clip = hiss(SECONDS, 0.01, number)
+        if number % 6 == 0:  # раз в полминуты
+            clip[RATE : RATE + size] += beep[:, None]
+        at = pour(ear, clip, at)
+        heard.append(ear.listen().sounds)
+    assert [number for number, sounds in enumerate(heard) if sounds] == [18, 24, 30]
+    assert {*heard} == {(), ("chirp",)} and "chirp" in WORDS
 
 
 def test_the_robots_own_tale_has_no_names():

@@ -147,4 +147,4 @@ def test_the_robot_writes_the_columns_this_script_reads() -> None:
 def test_every_sound_the_robot_knows_has_a_word() -> None:
     source = (ROOT / "src" / "rob_box_voice" / "rob_box_voice" / "core" / "sound_tags.py").read_text(encoding="utf-8")
     (table,) = [node.value for node in ast.parse(source).body if isinstance(node, ast.AnnAssign) and node.target.id == "SOUNDS"]
-    assert {key.value for key in table.keys} == set(noise.WORDS)
+    assert {key.value for key in table.keys} | {"chirp"} == set(noise.WORDS), "редкий писк узнаёт не модель, а core/chirp.py"

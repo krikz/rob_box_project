@@ -69,7 +69,7 @@ def _warner(node: Any, publisher: Any) -> Callable[[Sequence[str], float], None]
     speech_client.prepare(node, "request")
 
     def warns(sounds: Sequence[str], alone_s: float) -> None:
-        for notice in alarm.heard(sounds, alone_s, time.monotonic()):
+        for notice in alarm.heard(sounds, alone_s, time.monotonic(), time.localtime().tm_hour):
             node.get_logger().info(f"🔔 [ear] {notice.written}")
             message = String()
             message.data = notice.wire()
