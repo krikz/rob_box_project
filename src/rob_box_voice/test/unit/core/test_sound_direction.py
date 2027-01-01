@@ -53,14 +53,16 @@ def drops(chance):
     return out
 
 
-def lidar(chance, seconds, loud):
-    """Собственный шум: лидар в 17 см от середины платы, слышен всеми микрофонами почти одинаково."""
+def lidar(chance, seconds, loud, clicks=0.0):
+    """Собственный шум: лидар в 17 см от середины платы, слышен всеми микрофонами почти одинаково; ``clicks`` - ещё и щёлкает."""
     samples = int(seconds * sd.RATE)
-    spectrum = np.fft.rfft(chance.normal(0, 1, samples))
+    beat = np.exp(-(np.arange(samples) % 1100) / 60.0)  # щелчок в четыре миллисекунды, пятнадцать раз в секунду
+    spectrum = np.fft.rfft(chance.normal(0, 1, samples) * (1.0 + clicks * beat))
     freqs = np.fft.rfftfreq(samples, 1 / sd.RATE)
     away = [math.dist((0.17, 0.0), place) for place in sd.MICROPHONES]
     ears = [np.fft.irfft(spectrum * np.exp(-2j * math.pi * freqs * path / sd.SOUND_M_S) / path, samples) for path in away]
-    return np.array(ears).T / np.std(ears) * loud
+    ears = np.array(ears).T / np.std(ears) + chance.normal(0, 0.1, (samples, 4))  # и чуть своего у каждого микрофона
+    return ears * loud
 
 
 def off_deg(got, source, stop, yaw):
@@ -96,6 +98,27 @@ def test_alone_in_silence_the_robot_points_nowhere_and_not_at_itself():
     # лидар за день стал чуть громче - это всё ещё он сам
     got = sd.heard(lidar(chance, SECONDS, loud=0.032), own)
     assert got.angles.max() * sd.ANGLES < 2.0
+
+
+@pytest.fixture(scope="module")
+def clicking():
+    """Шум робота, у которого лидар щёлкает: так он и звучит на самом деле (запись 02.01.2027)."""
+    return sd.own_noise(lidar(np.random.default_rng(5), 10.0, loud=0.03, clicks=12.0))
+
+
+def test_its_own_clicks_are_not_someone_knocking(clicking):
+    """На роботе ухо показывало на собственный лидар в 28 тихих отрезках из 48."""
+    got = sd.heard(lidar(np.random.default_rng(6), SECONDS, loud=0.03, clicks=12.0), clicking)
+    assert got.angles.max() * sd.ANGLES < 2.0
+
+
+def test_dripping_is_heard_through_its_own_clicks(clicking):
+    chance = np.random.default_rng(7)
+    source, stop, yaw = (0.4, 3.6, 0.8), (3.0, 1.4), 0.7
+    dripping = heard_in_room(source, stop, yaw, drops(chance))
+    clip = 0.3 * dripping / np.abs(dripping).max() + lidar(chance, SECONDS, loud=0.03, clicks=12.0)
+    got = sd.heard(clip, clicking)
+    assert off_deg(got, source, stop, yaw) <= 10.0 and got.sure > 0.5
 
 
 def test_loudness_is_a_weighted_and_counted_from_full_scale():

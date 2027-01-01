@@ -18,7 +18,7 @@ from typing import Optional, Tuple
 import numpy as np
 
 from rob_box_voice.core import sound_direction
-from rob_box_voice.core.sound_direction import FRAME, MICROPHONES, OwnNoise
+from rob_box_voice.core.sound_direction import FRAME, OwnNoise
 
 #: Какую громкость (среднее квадратичное от полной шкалы) модель слышала, когда училась.
 LOUD = 0.05
@@ -37,15 +37,8 @@ _TINY = 1e-12
 
 def _apart(own: OwnNoise) -> Tuple[np.ndarray, np.ndarray]:
     """Свой шум как ``root @ root*`` и обратное к ``root``: после умножения на него свой шум одинаков везде и сам на себя не похож."""
-    count = len(MICROPHONES)
-    together = np.zeros((own.each.shape[1], count, count), np.complex128)
-    for mic in range(count):
-        together[:, mic, mic] = own.each[mic]
-    for (first, second), pair in zip(sound_direction.PAIRS, own.pairs):
-        together[:, first, second] = pair
-        together[:, second, first] = pair.conj()
-    load = LOAD * own.each.mean(axis=0) + _TINY
-    root = np.linalg.cholesky(together + load[:, None, None] * np.eye(count))
+    load = LOAD * own.power + _TINY
+    root = np.linalg.cholesky(own.together + load[:, None, None] * np.eye(len(own.each)))
     return root.astype(np.complex64), np.linalg.inv(root).astype(np.complex64)
 
 

@@ -4,7 +4,8 @@
 отражения от стен. Здесь угол считается по-другому, для двух родов звука отдельно:
 
 * **отрывистый** - речь, писк, капля, стук. Верим только первому приходу: мгновениям, когда звук громче и фона, и
-  собственного эха. Отражения приходят позже и не считаются;
+  собственного эха. Отражения приходят позже и не считаются. Лидар тоже щёлкает, и громко, но приходит к микрофонам всегда
+  одинаково: его из громкости вычитаем, иначе в пустой комнате робот показывает сам на себя;
 * **ровный** - вода, вентилятор, холодильник. Первого прихода у него нет, зато есть постоянство: из среднего за отрезок
   вычитаем шум самого робота (лидар и вентиляторы рядом с микрофонами громче чужого холодильника).
 
@@ -43,9 +44,10 @@ ECHO_AFTER = 2
 ECHO_TIMES = 4.0
 #: За сколько секунд эхо в комнате стихает на 60 дБ. Точное число не важно: проверено на комнатах от 0,2 до 1,1 с.
 ECHO_FADE_S = 0.45
-#: Во сколько раз звук должен быть громче фона, чтобы отсчёту верить. Ниже шести случайные всплески лидара рядом с
-#: микрофонами сходят за звук, и в пустой комнате робот показывает сам на себя.
+#: Во сколько раз звук должен быть громче фона, чтобы отсчёту верить: шум сам по себе изредка вспыхивает вшестеро.
 OVER_FLOOR = 8.0
+#: Остаток своего шума не тише этой доли всего: без дна деление на почти ноль кричало бы о любом шорохе.
+LEAST_OWN = 1e-2
 #: У ровного шума пятая часть отсчётов тише этой доли среднего: по ней фон виден и сквозь речь.
 QUIET_FIFTH = 0.223
 BURST_HZ = (300.0, 7000.0)
@@ -55,9 +57,9 @@ OWN_DRIFT = 0.5
 #: Источник выше или ниже микрофонов: сдвиги меньше в косинус наклона. Берём лучший из этих, градусы.
 TILTS = (0.0, 25.0, 50.0)
 
-PAIRS = ((0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3))
-_FIRST = [first for first, _ in PAIRS]
-_SECOND = [second for _, second in PAIRS]
+_PAIRS = ((0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3))
+_FIRST = [first for first, _ in _PAIRS]
+_SECOND = [second for _, second in _PAIRS]
 _TINY = 1e-12
 
 
@@ -85,6 +87,16 @@ class OwnNoise:
     def power(self) -> np.ndarray:
         """Мощность в среднем по микрофонам, [частота]."""
         return self.each.mean(axis=0)
+
+    @property
+    def together(self) -> np.ndarray:
+        """Как он приходит ко всем микрофонам сразу: [частота, микрофон, микрофон]."""
+        count, size = self.each.shape
+        out = np.zeros((size, count, count), np.complex128)
+        out[:, range(count), range(count)] = self.each.T
+        out[:, _FIRST, _SECOND] = self.pairs.T
+        out[:, _SECOND, _FIRST] = self.pairs.conj().T
+        return out
 
 
 @dataclass(frozen=True)
@@ -137,7 +149,7 @@ def spectra_of(clip: np.ndarray, hop: int = HOP) -> np.ndarray:
 def _agreement(pairs: np.ndarray, weight: np.ndarray) -> np.ndarray:
     """Насколько сдвиги фаз согласны с каждым углом, -1..1."""
     score = np.einsum("pf,tapf->ta", pairs, _steering(), optimize=True).real
-    return score.max(axis=0) / (max(float(weight.sum()), _TINY) * len(PAIRS))
+    return score.max(axis=0) / (max(float(weight.sum()), _TINY) * len(_PAIRS))
 
 
 def _believe(agreement: np.ndarray, evidence: float, belief: Belief) -> np.ndarray:
@@ -152,12 +164,20 @@ def _band(limits: Tuple[float, float]) -> np.ndarray:
     return (freqs >= limits[0]) & (freqs <= limits[1])
 
 
+def _beside(spectra: np.ndarray, own: OwnNoise) -> np.ndarray:
+    """Громкость каждого отсчёта без главного, что шумит на самом роботе: [кадр, частота]; остаток своего шума - единица."""
+    loud, ways = np.linalg.eigh(own.together)
+    rest = ways[:, :, :-1].conj().transpose(0, 2, 1) @ spectra.transpose(2, 0, 1)  # [частота, чем ещё приходит, кадр]
+    usual = np.maximum(loud[:, :-1], LEAST_OWN * loud.mean(axis=1, keepdims=True)) + _TINY
+    return (np.square(np.abs(rest)) / usual[:, :, None]).mean(axis=1).T
+
+
 def _burst(spectra: np.ndarray, own: Optional[OwnNoise]) -> np.ndarray:
     """Отрывистый звук: сдвиги фаз только в мгновения первого прихода."""
-    power = np.square(np.abs(spectra)).mean(axis=0) + _TINY
+    power = (np.square(np.abs(spectra)).mean(axis=0) if own is None else _beside(spectra, own)) + _TINY
     floor = np.quantile(power[::4], 0.2, axis=0) / QUIET_FIFTH
     if own is not None:
-        floor = np.maximum(floor, own.power)
+        floor = np.maximum(floor, 1.0)
     # эхо: самое громкое из прошлого, стихающее по прямой в децибелах; считается одним проходом
     fade = 13.8 * HOP / RATE / ECHO_FADE_S * np.arange(len(power))[:, None]
     past = np.maximum.accumulate(np.log(power) + fade, axis=0)
