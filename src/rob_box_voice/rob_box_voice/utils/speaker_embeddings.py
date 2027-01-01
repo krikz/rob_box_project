@@ -639,7 +639,8 @@ class UnnamedProfiles:
         имя не пишется, безымянный профиль остаётся безымянным, наружу уезжает ``name_conflict``, чтобы
         вызывающий код завёл отдельный профиль. Слияние с ИМЕНОВАННЫМ профилем ``claim`` по-прежнему не
         трогает (вернёт ``None``). Тот же ``speaker_id``, кличка и накопленное остаются, только когда косинус
-        дотянул до порога; эмбеддинг представления дописывается в галерею. Имя, которое уже есть у ДРУГОГО
+        дотянул до порога; эмбеддинг представления дописывается в галерею, если речи в нём на эталон хватает
+        (``MIN_REGISTER_AUDIO_DURATION_SEC``). Имя, которое уже есть у ДРУГОГО
         профиля (тёзка), присвоению не мешает -- наружу уезжает ``name_twin`` (повод переспросить).
         """
         if match is None:
@@ -655,7 +656,8 @@ class UnnamedProfiles:
         twin_score = _twin_score(self._db, embedding, twin)
         self._db._conn.execute("UPDATE speakers SET name=? WHERE speaker_id=?", (clean, match.speaker_id))
         self._db._conn.commit()  # #4115: register пишет на своём соединении, неподтверждённое имя держало бы ему замок
-        self._db.register(clean, embedding, speaker_id=match.speaker_id, duration_sec=duration_sec)
+        if duration_sec is None or duration_sec >= MIN_REGISTER_AUDIO_DURATION_SEC:
+            self._db.register(clean, embedding, speaker_id=match.speaker_id, duration_sec=duration_sec)
         logger.info(
             f"🏷️ register_or_merge: безымянный профиль id={match.speaker_id[:8]} (кличка={match.epithet!r}, "
             f"score={match.confidence:.3f}) получил имя {clean!r} -- тот же профиль, без дубля (#3858)"
@@ -1047,9 +1049,20 @@ class SpeakerDatabase:
         экономит бесполезный ``identify()`` по кандидатам на слияние —
         если реплика заведомо отбракуется, незачем искать, с кем её
         мог бы слить.
+
+        Одно исключение: голос короткой реплики уже есть среди профилей
+        БЕЗ имени, с тем же порогом слияния. Эталон у профиля уже есть, не
+        хватает только имени — и имя не эталон, коротким оно быть может.
+        Марафон 1.01.2027, n721: «…меня зовут Нина, … паяльник» — секунда
+        паузы — «и моток провода»: ход шёл от хвоста в 1,3 с, и робот
+        отвечал «Голос не запомнил: фраза слишком короткая», хотя профиль
+        по семи секундам её голоса завёл только что.
         """
         if duration_sec is not None and duration_sec < MIN_REGISTER_AUDIO_DURATION_SEC:
-            raise AudioTooShortError(duration_sec, MIN_REGISTER_AUDIO_DURATION_SEC)
+            known = None if speaker_id else self.identify(embedding, threshold=REGISTER_MATCH_THRESHOLD)
+            if known is None or known.named:
+                raise AudioTooShortError(duration_sec, MIN_REGISTER_AUDIO_DURATION_SEC)
+            return self.unnamed.claim(known, name, embedding, duration_sec)
 
         if speaker_id is not None:
             return RegisterOutcome(
