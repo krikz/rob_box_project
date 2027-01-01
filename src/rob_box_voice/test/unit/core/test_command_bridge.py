@@ -562,14 +562,15 @@ def test_retry_without_query_keeps_the_plain_hint() -> None:
 
 def test_tale_without_cast_is_retried_and_the_second_try_gets_voices_from_the_code_3959_4084() -> None:
     """Марафон 23.10: сказка без ролей проходила валидатор и звучала одним голосом. Теперь нарушение уходит модели,
-    ретрай называет героев и чья реплика в сегменте - голоса им даёт код (#4084): в схеме голосов сегментов нет, модель
-    их не выбирает. Ретрай - выступление (а не фраза «не понял» запасного пути #3953)."""
+    ретрай называет героев и начинает их реплики именем - голоса им даёт код (#4084): в схеме голосов и ролей по
+    сегментам нет (ядро 0.7.404). Ретрай - выступление (а не фраза «не понял» запасного пути #3953)."""
     segments = ["Жила-была девочка.", "Куда идёшь?", "К бабушке."]
     bad = LLMResponse(tool_calls=(_command_call(perform={"kind": "tale", "backing": "calm", "segments": segments}),))
     roles = ["", "Волк", "Девочка"]
     cast = [{"name": "Волк", "gender": "male"}, {"name": "Девочка", "gender": "female"}]
-    good = LLMResponse(tool_calls=(_command_call(perform={"kind": "tale", "backing": "calm", "segments": segments,
-                                                          "cast": cast, "role_per_segment": roles}),))
+    named = [segments[0], f"Волк: {segments[1]}", f"Девочка: {segments[2]}"]
+    good = LLMResponse(tool_calls=(_command_call(perform={"kind": "tale", "backing": "calm", "cast": cast,
+                                                          "segments": named}),))
     inner = _Inner(DEEPSEEK_CAPS, [bad, good])
     log: list = []
     genders = (("alena", "female"), ("zahar", "male"), ("filipp", "male"))
@@ -580,7 +581,8 @@ def test_tale_without_cast_is_retried_and_the_second_try_gets_voices_from_the_co
     note = inner.requests[1]["messages"][-1].content
     assert "tale_without_cast" in note and "perform.cast обязателен" in note
     schema = json.dumps(inner.requests[0]["tools"], ensure_ascii=False)
-    assert '"cast"' in schema and '"role_per_segment"' in schema and "voice_per_segment" not in schema
+    assert '"cast"' in schema and "role_per_segment" not in schema and "voice_per_segment" not in schema
     assert "verdict=invalid:tale_without_cast" in log[0] and "verdict=command" in log[1]
     perform = to_args(out.command)["perform"]
     assert perform["voice_per_segment"] == ["", "zahar", "alena"] and perform["role_per_segment"] == roles
+    assert perform["segments"] == segments, "имён вслух нет"
