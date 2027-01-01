@@ -418,3 +418,30 @@ def test_key_outside_the_list_is_refused(door):
 
     assert result.returncode == 255
     assert "Permission denied" in result.stderr
+
+
+@needs_sshd
+@pytest.mark.parametrize("ours, takes", [(False, "yes"), (True, "no")], ids=["образ", "с нашим файлом"])
+def test_real_sshd_takes_no_password_once_the_file_is_there(tmp_path, ours, takes):
+    """Файл образа ``50-cloud-init.conf`` пускает по паролю; наш стоит раньше по имени, а sshd слушает первое значение."""
+    extra = tmp_path / "sshd_config.d"
+    extra.mkdir()
+    (extra / "50-cloud-init.conf").write_text("PasswordAuthentication yes\n", encoding="utf-8")
+    if ours:
+        shutil.copy(KEYS_DIR / "05-keys-only.conf", extra)
+    new_key(tmp_path, "host_key")
+    config = tmp_path / "sshd_config"
+    config.write_text(f"Include {extra}/*.conf\nHostKey {tmp_path / 'host_key'}\nUsePAM yes\n", encoding="utf-8")
+
+    told = subprocess.run(
+        [SSHD, "-T", "-f", str(config)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+
+    assert told.returncode == 0, told.stderr
+    assert f"passwordauthentication {takes}" in told.stdout.splitlines()
+    assert "pubkeyauthentication yes" in told.stdout.splitlines()
