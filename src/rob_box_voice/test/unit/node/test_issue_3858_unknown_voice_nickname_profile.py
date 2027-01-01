@@ -292,6 +292,26 @@ def test_introduction_in_the_very_phrase_that_created_the_profile(node):
     assert [row["name"] for row in _profiles(node)] == ["Гриша"]
 
 
+def test_introduction_whose_turn_ended_with_a_short_tail(node):
+    """n721 (марафон 01.01.2027): «…меня зовут Нина, … паяльник» — пауза — «и моток провода». Номер у хода — хвоста в
+    1,3 с, и робот отвечал «Голос не запомнил: фраза слишком короткая»."""
+    base = _embedding(32)
+    first = _hear(node, base, 7.23, "u1")
+    tail = _phrase_at_cosine(base, 0.765, noise_seed=932)
+    assert _hear(node, tail, 1.32, "u2")["speaker_id"] == first["speaker_id"]
+
+    node._on_register_request(type("Msg", (), {"data": json.dumps({"name": "Нина", "utterance_id": "u2"})})())
+    ack = _wait_event(node, "registered")
+    node._executor.shutdown(wait=True)
+
+    assert ack["speaker_id"] == first["speaker_id"] and ack["utterance_id"] == "u2"
+    assert not [message for message in node._result_pub.messages if message.get("event") == "register_error"]
+    told = node._result_pub.messages[-1]
+    assert (told["name"], told["source"], told["speaker_id"]) == ("Нина", "register", first["speaker_id"])
+    assert [row["name"] for row in _profiles(node)] == ["Нина"]
+    assert node._db.gallery_size(first["speaker_id"]) == 1, "хвост эталоном не становится"
+
+
 # ---------------------------------------------------------------------------
 # 4. Короткая/шумная фраза — профиля нет
 # ---------------------------------------------------------------------------

@@ -566,6 +566,23 @@ def _twin_score(db: "SpeakerDatabase", embedding: np.ndarray, twin: Optional[Tup
     return db._score_for(embedding, twin[0]) if twin is not None else None
 
 
+def _short_introduction(
+    db: "SpeakerDatabase", name: str, embedding: np.ndarray, duration_sec: float, speaker_id: Optional[str]
+) -> "RegisterOutcome":
+    """Представились фразой короче эталона: имя получает профиль, заведённый по этому голосу раньше, а его нет —
+    :class:`AudioTooShortError`.
+
+    Гейт длины бережёт эталон, а имя — не эталон: у безымянного профиля он свой, и в галерею короткая фраза не идёт.
+    Марафон 1.01.2027, n721: «…меня зовут Нина, … паяльник» — секунда паузы — «и моток провода». Номер у хода — хвоста в
+    1,3 с, и робот отвечал «Голос не запомнил: фраза слишком короткая», хотя профиль по семи секундам её голоса завёл
+    только что. Порог — слияния (:data:`REGISTER_MATCH_THRESHOLD`); профиль с именем короткой фразе не достаётся.
+    """
+    known = None if speaker_id else db.identify(embedding, threshold=REGISTER_MATCH_THRESHOLD)
+    if known is None or known.named:
+        raise AudioTooShortError(duration_sec, MIN_REGISTER_AUDIO_DURATION_SEC)
+    return db.unnamed.claim(known, name, embedding, duration_sec)
+
+
 class UnnamedProfiles:
     """Профили без имени (#3858, решение Шифу 22.10, «режим мастерской» для голоса).
 
@@ -639,7 +656,8 @@ class UnnamedProfiles:
         имя не пишется, безымянный профиль остаётся безымянным, наружу уезжает ``name_conflict``, чтобы
         вызывающий код завёл отдельный профиль. Слияние с ИМЕНОВАННЫМ профилем ``claim`` по-прежнему не
         трогает (вернёт ``None``). Тот же ``speaker_id``, кличка и накопленное остаются, только когда косинус
-        дотянул до порога; эмбеддинг представления дописывается в галерею. Имя, которое уже есть у ДРУГОГО
+        дотянул до порога; эмбеддинг представления дописывается в галерею, если речи в нём на эталон хватает
+        (``MIN_REGISTER_AUDIO_DURATION_SEC``). Имя, которое уже есть у ДРУГОГО
         профиля (тёзка), присвоению не мешает -- наружу уезжает ``name_twin`` (повод переспросить).
         """
         if match is None:
@@ -655,7 +673,8 @@ class UnnamedProfiles:
         twin_score = _twin_score(self._db, embedding, twin)
         self._db._conn.execute("UPDATE speakers SET name=? WHERE speaker_id=?", (clean, match.speaker_id))
         self._db._conn.commit()  # #4115: register пишет на своём соединении, неподтверждённое имя держало бы ему замок
-        self._db.register(clean, embedding, speaker_id=match.speaker_id, duration_sec=duration_sec)
+        if duration_sec is None or duration_sec >= MIN_REGISTER_AUDIO_DURATION_SEC:
+            self._db.register(clean, embedding, speaker_id=match.speaker_id, duration_sec=duration_sec)
         logger.info(
             f"🏷️ register_or_merge: безымянный профиль id={match.speaker_id[:8]} (кличка={match.epithet!r}, "
             f"score={match.confidence:.3f}) получил имя {clean!r} -- тот же профиль, без дубля (#3858)"
@@ -1046,10 +1065,11 @@ class SpeakerDatabase:
         проверка здесь же (в дополнение к проверке внутри ``register()``)
         экономит бесполезный ``identify()`` по кандидатам на слияние —
         если реплика заведомо отбракуется, незачем искать, с кем её
-        мог бы слить.
+        мог бы слить. Имя профилю, который по этому голосу уже заведён,
+        достаётся и от короткой: :func:`_short_introduction`.
         """
         if duration_sec is not None and duration_sec < MIN_REGISTER_AUDIO_DURATION_SEC:
-            raise AudioTooShortError(duration_sec, MIN_REGISTER_AUDIO_DURATION_SEC)
+            return _short_introduction(self, name, embedding, duration_sec, speaker_id)
 
         if speaker_id is not None:
             return RegisterOutcome(
