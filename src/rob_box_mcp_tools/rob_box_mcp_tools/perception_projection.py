@@ -420,6 +420,8 @@ COCO_RU: Dict[str, str] = {
     'refrigerator': 'холодильник', 'book': 'книга', 'clock': 'часы', 'vase': 'ваза',
     'scissors': 'ножницы', 'teddy bear': 'плюшевый мишка', 'hair drier': 'фен',
     'toothbrush': 'зубная щётка',
+    # не класс детектора: лицо, которое десять минут не шелохнулось (``rob_box_perception.portrait_watch``)
+    'portrait': 'лицо на картинке',
 }
 
 

@@ -38,6 +38,10 @@
 (открытый вопрос ADR-0105 §3 п.4). Топик ``/voice/speaker/merge`` к
 этому не относится: это склейка двух ГОЛОСОВЫХ профилей.
 
+**Портрет — не человек** (``portrait_watch``): лицо, которое десять минут
+не шелохнулось, уезжает событием ``event_type="portrait"`` и мимо
+узнавания. Встречи, приветствия, взгляда и сна оно не касается.
+
 Stub-режим (hailo_enabled=false): ``StubHEFLoader`` публикует
 ``event_type="stub"`` (маркер выдуманного события, ADR-0089 §2.2) —
 выдумка не должна доезжать до Личности. Узнавание поверх stub'а не
@@ -51,10 +55,12 @@ Touchpoints:
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 from rob_box_perception import night_sight
 from rob_box_perception.face_quality import log_samples
+from rob_box_perception.portrait_watch import PortraitWatch
 from rob_box_perception.ros_exit import shutdown_rclpy
 from rob_box_perception.vision_face_loader import make_face_loader
 from rob_box_perception.vision_hailo_loader import HEFLoader
@@ -211,21 +217,30 @@ class RecognizingFaceLoader(HEFLoader):
     Args:
         inner: реальный детектор (``RetinaFaceLoader``).
         recognizer: :class:`~rob_box_perception.face_recognition.FaceRecognizer`.
+        portraits: кто из них портрет; без него помнит только до перезапуска.
     """
 
-    def __init__(self, inner: HEFLoader, recognizer: Any) -> None:
+    def __init__(self, inner: HEFLoader, recognizer: Any, portraits: Optional[PortraitWatch] = None) -> None:
         self._inner = inner
         self._recognizer = recognizer
+        self._portraits = portraits or PortraitWatch()
 
     def infer(self, frame_id: str, image: Any) -> List[Dict[str, Any]]:
         detections = self._inner.infer(frame_id=frame_id, image=image)
         # Пустая комната — треки всё равно надо состарить, иначе ушедший человек останется «живым» и следующая
         # Встреча не поднимется. Узнавание возвращает и готовые маркеры реплик о перемене (#6101) — и в пустом кадре.
-        return self._recognizer.process(list(detections or []), image)
+        # Портрет узнавать незачем: ни Встречи, ни приветствия, ни клички.
+        faces, portraits = self._portraits.split(list(detections or []))
+        return self._recognizer.process(faces, image) + portraits
 
     @property
     def recognizer(self) -> Any:
         return self._recognizer
+
+    @property
+    def portraits(self) -> int:
+        """Сколько портретов в последнем кадре."""
+        return self._portraits.count
 
 
 class VisionFaceNode(VisionHailoNode):
@@ -384,7 +399,8 @@ class VisionFaceNode(VisionHailoNode):
             )
             return detector
 
-        return RecognizingFaceLoader(detector, recognizer)
+        memory = Path(str(self.get_parameter('face_store_root').value).strip() or '/data/faces').parent / 'portraits.json'
+        return RecognizingFaceLoader(detector, recognizer, PortraitWatch(memory, self.get_logger().info))
 
     def _build_recognizer(self, arcface_hef: str) -> Any:
         """Собрать эмбеддер + хранилище + трекер. Импорты — локальные.
@@ -631,9 +647,11 @@ class VisionFaceNode(VisionHailoNode):
             stats.get('crop_rejected_by_reason', {}) or {},
             stats.get('crop_kept_by_landmarks', 0),
         )
+        # #7610: портрет в кадре виден в сводке - «лицо есть, а робот с ним не здоровается» иначе искали бы в узнавании.
+        portraits = getattr(getattr(self, '_loader', None), 'portraits', 0)
         self.get_logger().info(
             '[лицо] режим=%s встреч=%d узнано=%d новых=%d слияний=%d%s '
-            'ошибок_эмбеддинга=%d кропов_отброшено=%d%s треков=%d | '
+            'ошибок_эмбеддинга=%d кропов_отброшено=%d%s треков=%d%s | '
             'в базе: людей=%s с_именем=%s gallery_cohesion=%s '
             'enroll_отклонено=%d прогрев=%d/%s разрешено_неоднозначностей=%d'
             % (
@@ -647,6 +665,7 @@ class VisionFaceNode(VisionHailoNode):
                 stats.get('crop_rejected_total', 0),
                 crop_reject_suffix,
                 stats.get('active_tracks', 0),
+                f' портретов={portraits}' if portraits else '',
                 store.get('people', '?'),
                 store.get('named', '?'),
                 cohesion_str,
