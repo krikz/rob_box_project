@@ -1,8 +1,10 @@
 """Issue #4352 (доработка): классы детектора в строке «в кадре» - по-русски."""
 
+import json
+
 import pytest
 
-from rob_box_mcp_tools.perception_projection import COCO_RU, describe_view, ru_class
+from rob_box_mcp_tools.perception_projection import COCO_RU, _faces, _project_vision_events, describe_view, ru_class
 
 pytestmark = pytest.mark.unit
 
@@ -22,6 +24,15 @@ def test_suitcase_in_russian():
 ])
 def test_common_classes(cls, ru):
     assert ru_class(cls) == ru
+
+
+def test_a_portrait_is_named_as_it_is_and_is_nobodys_face():
+    """#7610: чехол с напечатанным лицом - не знакомый, а лицо на картинке."""
+    events = [{'event_type': 'portrait', 'class_name': 'portrait', 'confidence': 0.99, 'distance_m': 0.88,
+               'stamp': {'sec': 100, 'nanosec': 0}}]
+    seen = _project_vision_events(json.dumps(events), 100.5)
+    assert describe_view(seen, []) == 'в кадре: лицо на картинке ~0.9 м'
+    assert _faces(seen) == []
 
 
 def test_unknown_class_stays_english():
