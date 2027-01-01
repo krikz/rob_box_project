@@ -27,6 +27,7 @@ import sys
 import types
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 _HERE = Path(__file__).resolve()
@@ -108,7 +109,7 @@ class _Gaze:
             return None
         self._stamp += 0.5
         return types.SimpleNamespace(
-            rgb=object(),
+            rgb=np.zeros((8, 8, 3), np.uint8),
             stamp=self._stamp,
             source_name='oak_d',
             frame_id='oak_rgb_camera_optical_frame',
