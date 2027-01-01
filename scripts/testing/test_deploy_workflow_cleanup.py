@@ -214,6 +214,24 @@ def test_voice_resource_pack_goes_to_sound_and_hef_stays_on_vision():
     assert "env.vision_pi_ip" in hef and "yolov8n-hef,retinaface-hef,arcface-hef" in hef
 
 
+def test_every_open_resource_is_asked_for_and_looked_for():
+    """Пак зовётся с `--only`: запись манифеста, которой нет ни в одном вызове, на робота не попадёт, а узел без модели не падает -
+    молчит. Так не доехали поза, одежда и своя читалка табличек (#7602, #7610): 01.01.2027 позу включили, а файла на плате нет.
+    Модели ещё и ищут после пака: не встала - в выкатке предупреждение."""
+    import yaml
+
+    repo = WORKFLOW_PATH.parents[2]
+    manifest = yaml.safe_load((repo / "docker/vision/scripts/resource_pack/manifest.yaml").read_text(encoding="utf-8"))
+    workflow = WORKFLOW_PATH.read_text(encoding="utf-8")
+    asked = {name for names in re.findall(r"\$RESOURCE_PACK --only ([\w,-]+)", workflow) for name in names.split(",")}
+    resources = [entry for entry in manifest["resources"] if entry["type"] == "open"]
+    forgotten = [entry["name"] for entry in resources if entry["name"] not in asked]
+    assert not forgotten, f"выкатка не просит у пака: {forgotten} - допиши их в --only шага своей платы"
+    models = [entry["target"] for entry in resources if entry["kind"] in ("hef", "model-file")]
+    unseen = [target for target in models if target.split("/models/")[-1] not in workflow]
+    assert models and not unseen, f"выкатка не проверяет, встали ли: {unseen}"
+
+
 def test_resource_pack_runs_with_a_terminal_so_a_cancelled_run_stops_it():
     """#6302, 20.12.2026: отмену отката в 11:37:50Z команда пака на Sound пережила — у неё не было терминала, SIGHUP
     при обрыве ssh не пришёл, она работала дальше и поставила бы старый пак поверх нового — её сняли руками через

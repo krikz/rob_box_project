@@ -650,7 +650,9 @@ jobs:
           # HEF_MISSING перечисляют имена явно (issue #2599 PR-B, ArcFace —
           # третий пример после yolov8n/retinaface). Новую запись в
           # manifest.yaml обязательно добавить и сюда, иначе
-          # apply_resource_pack.sh её просто не тронет.
+          # apply_resource_pack.sh её просто не тронет. Забыли - поймает
+          # scripts/testing/test_deploy_workflow_cleanup.py: 01.01.2027 так не
+          # доехали поза, одежда и своя читалка табличек (#7602, #7610).
           #
           # /opt/rob_box/models монтируется в vision-hailo/vision-face как :ro,
           # поэтому скачать модель может только хост — не контейнер. Скрипт
@@ -680,10 +682,12 @@ jobs:
           # старый пак поверх нового — её сняли руками через минуту. Недоставленный пак без маркера `.complete`
           # ставится следующей выкаткой заново.
           ssh -tt $SSH_OPTS ros2@${{ env.vision_pi_ip }} \
-            "sudo -n bash $RESOURCE_PACK --only yolov8n-hef,retinaface-hef,arcface-hef < /dev/null" || rp_rc=$?
+            "sudo -n bash $RESOURCE_PACK --only yolov8n-hef,retinaface-hef,arcface-hef,yolov8s-pose-hef,person-reid-hef,signs-find-ppocrv5,signs-read-ppocrv5-eslav,signs-words-ru < /dev/null" || rp_rc=$?
 
           HEF_MISSING=""
-          for hef in "yolov8n.hef" "retinaface_mobilenet_v1.hef" "arcface_mobilefacenet.hef"; do
+          for hef in "yolov8n.hef" "retinaface_mobilenet_v1.hef" "arcface_mobilefacenet.hef" \
+            "yolov8s_pose.hef" "repvgg_a0_person_reid_512.hef" \
+            "pp-ocrv5/find.onnx" "pp-ocrv5/read_eslav.onnx" "pp-ocrv5/russian.txt"; do
             if ssh $SSH_OPTS ros2@${{ env.vision_pi_ip }} "test -f /opt/rob_box/models/$hef"; then
               echo "✅ $hef на месте"
             else
