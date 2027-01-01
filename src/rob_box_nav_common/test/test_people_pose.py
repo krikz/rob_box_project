@@ -7,7 +7,7 @@ import math
 
 import pytest
 
-from rob_box_perception.people_pose import JOINTS, Camera, Person, PoseFrame, parse, payload
+from rob_box_nav_common.people_pose import JOINTS, Camera, Person, PoseFrame, parse, payload
 
 BODY = tuple((100.0 + place, 50.0 + 10 * place, 0.9) for place in range(len(JOINTS)))
 FRAME = PoseFrame(

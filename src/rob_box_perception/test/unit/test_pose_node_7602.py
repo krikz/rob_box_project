@@ -13,7 +13,8 @@ import pytest
 
 pytest.importorskip("rclpy")
 
-from rob_box_perception import people_pose, pose_node  # noqa: E402
+from rob_box_nav_common import people_pose  # noqa: E402
+from rob_box_perception import pose_node  # noqa: E402
 from rob_box_perception.gaze import Frame  # noqa: E402
 from rob_box_perception.observation_frames import RigidTransform  # noqa: E402
 

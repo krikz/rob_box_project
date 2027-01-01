@@ -294,6 +294,42 @@
       "destructive": true,
       "idempotent": false,
       "starts_music": false,
+      "execution_type": "fast",
+      "event_source": "inproc:count_squats",
+      "name": "count_squats",
+      "description": "Посчитать вслух приседания человека, который стоит перед камерой, и подсказать, что поправить. Звать на «посчитай приседания», «давай приседать», «потренируй меня», «сколько раз я присяду». Отвечает сразу, считает сам и сам кончит, когда человек перестанет. goal - сколько раз человек собрался присесть, если сказал. Других упражнений не знает.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "goal": {
+            "type": "integer",
+            "description": "До скольких считать; не сказали - 0.",
+            "default": 0,
+            "minimum": 0,
+            "maximum": 200
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "signature": {
+        "params": [
+          "goal"
+        ],
+        "required": [],
+        "accepts_kwargs": false
+      },
+      "skill": [
+        "navigation"
+      ]
+    },
+    {
+      "llm_visible": true,
+      "operator_visible": false,
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "starts_music": false,
       "execution_type": "instant",
       "event_source": "inproc:waypoint_store",
       "name": "delete_map",

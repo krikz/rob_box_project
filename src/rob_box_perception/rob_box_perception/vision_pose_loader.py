@@ -23,9 +23,9 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any, Dict, Iterable, List, Sequence, Tuple
 
+from rob_box_nav_common.people_pose import JOINTS, Person
 from rob_box_perception.gaze import Frame
 from rob_box_perception.hef_session import HefSession
-from rob_box_perception.people_pose import JOINTS, Person
 from rob_box_perception.vision_hailo_loader import _nms_per_class
 
 #: Сторона квадратного входа модели.

@@ -7,7 +7,7 @@ import math
 import numpy as np
 import pytest
 
-from rob_box_perception import people_pose
+from rob_box_nav_common import people_pose
 from rob_box_perception.dance_check import Judge, Sample, limbs
 
 #: Руки на каждую долю, градусы от корпуса: левое плечо, левое предплечье, правое плечо, правое предплечье.

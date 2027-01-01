@@ -28,7 +28,7 @@
 | 1 | люди и предметы — `yolov8n`, узел `vision_hailo_node` | работает; остановки перед человеком по камере нет, от людей бережёт лидар |
 | 2 | лица — находит `retinaface_mobilenet_v1`, узнаёт `arcface_mobilefacenet`, узел `vision_face_node` | работает |
 | 3 | что стоит вокруг | сделано иначе — слой карты, [ADR-0169][0169] |
-| 4 | поза человека, семнадцать точек тела — `yolov8s_pose`, узел `pose_node` | код готов, выключен; на чипе не запускали ([#7602][7602]) |
+| 4 | поза человека, семнадцать точек тела — `yolov8s_pose`, узел `pose_node`; слушает её тренер: «посчитай приседания» ([замер][squats]) | код готов, выключен; на чипе не запускали ([#7602][7602]) |
 | 5 | во что человек одет, 512 чисел — `repvgg_a0_person_reid_512`, считает `vision_hailo_node` | код готов, выключен; на чипе не запускали ([#7610][7610]) |
 
 Лица — отдельным процессом, а не второй моделью в том же узле. Ускоритель у процессов общий, и владеет им служба на
@@ -121,4 +121,5 @@
 [7602]: https://github.com/krikz/rob_box_project/issues/7602
 [7610]: https://github.com/krikz/rob_box_project/issues/7610
 [night]: ../research/2027-01-01-night-sight.md
+[squats]: ../research/2027-01-01-robot-counts-squats.md
 [old]: https://github.com/krikz/rob_box_project/blob/2c509803c146fd63fec2be1ad02d6b3ac953cce2/docs/adr/0089-ai-hat-plus-deployment.md

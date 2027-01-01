@@ -8,8 +8,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from rob_box_nav_common.people_pose import JOINTS
 from rob_box_perception.gaze import Frame
-from rob_box_perception.people_pose import JOINTS
 from rob_box_perception.vision_pose_loader import GRIDS, MOST_SQUARES, ROOM, SIDE, PoseLoader, decode, squares
 
 BODY = np.array([(300.0 + 7 * place, 120.0 + 20 * place, 0.5 + 0.02 * place) for place in range(len(JOINTS))])

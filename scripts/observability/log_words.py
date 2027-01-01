@@ -24,6 +24,7 @@ TOOL_WORDS: Mapping[str, str] = {
     "observe": "наблюдение",
     "read_text": "чтение надписей",
     "hear_around": "прислушался",
+    "count_squats": "счёт приседаний",
     "stop_navigation": "стоп поездки",
     "list_waypoints": "список точек",
     "save_waypoint": "сохранить точку",
