@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import ast
+import json
+from pathlib import Path
+
 import pytest
 from rob_box_dialog.later_events import LEFT_S
 
@@ -9,6 +13,7 @@ from rob_box_voice.core.sound_alarm import AGAIN_S, RULES, SoundAlarm
 from rob_box_voice.core.sound_tags import SOUNDS
 
 EVERY_S = 5.0
+BOT = Path(__file__).resolve().parents[4] / "rob_box_telegram" / "rob_box_telegram" / "notice.py"
 
 
 class House:
@@ -33,6 +38,7 @@ def test_a_long_beep_is_told_aloud_and_to_the_owner():
     [notice] = house.sounds("alarm").said
     assert notice.spoken == "Что-то пищит и не умолкает. Проверьте, не датчик ли дыма."
     assert notice.written.endswith("не датчик ли дыма.")
+    assert json.loads(notice.wire()) == {"text": notice.written, "sound": "alarm"}, "по имени звука бот ставит кнопку"
 
 
 def test_a_microwave_is_not_a_smoke_detector():
@@ -71,3 +77,12 @@ def test_what_people_hear_themselves_is_not_told():
 
 def test_the_names_are_the_names_of_the_ear():
     assert set(RULES) <= set(SOUNDS)
+
+
+def test_the_bot_has_a_button_for_each_of_them():
+    """Кнопку под сообщением ставит бот, по имени звука."""
+    [offers] = [
+        node.value for node in ast.parse(BOT.read_text(encoding="utf-8")).body
+        if isinstance(node, ast.AnnAssign) and node.target.id == "OFFERS"
+    ]
+    assert {key.value for key in offers.keys} == set(RULES)

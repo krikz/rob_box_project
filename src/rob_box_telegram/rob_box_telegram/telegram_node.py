@@ -56,7 +56,7 @@ from .update_routing import register_handlers
 
 # AV-23 (issue #1915, P8): per-chat /radio mode — голосовые из Telegram
 # как рация → /avatar/voice_in. См. radio.py + voice_transcode.py.
-from . import camera_photo, chat_refs, item_photo, observe_video, person_photo, route_ask, song_file
+from . import camera_photo, chat_refs, item_photo, notice, observe_video, person_photo, route_ask, song_file
 from .chat_sender import KIND_BEGIN, KIND_STOP, ChatSender
 from .radio import RadioPublisher
 from .speech_receipts import SpeechReceipts
@@ -126,7 +126,7 @@ def _send_chat_text(node, chat_id: int, text: str, role: str = "", kind: str = "
 
 def _tell_owner(node, msg) -> None:
     """``/battery/notice``, ``/hub/notice``, ``/audio/notice``: робот сам пишет хозяину - в чат сторожа здоровья (``health-alert``)."""
-    _send_chat_text(node, camera_photo.owner_chat(), msg.data)
+    _send_chat_text(node, camera_photo.owner_chat(), msg.data, kind=notice.KIND)
 
 
 def _begin_chat_turn(node, chat_id: int, text: str, ref: str) -> None:
@@ -187,6 +187,10 @@ def _sender_of(app, sender, last_incoming=None):
     return ChatSender(app.bot) if last_incoming is None else ChatSender(app.bot, last_incoming=last_incoming)
 
 
+#: Виды, которым кроме чата и текста ничего не нужно: песня по просьбе из чата (#5542); робот пишет сам, о звуке - с кнопкой (#7608).
+_SENT_AS_IS = {song_file.SONG_KIND: song_file, notice.KIND: notice}
+
+
 async def _dispatch(
     sender, chat_id: int, text: str, role: str, kind: str, fetch=None, ref: str = "", clip_fetch=None, asks=None,
     photos=None,
@@ -212,8 +216,8 @@ async def _dispatch(
         await sender.send_person_photo(chat_id, text, fetch)
     elif kind == observe_video.VIDEO_KIND:  # #6158: ролик наблюдения - байты у узла наблюдения на Vision
         await observe_video.deliver(sender, chat_id, text, clip_fetch)
-    elif kind == song_file.SONG_KIND:  # #5542: песня, которую робот спел по просьбе из чата
-        await song_file.deliver(sender, chat_id, text)
+    elif kind in _SENT_AS_IS:
+        await _SENT_AS_IS[kind].deliver(sender, chat_id, text)
     elif kind == ASK_KIND:  # #3868: маршрут из чата - вопросом с кнопками
         await route_ask.deliver(sender, asks, chat_id, text, role, ref)
     elif ref:

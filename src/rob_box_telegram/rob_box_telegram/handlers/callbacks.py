@@ -9,7 +9,8 @@ the unified dialogue pipeline can run it. It carries the chat id, like the
 slash command of the same name: without it the reply is spoken in the room
 instead of being written to the chat. The stop button sends words the
 dialogue recognises without the model (#7002), and so do the buttons under
-a route question (:mod:`..route_ask`). Movement and camera callback
+a route question (:mod:`..route_ask`) and under what the robot wrote on its
+own (:mod:`..notice`). Movement and camera callback
 actions stay here because they talk directly to ROS topics.
 """
 
@@ -20,7 +21,7 @@ from geometry_msgs.msg import Twist
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from .. import camera_photo, route_ask
+from .. import camera_photo, notice, route_ask
 from ..auth import is_authorized
 from ..chat_refs import STOP_MOTION_WORDS
 from ..chat_sender import STOP_CALLBACK
@@ -45,13 +46,14 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
 
     data = query.data
-    # На одно нажатие Telegram принимает один ответ: кнопки /avatar и вопроса о маршруте отвечают сами, с текстом.
+    # На одно нажатие Telegram принимает один ответ: кнопки /avatar, вопроса о маршруте и сообщений робота отвечают сами.
     if data == "avatar:refresh" or data.startswith("floor:"):
         await _handle_avatar_refresh(query, context)
         return
-    if data in route_ask.CALLBACKS:
-        await route_ask.on_button(query, _node(context))
-        return
+    for buttons in (route_ask, notice):
+        if data in buttons.CALLBACKS:
+            await buttons.on_button(query, _node(context))
+            return
 
     await query.answer()
     if data == STOP_CALLBACK:

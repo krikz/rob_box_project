@@ -14,11 +14,13 @@
 
 from __future__ import annotations
 
+import json
 from typing import Dict, Iterable, List, NamedTuple, Tuple
 
 from rob_box_dialog.later_events import LEFT_S
 
-#: Тему слушает бот: он пишет хозяину, как о батарее (``/battery/notice``).
+#: Тему слушает бот: он пишет хозяину, как о батарее (``/battery/notice``), а по имени звука ставит кнопку
+#: (``rob_box_telegram.notice``): «найди и пришли снимок».
 TOPIC = "/audio/notice"
 #: Не слышно дольше - звук кончился, с. Ухо говорит раз в пять секунд и один раз может промолчать.
 GAP_S = 20.0
@@ -27,10 +29,15 @@ AGAIN_S = 1800.0
 
 
 class Notice(NamedTuple):
-    """Что сказать: ``spoken`` вслух (пусто - молчать), ``written`` - хозяину в чат."""
+    """Что сказать: ``spoken`` вслух (пусто - молчать), ``written`` - хозяину в чат; ``sound`` - о каком звуке."""
 
     spoken: str
     written: str
+    sound: str = ""
+
+    def wire(self) -> str:
+        """Строка темы :data:`TOPIC`."""
+        return json.dumps({"text": self.written, "sound": self.sound}, ensure_ascii=False)
 
 
 class _Rule(NamedTuple):
@@ -77,7 +84,8 @@ class SoundAlarm:
             if now - began < rule.lasts or rule.alone and not alone or told is not None and now - told < AGAIN_S:
                 continue
             self._told[name] = now
-            found.append(rule.notice._replace(written=f"{rule.notice.written}{NOBODY if alone else ''}"))
+            written = f"{rule.notice.written}{NOBODY if alone else ''}"
+            found.append(rule.notice._replace(written=written, sound=name))
         return found
 
 
