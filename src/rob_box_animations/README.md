@@ -38,7 +38,7 @@ rob_box_animations/
 |---|---|
 | `/voice/speech/envelope` | губы и игра глаз по огибающей голоса: громкость и гласная (`vowel_hint`). Шлют `tts_node` и рация (`sound_node`, `speech_id` начинается с `radio`): говорит человек, и лицо от него просыпается |
 | `/voice/speech/event` | «говорит», пока звучит реплика любого агента (`started` … `finished`, хвост 0,6 с между репликами); `cancelled` — рот закрыт сразу |
-| `/audio/direction` + `/audio/vad` | взгляд на говорящего, пока VAD слышит речь (+ 8 с) |
+| `/audio/direction` + `/audio/vad` | взгляд на говорящего, пока VAD слышит речь (+ 8 с), если лица его не видно |
 | `/avatar/head_pose` | взгляд за головой оператора в шлеме, важнее говорящего; тишина 1,5 с — отпускает. Радианы: `z` — влево, `y` — вниз |
 | `/voice/music/state` | сцена музыки по темпу; кивок в долю: `dj.beat_at` — когда слышна первая доля, дальше по `dj.bpm`, у записи — по списку `dj.beats_ms`; хор — губы по `dj.choir_levels` и `dj.choir_vowels` |
 | `/voice/music/levels` | столбики эквалайзера: `UInt8MultiArray`, 8 полос от баса к верхам, 0 — −54 дБ, 255 — −6 дБ |
@@ -46,7 +46,7 @@ rob_box_animations/
 | `/voice/expression/event` (публикует) | `ExpressionEvent{executor=face}`: `started` или `skipped{unknown_scene}` на каждый запрос с эмоцией/жестом |
 | `~/scene` | отладка: `ros2 topic pub --once /face_node/scene std_msgs/msg/String "{data: 'happy:5'}"` |
 | `/voice/stt/utterance` | реплика с микрофона будит; чат — нет |
-| `/vision/hailo/events` | лицо или человек в кадре будит; трое людей с одним `stamp` — тема компании (#6099) |
+| `/vision/hailo/events` | лицо или человек в кадре будит; трое людей с одним `stamp` — тема компании (#6099); на ближнее лицо робот смотрит: в разговоре — не отрываясь, молча — шесть секунд из десяти. Портрет и манекен за десять минут надоедают |
 | `/vision/frame_clear` | кадр прогнан и пуст (#3780 C); не детекция |
 
 Выход — `/panel_image` (`sensor_msgs/Image` rgb8, `frame_id` = логическая
