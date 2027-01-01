@@ -80,32 +80,33 @@ class PortraitWatch:
         """Лица одного кадра: живые - как были - и портреты, уже под своим именем."""
         now = self._clock()
         self._spots = [spot for spot in self._spots if now - spot.seen <= (KEPT_S if spot.portrait else GONE_S)]
-        free, alive, portraits, found = list(self._spots), [], [], False
+        free, alive, portraits = list(self._spots), [], []
         for face in faces:
-            if face.get('event_type') != 'face' or face['bbox_w'] <= 0.0 or face['bbox_h'] <= 0.0:
-                alive.append(face)
-                continue
-            spot = min(free, key=lambda one: one.off(face), default=None)
-            if spot is None or spot.off(face) > AWAY:
-                spot = _Spot(face['bbox_cx'], face['bbox_cy'], face['bbox_w'], face['bbox_h'], now, now)
-                self._spots.append(spot)
-            else:
-                free.remove(spot)
-            spot.seen = now
-            if not spot.portrait and now - spot.since >= STILL_S:
-                spot.portrait = found = True
-                self._log(
-                    f'🖼 лицо не шелохнулось {STILL_S / 60:.0f} мин - это портрет, не человек: '
-                    f'{spot.cx:.2f}x{spot.cy:.2f} кадра, ширина {spot.w:.2f}'
-                )
-            if spot.portrait:
+            if face.get('event_type') == 'face' and min(face['bbox_w'], face['bbox_h']) > 0.0 and self._still(face, free, now):
                 portraits.append(dict(face, event_type=PORTRAIT, class_name=PORTRAIT))
             else:
                 alive.append(face)
         self.count = len(portraits)
-        if found or portraits and now - self._saved >= SAVE_S:
+        if portraits and now - self._saved >= SAVE_S:
             self._save(now)
         return alive, portraits
+
+    def _still(self, face: Face, free: List[_Spot], now: float) -> bool:
+        """На месте ли это портрета. Своё место лицо находит среди ``free`` и занимает его; нет такого - место новое."""
+        spot = min(free, key=lambda one: one.off(face), default=None)
+        if spot is None or spot.off(face) > AWAY:
+            self._spots.append(_Spot(face['bbox_cx'], face['bbox_cy'], face['bbox_w'], face['bbox_h'], now, now))
+            return False
+        free.remove(spot)
+        spot.seen = now
+        if not spot.portrait and now - spot.since >= STILL_S:
+            spot.portrait = True
+            self._log(
+                f'🖼 лицо не шелохнулось {STILL_S / 60:.0f} мин - это портрет, не человек: '
+                f'{spot.cx:.2f}x{spot.cy:.2f} кадра, ширина {spot.w:.2f}'
+            )
+            self._save(now)
+        return spot.portrait
 
     def _load(self) -> List[_Spot]:
         """Портреты из файла, которые видели не раньше суток назад. Файла нет или он испорчен - начать заново."""
