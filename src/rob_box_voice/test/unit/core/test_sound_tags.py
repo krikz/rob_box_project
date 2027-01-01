@@ -58,14 +58,23 @@ def test_silence_is_not_listened_to_and_starts_the_count_anew(ear):
 
 
 def test_the_surest_comes_first(ear):
-    ear.model.hears = {"Bark": 0.6, "Dog": 0.7, "Shatter": 0.8, "Screaming": 0.1}
+    ear.model.hears = {"Bark": 0.7, "Shatter": 0.8, "Screaming": 0.1}
     assert ear.hear() == [("glass", 0.8), ("bark", 0.7)]
+
+
+def test_words_about_the_same_sound_add_up(ear):
+    """Кран, журчит, жидкость - каждое вполголоса, а вместе это вода; одно такое слово - ещё нет."""
+    ear.model.hears = {"Water tap, faucet": 0.3, "Gurgling": 0.2, "Liquid": 0.25}
+    ear.hear()
+    assert ear.hear() == [("water", 0.58)]
+    ear.model.hears = {"Water tap, faucet": 0.3}
+    assert ear.hear() == [] and ear.hear() == []
 
 
 def test_pouring_water_is_not_broken_glass(ear):
     """Вода звенит, как стекло, и модель слышит оба: верим воде. Стихла - стекло снова стекло."""
-    ear.model.hears = {"Glass": 0.4, "Pour": 0.3}
-    assert ear.hear() == [] and ear.hear() == [("water", 0.3)]
+    ear.model.hears = {"Glass": 0.4, "Pour": 0.6}
+    assert ear.hear() == [] and ear.hear() == [("water", 0.6)]
     ear.model.hears = {"Glass": 0.4, "Pour": 0.1}
     assert ear.hear() == [("glass", 0.4)]
 
