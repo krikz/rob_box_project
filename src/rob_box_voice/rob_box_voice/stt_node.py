@@ -1055,7 +1055,8 @@ class STTNode(Node):
             return
 
         own_stt.compare(self, source == _SRC_RESPEAKER, self._active_utterance_id, attempts)
-        # имя знакомого, которое облако услышало другим словом, - от своего распознавания (#7419)
+        # имя робота или знакомого, которое облако услышало другим словом, - от своего распознавания (#7419)
+        text = own_stt.called(self, source == _SRC_RESPEAKER, self._active_utterance_id, attempts, text)
         text = own_stt.named(self, source == _SRC_RESPEAKER, self._active_utterance_id, attempts, text)
 
         # Публикация результата по источнику (wake-роутер, #1990)

@@ -177,3 +177,19 @@ def test_the_node_compares_after_checking_echo(module, robot, monkeypatch, echo)
     else:
         assert len(rows) == 1 and "cloud_call=1 own_call=0 cloud_words=3 own_words=1 edits=3" in rows[0]
         module.speech_chunks.publish.assert_called_once()
+
+
+def test_the_dialog_gets_the_phrase_in_which_the_robot_is_called(module, robot, monkeypatch):
+    """n805 (марафон 01.01.2027): облако - «рогат все хватит замолчи», и «замолчи» ушло в бэклог."""
+    node = robot(lambda: "рогат все хватит замолчи", Model("робот все хватит замолчи"))
+    node.wake_words = ["робот"]
+    node.publish_state = MagicMock()
+    admission = MagicMock(note=None, dropped=False)
+    admission.echo.return_value = None
+    node._echo = MagicMock()
+    node._echo.admit.return_value = admission
+    monkeypatch.setattr(module.speech_chunks, "publish", MagicMock())
+    monkeypatch.setattr(module, "is_metrics_enabled", lambda: False)
+    monkeypatch.setattr(module, "_dialog_text", lambda node, text, admission: text)
+    node._process_audio(SimpleNamespace(data=AUDIO), module._SRC_RESPEAKER)
+    assert module.speech_chunks.publish.call_args.args[1] == "робот все хватит замолчи"
