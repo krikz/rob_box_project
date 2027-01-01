@@ -1191,6 +1191,32 @@
     {
       "llm_visible": true,
       "operator_visible": false,
+      "read_only": true,
+      "destructive": false,
+      "idempotent": false,
+      "starts_music": false,
+      "execution_type": "long",
+      "event_source": "topic:/audio/heard",
+      "name": "hear_around",
+      "description": "Прислушаться и сказать, что звучит вокруг робота, с какой стороны и насколько громко: вода, лай, стук, писк, храп, пылесос, гул. Звать на «что ты слышишь?», «откуда звук?», «что там шумит?», «прислушайся», «тихо ли тут?». Слушает секунд десять. Не о музыке, которую играет сам робот (get_music_state), и не о словах людей.",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "signature": {
+        "params": [],
+        "required": [],
+        "accepts_kwargs": false
+      },
+      "skill": [
+        "navigation"
+      ]
+    },
+    {
+      "llm_visible": true,
+      "operator_visible": false,
       "read_only": false,
       "destructive": true,
       "idempotent": false,

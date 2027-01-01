@@ -46,7 +46,7 @@ _CLASS_BY_WORD = {word: class_name for class_name, words in CLASS_WORDS.items() 
 _THIS = frozenset("это этот эта эту этого этой этому эти вот вон то тот та ту того той тому".split())
 _WALL_WORDS = ("стена", "стенка")
 #: Стороны робота против часовой стрелки, через 45°.
-_SIDES = ("впереди", "впереди слева", "слева", "сзади слева", "сзади", "сзади справа", "справа", "впереди справа")
+SIDES = ("впереди", "впереди слева", "слева", "сзади слева", "сзади", "сзади справа", "справа", "впереди справа")
 
 
 class Place(NamedTuple):
@@ -399,8 +399,12 @@ def _spot(item: Dict[str, Any], question: _Question, pose: MapPose, through_wall
     if not pose.ok:
         return _Spot(item, by_wall, mark, mark_m, None, "")
     dx, dy = item["x"] - pose.x, item["y"] - pose.y
-    eighth = round((math.atan2(dy, dx) - pose.theta) / (math.pi / 4.0))
-    return _Spot(item, by_wall, mark, mark_m, math.hypot(dx, dy), _SIDES[eighth % len(_SIDES)])
+    return _Spot(item, by_wall, mark, mark_m, math.hypot(dx, dy), side_word(math.atan2(dy, dx) - pose.theta))
+
+
+def side_word(turn: float) -> str:
+    """Сторона робота словом: 0 - впереди, плюс - влево, рад."""
+    return SIDES[round(turn / (math.pi / 4.0)) % len(SIDES)]
 
 
 def _beside(item: Dict[str, Any], mark: Dict[str, Any], walls: Iterable[Dict[str, float]]) -> bool:

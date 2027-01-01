@@ -24,6 +24,7 @@ from .face_group import FaceGroupTool  # #6270: повернуться к люд
 from .map_item_name import RenameMapItemTool  # #4369: назвать предмет карты словом человека
 from .map_item_photo import MapItemPhotoTool  # #4369: снимок предмета карты - в чат
 from .map_item_trip import GoToMapItemTool  # #4369: подъехать к предмету карты
+from .hear_around import HearAroundTool  # «что ты слышишь?»
 from .map_items import MapItemsTool  # #4369: что стоит на карте и где
 from .chimera import ChimeraPerformTool  # ADR-0175 §2.1: mcp_server импортирует из .tools
 from .dialogue import *
@@ -68,6 +69,7 @@ __all__ = [
     "FindPersonTool",  # журнал встреч (#6146)
     "ObserveTool",  # #6158
     "ReadTextTool",  # «что тут написано?»
+    "HearAroundTool",  # «что ты слышишь?»
     "PatrolTool",  # «обойди дом»
     "FollowPersonTool",  # #6036
     "FollowObjectTool",  # #6074

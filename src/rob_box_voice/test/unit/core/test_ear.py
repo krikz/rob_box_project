@@ -137,6 +137,18 @@ def test_the_robot_learns_its_own_noise_and_then_hears_a_steady_sound(tmp_path):
     assert again.own_known, "после перезапуска себя помнит"
 
 
+def test_the_loudness_around_is_without_the_robot_itself():
+    """Тихая комната - не громкость лидара, а тише него; пока себя не знает - слышит всё вместе."""
+    book = QuietBook()
+    assert book.around(-50.0) == -50.0
+    for number in range(NEED_QUIET):
+        clip = hiss(SECONDS, 0.003, number).astype(np.float32)
+        book.add(clip, -50.0, START + number)
+    assert book.around(-50.0) == pytest.approx(-56.0) and book.around(-52.0) == pytest.approx(-56.0)
+    assert book.around(-47.0) == pytest.approx(-50.0, abs=0.1), "вдвое больше мощности - половина чужая"
+    assert book.around(-30.0) == pytest.approx(-30.0, abs=0.1)
+
+
 def test_a_loud_day_does_not_become_the_robots_own_noise():
     book = QuietBook()
     for number in range(12):
