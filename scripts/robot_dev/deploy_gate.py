@@ -5,12 +5,15 @@
 
     python scripts/robot_dev/deploy_gate.py pre [номер PR ...]   # можно ли запускать выкатку
     python scripts/robot_dev/deploy_gate.py post [коммит]        # как легла выкатка
-    python scripts/robot_dev/deploy_gate.py pre --lyrical-build RUN_ID [--frozen FULL_SHA]
+    python scripts/robot_dev/deploy_gate.py pre --lyrical-build RUN_ID [--frozen FULL_SHA] [--switched ФАЙЛ ...]
 
 Для первого испытания (#6302) `pre --lyrical-build` вместо проверок develop (2, 6) сверяет успешную
 сборку feature/lyrical, CI коммита сборки и пины всех трёх плат. Между сборкой и чекаутом допускается
 только смена пинов. Для замороженной выкатки укажите --frozen с полным SHA чекаута после пинов:
 проверяется ветка trial/lyrical-<7 знаков коммита сборки>. Проверки плат и диалога те же.
+Новое чувство включают в готовом наборе: один ключ - одна правка и выкатка (docs/runbooks/new-senses.md). Файл с этим
+ключом назовите сами: --switched docker/sound/.env. Допуск напечатает, какой ключ повёрнут, и откажет, если в файле
+поменялось что-то ещё, если файл лежит в образе или если он не менялся вовсе.
 Это не запуск и не замена допуска из runbook:
 готовность шлема и стенда, предзагрузка и точка возврата проверяются отдельно.
 
@@ -80,6 +83,8 @@ IMAGE_PATHS = (
 #: Каталоги плат: файлы под ними, кроме Dockerfile, requirements и тегов образов, приезжают на плату чекаутом.
 BOARD_DIRS = ("docker/main/", "docker/vision/", "docker/sound/")
 TAG_SUBJECT = re.compile(r"^ci:\s*(?P<pi>\w+) SHA tags → dev-(?P<sha>[0-9a-f]{7,40})")
+#: Строка настройки: «КЛЮЧ=значение» в .env, «ключ: значение» в YAML. Отступ YAML - часть ключа.
+KEY_LINE = re.compile(r"^(?P<key>\s*[A-Za-z_][\w.-]*)\s*[=:](?P<value>.*)$")
 REPO_DIR = Path(__file__).resolve().parents[2]
 
 
@@ -174,6 +179,32 @@ def split_changes(commits: list[tuple[str, list[str]]]) -> list[str]:
                 f"{header[:90]} — код образа ({len(image)}: {image[0]}) и из чекаута ({len(checkout)}: {checkout[0]})"
             )
     return found
+
+
+def switched_keys(diff: str) -> tuple[list[str], list[str]]:
+    """Правка файла настроек из `git diff --unified=0` → (повёрнутые ключи словами, строки, которые не про это).
+
+    Повёрнут - ключ уже был, на том же месте, и сменилось только значение."""
+    turned: list[str] = []
+    foreign: list[str] = []
+    for hunk in re.split(r"(?m)^@@.*$", diff)[1:]:
+        old = [line[1:] for line in hunk.splitlines() if line.startswith("-")]
+        new = [line[1:] for line in hunk.splitlines() if line.startswith("+")]
+        pairs = [
+            (KEY_LINE.match(before), KEY_LINE.match(after))
+            for before, after in zip(old, new)
+        ]
+        if len(old) == len(new) and all(
+            before and after and before["key"] == after["key"]
+            for before, after in pairs
+        ):
+            turned.extend(
+                f"{before['key'].strip()}: {before['value'].strip()} → {after['value'].strip()}"
+                for before, after in pairs
+            )
+        else:
+            foreign.extend(old + new)
+    return turned, foreign
 
 
 def waits_approval(run: dict) -> bool:
@@ -649,8 +680,10 @@ def check_trial_checkout(
     problems: list[str],
     frozen: str | None = None,
     source: str = LYRICAL_BRANCH,
+    switched: tuple[str, ...] = (),
 ) -> None:
-    """Сверяем содержимое git, а не подписи коммитов [skip ci]. `source` — ветка полной сборки."""
+    """Сверяем содержимое git, а не подписи коммитов [skip ci]. `source` — ветка полной сборки, `switched` — файлы
+    плат, где после сборки намеренно повёрнут ключ."""
     channel = TRIAL_CHANNELS[source]
     branch = source if frozen is None else f"trial/lyrical-{built[:7]}"
     git("fetch", "--quiet", "origin", branch)
@@ -662,10 +695,11 @@ def check_trial_checkout(
     changed = set(git("diff", "--no-renames", "--name-only", built, head).splitlines())
     tag = f"{channel}-{built[:7]}"
     print(f"  {branch}: чекаут {head[:9]}, ждём {tag}")
-    if changed - paths:
-        problems.append(
-            f"после сборки менялись не только пины: {sorted(changed - paths)}"
-        )
+    for path in switched:
+        check_switched(built, head, path, path in changed, problems)
+    extra = changed - paths - set(switched)
+    if extra:
+        problems.append(f"после сборки менялись не только пины: {sorted(extra)}")
     for path in sorted(paths):
         previous = trial_pins(git("show", f"{built}:{path}"))
         current = trial_pins(git("show", f"{head}:{path}"))
@@ -676,7 +710,29 @@ def check_trial_checkout(
             )
 
 
-def check_trial(run_id: int, problems: list[str], frozen: str | None) -> None:
+def check_switched(
+    built: str, head: str, path: str, changed: bool, problems: list[str]
+) -> None:
+    """Названный файл приедет чекаутом, и в нём повёрнуты только ключи, которые там уже были."""
+    if not is_checkout_path(path):
+        problems.append(f"{path}: не файл платы из чекаута, ключ в нём не поворачивают")
+    elif not changed:
+        problems.append(f"{path}: назван в --switched, а после сборки не менялся")
+    else:
+        turned, foreign = switched_keys(
+            git("diff", "--no-renames", "--unified=0", built, head, "--", path)
+        )
+        print(f"  {path}: повёрнуто - {'; '.join(turned) or 'ничего'}")
+        if foreign or not turned:
+            problems.append(f"{path}: правка не только в значении ключа: {foreign}")
+
+
+def check_trial(
+    run_id: int,
+    problems: list[str],
+    frozen: str | None,
+    switched: tuple[str, ...] = (),
+) -> None:
     repo = repository()
     details = gh_json(
         [
@@ -722,11 +778,14 @@ def check_trial(run_id: int, problems: list[str], frozen: str | None) -> None:
                 "между ними правок под фильтр нет"
             )
     problems.extend(found)
-    check_trial_checkout(built, problems, frozen, source)
+    check_trial_checkout(built, problems, frozen, source, switched)
 
 
 def command_pre(
-    numbers: list[int], lyrical_build: int | None = None, frozen: str | None = None
+    numbers: list[int],
+    lyrical_build: int | None = None,
+    frozen: str | None = None,
+    switched: tuple[str, ...] = (),
 ) -> int:
     problems: list[str] = []
     print(
@@ -737,7 +796,7 @@ def command_pre(
         steps.append(
             (
                 "2. CI и пины испытания Lyrical",
-                lambda: check_trial(lyrical_build, problems, frozen),
+                lambda: check_trial(lyrical_build, problems, frozen, switched),
             )
         )
     else:
@@ -828,6 +887,13 @@ def main(argv: list[str] | None = None) -> int:
         metavar="FULL_SHA",
         help="проверить закреплённую ветку испытания и её точный коммит после записи пинов",
     )
+    pre.add_argument(
+        "--switched",
+        metavar="ФАЙЛ",
+        action="append",
+        default=[],
+        help="файл платы, где после сборки намеренно повёрнут ключ (docker/sound/.env); можно назвать несколько",
+    )
     post = sub.add_parser("post", help="как легла выкатка")
     post.add_argument(
         "commit", nargs="?", default="", help="коммит develop, который взяла выкатка"
@@ -836,8 +902,13 @@ def main(argv: list[str] | None = None) -> int:
     if arguments.command == "pre":
         if arguments.frozen is not None and arguments.lyrical_build is None:
             parser.error("--frozen требует --lyrical-build")
+        if arguments.switched and arguments.frozen is None:
+            parser.error("--switched требует --frozen: ключ поворачивают в ветке набора")
         return command_pre(
-            arguments.pull_requests, arguments.lyrical_build, arguments.frozen
+            arguments.pull_requests,
+            arguments.lyrical_build,
+            arguments.frozen,
+            tuple(arguments.switched),
         )
     return command_post(arguments.commit)
 
