@@ -20,6 +20,8 @@ from rob_box_dialog import knowledge as kn
 from rob_box_mcp_tools import map_pose
 from rob_box_mcp_tools.core import action_outcome as ao
 from rob_box_mcp_tools.core import map_items
+from rob_box_mcp_tools.thing_memory import ThingMemory
+from rob_box_mcp_tools.things_store import ThingsStore
 from rob_box_mcp_tools.waypoint_store import WaypointStore
 from rob_box_nav_common import map_layer_status
 
@@ -91,7 +93,8 @@ def robot(monkeypatch):
         node = MagicMock()
         node.get_clock.return_value.now.return_value.nanoseconds = int(NOW * 1e9)
         node.create_client.return_value = client
-        return map_item_photo.MapItemPhotoTool(node, store, lambda: HERE, lambda: layer)
+        things = ThingMemory(ThingsStore(":memory:"), lambda *sent: None, lambda text: None)  # на обходе ничего не попадалось
+        return map_item_photo.MapItemPhotoTool(node, store, lambda: HERE, lambda: layer, things)
 
     yield build
     store.close()

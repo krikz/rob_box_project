@@ -5,10 +5,12 @@
   2. Отвечает последний обход, где вещь попалась, по одной на место. Побывал там позже и не увидел - так и скажет.
   3. Предмет карты главнее: диван - с карты. Слой карты молчит - журнал отвечает и без него.
   4. База не открылась - обход не срывается, а вопрос получает прежний ответ.
+  5. Спросили из чата - туда же снимок, где вещь видели, пока он цел; вслух - только слова.
 """
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -18,6 +20,7 @@ import pytest
 from rob_box_mcp_tools.core import seen_things
 from rob_box_mcp_tools.core.patrol import HERE
 from rob_box_mcp_tools.map_pose import MapPose
+from rob_box_mcp_tools.thing_memory import AGAIN_S, ThingMemory
 from rob_box_mcp_tools.things_store import KEEP_S, ThingsStore
 from rob_box_nav_common import map_layer_status
 
@@ -25,6 +28,8 @@ from .._ros_stubs import RosStubs
 
 _ros = RosStubs()
 with _ros:
+    from rob_box_mcp_tools.llm_adapter import TURN_CONTEXT_ARGS
+    from rob_box_mcp_tools.tools.map_item_photo import NO_PHOTO, MapItemPhotoTool
     from rob_box_mcp_tools.tools.map_items import MapItemsTool
 _ros_stubs = _ros.fixture()
 
@@ -89,16 +94,17 @@ def test_a_month_is_remembered_and_no_longer(journal):
     assert [row["name"] for row in store.seen()] == ["коробка"]
 
 
-def the_tool(store, items=(), silent=False):
-    """``map_items`` над слоем с предметами ``items``."""
-    node = MagicMock()
+def the_tool(store, items=(), silent=False, kind=MapItemsTool, sent=None):
+    """``map_items`` (или ``map_item_photo``) над слоем с предметами ``items``; что ушло в чат - в ``sent``."""
+    node, sent = MagicMock(), [] if sent is None else sent
     node.get_clock.return_value = SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=int(NOW * 1e9)))
     layer = map_layer_status.parse(map_layer_status.payload(NOW, "home", True, "", list(items), walls=()))
     waypoints = MagicMock()
     waypoints.get_active_map.return_value = {"name": "дом", "db_path": "/maps/home.db"}
     waypoints.list_waypoints.return_value = []
     pose = MapPose("ok", x=0.0, y=0.0, theta=0.0)
-    return MapItemsTool(node, waypoints, lambda: pose, lambda: None if silent else layer, store)
+    memory = ThingMemory(store, lambda chat, text, kind: sent.append((chat, kind, json.loads(text))), node.get_logger().warning)
+    return kind(node, waypoints, lambda: pose, lambda: None if silent else layer, memory)
 
 
 COUCH = {
@@ -129,3 +135,60 @@ def test_a_broken_base_changes_nothing(tmp_path):
         store.seen()
     tool = the_tool(store, [COUCH])
     assert "не отмечаю" in tool.execute(target="рюкзак").message and tool.node.get_logger().warning.called
+
+
+CHAT = "telegram:7"
+WHERE = "📸 рюкзак, «мастерская», слева у стены, 30 минут назад"
+
+
+@pytest.mark.parametrize("silent", [False, True])
+def test_the_chat_gets_the_photo_too(journal, silent):
+    sent, store = [], journal((0.5, "мастерская", [BAG, BOX]))
+    tool = the_tool(store, silent=silent, sent=sent)
+    assert tool.execute(target="рюкзак", chat=CHAT).message.startswith("Похоже, видел 30 минут назад")
+    assert sent == [(CHAT, "video", {"id": "p1", "caption": WHERE})]
+    del sent[:]
+    tool.execute(target="рюкзак")
+    tool.execute(target="зонт", chat=CHAT)
+    assert sent == [], "вслух снимка не показать, а зонт не попадался"
+
+
+def test_two_such_things_are_two_photos(journal):
+    sent, store = [], journal((1.0, "мастерская", [BAG]), (0.9, "кухня", [BLUE_BAG]))
+    the_tool(store, sent=sent).execute(target="рюкзак", chat=CHAT)
+    assert [body["id"] for _, _, body in sent] == ["p2", "p1"], "свежее первым"
+
+
+def test_show_me_my_bag(journal):
+    """«Покажи мой рюкзак»: на карте его нет, зато есть снимок с обхода."""
+    sent, store = [], journal((0.5, "мастерская", [BAG]))
+    tool = the_tool(store, kind=MapItemPhotoTool, sent=sent)
+    shown = tool.execute(target="рюкзак", chat=CHAT)
+    assert (shown.success, shown.message, shown.data["status"]) == (True, "", "done"), "снимок с подписью и есть ответ"
+    assert sent == [(CHAT, "video", {"id": "p1", "caption": WHERE})]
+    assert "не отмечаю" in tool.execute(target="зонт", chat=CHAT).message and len(sent) == 1
+
+
+def test_the_same_photo_does_not_come_twice(journal):
+    """«Где мой рюкзак? Пришли фото»: живая модель зовёт оба тула, а память у них одна."""
+    sent, clock = [], [0.0]
+    memory = ThingMemory(journal((0.5, "мастерская", [BAG])), lambda *what: sent.append(what), print, clock=lambda: clock[0])
+    photos = memory.recall("рюкзак", NOW).photos
+    for chat, later in ((CHAT, 0.0), (CHAT, 3.0), ("telegram:8", 3.0), (CHAT, AGAIN_S)):
+        clock[0] = later
+        memory.show(chat, photos)
+    assert [chat for chat, *_ in sent] == [CHAT, "telegram:8", CHAT]
+
+
+@pytest.mark.parametrize("bag, hours", [(BAG, 24 * 7), ({**BAG, "photo": ""}, 1)])
+def test_an_old_photo_is_not_promised(journal, bag, hours):
+    """Архив наблюдений помнит неделю, журнал - месяц; у снимка без номера взять нечего."""
+    sent, store = [], journal((hours, "мастерская", [bag]))
+    assert the_tool(store, sent=sent).execute(target="рюкзак", chat=CHAT).success
+    refused = the_tool(store, kind=MapItemPhotoTool, sent=sent).execute(target="рюкзак", chat=CHAT)
+    assert (refused.success, refused.error) == (False, NO_PHOTO) and refused.message.startswith("Снимка уже нет. Похоже, видел")
+    assert sent == []
+
+
+def test_the_chat_comes_from_the_turn():
+    assert TURN_CONTEXT_ARGS["map_items"] == TURN_CONTEXT_ARGS["map_item_photo"] == ("chat",), "не от модели"

@@ -1608,7 +1608,8 @@
       "signature": {
         "params": [
           "target",
-          "near"
+          "near",
+          "chat"
         ],
         "required": [
           "target"
@@ -1648,7 +1649,8 @@
       "signature": {
         "params": [
           "target",
-          "near"
+          "near",
+          "chat"
         ],
         "required": [],
         "accepts_kwargs": false

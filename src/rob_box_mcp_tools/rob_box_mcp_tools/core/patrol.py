@@ -28,6 +28,8 @@ NO_TIME = "не успел"
 FLOOR_UNSEEN = "Пол не разглядел: про воду сказать не могу."
 #: Точек на карте нет - робот осматривается там, где стоит.
 HERE = "здесь"
+#: ``DialogOutput.kind``: снимок по id наблюдения - берёт и отправляет бот (``rob_box_telegram.observe_video``).
+PHOTO_KIND = "video"
 
 
 @dataclass

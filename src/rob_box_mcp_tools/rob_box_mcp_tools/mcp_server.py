@@ -177,6 +177,7 @@ except ImportError as _exc:  # noqa: BLE001
 from .mcp_auth import RequestAuthenticator
 from .slice_authority import ToolSliceAuthority, load_default_authority
 from .ear_feed import EarFeed
+from .thing_memory import ThingMemory
 from .things_store import ThingsStore
 from .waypoint_store import WaypointStore
 from .waypoint_adapter import WaypointAdapter
@@ -937,8 +938,9 @@ class MCPServer(Node):
         self.registry.register(FaceGroupTool(self, self.map_pose_source))
         # #4369: предметы карты - что где стоит, подъехать, назвать словом человека, прислать снимок в чат;
         # ядро знает эти тулы с 0.7.244, снимок - с 0.7.255
+        remembered = ThingMemory(things, _chat_post(self), self.get_logger().warning)  # и где вещь попалась на обходе
         self.registry.register(
-            MapItemsTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source, things)
+            MapItemsTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source, remembered)
         )
         self.registry.register(
             GoToMapItemTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source)
@@ -947,7 +949,7 @@ class MCPServer(Node):
             RenameMapItemTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source)
         )
         self.registry.register(
-            MapItemPhotoTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source)
+            MapItemPhotoTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source, remembered)
         )
 
         # System tools
