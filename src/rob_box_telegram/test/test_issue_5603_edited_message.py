@@ -214,6 +214,35 @@ class TestAttachmentHandler(_HandlerCase):
         )
         react.assert_awaited_once()
 
+    def _big(self, path):
+        """Видео на 299 МБ, когда числа приложения есть; ``path`` - чем кончилось скачивание."""
+        tasks, self.context.application.create_task = [], lambda task: tasks.append(task)
+        update = _update("message", video={**_CLIP, "file_size": 299_381_699}, caption="Клод, видео")
+        with unittest.mock.patch.object(messages.big_files, "wanted", return_value=True), \
+                unittest.mock.patch.object(messages.big_files, "stash", AsyncMock(return_value=path)), \
+                unittest.mock.patch.object(messages, "_react", AsyncMock()) as react:
+            asyncio.run(messages.attachment_message_handler(update, self.context))
+            react.assert_not_awaited()  # пока не сохранено - и знака нет
+            asyncio.run(tasks[0])
+        return react, [call.kwargs["text"] for call in update.get_bot().send_message.await_args_list]
+
+    def test_big_video_comes_in_the_background_and_is_told_twice(self) -> None:
+        react, said = self._big("/tmp/tg_inbox/1_10.mp4")
+        self.assertEqual(self._logged(), [
+            "📨 [tg-in] chat_id=42 coordinator=true text=Клод, видео",
+            "📨 [tg-in] chat_id=42 coordinator=true file=/tmp/tg_inbox/1_10.mp4 text=Клод, видео",
+        ])
+        react.assert_awaited_once()
+        self.assertEqual(len(said), 1)
+        self.assertIn("299 МБ", said[0])
+
+    def test_big_video_that_broke_off_is_asked_for_again(self) -> None:
+        react, said = self._big("")
+        self.assertEqual(len(self._logged()), 1)
+        react.assert_not_awaited()
+        self.assertIn("ещё раз", said[-1])
+        self.assertNotIn("20 МБ", said[-1])
+
     def _failed(self, owners, **clip):
         update = _update("message", video={**_CLIP, **clip}, caption="Клод, видео")
         self.context.bot.get_file = AsyncMock(side_effect=TimeoutError("не для журнала"))

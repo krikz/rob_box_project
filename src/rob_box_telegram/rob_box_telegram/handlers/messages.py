@@ -21,6 +21,7 @@ from telegram.ext import ContextTypes
 
 from rob_box_dialog.address import is_coordinator_call
 
+from .. import big_files
 from ..auth import authorized, is_authorized
 from ..inbox import (
     SAVE_ATTACHMENTS_FOR,
@@ -130,26 +131,47 @@ async def edited_message_handler(update: Update, context: ContextTypes.DEFAULT_T
 @authorized
 async def attachment_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Фото, видео и документы: файл владельца сохраняется в контейнере, в лог идёт строка ``[tg-in]`` с ``file=`` и
-    цитатой реплая. Видео больше 20 МБ Telegram боту не отдаёт: строка идёт без файла, с подписью. Диалогу робота
-    вложение не уходит (картинок он не читает): это канал координатора. Поэтому и слова владельца следом за снимком —
-    сессиям: «что тут не так?»."""
+    цитатой реплая. Видео больше 20 МБ Bot API боту не отдаёт: строка идёт без файла, с подписью, а если владелец дал числа
+    приложения (``big_files``) — файл докачивается в фоне и приходит второй строкой. Диалогу робота вложение не уходит
+    (картинок он не читает): это канал координатора. Поэтому и слова владельца следом за снимком — сессиям: «что тут не так?»."""
     chat_id = update.effective_chat.id
-    file = await stash_attachment(context.bot, update.message, chat_id)
+    big = big_files.wanted(update.message, chat_id)
+    file = "" if big else await stash_attachment(context.bot, update.message, chat_id)
     caption = (update.message.caption or "").strip()
     talk = _talk(context)
     session = talk.takes(chat_id, caption, update.message) or chat_id in SAVE_ATTACHMENTS_FOR and talk.begin(chat_id)
-    log_incoming(_node(context), chat_id, caption or "[вложение]", reply_to=quote_of(update.message), file=file,
+    size = f"[вложение, {big_files.size_mb(update.message)} МБ, качаю]" if big else "[вложение]"
+    log_incoming(_node(context), chat_id, caption or size, reply_to=quote_of(update.message), file=file,
                  session=session)
+    if big:  # минуты, а не секунды: остальные сообщения идут своим чередом
+        context.application.create_task(_big_attachment(update, context, caption, session))
+        return
     # Подтверждаем именно сохранение: если дошла лишь подпись, у владельца не должно быть ложной квитанции.
     if file:
         await _react(update, session)
         return
     reason = attachment_error(update.message, chat_id)
     if reason:
-        try:
-            await update.message.reply_text(reason)
-        except Exception as exc:  # noqa: BLE001 - подпись уже в журнале, текст ошибки может содержать токен
-            logger.warning("не удалось сообщить об отказе вложения: %s", type(exc).__name__)
+        await _say(update, reason)
+
+
+async def _big_attachment(update: Update, context: ContextTypes.DEFAULT_TYPE, caption: str, session: bool) -> None:
+    """Докачать большое вложение и дать ту же строку ``[tg-in]`` ещё раз — уже с файлом."""
+    await _say(update, f"Качаю, {big_files.size_mb(update.message)} МБ. Будет на месте — отмечу сообщение.")
+    file = await big_files.stash(context.bot.token, update.message)
+    if not file:
+        await _say(update, "Не докачал: связь подвела. Пришлите его ещё раз, пожалуйста.")
+        return
+    log_incoming(_node(context), update.effective_chat.id, caption or "[вложение]", reply_to=quote_of(update.message),
+                 file=file, session=session)
+    await _react(update, session)
+
+
+async def _say(update: Update, words: str) -> None:
+    try:
+        await update.message.reply_text(words)
+    except Exception as exc:  # noqa: BLE001 - подпись уже в журнале, текст ошибки может содержать токен
+        logger.warning("не удалось ответить о вложении: %s", type(exc).__name__)
 
 
 # ─── Text messages → forward to /voice/stt/utterance ─────────────────────────
