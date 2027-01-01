@@ -1280,6 +1280,32 @@
     {
       "llm_visible": true,
       "operator_visible": false,
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "starts_music": false,
+      "execution_type": "long",
+      "event_source": "action:/navigate_to_pose",
+      "name": "go_where_pointed",
+      "description": "Поехать туда, куда человек показывает рукой. Звать, когда место не назвали, а показали: «поезжай туда», «езжай вон туда», «подъедь вон к тому», «встань там, где показываю». Сам посмотрит на руку, поймёт, на что показали - предмет, точка или место на полу, - скажет и поедет. Место названо словом или понятно из разговора - navigate_to_waypoint, go_to_map_item.",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "signature": {
+        "params": [],
+        "required": [],
+        "accepts_kwargs": false
+      },
+      "skill": [
+        "navigation"
+      ]
+    },
+    {
+      "llm_visible": true,
+      "operator_visible": false,
       "read_only": true,
       "destructive": false,
       "idempotent": false,

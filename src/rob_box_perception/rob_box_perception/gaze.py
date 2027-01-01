@@ -437,13 +437,14 @@ class OakDSource:
             depth_enabled: подписываться ли на depth + camera_info.
                 False → все кадры с ``depth_status=no_depth_stream``.
             depth_sync_tolerance_sec: допуск |stamp_rgb − stamp_depth|.
-            info_enabled: параметры камеры в ``Frame.intrinsics`` и без глубины
-                (позе человека нужны углы, а не метры — #7602).
+            info_enabled: параметры камеры в ``Frame.intrinsics`` и тогда,
+                когда глубины нет (позе человека хватает и углов — #7602).
         """
         self._node = node
         self._latest: Optional[Frame] = None
         self._stopped = False
         self._depth_enabled = bool(depth_enabled)
+        self._info_enabled = bool(info_enabled)
         self._depth_sync_tolerance_sec = float(depth_sync_tolerance_sec)
         self._depth_buffer: Any = collections.deque(maxlen=self._DEPTH_QUEUE)
         self._camera_info: Optional[Tuple[float, float, float, float, int, int]] = None
@@ -501,7 +502,7 @@ class OakDSource:
         if not self._depth_enabled:
             return dataclasses.replace(frame, intrinsics=info[:4] if fits else None)
         depth_mm = None
-        intrinsics = None
+        intrinsics = info[:4] if fits and self._info_enabled else None
         depth_msg, _dt = select_nearest_by_stamp(
             self._depth_buffer, frame.stamp, self._depth_sync_tolerance_sec,
         )

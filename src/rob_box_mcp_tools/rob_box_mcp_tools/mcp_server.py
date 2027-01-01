@@ -79,6 +79,7 @@ from .tools import (
     PatrolTool,
     ReadTextTool,
     FindSoundTool,
+    GoWherePointedTool,
     HearAroundTool,
     CountSquatsTool,
     FollowObjectTool,
@@ -938,6 +939,10 @@ class MCPServer(Node):
         self.registry.register(FollowObjectTool(self, self.map_pose_source))
         # #6270: повернуться к людям рядом (гид); ядро знает тул с 0.7.169
         self.registry.register(FaceGroupTool(self, self.map_pose_source))
+        # «поезжай туда» - и рука (#7602): предмет, точка или место на полу, на которые показали; ядро знает тул с 0.7.401
+        self.registry.register(
+            GoWherePointedTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source, _speech_teller(self))
+        )
         # #4369: предметы карты - что где стоит, подъехать, назвать словом человека, прислать снимок в чат;
         # ядро знает эти тулы с 0.7.244, снимок - с 0.7.255
         remembered = ThingMemory(things, _chat_post(self), self.get_logger().warning)  # и где вещь попалась на обходе
