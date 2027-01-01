@@ -74,6 +74,10 @@ class _FakeServer:
         """Снимок с камеры уходит в чат сам (``_chat_post``); куда именно - дело его теста."""
         return object()
 
+    def create_subscription(self, *_args, **_kwargs):
+        """Ухо робота слушают два тула одной подпиской (``ear_feed``)."""
+        return object()
+
     def _register_gen_library_tools(self):
         self.gen_library_registered = True
 

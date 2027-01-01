@@ -1,4 +1,4 @@
-"""costmap_probe.py - глобальный костмап Nav2 по запросу: корпус робота и цена мест (#4369).
+"""costmap_probe.py - глобальный костмап Nav2 по запросу: корпус робота, цена мест (#4369), весь план (#7608).
 
 Сам костмап - тема на сотни килобайт; чтобы узнать цену сотни мест, хватает одного вызова сервиса.
 """
@@ -8,10 +8,14 @@ from __future__ import annotations
 import threading
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+import numpy as np
+
 from .base import wait_future
 from .core.map_item_approach import Body, body_of
+from .core.sound_floor import CostGrid
 
 COSTS_SRV = "/global_costmap/get_cost_global_costmap"
+GRID_SRV = "/global_costmap/get_costmap"
 PARAMETERS_SRV = "/global_costmap/global_costmap/get_parameters"
 #: Из чего складывается корпус - в порядке аргументов ``body_of``.
 _BODY_PARAMETERS = (
@@ -66,6 +70,17 @@ class CostmapProbe:
         if response is None or len(response.costs) != len(points):
             return None
         return list(response.costs)
+
+    def whole(self, frame_id: str) -> Optional[CostGrid]:
+        """Костмап целиком: когда мест нужны тысячи."""
+        from nav2_msgs.srv import GetCostmap  # noqa: PLC0415
+
+        response = self._ask(GetCostmap, GRID_SRV, GetCostmap.Request())
+        if response is None or response.map.header.frame_id != frame_id:
+            return None
+        meta = response.map.metadata
+        rows = np.frombuffer(response.map.data, np.uint8).reshape(meta.size_y, meta.size_x)
+        return CostGrid((meta.origin.position.x, meta.origin.position.y), float(meta.resolution), rows.T)
 
     def _ask(self, service: Any, name: str, request: Any) -> Optional[Any]:
         """Ответ сервиса; не поднялся, не успел или отказал - ``None``, а почему - в журнале."""

@@ -6,10 +6,12 @@
   3. Клиент у сервиса один на всю жизнь узла.
   4. Сервис не поднялся, не ответил или отказал - ``None`` и строка в журнале, а не падение тула. Ответил не всё -
      тоже ``None``.
+  5. Костмап целиком - таблица ``[x, y]`` со своим началом; он в другом кадре - ``None`` (#7608).
 """
 
 from __future__ import annotations
 
+import array
 import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -153,6 +155,19 @@ def test_silent_costmap_is_none_and_the_log_says_why(nav2, why, monkeypatch):
         f"/global_costmap/global_costmap/get_parameters: {why}",
         f"/global_costmap/get_cost_global_costmap: {why}",
     ]
+
+
+def test_the_whole_costmap_is_a_table_by_x_and_y(monkeypatch):
+    monkeypatch.setitem(sys.modules, "nav2_msgs.srv", SimpleNamespace(GetCostmap=SimpleNamespace(Request=object)))
+    meta = SimpleNamespace(
+        size_x=3, size_y=2, resolution=0.05, origin=SimpleNamespace(position=SimpleNamespace(x=-1.5, y=2.0))
+    )
+    rows = array.array("B", [0, 10, 253, 254, 255, 7])
+    nav2 = Nav2(SimpleNamespace(map=SimpleNamespace(header=SimpleNamespace(frame_id="map"), metadata=meta, data=rows)))
+    grid = costmap_probe.CostmapProbe(nav2).whole("map")
+    assert (grid.low, grid.cell_m, grid.costs.tolist()) == ((-1.5, 2.0), 0.05, [[0, 254], [10, 255], [253, 7]])
+    assert nav2.clients[0][1] == "/global_costmap/get_costmap"
+    assert costmap_probe.CostmapProbe(nav2).whole("odom") is None
 
 
 def test_incomplete_answer_is_no_answer():

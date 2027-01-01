@@ -24,6 +24,7 @@ from ..test_board_turn import beam
 
 _ros = RosStubs()
 with _ros:
+    from rob_box_mcp_tools.ear_feed import EarFeed
     from rob_box_mcp_tools.tools import hear_around as tool_module
 _ros_stubs = _ros.fixture()
 
@@ -54,15 +55,19 @@ def test_what_is_heard_is_told_in_words(heard, turn, said):
 
 
 def the_tool(turn=LEFT_BOARD, now=NOW):
-    return tool_module.HearAroundTool(MagicMock(), turn=lambda: turn, clock=lambda: now)
+    """Тул и его ухо."""
+    node = MagicMock()
+    node.count_publishers.return_value = 1
+    ear = EarFeed(node)
+    return tool_module.HearAroundTool(node, ear, turn=lambda: turn, clock=lambda: now), ear
 
 
 def test_the_question_itself_is_not_a_sound_around(monkeypatch):
     """Отрезок, который начался до вопроса, не годится: в нём человек спрашивает."""
     monkeypatch.setattr(tool_module, "WAIT_S", 5.0)
-    tool = the_tool()
-    tool.on_heard(heard_status.payload(status(ended=NOW + 2.0, sounds=("clap",))))
-    later = threading.Timer(0.1, tool.on_heard, [heard_status.payload(status(angles=beam(0.0), sounds=("water",)))])
+    tool, ear = the_tool()
+    ear.on_heard(heard_status.payload(status(ended=NOW + 2.0, sounds=("clap",))))
+    later = threading.Timer(0.1, ear.on_heard, [heard_status.payload(status(angles=beam(0.0), sounds=("water",)))])
     later.start()
     result = tool.execute()
     assert result.success and result.message == "Слышу: вода, слева, негромко"
@@ -71,9 +76,9 @@ def test_the_question_itself_is_not_a_sound_around(monkeypatch):
 
 def test_no_ear_and_own_voice_are_told_apart(monkeypatch):
     monkeypatch.setattr(tool_module, "WAIT_S", 0.05)
-    tool = the_tool()
-    tool.on_heard("не JSON")
-    tool.on_heard(heard_status.payload(status(ended=NOW - 10.0)))
+    tool, ear = the_tool()
+    ear.on_heard("не JSON")
+    ear.on_heard(heard_status.payload(status(ended=NOW - 10.0)))
     assert tool.execute().data["reason"] == tool_module.NOT_HEARD, "отрезка после вопроса не дождались"
     monkeypatch.setattr(tool_module, "WAIT_S", 60.0)
     tool.node.count_publishers.return_value = 0

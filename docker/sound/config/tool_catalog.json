@@ -791,6 +791,59 @@
       "destructive": true,
       "idempotent": false,
       "starts_music": false,
+      "execution_type": "long",
+      "event_source": "action:/navigate_to_pose",
+      "name": "find_sound",
+      "description": "Найти, где источник звука - пищит, капает, гудит, стучит, - и подъехать к нему. Звать на «найди, где пищит», «поищи, где капает», «что-то гудит - съезди найди». Робот прислушивается, сам отъезжает в несколько мест, прислушивается ещё, подъезжает и говорит, где нашёл. Идёт минуты, всё это время молчит. Просто сказать, откуда звук, никуда не уезжая, - hear_around; найти человека - find_person.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "sound": {
+            "type": "string",
+            "description": "Что ищем: пищит - «писк», капает, течёт - «вода», гудит - «гул». Не сказали или нет в списке - не заполняй.",
+            "enum": [
+              "писк",
+              "вода",
+              "стук",
+              "гул",
+              "звонок",
+              "телефон",
+              "сирена",
+              "лай",
+              "кошка",
+              "плач",
+              "крик",
+              "кашель",
+              "храп",
+              "пылесос",
+              "стекло",
+              "хлопки",
+              "салют"
+            ],
+            "default": ""
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "signature": {
+        "params": [
+          "sound"
+        ],
+        "required": [],
+        "accepts_kwargs": false
+      },
+      "skill": [
+        "navigation"
+      ]
+    },
+    {
+      "llm_visible": true,
+      "operator_visible": false,
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "starts_music": false,
       "execution_type": "medium",
       "event_source": "srv:/rtabmap/rtabmap/set_mode_localization",
       "name": "finish_mapping",

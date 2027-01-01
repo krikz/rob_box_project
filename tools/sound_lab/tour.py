@@ -10,7 +10,7 @@ import math
 
 import numpy as np
 import torch
-from robot_modules import direction, place
+from robot_modules import CELL_M, Floor, direction, place
 from rooms import hear, scene_of
 from sounds import KINDS, SAMPLES, Speech, robot_itself, sound_of
 
@@ -41,7 +41,7 @@ def listen(kind: str, chance: np.random.Generator, generator, speech: Speech):
 
 def search(scene, board: float, stops: list) -> list:
     """Промах, кружок и «нашёл» после каждой остановки."""
-    finder = place.SoundPlace((0.0, 0.0), tuple(scene.size[:2]))
+    finder = place.SoundPlace(Floor((0.0, 0.0), np.ones([math.ceil(side / CELL_M) for side in scene.size[:2]], bool)))
     at, left, out = 0, set(range(len(stops))), []
     while left and len(out) < STOPS:
         left.discard(at)
@@ -51,7 +51,7 @@ def search(scene, board: float, stops: list) -> list:
         out.append((math.dist((found.x, found.y), scene.source[:2]), found.radius_m, found.found))
         near = [n for n in left if 0.6 < math.dist((stops[n].x, stops[n].y), (here.x, here.y)) < 2.6] or list(left)
         if near:
-            at = near[finder.next_stop((here.x, here.y), [(stops[n].x, stops[n].y) for n in near])]
+            at = near[finder.next_stops((here.x, here.y), [(stops[n].x, stops[n].y) for n in near])[0]]
     return out
 
 

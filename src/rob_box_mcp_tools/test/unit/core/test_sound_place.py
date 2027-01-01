@@ -7,11 +7,16 @@ import math
 import numpy as np
 import pytest
 
-from rob_box_perception.sound_place import SoundPlace, Stop, board_yaw
+from rob_box_mcp_tools.core.sound_floor import CELL_M, Floor
+from rob_box_mcp_tools.core.sound_place import SoundPlace, Stop, board_yaw
+
+from .test_sound_floor import BODY, grid_of
 
 LOW, HIGH = (0.0, 0.0), (6.0, 4.5)
 SOURCE = (4.6, 0.8)
 PARTS = 180
+#: Комната без стен и мебели: отовсюду видно всё.
+ROOM = Floor(LOW, np.ones([round(side / CELL_M) for side in HIGH], bool))
 
 
 def heard(stop, source=SOURCE, yaw=0.0, wide_deg=4.0, lie_deg=0.0):
@@ -23,14 +28,14 @@ def heard(stop, source=SOURCE, yaw=0.0, wide_deg=4.0, lie_deg=0.0):
 
 
 def test_one_stop_knows_the_side_but_not_the_place():
-    search = SoundPlace(LOW, HIGH)
+    search = SoundPlace(ROOM)
     search.add(heard((1.0, 1.0)))
     assert not search.place().found
     assert search.place().radius_m > 1.0
 
 
 def test_two_stops_meet_at_the_source():
-    search = SoundPlace(LOW, HIGH)
+    search = SoundPlace(ROOM)
     for stop in ((1.0, 1.0), (4.0, 3.8)):
         search.add(heard(stop, yaw=0.7))
     place = search.place()
@@ -39,34 +44,60 @@ def test_two_stops_meet_at_the_source():
 
 
 def test_an_echo_from_the_wall_does_not_move_the_place():
-    search = SoundPlace(LOW, HIGH)
+    search = SoundPlace(ROOM)
     for stop, lie in (((1.0, 1.0), 0.0), ((4.0, 3.8), 0.0), ((2.0, 3.0), 110.0), ((3.0, 0.6), 0.0)):
         search.add(heard(stop, lie_deg=lie))
     place = search.place()
     assert math.dist((place.x, place.y), SOURCE) < 0.25
 
 
+def test_an_ear_that_is_sure_and_wrong_does_not_close_the_place():
+    """Уверенный ответ уха - нули на остальных углах: один обман не должен вычеркнуть источник навсегда."""
+    search = SoundPlace(ROOM)
+    for stop, lie in (((1.0, 1.0), 0.0), ((2.0, 3.0), 110.0), ((4.0, 3.8), 0.0), ((3.0, 0.6), 0.0)):
+        told = heard(stop, lie_deg=lie)
+        search.add(Stop(told.x, told.y, told.yaw, np.where(told.angles > 0.01, told.angles, 0.0)))
+    place = search.place()
+    assert math.dist((place.x, place.y), SOURCE) < 0.25
+
+
 def test_the_next_stop_looks_at_the_guesses_from_the_side():
     """После первого угла все догадки лежат на одном луче: отъезжать надо вбок от него, а не вдоль."""
-    search = SoundPlace(LOW, HIGH)
+    search = SoundPlace(ROOM)
     here = (1.0, 0.8)
     search.add(heard(here))
-    along, aside = (2.5, 0.8), (3.5, 2.6)
-    assert search.next_stop(here, [along, aside]) == 1
-    assert search.worth(*aside) > search.worth(*along)
-    with pytest.raises(ValueError, match="некуда"):
-        search.next_stop(here, [])
+    assert search.next_stops(here, [(2.5, 0.8), (3.5, 2.6)]) == [1, 0]
+    assert search.next_stops(here, []) == []
 
 
-def test_the_source_is_looked_for_only_where_it_can_be():
-    free = np.ones((60, 45), bool)
-    free[:, :20] = False
-    search = SoundPlace(LOW, HIGH, allowed=free)
-    for stop in ((1.0, 1.0), (4.0, 3.8)):
-        search.add(heard(stop))
-    assert search.place().y > 2.0
-    with pytest.raises(ValueError, match="сетка"):
-        SoundPlace(LOW, HIGH, allowed=np.ones((3, 3), bool))
+def test_a_sound_from_the_next_room_is_not_found_at_the_door():
+    """Из этой комнаты звук соседней слышен от двери. Точка на двери не сходится: надо ехать туда."""
+    floor = Floor.around(grid_of(), (2.5, 2.5), BODY)
+    door, source = (4.75, 2.9), (7.6, 4.2)
+    search = SoundPlace(floor)
+    here = (3.5, 1.2)
+    for stop in ((1.5, 1.5), here):
+        search.add(heard(stop, source=door))
+    assert not search.place().found and search.place().radius_m > 1.0
+    best = floor.spots[search.next_stops(here, floor.spots)[0]]
+    assert best[0] > 4.5, "дверь и всё, что за ней"
+    for stop in ((6.5, 1.5), (6.0, 3.8), (8.5, 2.0)):
+        search.add(heard(stop, source=source))
+    place = search.place()
+    assert place.found and math.dist((place.x, place.y), source) < 0.3
+
+
+def test_a_place_with_no_way_to_it_is_not_offered():
+    shut = Floor.around(grid_of("""
+        ##########
+        #...#....#
+        #...#....#
+        #...#....#
+        ##########
+    """), (1.2, 1.2), BODY)
+    search = SoundPlace(shut)
+    search.add(heard((1.2, 1.2), source=(3.5, 1.2)))
+    assert [shut.spots[number][0] < 2.0 for number in search.next_stops((1.2, 1.2), shut.spots)].count(False) == 0
 
 
 def test_the_robot_finds_out_itself_how_its_microphones_are_turned():
