@@ -21,6 +21,7 @@ non-blocking: источник берёт сообщение, уже лежащ�
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
 pytest.importorskip('rclpy')
@@ -31,11 +32,12 @@ from rob_box_perception.vision_hailo_node import VisionHailoNode  # noqa: E402
 # ---------- fakes ---------------------------------------------------------
 
 class _FakeFrame:
-    """Минимальный заменитель gaze.Frame (нужны только frame_id/stamp)."""
+    """Минимальный заменитель gaze.Frame."""
 
     def __init__(self, frame_id: str = 'cam', stamp: float = 1.5) -> None:
         self.frame_id = frame_id
         self.stamp = stamp
+        self.rgb = np.zeros((8, 8, 3), np.uint8)
 
 
 class _FakeGaze:

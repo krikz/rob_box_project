@@ -40,6 +40,10 @@
 По нему «иди за мной» не путает человека с чужими, когда он скрылся за углом. Считает, только пока слушают
 `/perception/people_looks`; лица там нет, и на диск ничего не пишется.
 
+В темноте — средняя яркость кадра ниже 0,12 белого — узел лиц ищет их на осветлённом кадре, а человеку
+`vision_hailo_node` верит с уверенности 0,35 вместо 0,5: `night_sight.py`, включает `NIGHT_SIGHT=true`, пока выключено
+([замер][night]).
+
 ### 2.2. Дорога до модели одна
 
 `vision_hailo_node` и `vision_face_node` → `/vision/hailo/events` → `context_aggregator_node` → `PerceptionEvent`, поле
@@ -103,6 +107,8 @@
 - **Распознавание речи и звуки:** не понадобились; речь уходит в облако, запасная — на процессоре Sound Pi. Жесты здесь
   стояли тоже; с 31.12.2026 их даёт поза, §2.1.
 - **Пробуждение по взгляду:** робота зовут по имени, зрение в это не лезет.
+- **Осветление ночных кадров, `zero_dce`:** лицо после него находится не лучше, чем после простой гаммы на процессоре, а
+  человек — хуже, чем на кадре как есть ([замер][night]).
 
 [0099]: 0099-vision-hailo-binding-install-strategy.md
 [0104]: 0104-perception-gaze-seam.md
@@ -114,4 +120,5 @@
 [0169]: 0169-semantic-map-layer-static-objects.md
 [7602]: https://github.com/krikz/rob_box_project/issues/7602
 [7610]: https://github.com/krikz/rob_box_project/issues/7610
+[night]: ../research/2027-01-01-night-sight.md
 [old]: https://github.com/krikz/rob_box_project/blob/2c509803c146fd63fec2be1ad02d6b3ac953cce2/docs/adr/0089-ai-hat-plus-deployment.md

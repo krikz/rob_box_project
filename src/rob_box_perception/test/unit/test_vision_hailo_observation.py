@@ -320,6 +320,18 @@ def test_tick_uses_same_frame_for_infer_and_observation(msgs):
     assert obs.distance_m == pytest.approx(3.0)
 
 
+@pytest.mark.parametrize('level, night_sight, told', [(5, True, 1), (5, False, 0), (120, True, 0)],
+                         ids=['темно', 'темно, но выключено', 'светло'])
+def test_in_the_dark_an_unsure_person_is_told_about(msgs, level, night_sight, told):
+    """#7610: в темноте детектор не уверен и в настоящих людях; выключатель и яркость узел смотрит на каждом кадре."""
+    frame = _frame()
+    frame.rgb[:] = level
+    node = _bare_node(loader=_FakeLoader([_event(confidence=0.4)]), frame=frame)
+    node._night_sight = night_sight
+    node._tick()
+    assert len(node._observation_publisher.published) == told
+
+
 def test_looks_are_taken_on_the_frame_and_the_boxes_of_the_observations(msgs):
     """#7610: у вида человека те же штамп и рамка, что у наблюдения, - по ним «иди за мной» их и сводит."""
     asked = []
