@@ -10,6 +10,7 @@
   4. До старта - те же отказы, что у подъезда (руль, имя, никого в кадре).
   5. Скрылся за углом (#7023) - тул ищет его по лидару: цели погони - в ту же тему, сколько каких - в данных исхода.
      Первая цель - тоже по лидару: не в стену и не в стол перед человеком.
+  6. Зрение говорит, во что люди одеты (#7610), - тул слушает это ещё до поисков человека и узнаёт его и по одежде.
 """
 
 import importlib.util
@@ -27,6 +28,8 @@ from rob_box_mcp_tools import map_pose as mp
 from rob_box_mcp_tools.core import action_outcome as ao
 from rob_box_mcp_tools.core import approach as ap
 from rob_box_mcp_tools.core import follow as fl
+from rob_box_mcp_tools.core.person_look import Look
+from rob_box_nav_common import people_looks
 from rob_box_nav_common.tf_lookup import RigidTransform
 
 _PKG = Path(__file__).resolve().parents[2] / "rob_box_mcp_tools"
@@ -378,6 +381,85 @@ def test_an_old_scan_is_no_scan(follow, monkeypatch):
     for now, fresh in ((50.0 + follow.follow.SCAN_MAX_AGE_S, True), (50.1 + follow.follow.SCAN_MAX_AGE_S, False)):
         monkeypatch.setattr(follow.follow, "time", types.SimpleNamespace(monotonic=lambda: now))
         assert (feed.scan() is not None) is fresh
+
+
+@pytest.fixture
+def feed_of(follow, monkeypatch):
+    """Настоящий ``FollowFeed`` на узле, который запоминает подписки: ``тема -> обратный вызов``."""
+    for name in ("rclpy.qos", "rob_box_perception_msgs", "sensor_msgs"):
+        monkeypatch.setitem(sys.modules, name, MagicMock())
+        monkeypatch.setitem(sys.modules, f"{name}.msg", MagicMock())
+    monkeypatch.setattr(follow.follow, "OnDemandTf", MagicMock())
+
+    def make(**options):
+        heard, node = {}, MagicMock()
+        node.create_subscription = lambda _kind, topic, callback, _qos: heard.setdefault(topic, callback)
+        return follow.follow.FollowFeed(node, **options), heard
+
+    return make
+
+
+@pytest.mark.unit
+def test_the_feed_dresses_the_person_it_has_seen(follow, feed_of):
+    """#7610: вид человека - из своей темы, к наблюдению того же кадра и той же рамки."""
+    feed, heard = feed_of()
+    seen = types.SimpleNamespace(
+        header=types.SimpleNamespace(stamp=types.SimpleNamespace(sec=100, nanosec=250_000_000), frame_id="cam"),
+        class_name="person", source="oak_d", confidence=0.9, candidate_id="",
+        bbox_cx_px=640.0, bbox_cy_px=360.0, bbox_w_px=120.0, bbox_h_px=400.0, image_width=1280, image_height=720,
+        position_base_link=None, base_link_status="no_position", position_map=None, map_status="no_position",
+    )
+    look = people_looks.payload(100.25, [people_looks.PersonLook((640.0, 360.0, 120.0, 400.0), (3.0, 4.0))])
+    heard[people_looks.TOPIC](types.SimpleNamespace(data=look))
+    heard[people_looks.TOPIC](types.SimpleNamespace(data="не то"))
+    heard[follow.approach.OBSERVATIONS_TOPIC](seen)
+    (sighting,) = feed.drain()
+    assert sighting.look.numbers == pytest.approx((0.6, 0.8), abs=0.01)
+    assert (feed.counts["observations"], feed.counts["looks"], feed.counts["callback_errors"]) == (1, 1, 1)
+
+
+@pytest.mark.unit
+def test_whoever_does_not_follow_a_person_does_not_ask_how_people_are_dressed(feed_of):
+    _feed, heard = feed_of(looks=False)
+    assert people_looks.TOPIC not in heard and len(heard) == 2
+
+
+@pytest.mark.unit
+def test_the_robot_listens_before_it_looks_for_the_person(follow, monkeypatch):
+    """#7610: первый вид человека зрение посчитает не сразу - слушать надо, пока робот его ещё ищет."""
+    order, feed = [], _Feed([])
+    tool, _publisher, _clock = _tool(follow, feed, monkeypatch=monkeypatch)
+    tool._open_feed = lambda: order.append("слушает") or feed
+    look_for = tool._sensors.observations
+    tool._sensors.observations = lambda seconds: order.append("ищет") or look_for(seconds)
+    tool.execute()
+    assert order == ["слушает", "ищет"] and feed.closed
+
+    empty = _Feed([])
+    tool, _publisher, _clock = _tool(follow, empty, monkeypatch=monkeypatch)
+    tool._sensors = _Sensors([])
+    res = tool.execute()
+    assert res.data[kn.NAV_OUTCOME_FIELD] == kn.APPROACH_NO_PERSON and empty.closed, "никого - и слушать незачем"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "his, others, aside",
+    [(Look((1.0, 0.0)), Look((0.2, 0.98)), True), (None, None, False)],
+    ids=["dressed", "nobody_knows"],
+)
+def test_of_two_people_the_robot_follows_the_one_dressed_as_he_was(follow, monkeypatch, his, others, aside):
+    """#7610: он отошёл в сторону, а на его дорогу встал чужой. Без одежды робот поехал бы к чужому."""
+    frames = [[_sighting(2.5, 0.0, stamp=100.0 + i, look=his)] for i in range(4)] + [
+        [_sighting(3.0, 0.0, stamp=106.0 + i, look=others), _sighting(3.0, 2.0, stamp=106.0 + i, look=his)]
+        for i in range(4)
+    ]
+    feed = _Feed(frames)
+    tool, publisher, _clock = _tool(follow, feed, monkeypatch=monkeypatch)
+    feed.on_drain = lambda n: tool.nav_client.handle.finish(ao.GOAL_STATUS_CANCELED) if n == len(frames) else None
+    res = tool.execute()
+    assert res.success and (publisher.goals[-1][1] > 0.5) is aside
+    assert res.data["follow_counts"]["dressed"] == (12 if aside else 0)
 
 
 @pytest.mark.unit

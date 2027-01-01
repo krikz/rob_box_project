@@ -40,6 +40,12 @@ DEPTH_ENABLED="${DEPTH_ENABLED:-true}"
 DEPTH_SYNC_TOLERANCE_SEC="${DEPTH_SYNC_TOLERANCE_SEC:-0.15}"
 # ADR-0130 §7 этап 1: точка наблюдения в base_link / map через tf2.
 TF_ENABLED="${TF_ENABLED:-true}"
+# Поза людей (#7602): второй процесс в этом контейнере, включает hailo_models.yaml.
+POSE_ENABLED="${POSE_ENABLED:-false}"
+POSE_HEF_PATH="${POSE_HEF_PATH:-}"
+# Вид людей (#7610): во что одеты, числами, — считает сам vision_hailo; включает hailo_models.yaml.
+PERSON_LOOK_ENABLED="${PERSON_LOOK_ENABLED:-false}"
+PERSON_LOOK_HEF_PATH="${PERSON_LOOK_HEF_PATH:-}"
 HAILO_MODELS_YAML="${HAILO_MODELS_YAML:-/config/hailo_models.yaml}"
 
 # ---------- source ROS workspace ----------
@@ -86,7 +92,9 @@ for key in ('hailo_enabled', 'hef_path', 'stub_period_sec',
             'gaze_source', 'first_frame_timeout_sec',
             # ADR-0138: Observation + глубина OAK-D.
             'observation_topic', 'depth_enabled', 'depth_sync_tolerance_sec',
-            'tf_enabled'):
+            'tf_enabled',
+            'pose_enabled', 'pose_hef_path',
+            'person_look_enabled', 'person_look_hef_path'):
     if key not in node:
         continue
     env_name = key.upper()
@@ -110,6 +118,8 @@ echo "[start_vision_hailo] config: HAILO_ENABLED=${HAILO_ENABLED} HEF_PATH=${HEF
 echo "[start_vision_hailo] topics: input=${INPUT_TOPIC} output=${OUTPUT_TOPIC} observations=${OBSERVATION_TOPIC}"
 echo "[start_vision_hailo] depth: enabled=${DEPTH_ENABLED} sync_tolerance=${DEPTH_SYNC_TOLERANCE_SEC}s"
 echo "[start_vision_hailo] confidence_threshold=${CONFIDENCE_THRESHOLD} stub_period=${STUB_PERIOD_SEC}"
+echo "[start_vision_hailo] pose: enabled=${POSE_ENABLED} hef=${POSE_HEF_PATH:-<none>}"
+echo "[start_vision_hailo] person look: enabled=${PERSON_LOOK_ENABLED} hef=${PERSON_LOOK_HEF_PATH:-<none>}"
 
 # ---------- capability-honest mode check (ADR-0018) ----------
 # HAILO_ENABLED=true, но HEF_PATH пуст / нет numpy, cv2, hailo_platform — узел
@@ -150,7 +160,7 @@ fi
 # кадре. Удаляем только файлы своей модели — см. hailo_shm_reap.py.
 if [ "${HAILO_ENABLED}" = "true" ] && [ -n "${HEF_PATH}" ]; then
     python3 "$(dirname "${BASH_SOURCE[0]}")/hailo_shm_reap.py" \
-        --tag "[start_vision_hailo]" "${HEF_PATH}" || true
+        --tag "[start_vision_hailo]" "${HEF_PATH}" "${POSE_HEF_PATH}" "${PERSON_LOOK_HEF_PATH}" || true
 fi
 
 # ---------- launch ROS 2 node (ADR-0110) ----------
@@ -192,8 +202,15 @@ LAUNCH_ARGS=(
     # default остаётся 'true' — он предназначен для CI/smoke без ROS/железа
     # (тест ros2 launch без реального источника кадра), сюда НЕ трогать.
     publish_when_no_input:=false
+    pose_enabled:=${POSE_ENABLED}
 )
 if [ -n "${HEF_PATH}" ]; then
     LAUNCH_ARGS+=( hef_path:=${HEF_PATH} )
+fi
+if [ -n "${POSE_HEF_PATH}" ]; then
+    LAUNCH_ARGS+=( pose_hef_path:=${POSE_HEF_PATH} )
+fi
+if [ "${PERSON_LOOK_ENABLED}" = "true" ] && [ -n "${PERSON_LOOK_HEF_PATH}" ]; then
+    LAUNCH_ARGS+=( person_look_hef_path:=${PERSON_LOOK_HEF_PATH} )
 fi
 exec ros2 launch "${LAUNCH_ARGS[@]}"

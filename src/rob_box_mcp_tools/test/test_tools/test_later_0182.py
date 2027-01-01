@@ -19,6 +19,7 @@ from rob_box_dialog.later import Later, heard
 from rob_box_dialog.later_deed import LocalClock
 from rob_box_dialog.later_wait import Seen
 from rob_box_dialog_host import later_registry, later_turns, meet_watch, people_registry
+from rob_box_nav_common import people_pose
 
 _PKG = Path(__file__).resolve().parents[2] / "rob_box_mcp_tools"
 KETTLE = {"do": "remind", "when": "через 10 минут", "what": "выключить чайник"}
@@ -45,13 +46,20 @@ class _Node:
     """Узел ``mcp_server``: по издателю на тему; ``heard`` - колбэки подписок."""
 
     def __init__(self):
-        self.topics, self.heard = {}, {}
+        self.topics, self.heard, self.published = {}, {}, set()
 
     def create_publisher(self, _type, topic, _qos):
         return self.topics.setdefault(topic, _Topic())
 
     def create_subscription(self, _type, topic, callback, _qos):
         self.heard[topic] = lambda data: callback(types.SimpleNamespace(data=data))
+        return topic
+
+    def destroy_subscription(self, topic):
+        del self.heard[topic]
+
+    def count_publishers(self, topic):
+        return int(topic in self.published)
 
     def get_logger(self):
         return MagicMock()
@@ -206,6 +214,42 @@ def test_the_plug_is_watched_by_the_tool_itself(module):
     wait(5)
     [due] = [heard(line) for line in events.sent]
     assert (due.text, due.met, due.here) == ("поезжай в столовую", "*unplugged", "Провод отключили.")
+
+
+@pytest.mark.unit
+def test_the_bark_is_waited_for_only_while_the_ear_is_on(module):
+    """«Когда залает собака, скажи»: ухо выключено - честный отказ, а не обещание, которого робот не сдержит."""
+    node, on = _Node(), [False]
+    tool = module.LaterTool(node, hears=lambda: on[0])
+    tool.listen()
+    bark = {"do": "remind", "when": "когда залает собака", "what": "сказать", "chat": "telegram:7"}
+    reply = tool.execute(**bark)
+    assert (reply.success, reply.error) == (False, "later_deaf") and reply.message.startswith("Звуков я сейчас не различаю")
+    on[0] = True
+    assert tool.execute(**bark).message == "Когда залает собака, напишу сюда."
+    node.heard[meet_watch.TOPIC](Seen("*bark", (), 600.0, 0.0).wire())
+    [due] = [heard(line) for line in node.topics[later_turns.TOPIC].sent]
+    assert (due.chat, due.say) == ("telegram:7", "Слышу лай. Сообщаю, как просили.")
+
+
+@pytest.mark.unit
+def test_the_raised_hand_is_waited_for_only_while_the_pose_is_on(module):
+    """«Когда подниму руку, подъезжай» (#7602): на людей тул смотрит сам и только пока такое дело есть."""
+    node = _Node()
+    tool = module.LaterTool(node)
+    tool.listen()
+    come = {"do": "act", "when": "когда подниму руку", "what": "подъедь ко мне", "promise": "подъеду к тебе"}
+    reply = tool.execute(**come)
+    assert (reply.success, reply.error) == (False, "later_blind") and reply.message.startswith("Рук я сейчас не различаю")
+    node.published.add(people_pose.TOPIC)
+    assert tool.execute(**come).message.startswith("Когда поднимешь руку выше головы, подъеду к тебе.")
+    tool.tick()
+    assert people_pose.TOPIC in node.heard
+    node.heard[meet_watch.TOPIC](Seen("*hand_up", (), 600.0, 0.0, place=0.4).wire())
+    [due] = [heard(line) for line in node.topics[later_turns.TOPIC].sent]
+    assert (due.text, due.here) == ("подъедь ко мне", "Вижу поднятую руку.")
+    tool.tick()
+    assert people_pose.TOPIC not in node.heard, "дождался - больше не смотрит"
 
 
 @pytest.mark.unit

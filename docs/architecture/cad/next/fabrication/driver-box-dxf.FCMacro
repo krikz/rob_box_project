@@ -2,7 +2,7 @@
 #
 # Открыть модель и запустить этот макрос. Он перепишет рядом с собой:
 #   cut/16-gland-plate-2mm-x4.dxf — пластина, на которой сидит ввод кабеля мотора;
-#   drill/07…10-driver-box-….dxf  — что сверлить в покупной коробке: дно, оба торца, верх, крышка.
+#   drill/01…04-driver-box-….dxf  — что сверлить в покупной коробке: дно, оба торца, верх, крышка.
 # Слои те же, что у next-dxf.FCMacro: OLD — как продают, DRILL — наше. Начало координат — левый нижний угол, 1:1.
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
@@ -56,16 +56,16 @@ def main(document, folder):
     top_wall = (size("case_h") - size("in_h")) / 2
     made = {
         "cut/16-gland-plate-2mm-x4": tools.flat_part(shape("GlandPlate"), "справа"),
-        "drill/07-driver-box-bottom": tools.old_part(case, case_sold, "сзади", 2.3),  # глубже скругления у дна
-        "drill/08-driver-box-end-x2": wall_holes(
+        "drill/01-driver-box-bottom": tools.old_part(case, case_sold, "сзади", 2.3),  # глубже скругления у дна
+        "drill/02-driver-box-end-x2": wall_holes(
             tools, case, "справа", -half_w + end_wall / 2, ((0, -half_h), (depth, half_h)),
         ),
-        "drill/09-driver-box-top": wall_holes(
+        "drill/03-driver-box-top": wall_holes(
             tools, case, "сверху", half_h - top_wall / 2, ((0, -half_w), (depth, half_w)),
         ),
-        "drill/10-driver-box-lid": tools.old_part(lid, lid_sold, "спереди", size("lid_t") * 0.75),  # ниже зенковок
+        "drill/04-driver-box-lid": tools.old_part(lid, lid_sold, "спереди", size("lid_t") * 0.75),  # ниже зенковок
     }
-    cover = made["drill/10-driver-box-lid"]  # зенковки под винты крышки заводские: их не сверлить
+    cover = made["drill/04-driver-box-lid"]  # зенковки под винты крышки заводские: их не сверлить
     cover.edges = [("OLD" if layer.startswith("COUNTERSINK") else layer, *rest) for layer, *rest in cover.edges]
     for name, drawing in made.items():
         drawing.write(folder / f"{name}.dxf")

@@ -4,11 +4,13 @@
 Объезжает точки карты, на каждой оглядывается кругом и возвращается, откуда начал. Снимки смотрит узел на Vision
 (``rob_box_perception.room_look``): на просьбу он сразу отвечает «снял» - и робот поворачивается дальше, а что на снимке, говорит
 вторым ответом, секунд через шесть. Доклад строит ``core.patrol``, снимки находок уходят хозяину в Telegram - и когда обход прервали.
+Заодно зрение перечисляет, что где лежит: это - в журнал вещей, для «где мой рюкзак?» (``map_items``).
 """
 
 from __future__ import annotations
 
 import json
+import sqlite3
 import threading
 import time
 import uuid
@@ -26,6 +28,7 @@ from ..core import patrol
 from ..core.action_outcome import NAV_ABORTED, NAV_SUCCEEDED, NAV_TIMEOUT, trip_ceiling_s
 from ..localization_watch import LocalizationWatch
 from ..map_pose import MapPose
+from ..things_store import ThingsStore
 from .camera_photo import OWNER
 from .navigation import (
     ControllerHalt,
@@ -44,8 +47,6 @@ if TYPE_CHECKING:
 REQUEST_TOPIC = "/perception/room/request"
 RESULT_TOPIC = "/perception/room/result"
 ANSWER_SUFFIX = "/answer"
-#: ``DialogOutput.kind``: снимок по id наблюдения - берёт и отправляет бот (``rob_box_telegram.observe_video``).
-PHOTO_KIND = "video"
 
 #: Сколько ждать «снял», с: первый кадр (до 5), выбор резкого (1), сеть между платами.
 SHOT_WAIT_S = 12.0
@@ -97,6 +98,7 @@ class PatrolTool(MCPTool):
         waypoint_store: "WaypointAdapter",
         pose_source: Callable[[], MapPose],
         post: Callable[..., None],
+        things: ThingsStore,
         publish: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> None:
         super().__init__(node)
@@ -110,6 +112,7 @@ class PatrolTool(MCPTool):
         self._floor_told = False
         self._pose_source = pose_source
         self._post = post
+        self._things = things
         self._box = ResultBox()
         self._publish = publish if publish is not None else self._ros_channel(node)
 
@@ -131,6 +134,7 @@ class PatrolTool(MCPTool):
             "дом», «сделай обход», «проверь окна», «дома всё в порядке?» - и про одну комнату, если ты не там (places): «выключен ли "
             "свет на кухне?», «съезди на кухню, закрыто ли там окно». Сам доезжает, в каждой комнате оглядывается кругом и "
             "возвращается - поездок к нему не добавляй. Доклад говорит код, снимки находок уходят хозяину в Telegram. Идёт минуты. "
+            "Заодно запоминает, что где лежит: «посмотри и запомни, где что лежит» - тоже сюда, а «где мой рюкзак?» - map_items. "
             "О том, что прямо перед тобой, - observe; найти человека - find_person."
         )
 
@@ -172,8 +176,9 @@ class PatrolTool(MCPTool):
         self.log_info(f"🚶 обход: {', '.join(point['name'] for point in points)}")
         rooms, failed = self._visit_all(points, walk)
         self._hear(walk)
+        self._remember(rooms)
         for photo, caption in (found for room in rooms for found in room.photos()):
-            self._post(OWNER, json.dumps({"id": photo, "caption": caption}, ensure_ascii=False), PHOTO_KIND)
+            self._post(OWNER, json.dumps({"id": photo, "caption": caption}, ensure_ascii=False), patrol.PHOTO_KIND)
         return self._told(rooms, failed)
 
     def _points(self, places: str, pose: MapPose) -> Tuple[List[Dict[str, Any]], List[str]]:
@@ -240,10 +245,20 @@ class PatrolTool(MCPTool):
         for room, answer_id, answer in walk.waiting:
             answer.wait(max(0.0, until - time.monotonic()))
             said = self._box.take(answer_id) or {"reason": REASON_NO_ANSWER}
+            photo = str(said.get("id") or "")
+            room.things.extend({**thing, "photo": photo} for thing in said.get("things") or ())
             if said.get("ok"):
-                room.looks.append((said.get("answers") or {}, str(said.get("id") or "")))
+                room.looks.append((said.get("answers") or {}, photo))
             else:
                 self.log_warning(f"🚶 {room.name}: снимок не разобран - {said.get('reason')}")
+
+    def _remember(self, rooms: List[patrol.Room]) -> None:
+        """Что где лежит - в журнал вещей."""
+        try:
+            for room in rooms:
+                self._things.add(room.name, room.things)
+        except sqlite3.Error as error:
+            self.log_warning(f"🚶 что где лежит, не записал: {error}")
 
     def _drive(self, target: Pose, walk: _Walk) -> Optional[MCPToolResult]:
         return self._goal(target, walk, ceiling=max(1.0, walk.left))

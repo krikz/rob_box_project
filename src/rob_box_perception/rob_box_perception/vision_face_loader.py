@@ -69,6 +69,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from rob_box_perception.hailo_device import open_device
+from rob_box_perception.night_sight import lifted
 from rob_box_perception.vision_hailo_loader import (
     HEFLoader,
     LETTERBOX_PAD_VALUE,
@@ -550,6 +551,7 @@ class RetinaFaceLoader(HEFLoader):
         _vdevice_id: ID VDevice (на Pi5 с одним HAT+ всегда 0).
         _confidence_threshold: фильтр face-score (по умолчанию 0.6).
         _nms_iou_threshold: IoU порог NMS (по умолчанию 0.45).
+        _lift: искать лица на осветлённом кадре, если темно (``night_sight``).
     """
 
     def __init__(
@@ -558,7 +560,9 @@ class RetinaFaceLoader(HEFLoader):
         vdevice_id: int = 0,
         confidence_threshold: float = 0.6,
         nms_iou_threshold: float = 0.45,
+        lift: bool = False,
     ) -> None:
+        self._lift = lift
         self._hef_path = hef_path
         self._vdevice_id = vdevice_id
         self._confidence_threshold = confidence_threshold
@@ -824,6 +828,8 @@ class RetinaFaceLoader(HEFLoader):
             resized = cv2.resize(image, (new_w, new_h))
         else:
             resized = image
+        if self._lift:
+            resized = lifted(resized)
 
         pad_w = DEFAULT_INPUT_W - new_w
         pad_h = DEFAULT_INPUT_H - new_h
@@ -868,6 +874,7 @@ def make_face_loader(
     stub_period_sec: float,
     confidence_threshold: float = 0.6,
     nms_iou_threshold: float = 0.45,
+    lift: bool = False,
 ) -> HEFLoader:
     """Вернуть правильный face loader по launch-параметрам.
 
@@ -881,5 +888,6 @@ def make_face_loader(
             hef_path=hef_path,
             confidence_threshold=confidence_threshold,
             nms_iou_threshold=nms_iou_threshold,
+            lift=lift,
         )
     return StubHEFLoader(period_sec=stub_period_sec)

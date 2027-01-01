@@ -58,6 +58,9 @@ setup(
             # #6158: наблюдение «понаблюдай» - серия вырезок → визуальная модель, ролик (контейнер vision-face).
             'observe_node = '
             'rob_box_perception.observe_node:main',
+            # #7602: поза людей - yolov8s_pose, семнадцать точек тела → /perception/poses (контейнер vision-hailo).
+            'pose_node = '
+            'rob_box_perception.pose_node:main',
             # #6302, докстанция: метка станции (TF apriltag_ros) → detected_dock_pose для opennav_docking.
             'dock_tag_pose = '
             'rob_box_perception.dock_tag_pose_node:main',

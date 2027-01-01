@@ -105,16 +105,33 @@ class CameraTrack:
         self._poses.append((stamp, pose))
 
     def at(self, stamp: float) -> Tuple[Optional[Tuple[float, Pose]], str]:
-        """Ближайший по времени кадр и пусто — либо ``None`` и почему места камеры нет."""
-        around = [(abs(at - stamp), at, pose) for at, pose in self._poses if abs(at - stamp) <= self._params.near_sec]
+        """Ближайший по времени кадр детектора и где в миг ``stamp`` была камера — либо ``None`` и почему не узнать.
+        Робот ехал — место берём по прямой между соседними кадрами: до одного из них он проехал бы лишние сантиметры."""
+        around = [(at, pose) for at, pose in self._poses if abs(at - stamp) <= self._params.near_sec]
         if not around:
             return None, "где стояла камера, неизвестно"
-        _gap, at, pose = min(around, key=lambda one: one[0])
-        moved_m = max(pose.distance_to(other.x, other.y) for _, _, other in around)
-        turned = max(pose.turn_to(other) for _, _, other in around)
-        if moved_m > self._params.still_m or turned > self._params.still_rad:
-            return None, "робот ехал, когда читал"
-        return (at, pose), ""
+        before = max((one for one in around if one[0] <= stamp), key=lambda one: one[0], default=around[0])
+        after = min((one for one in around if one[0] >= stamp), key=lambda one: one[0], default=around[-1])
+        if before[1].turn_to(after[1]) > self._params.turn_rad:
+            return None, "робот поворачивал, когда читал"
+        nearest = min(before, after, key=lambda one: abs(one[0] - stamp))
+        if before[0] <= stamp <= after[0]:
+            return (nearest[0], _between(before, after, stamp)), ""
+        others = [pose for _at, pose in around]
+        if max(nearest[1].distance_to(pose.x, pose.y) for pose in others) > self._params.still_m:
+            return None, "робот ехал, когда читал, а следующего кадра нет"
+        return nearest, ""
+
+
+def _between(before: Tuple[float, Pose], after: Tuple[float, Pose], stamp: float) -> Pose:
+    """Поза между двумя кадрами: едут и поворачивают за полсекунды равномерно."""
+    share = (stamp - before[0]) / (after[0] - before[0]) if after[0] > before[0] else 0.0
+    was, now = before[1], after[1]
+    return Pose(
+        was.x + share * (now.x - was.x),
+        was.y + share * (now.y - was.y),
+        wrap(was.yaw + share * wrap(now.yaw - was.yaw)),
+    )
 
 
 def reading_of(message: str, track: CameraTrack, params: Optional[SignParams] = None) -> Optional[Reading]:
@@ -203,19 +220,21 @@ class SignBoard:
         return min(near, key=lambda sign: _apart(sign, seen), default=None)
 
     def _same(self, sign: Sign, seen: Sighting) -> bool:
-        """Тот же текст рядом — или то же место, если в один из разов разобрали не всё."""
+        """Тот же текст рядом — или то же место, если в один из разов разобрали не всё: букву или мелкую подпись."""
         if _apart(sign, seen) <= self._params.same_sign_m:
             if same_text(sign.text, seen.text, self._params.same_text_share):
                 return True
-        return UNREAD in sign.text + seen.text and self._took_place(seen, sign)
+        partly = UNREAD in sign.text + seen.text or part_of(sign.text, seen.text) or part_of(seen.text, sign.text)
+        return partly and self._took_place(seen, sign)
 
     def _refined(self, known: Sign, seen: Sighting, stamp: float) -> Sign:
         """Знакомая надпись после нового чтения: место — среднее последних, сторона — свежая. Текст — тоже, но
-        неразобранная буква прочитанную раньше не стирает."""
+        неразобранная буква прочитанную раньше не стирает, и издали — один номер без подписи — тоже."""
         weight = 1.0 / min(known.reads + 1, self._params.place_memory_reads)
+        worse = UNREAD in seen.text and UNREAD not in known.text or part_of(seen.text, known.text)
         return replace(
             known,
-            text=known.text if UNREAD in seen.text and UNREAD not in known.text else seen.text,
+            text=known.text if worse else seen.text,
             place=seen.place or known.place,
             x=known.x + weight * (seen.x - known.x),
             y=known.y + weight * (seen.y - known.y),
@@ -292,6 +311,12 @@ def same_text(one: str, other: str, share: float) -> bool:
     if _digits(first) != _digits(second):
         return False
     return first == second or SequenceMatcher(None, first, second).ratio() >= share
+
+
+def part_of(one: str, whole: str) -> bool:
+    """Прочли ли в ``one`` только часть надписи ``whole``: «201» — от «201 АУДИТОРИЯ»."""
+    first, second = _plain(one), _plain(whole)
+    return len(second) > len(first) >= 2 and first in second
 
 
 def _plain(text: str) -> str:

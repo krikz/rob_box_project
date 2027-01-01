@@ -559,7 +559,8 @@ class TestTelegramBridge(unittest.IsolatedAsyncioTestCase):
 
     def test_the_robot_writes_about_its_troubles_to_the_owner(self) -> None:
         """#5396: разговора при этом нет - адрес чата из окружения, того же, что у сторожа здоровья."""
-        troubles = {"/battery/notice": "🔋 Батарея садится.", "/hub/notice": "💧 Внутри робота вода."}
+        troubles = {"/battery/notice": "🔋 Батарея садится.", "/hub/notice": "💧 Внутри робота вода.",
+                    "/audio/notice": "🔔 Кажется, разбилось стекло."}
         for topic, words in troubles.items():
             with self.subTest(topic):
                 loop, queue = MagicMock(), MagicMock()
@@ -567,7 +568,7 @@ class TestTelegramBridge(unittest.IsolatedAsyncioTestCase):
                 notice = MagicMock(data=words)
                 with patch.dict(os.environ, {"HEALTH_ALERT_CHAT_ID": "495"}):
                     self._subscription_for(topic).callback(notice)
-                loop.call_soon_threadsafe.assert_called_once_with(queue.put_nowait, (495, words))
+                loop.call_soon_threadsafe.assert_called_once_with(queue.put_nowait, (495, words, "", "notice"))
                 with patch.dict(os.environ, {"HEALTH_ALERT_CHAT_ID": ""}):  # некому: строка в журнал, а не сбой
                     self._subscription_for(topic).callback(notice)
                 loop.call_soon_threadsafe.assert_called_once()

@@ -73,6 +73,28 @@ RUN case "${TARGETARCH}" in \
     && ln -s ../../data /out/src/public/data \
     && printf '%s\n' "${CHIMERA_SHA}" > /out/SOURCE_SHA
 
+# Тренер (#7602): программа watch из krikz/sensorio считает приседания по наклону бедра - теми же словами, что приложение с датчиками.
+# Собирается, как Химера: на сборочной машине, одним файлом без зависимостей, под цель образа.
+FROM --platform=$BUILDPLATFORM rust:1.100.1 AS sensorio
+ARG TARGETARCH
+ARG SENSORIO_SHA=58b5f0552483acf4ac08e1e164aa7b6a8e2f5b01
+WORKDIR /src
+RUN case "${TARGETARCH}" in \
+        arm64) target=aarch64-unknown-linux-musl ;; \
+        amd64) target=x86_64-unknown-linux-musl ;; \
+        *) echo "sensorio: нет цели сборки для ${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+    && rustup target add "${target}" \
+    && git init -q . \
+    && git remote add origin https://github.com/krikz/sensorio \
+    && git fetch -q --depth 1 origin "${SENSORIO_SHA}" \
+    && git checkout -q FETCH_HEAD \
+    && test "$(git rev-parse HEAD)" = "${SENSORIO_SHA}" \
+    && cd core \
+    && RUSTFLAGS="-C linker=rust-lld" cargo build --release --locked -p sensorio-phone --bin watch --target "${target}" \
+    && mkdir /out \
+    && cp "target/${target}/release/watch" /out/watch
+
 FROM ${BASE_IMAGE}
 
 ARG ROS_DISTRO=lyrical
@@ -327,7 +349,7 @@ COPY docker/sound/voice_assistant/custom_synthdefs /ws/custom_synthdefs
 # Ставится ДО colcon: colcon собирает только ROS-хосты (rob_box_voice) и
 # полный ROS-пакет rob_box_mcp_tools, а ядро уже лежит в окружении.
 RUN pip3 install --no-cache-dir \
-    "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.384"
+    "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.406"
 
 # ============================================
 # 🚀 СБОРКА ROS2 ПАКЕТОВ
@@ -398,6 +420,10 @@ RUN /opt/chimera/chimera syllables "привет" > /dev/null \
     && case "$(/opt/chimera/chimera help)" in *creature-score*) ;; *) echo "CHIMERA: звери не поют" >&2; exit 1 ;; esac \
     && test "$(/opt/chimera/chimera render speech - "a" male --fast | wc -c)" -gt 48000 \
     && test -s /opt/chimera/SOURCE_SHA
+
+# Тренер (#7602): постоял, присел, встал - и программа называет одно приседание.
+COPY --from=sensorio /out/watch /opt/sensorio/watch
+RUN printf '%s\n' '0,,,0,,0' '1,,,0,,0' '2,,,-90,,30' '3,,,0,,0' | /opt/sensorio/watch | grep -q '"count":1,"say":"Раз"'
 
 ENV TTS_CACHE_DIR=/config/voice_assistant/tts_cache
 

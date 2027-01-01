@@ -1,9 +1,8 @@
-# Чертежи деталей следующей сборки — из модели ../robbox-next.FCStd.
+# Чертежи деталей второго корпуса — из модели ../robbox-next.FCStd.
 #
-# Открыть модель и запустить этот макрос. Он перепишет рядом с собой:
-#   cut/   полосы и косынки рамки щитка, детали кассеты и отсека батареи; у гнутых — развёртка, гиб в слое BEND;
-#   drill/ старые детали, в которых прибавились отверстия: что есть — слой OLD, что сверлить — DRILL.
-# Начало координат — левый нижний угол детали, миллиметры, 1:1. Старое от нового отличает по ../../robbox-body.FCStd.
+# Открыть модель и запустить этот макрос. Он перепишет рядом с собой в cut/: листы корпуса, полосы и косынки рамки
+# щитка, кассету, слюду, рычаг и проставку подшипника. У гнутых деталей — развёртка, гиб в слое BEND.
+# Начало координат — левый нижний угол детали, миллиметры, 1:1.
 import math
 from pathlib import Path
 
@@ -27,6 +26,16 @@ FLAT = [  # файл, деталь, вид
     ("08-hold-bar-3mm", "HoldBar", "сверху"),
     ("11-grip-4mm", "CassetteGrip", "слева"),
     ("15-rear-rack-2mm", "RearRack", "сверху"),
+    ("17-side-left-6mm", "SideWallLeft", "слева"),
+    ("18-side-right-6mm", "SideWallRight", "справа"),
+    ("19-bottom-6mm", "Bottom", "сверху"),
+    ("20-front-wall-6mm", "FrontWallDrill", "спереди"),
+    ("21-driver-shelf-6mm", "FrontFloor", "сверху"),
+    ("22-driver-box-plate-6mm", "BoxPlate", "спереди"),
+    ("23-deck-6mm", "DeckNow", "сверху"),
+    ("26-battery-lid-mica-x5", "FireLidSheet", "сверху"),
+    ("30-rocker-10mm-x2", "RockerLeft", "слева"),
+    ("31-bearing-spacer-18.5mm-x3", "SpacerLeft", "слева"),
 ]
 WELDED = [  # файл, точка внутри детали, вид: рамка щитка сварная, в модели это одна фигура
     ("03-strip-6mm-x2", (237, 103, 60), "спереди"),
@@ -38,15 +47,8 @@ LINER = [  # файл, вид, стоит ли эта сторона на дне
     ("13-liner-rear-mica-x5", "сзади", True),
     ("14-liner-front-mica-x5", "спереди", True),
 ]
-OLD_PARTS = [  # файл, деталь в новой модели, она же в нынешней, вид, на какой глубине от ближней к нам стороны резать
-    ("01-side-left", "SideWallLeft", "SideWallLeft", "слева", 3.0),
-    ("02-side-right", "SideWallRight", "SideWallRight", "справа", 3.0),
-    ("03-bottom", "Bottom", "Bottom", "сверху", 3.0),
-    ("04-front-wall", "FrontWallDrill", "FrontWall", "спереди", 3.0),
-    ("05-driver-shelf", "FrontFloor", "FrontFloor", "сверху", 3.0),
-    ("06-battery-box-rear", "AkkBox", "AkkBox", "сзади", 2.35),  # перед стенкой загнут край на 1,6 мм
-]
 SAME = 0.15  # ближе этого, мм, — та же самая кромка
+SMOOTH = 0.01  # насколько ломаная отходит от плавной кривой рычага, мм
 
 
 def entity(kind, layer, pairs):
@@ -73,9 +75,12 @@ class Drawing:
         start, finish = flat(edge.valueAt(first)), flat(edge.valueAt(last))
         curve = edge.Curve
         if not isinstance(curve, Part.Circle):
-            if not hasattr(curve, "Direction"):
-                raise RuntimeError(f"не знаю, как записать кривую {curve}")
-            self.line(layer, start, finish)
+            if hasattr(curve, "Direction"):
+                self.line(layer, start, finish)
+                return
+            points = [flat(point) for point in edge.discretize(Deflection=SMOOTH)]
+            for near, far in zip(points, points[1:]):
+                self.line(layer, near, far)
             return
         centre = flat(curve.Center)
         if math.dist(start, finish) < 1e-6:
@@ -99,6 +104,11 @@ class Drawing:
             elif kind == "CIRCLE":
                 xs.append(numbers[0] - numbers[2])
                 ys.append(numbers[1] - numbers[2])
+            else:
+                sweep = (numbers[4] - numbers[3]) % 360
+                turns = [math.radians(numbers[3] + sweep * step / 90) for step in range(91)]
+                xs += [numbers[0] + numbers[2] * math.cos(turn) for turn in turns]
+                ys += [numbers[1] + numbers[2] * math.sin(turn) for turn in turns]
         return min(xs), min(ys)
 
     def write(self, path):
@@ -266,7 +276,7 @@ def old_part(new, old, view, depth):
     return drawing
 
 
-def main(document, today, folder):
+def main(document, folder):
     def shape(name):
         return document.getObject(name).Shape
 
@@ -279,8 +289,6 @@ def main(document, today, folder):
         made[f"cut/{name}"] = liner_side(shape("FireLiner"), view, stands)
     made["cut/09-hold-bracket-3mm-x2"] = hold_bracket(shape("HoldBracketLeft"))
     made["cut/10-cross-post-2mm-x2"] = cross_post(shape("CrossPostLeft"))
-    for name, part, before, view, depth in OLD_PARTS:
-        made[f"drill/{name}"] = old_part(shape(part), today.getObject(before).Shape, view, depth)
     for name, drawing in made.items():
         drawing.write(folder / f"{name}.dxf")
         App.Console.PrintMessage(f"{name}.dxf: кромок {len(drawing.edges)}\n")
@@ -288,9 +296,4 @@ def main(document, today, folder):
 
 
 if __name__ == "__main__":
-    model = App.ActiveDocument
-    today = App.openDocument(str(HERE.parent.parent / "robbox-body.FCStd"), True)
-    try:
-        main(model, today, HERE)
-    finally:
-        App.closeDocument(today.Name)
+    main(App.ActiveDocument, HERE)

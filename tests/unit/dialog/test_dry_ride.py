@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -132,6 +133,33 @@ def test_a_deed_put_off_is_done_in_time(ride, monkeypatch):
         monkeypatch.setattr(dr.later_turns, name, value)
     assert play(ride, (0, "Робот, через пять минут поезжай лучше на склад"), goes=dr.came("склад")) == []
     assert ride.said[0] == "Через пять минут поеду на склад." and ride.book.items == []
+
+
+def test_scene_without_an_answer_of_the_model_is_not_about_the_robot(ride):
+    wrong = ["✗ поехал: никуда; приехал: никуда"]
+    assert dr.blame_the_model(ride, wrong) == wrong
+    ride.said.append("minimax не ответил — повтори, пожалуйста.")
+    assert dr.blame_the_model(ride, wrong) == ["? модель не ответила"] and dr.blame_the_model(ride, []) == []
+
+
+def test_scenes_go_in_groups(monkeypatch, capsys):
+    """Подписка модели держит частоту вопросов: больше ``together`` сцен разом не идёт."""
+    going, crowd = [], []
+    verdicts = {"2": ["✗ поехал: никуда"], "3": ["? модель не ответила"]}
+
+    async def run_scene(scene, providers):
+        going.append(scene.title)
+        crowd.append(len(going))
+        await asyncio.sleep(0.01)
+        going.remove(scene.title)
+        return SimpleNamespace(lines=[]), verdicts.get(scene.title, [])
+
+    monkeypatch.setattr(dr, "run_scene", run_scene)
+    scenes = {f"сцена{number}": dr.Scene(str(number), ()) for number in range(7)}
+    assert asyncio.run(dr.run(scenes, ["deepseek"], together=3)) == 1
+    assert max(crowd) == 3
+    shown = capsys.readouterr().out
+    assert "сцен 7, не сошлось 1: сцена2" in shown and "сыграть ещё раз: сцена3" in shown
 
 
 def test_own_scene_and_the_list_of_scenes(capsys):

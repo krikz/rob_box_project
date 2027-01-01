@@ -44,6 +44,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from rob_box_music import knowledge as music_kn
 from rob_box_music.diversity import MusicHistory
+from rob_box_nav_common import heard_status
 
 from rob_box_dialog_host.music_player_state import (
     MUSIC_CODE_TOPIC,
@@ -77,6 +78,11 @@ from .tools import (
     ObserveTool,
     PatrolTool,
     ReadTextTool,
+    FindSoundTool,
+    GoWherePointedTool,
+    LookWherePointedTool,
+    HearAroundTool,
+    CountSquatsTool,
     FollowObjectTool,
     FaceGroupTool,
     GoToMapItemTool,
@@ -172,6 +178,10 @@ except ImportError as _exc:  # noqa: BLE001
     _GEN_LIBRARY_IMPORT_ERROR = str(_exc)
 from .mcp_auth import RequestAuthenticator
 from .slice_authority import ToolSliceAuthority, load_default_authority
+from .ear_feed import EarFeed
+from .voice_turn import VoiceTurn
+from .thing_memory import ThingMemory
+from .things_store import ThingsStore
 from .waypoint_store import WaypointStore
 from .waypoint_adapter import WaypointAdapter
 from . import hil_pace, motion_calls, telemetry_feed, waypoints_topic
@@ -404,8 +414,8 @@ def _stage_backing(request: RequestMusicTool, mood: str) -> Dict[str, Any]:
 
 def _attach_later(node: Any) -> Any:
     """ADR-0182 - ``later``: таймер, напоминание, «через пять минут поезжай в столовую», «когда придёт Маша, передай ей…». Раз в
-    секунду тул смотрит, чей срок подошёл, и отдаёт дело диалогу; кто пришёл, говорит ему диалог. На проводе ли робот - по напряжению
-    тула батареи, играет ли музыка - по деке плеера; батарея молчит или деки нет - ``None``, не известно."""
+    секунду тул смотрит, чей срок подошёл, и отдаёт дело диалогу; кто пришёл и что прозвучало, говорит ему диалог. На проводе ли робот -
+    по напряжению тула батареи, играет ли музыка - по деке плеера; батарея молчит или деки нет - ``None``, не известно."""
 
     def charging() -> Optional[bool]:
         volts = node.battery_tool.volts
@@ -415,7 +425,11 @@ def _attach_later(node: Any) -> Any:
         owner = getattr(node, "_player_owner", None)
         return None if owner is None else owner.is_playing()
 
-    later = LaterTool(node, str(node.get_parameter("later_file").value or ""), charging=charging, playing=playing)
+    def hears() -> bool:
+        return node.count_publishers(heard_status.TOPIC) > 0  # ухо включено (EAR_ENABLED) - у темы есть издатель
+
+    path = str(node.get_parameter("later_file").value or "")
+    later = LaterTool(node, path, charging=charging, playing=playing, hears=hears)
     node.registry.register(later)
     node.create_timer(later.tick_s, later.tick)
     later.listen()
@@ -729,8 +743,10 @@ class MCPServer(Node):
         # проверки любой пир исполняет инструменты в обход LLM и
         # confirmation gate. См. mcp_auth.py.
         self.authenticator = RequestAuthenticator.from_env(logger=self.get_logger())
-        # Скрипт (harness) не снимает чужую поездку: разбор записи шлема 18.12.2026, motion_owner.py.
-        self.motion_owner = motion_owner.MotionOwner(motion_owner.nav_goal_tools(self.registry))
+        # Скрипт (harness) не снимает чужую поездку: разбор записи шлема 18.12.2026, motion_owner.py. Из чата с провода зарядки не едем.
+        self.motion_owner = motion_owner.MotionOwner(
+            motion_owner.nav_goal_tools(self.registry), on_cable=lambda: on_charger(self.battery_tool.volts)
+        )
 
         # Issue #1998 §6.2 — sender → slice → tool allowlist (ADR-0052).
         # Стоит после auth (HMAC подпись) и до FSM-гарда картографирования:
@@ -899,24 +915,47 @@ class MCPServer(Node):
         self.registry.register(ClearWaypointsTool(self, self.waypoint_store))
         self.registry.register(GetCurrentPoseTool(self, self.map_pose_source))
         # #6035: подъехать к человеку в кадре; поза - тот же сеанс TF, что у «где ты». Ядро знает тул с 0.7.102
-        self.registry.register(ApproachPersonTool(self, self.map_pose_source, waypoint_store=self.waypoint_store))
+        ear = EarFeed(self)
+        self.registry.register(ApproachPersonTool(self, self.map_pose_source, waypoint_store=self.waypoint_store,
+                                                  raised=lambda: self._later.look.place(),  # кто звал рукой (#7602)
+                                                  to_voice=VoiceTurn(self, ear.caller)))  # ...и голосом, из-за спины (#7608)
         # «найди Максима»: кадр, затем места из журнала встреч (#6146) и подъезд; ядро знает тул с 0.7.130
         self.registry.register(FindPersonTool(self, self.map_pose_source, waypoint_store=self.waypoint_store))
         # #6158: «понаблюдай» - вопрос по серии кадров (узел observe_node на Vision); ядро знает тул с 0.7.133
         self.registry.register(ObserveTool(self))
         # «что тут написано?» - надписи перед роботом, тот же узел на Vision (#7302); ядро знает тул с 0.7.295
         self.registry.register(ReadTextTool(self))
+        # «что ты слышишь?», «откуда звук?» - ухо робота (#7608); ядро знает тул с 0.7.394
+        self.registry.register(HearAroundTool(self, ear))
+        # «найди, где пищит»: прислушался, отъехал, прислушался ещё, подъехал; ядро знает тул с 0.7.395
+        self.registry.register(
+            FindSoundTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source, ear)
+        )
+        # «посчитай приседания»: тренер по позе из камеры (#7602); ядро знает тул с 0.7.396
+        self.registry.register(CountSquatsTool(self, _speech_teller(self)))
         # «обойди дом, проверь окна и свет»: точки карты по кругу, глазами того же узла; ядро знает тул с 0.7.380
-        self.registry.register(PatrolTool(self, self.waypoint_store, self.map_pose_source, _chat_post(self)))
+        things = ThingsStore()  # что где лежит: пишет обход, отвечает map_items (#7610)
+        self.registry.register(PatrolTool(self, self.waypoint_store, self.map_pose_source, _chat_post(self), things))
         # #6036: ехать за человеком, пока не скажут «стой» или он не пропадёт; ядро знает тул с 0.7.105
         self.registry.register(FollowPersonTool(self, self.map_pose_source))
         # #6074: ехать за предметом (мяч, мишка, собака…); ядро знает тул с 0.7.114
         self.registry.register(FollowObjectTool(self, self.map_pose_source))
         # #6270: повернуться к людям рядом (гид); ядро знает тул с 0.7.169
         self.registry.register(FaceGroupTool(self, self.map_pose_source))
+        # «поезжай туда» - и рука (#7602): предмет, точка или место на полу, на которые показали; ядро знает тул с 0.7.401
+        self.registry.register(
+            GoWherePointedTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source, _speech_teller(self))
+        )
+        # «посмотри туда», «что это вон там?»: та же рука, но поворот на месте; ядро знает тул с 0.7.405
+        self.registry.register(
+            LookWherePointedTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source, _speech_teller(self))
+        )
         # #4369: предметы карты - что где стоит, подъехать, назвать словом человека, прислать снимок в чат;
         # ядро знает эти тулы с 0.7.244, снимок - с 0.7.255
-        self.registry.register(MapItemsTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source))
+        remembered = ThingMemory(things, _chat_post(self), self.get_logger().warning)  # и где вещь попалась на обходе
+        self.registry.register(
+            MapItemsTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source, remembered)
+        )
         self.registry.register(
             GoToMapItemTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source)
         )
@@ -924,7 +963,7 @@ class MCPServer(Node):
             RenameMapItemTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source)
         )
         self.registry.register(
-            MapItemPhotoTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source)
+            MapItemPhotoTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source, remembered)
         )
 
         # System tools
@@ -1422,7 +1461,7 @@ class MCPServer(Node):
 
             # Выполнить инструмент
             # автор журнала записи в топики (#4516) - подписанный sender, не слова модели; тул движения от скрипта
-            # при чужой поездке - отказ motion_busy вместо исполнения (motion_owner.py, запись шлема 18.12)
+            # при чужой поездке - отказ motion_busy вместо исполнения (motion_owner.py, запись шлема 18.12), из чата на проводе - on_cable
             result = self.motion_owner.run(
                 sender, tool_name, request_id, request.get(motion_owner.TAKEOVER_FIELD) is True,
                 lambda: execute_as(self.registry, sender, tool_name, parameters), _motion_refusal,

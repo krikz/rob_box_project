@@ -7,7 +7,8 @@ for a frame and publishes the panels that changed to ``/panel_image`` as ONE
 
 Inputs: ``/voice/speech/envelope`` (mouth by the real voice) + ``/voice/speech/event``
 («speaking» while a reply sounds; ``cancelled`` shuts the mouth), ``/audio/direction`` +
-``/audio/vad`` (look at the speaker), ``/avatar/head_pose`` (the operator's head in the helmet leads the eyes),
+``/audio/vad`` (look at the speaker), ``/vision/hailo/events`` (a face in front of the camera: look at it),
+``/avatar/head_pose`` (the operator's head in the helmet leads the eyes),
 ``/voice/music/state`` (music scenes by tempo), ``/voice/music/levels`` (bars of the equaliser: eight bands of the sound),
 ``/voice/expression/request`` (``ExpressionRequest``; answered with ``ExpressionEvent{executor=face}``),
 ``/cmd_vel`` (turn signals / brake light; topic = parameter ``cmd_vel_topic``), ``/battery_state``
@@ -44,6 +45,7 @@ from .face.face import FPS, IDLE_MA, SCENE_LIT_LIMIT_MA, to_wire, wire_ma
 from .face.layout import GROUP_OF, GROUP_SIZE
 from .outside import battery_percent
 from .face_director import FaceDirector, GazeTrack, parse_animation_request
+from .face_watch import FRONT_CAMERA, left_of_nose
 
 VOICE_OWNER_TOPIC = '/voice/speech/event'
 #: Реплика человека (не чат): «кто-то обратился». Чат робота не будит.
@@ -230,14 +232,16 @@ class FaceNode(Node):
         self.director.note_frame(True, time.time())
 
     def _on_frame_event(self, msg) -> None:
-        """Лицо или человек в кадре будит. Выдумка заглушки кадр не заполняет.
+        """Лицо или человек в кадре будит. Выдумка заглушки кадр не заполняет. На лицо робот и смотрит (:mod:`.face_watch`).
 
         Людей одного кадра (одна метка времени детекций ``person``) считаем для темы компании (#6099)."""
         if msg.event_type in PRESENCE_TYPES and msg.source_camera != 'stub' and msg.event_type != 'stub':
             now = time.time()
             self.director.note_frame(False, now)
+            stamp = (getattr(msg.stamp, 'sec', 0), getattr(msg.stamp, 'nanosec', 0))
+            if msg.event_type == 'face' and msg.source_camera == FRONT_CAMERA and msg.bbox_w > 0.0:
+                self.director.gaze.faces.see(left_of_nose(msg.bbox_cx), msg.bbox_w, stamp, now)
             if msg.event_type == 'person':
-                stamp = (getattr(msg.stamp, 'sec', 0), getattr(msg.stamp, 'nanosec', 0))
                 if stamp != self._people_stamp:
                     self._people_stamp, self._people_count = stamp, 0
                 self._people_count += 1

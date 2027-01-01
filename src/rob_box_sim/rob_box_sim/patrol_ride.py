@@ -168,10 +168,12 @@ def the_tool(node: Any, folder: Path, ride: Ride) -> Any:
     """``patrol`` над узлом ``node`` - собран, как в ``mcp_server``; точки - в базе в ``folder``."""
     tools_of_robot()
     from rob_box_mcp_tools.map_pose import MapPoseSource, OnDemandTf
+    from rob_box_mcp_tools.things_store import ThingsStore
     from rob_box_mcp_tools.tools.patrol import PatrolTool
     from rob_box_mcp_tools.waypoint_store import WaypointStore
 
-    store = WaypointStore(str(folder / "waypoints.db"))
+    base = str(folder / "waypoints.db")
+    store = WaypointStore(base)
     store.create_map("этаж", db_path=MAP_DB)
     for point in bf.named_points():
         if point.label in PLACES:
@@ -180,7 +182,7 @@ def the_tool(node: Any, folder: Path, ride: Ride) -> Any:
     def post(_chat: Any, photo: str, _kind: str) -> None:
         ride.photos.append(json.loads(photo)["caption"])
 
-    return PatrolTool(node, store, MapPoseSource(lambda: OnDemandTf(node)), post)
+    return PatrolTool(node, store, MapPoseSource(lambda: OnDemandTf(node)), post, ThingsStore(base))
 
 
 def go(tool: Any, watch: Watch, ride: Ride) -> None:

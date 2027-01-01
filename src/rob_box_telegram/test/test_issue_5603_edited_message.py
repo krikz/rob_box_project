@@ -199,13 +199,13 @@ class _HandlerCase(unittest.TestCase):
 
 
 class TestAttachmentHandler(_HandlerCase):
-    """Видео владельца: файл в контейнер, строка координатору с подписью, 👀 владельцу."""
+    """Видео владельца: файл в контейнер, строка координатору с подписью, знак владельцу."""
 
     def test_owner_video_reaches_the_coordinator_and_the_owner_sees_it_arrived(self) -> None:
         stash = AsyncMock(return_value="/tmp/tg_inbox/1_10.mp4")
         react = AsyncMock()
         with unittest.mock.patch.object(messages, "stash_attachment", stash), \
-                unittest.mock.patch.object(messages, "_react_eyes", react):
+                unittest.mock.patch.object(messages, "_react", react):
             asyncio.run(messages.attachment_message_handler(_update("message", **VIDEO), self.context))
         self.assertEqual(
             self._logged(),
@@ -218,7 +218,7 @@ class TestAttachmentHandler(_HandlerCase):
         update = _update("message", video={**_CLIP, **clip}, caption="Клод, видео")
         self.context.bot.get_file = AsyncMock(side_effect=TimeoutError("не для журнала"))
         with unittest.mock.patch.object(inbox, "SAVE_ATTACHMENTS_FOR", owners), \
-                unittest.mock.patch.object(messages, "_react_eyes", AsyncMock()) as react:
+                unittest.mock.patch.object(messages, "_react", AsyncMock()) as react:
             asyncio.run(messages.attachment_message_handler(update, self.context))
         self.assertEqual(self._logged(), ["📨 [tg-in] chat_id=42 coordinator=true text=Клод, видео"])
         react.assert_not_awaited()

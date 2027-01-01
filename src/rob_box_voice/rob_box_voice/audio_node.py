@@ -19,7 +19,7 @@ from typing import Optional
 
 from rob_box_dialog_host.music_player_state import MUSIC_STATE_TOPIC, parse_music_state
 from .core.playback_tap import DEFAULT_DIR as PLAYBACK_TAP_DIR, NO_TAP, tap_for
-from .core import capture_close, speech_split
+from .core import capture_close, raw_microphones, speech_split
 from .utils.audio_utils import find_respeaker_device, list_audio_devices, calculate_rms, calculate_db
 from .utils.respeaker_interface import ReSpeakerInterface
 from .utils.stderr_silence import ignore_stderr
@@ -155,6 +155,8 @@ class AudioNode(Node):
         # Метки кусков одной речи (#6125): stt_node отдаёт длинную речь в диалог одной репликой
         marks_pub = self.create_publisher(String, speech_split.CHUNK_MARK_TOPIC, 50)
         speech_split.attach(self, marks_pub, AudioData, String)
+        # Сырые микрофоны - уху (ear_node, #7608): уходят, только пока их слушают
+        self._raw_microphones = raw_microphones.attach(self, audio_qos)
         self.vad_pub = self.create_publisher(Bool, '/audio/vad', 10)
         self.direction_pub = self.create_publisher(Int32, '/audio/direction', 10)
         self.state_pub = self.create_publisher(String, '/audio/state', 10)
@@ -733,6 +735,7 @@ class AudioNode(Node):
                 audio_data = audio_data.reshape(-1, self.channels)
                 # опорный канал воспроизведения - в файл, пока стоит флажок (core/playback_tap.py)
                 getattr(self, '_playback_tap', NO_TAP).feed(audio_data)
+                getattr(self, '_raw_microphones', NO_TAP).feed(audio_data)
                 # Issue 1117 round-2: усредняем ВЫБРАННЫЕ каналы.
                 # ReSpeaker в 6-канальном режиме (см. /tmp/issue_1117_assets/
                 # datasheet.md): Ch1 = DSP-processed ASR (AEC+beamforming+

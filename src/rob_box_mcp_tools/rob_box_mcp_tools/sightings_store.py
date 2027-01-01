@@ -51,6 +51,15 @@ CREATE INDEX IF NOT EXISTS idx_{TABLE}_person ON {TABLE}(map_id, person_id, t_en
 """
 
 
+def registry_map_id(conn: sqlite3.Connection) -> Optional[str]:
+    """``map_id`` активной карты реестра (таблица ``maps`` ``WaypointStore``); нет таблицы или карты - ``None``."""
+    try:
+        row = conn.execute("SELECT map_id FROM maps WHERE is_active = 1 ORDER BY created_at DESC LIMIT 1").fetchone()
+    except sqlite3.Error:
+        return None
+    return None if row is None else str(row[0])
+
+
 class SightingsStore:
     """Журнал встреч на файле реестра карт и точек."""
 
@@ -73,13 +82,9 @@ class SightingsStore:
             yield conn
 
     def active_map_id(self) -> Optional[str]:
-        """``map_id`` активной карты реестра (таблица ``maps`` ``WaypointStore``); нет таблицы или карты - ``None``."""
+        """``map_id`` активной карты реестра; нет таблицы или карты - ``None``."""
         with self._connect() as conn:
-            try:
-                row = conn.execute("SELECT map_id FROM maps WHERE is_active = 1 ORDER BY created_at DESC LIMIT 1").fetchone()
-            except sqlite3.Error:
-                return None
-        return None if row is None else str(row["map_id"])
+            return registry_map_id(conn)
 
     def add(self, map_id: str, row: Dict[str, object], now: Optional[float] = None) -> int:
         """Записать встречу (строка :meth:`rob_box_mcp_tools.core.sightings.Visit.summary`); вернуть её ``id``."""

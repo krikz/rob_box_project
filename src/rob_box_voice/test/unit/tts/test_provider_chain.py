@@ -42,6 +42,7 @@ from rob_box_voice.tts_providers import SileroTTSProvider, YandexTTSProvider  # 
 # Real MiniMax error classes (imported by tts_node when rob_box_llm is
 # available). Used to verify long-TTL classification for quota errors.
 MiniMaxTTSAuthError = tts_node.MiniMaxTTSAuthError
+MiniMaxTTSRateLimitError = tts_node.MiniMaxTTSRateLimitError
 
 
 # ── Pure chain helpers (no node needed) ──────────────────────────────────────
@@ -139,6 +140,14 @@ def test_dead_cache_quota_error_uses_long_ttl() -> None:
     # Long TTL (default 300 s) for a quota error.
     assert node._provider_dead_until["minimax"] > time.monotonic() + 250
     assert TTSNode._provider_is_dead(node, "minimax") is True
+
+
+def test_dead_cache_asked_too_often_rests_for_half_a_minute() -> None:
+    """2062 - лимит частоты той же подписки: ключ и деньги целы, свой голос вернётся через полминуты, а не через пять."""
+    node = _bind_dead_cache(_bare_node())
+    error = MiniMaxTTSRateLimitError("minimax API error 2062: Token Plan rate limit reached", provider="minimax")
+    TTSNode._mark_provider_dead(node, "minimax", error)
+    assert 25.0 < node._provider_dead_until["minimax"] - time.monotonic() <= 30.0
 
 
 def test_dead_cache_expires_after_ttl() -> None:

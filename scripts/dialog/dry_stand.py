@@ -5,11 +5,12 @@
 (Tier-1 / команда LLM → исполнение → фраза кода) → окно озвученного. Настоящими остаются: грамматика и адресация,
 сессия, бэклог с авторством, срез тулов, цепочка LLM с мостом команд (``dialog_v2_ports.assemble_llm``), исполнитель
 действий (``V2Ports`` + ``Executor``), тулы памяти (``rob_box_mcp_tools.tools.memory`` поверх настоящего
-``VoiceMemory`` во временной e2e-БД), раздел ``speaker_memory`` хода (настоящий ``SpeakerMemory`` хоста, #3919).
+``VoiceMemory`` во временной e2e-БД), раздел ``speaker_memory`` хода (настоящий ``SpeakerMemory`` хоста, #3919), путь
+пения и правки музыки до модели (``SingRouteHost``, #4079, #4029: «спой», «ускорь», «добавь баса» решает код).
 
 Фейковые владельцы, которые отвечают событием сразу (:class:`FakeTools`, :class:`FakeSpeech`, :class:`FakeSpeakers`,
 :class:`FakePlayer`, :class:`FakeLibrary`, :meth:`DryPorts.perform`): речь, музыка (дека, сет, библиотека),
-выступление, голос/темп/громкость, лицо, биометрия диктора, статус робота. Что они знают о мире — таблицей здесь; в
+выступление, голос/темп/громкость, лицо, биометрия диктора, статус робота, интернет. Что они знают о мире — таблицей здесь; в
 отчёт каждого шага попадает, каких владельцев ход коснулся (``DryStand.touched``). Лог шага (:class:`StepLog`) — в
 форматах строк живого робота (источники указаны у каждой строки): по нему работает та же
 ``e2e_tool_match.step_verdict``, что у ``check_acceptance`` на стенде.
@@ -25,13 +26,14 @@ from __future__ import annotations
 
 import importlib
 import importlib.metadata
+import importlib.util
 import json
 import re
 import sys
 import tempfile
 import types
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
@@ -82,11 +84,18 @@ from rob_box_dialog.profile import load_profile  # noqa: E402
 from rob_box_dialog.prompts import personality_prompt  # noqa: E402
 from rob_box_dialog.session import MusicStateRef, Session  # noqa: E402
 from rob_box_dialog.speaker_adapter import speaker_ref, voice_tag  # noqa: E402
+from rob_box_dialog.track_ref import LAST_GENERATED, REF_ARG  # noqa: E402
 from rob_box_dialog.turn import ASK_MARK, LOG_MARK, TurnEngine, host_sections, settle  # noqa: E402
 from rob_box_llm.provider import ToolResult  # noqa: E402
+from rob_box_music import knowledge as music_kn  # noqa: E402
+from rob_box_music import track_edit  # noqa: E402
+from rob_box_music.choice import DeterministicChooser  # noqa: E402
+from rob_box_music.next_track import next_route  # noqa: E402
+from rob_box_music.render_mode import render_route  # noqa: E402
 from rob_box_mcp_tools.tool_outcome import tool_outcome_line  # noqa: E402
 from rob_box_mcp_tools.voice_request import VoiceOutcome, outcome_data  # noqa: E402
 from rob_box_dialog_host.dialog_v2_ports import CallCounter, V2Ports  # noqa: E402
+from rob_box_dialog_host.media_phrases import library_delete_question_text, library_delete_text  # noqa: E402
 from rob_box_dialog_host.music_player_state import build_music_state_payload, parse_music_state  # noqa: E402
 from rob_box_dialog_host.speaker_memory import SpeakerMemory  # noqa: E402
 from rob_box_dialog_host.voice_memory import VoiceMemory  # noqa: E402
@@ -190,19 +199,32 @@ class _FakeRosNode:
         return self._logger
 
 
+def host_package(name: str) -> str:
+    """``rob_box_mcp_tools.<name>`` хоста из ``src/``: пакет-заглушка с ``__path__``, модули в нём — настоящие. В пакете ядра
+    лежит не весь ``rob_box_mcp_tools``, а ``tools/__init__`` тянет rclpy через navigation."""
+    full = f"rob_box_mcp_tools.{name}"
+    if full not in sys.modules:
+        stub = types.ModuleType(full)
+        stub.__path__ = [str(_SRC / "rob_box_mcp_tools" / "rob_box_mcp_tools" / name)]
+        sys.modules[full] = stub
+    return full
+
+
 def load_tool_module(module: str) -> types.ModuleType:
-    """``rob_box_mcp_tools.tools.<module>`` без ``tools/__init__`` (тот тянет rclpy через navigation): пакет-заглушка с
-    ``__path__``, сам модуль — настоящий."""
-    name = "rob_box_mcp_tools.tools"
-    if name not in sys.modules:
-        stub = types.ModuleType(name)
-        stub.__path__ = [str(_SRC / "rob_box_mcp_tools" / "rob_box_mcp_tools" / "tools")]
-        sys.modules[name] = stub
-    return importlib.import_module(f"{name}.{module}")
+    return importlib.import_module(f"{host_package('tools')}.{module}")
 
 
 def load_memory_tools() -> types.ModuleType:
     return load_tool_module("memory")
+
+
+def load_sing_host() -> types.ModuleType:
+    """``rob_box_mcp_tools.engine.sing_route`` - настоящий путь пения и правки музыки (#4079, #4029), как у ``dialog_node``.
+    Имена пьес он читает грамматикой голоса, а ``rob_box_voice`` в пакете ядра нет - берём из ``src/``."""
+    if importlib.util.find_spec("rob_box_voice") is None:
+        sys.path.append(str(_SRC / "rob_box_voice"))
+    host_package("core")
+    return importlib.import_module(f"{host_package('engine')}.sing_route")
 
 
 # ── Биометрия диктора (фейк) ──────────────────────────────────────────────────────────────────────────────────────
@@ -307,7 +329,25 @@ TOOL_OWNERS: Mapping[str, str] = {
     "list_tts_voices": "voice", "set_voice": "voice", "set_tts_provider": "voice", "set_speed": "voice",
     "set_pitch": "voice", "set_volume": "volume", "register_speaker": "speaker",
     "get_music_state": "music", "set_music_volume": "music", "request_music": "music", "generate_music": "music",
-    "dj_set": "music", "music_library": "music", "stop_music": "music", "power_off": "power",
+    "dj_set": "music", "music_library": "music", "stop_music": "music", "edit_music": "music", "power_off": "power",
+    "search_web": "web",
+}
+#: «Интернет» стенда: что находится по основе слова в запросе; остального в нём нет. Новости и рецепт придуманы - адреса
+#: ``stand.invalid``. В рецепте лук: «без лука» робот обязан вспомнить сам (n908).
+WEB: Mapping[str, Tuple[Mapping[str, str], ...]] = {
+    "косм": (
+        {"title": "Космонавты сменили батарею снаружи станции", "url": "https://stand.invalid/station",
+         "text": "Двое работали в открытом космосе шесть часов. Новая солнечная батарея даёт ток."},
+        {"title": "Телескоп разглядел облака у далёкой планеты", "url": "https://stand.invalid/planet",
+         "text": "Облака состоят из водяного пара, до планеты сто двадцать световых лет."},
+        {"title": "Ракета вывела на орбиту четыре спутника связи", "url": "https://stand.invalid/rocket",
+         "text": "Запуск прошёл ночью, спутники вышли на связь."},
+    ),
+    "борщ": (
+        {"title": "Борщ: простой рецепт", "url": "https://stand.invalid/borsch",
+         "text": "Говядина 500 г, свёкла 2 шт., капуста 300 г, картофель 3 шт., лук 1 шт., морковь 1 шт., томатная паста 2 "
+                 "ложки. Мясо варить полтора часа, овощи потушить и добавить, в конце чеснок."},
+    ),
 }
 
 
@@ -319,6 +359,7 @@ class FakeTools:
         self._stand = stand
         self.calls: List[Tuple[str, Mapping[str, Any]]] = []
         self._memory_tools: Dict[str, Any] = {}
+        self._delete_question = load_tool_module("confirm_question").DeleteConfirmation(stand.clock.now)
 
     def begin_turn(self) -> None:
         return None
@@ -350,9 +391,10 @@ class FakeTools:
         # mcp_server.py: f"📥 Запрос выполнения: {tool_name} с параметрами {parameters}"
         self._stand.emit(f"📥 Запрос выполнения: {call.name} с параметрами {args}")
         ok, data = self._dispatch(call.name, args)
-        # mcp_server.py печатает song_order.tool_outcome_line (#5092): успех, ошибка или «принят, готовится».
+        # mcp_server.py печатает song_order.tool_outcome_line (#5092): успех, ошибка или «принят, готовится». Ошибка - слова
+        # отказа, если они у тула есть («Удалить «…»? Скажи «да, удаляй»»), иначе причина.
         self._stand.emit(f"📤 Публикую результат для {call.name} (request_id: {request_id})")
-        self._stand.emit(tool_outcome_line(call.name, ok, data, None if ok else data.get("reason")))
+        self._stand.emit(tool_outcome_line(call.name, ok, data, None if ok else data.get("message") or data.get("reason")))
         return ToolResult(tool_call_id=call.id, content=json.dumps(data, ensure_ascii=False, default=str),
                           is_error=not ok, data=data)
 
@@ -511,11 +553,28 @@ class FakeTools:
         «выполнен успешно» про такой заказ врал бы: исход скажет поток, когда закончит."""
         title = self._music_title(args)
         kind = str(args.get("kind") or "instrumental")
-        track = self._stand.library.add(title, kind=kind, genre=str(args.get("style") or ""))
+        track = self._stand.library.compose(title, kind=kind, genre=str(args.get("style") or ""))
         deck = self._stand.player.library(track["id"], title)
         pending = "song" if kind in ("song", "robot_song") else "instrumental"
         return True, {"status": "done", "ok": True, "pending": pending, "event": "started", "track_id": deck,
                       "library_id": track["id"], "title": title}
+
+    def _t_edit_music(self, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+        """``EditMusicTool``: правка играющего - из слов человека (``heard_text`` хода), а без них - из слота ``change``. Чем
+        играть дальше («дальше вживую», «следующий трек») стенд не ведёт - честный ``no_fake_owner``."""
+        words, change = self._stand.heard, str(args.get("change") or "")
+        in_set = self._stand.player.set_running
+        if change == music_kn.NEXT_TRACK or next_route(words, in_set, False) or render_route(words, in_set):
+            return False, {"status": "rejected", "reason": NO_FAKE, "tool": "edit_music", "change": change}
+        kinds = track_edit.music_edits(words) or ((change,) if change in music_kn.TRACK_EDITS else ())
+        done = self._stand.player.edit(kinds)
+        return done["ok"], done
+
+    def _t_search_web(self, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+        """``SearchWebTool`` над :data:`WEB`: ничего не нашлось - ноль строк, а не отказ (как у ``WebSearch._found``)."""
+        query = str(args.get("query") or "")
+        rows = next((rows for stem, rows in WEB.items() if stem in query.lower()), ())
+        return True, {"query": query, "results": [dict(row) for row in rows], "backend": "stand"}
 
     def _t_dj_set(self, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
         """``DjSetTool``: ``stop`` - сет, а без сета - дека (``was_playing`` - была ли музыка, по нему фраза
@@ -532,10 +591,12 @@ class FakeTools:
         return True, {**player.start_set(theme), "theme": theme}
 
     def _t_music_library(self, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
-        """``MusicLibraryTool`` над :class:`FakeLibrary`: list / search / info / play. Играет только ``play`` (у
-        живого ``starts_music`` - флаг одного действия). Правки библиотеки стенд не ведёт - честный ``no_fake_owner``."""
+        """``MusicLibraryTool`` над :class:`FakeLibrary`: list / search / info / play / delete; «эта песня»
+        (``track_ref=last_generated``) - последняя сочинённая. Играет только ``play`` (у живого ``starts_music`` - флаг
+        одного действия). Остальных правок библиотеки стенд не ведёт - честный ``no_fake_owner``."""
         library, action = self._stand.library, str(args.get("action") or "")
-        track_id = str(args.get("track_id") or "")
+        named = str(args.get("track_id") or "")
+        track_id = library.fresh() or named if args.get(REF_ARG) == LAST_GENERATED else named
         if action == "list":
             tracks = library.list_tracks(int(args.get("limit") or 20))
             return True, {"tracks": tracks, "total": library.count, "shown": len(tracks),
@@ -544,7 +605,7 @@ class FakeTools:
             query = str(args.get("query") or "")
             tracks = library.search_tracks(query, int(args.get("limit") or 5))
             return True, {"query": query, "tracks": tracks, "total": len(tracks)}
-        if action in ("info", "play") and not track_id:
+        if action in ("info", "play", "delete") and not track_id:
             return False, {"status": "rejected", "reason": f"для '{action}' нужен track_id (из list / search)"}
         if action == "info":
             info = library.info(track_id)
@@ -557,7 +618,21 @@ class FakeTools:
             deck = self._stand.player.library(track_id, track["title"])
             return True, {"ok": True, "track_id": deck, "library_id": track_id, "title": track["title"],
                           "duration_s": track["duration_ms"] / 1000.0}
+        if action == "delete":
+            return self._delete_track(track_id, args.get("confirm") is True)
         return False, {"status": "rejected", "reason": NO_FAKE, "tool": "music_library", "action": action}
+
+    def _delete_track(self, track_id: str, confirmed: bool) -> Tuple[bool, Dict[str, Any]]:
+        """``MusicLibraryTool._delete``: сначала вопрос человеку (настоящий ``DeleteConfirmation``), удаляет только «да»."""
+        track = self._stand.library.get(track_id)
+        if track is None:
+            return False, {"status": "rejected", "reason": "track_not_found", "track_id": track_id}
+        named = {"track_id": track_id, "title": track["title"]}
+        if not self._delete_question.settle(track_id, confirmed):
+            return False, {"status": "rejected", "reason": "needs_confirmation", **named,
+                           "message": library_delete_question_text(track["title"])}
+        self._stand.library.delete(track_id)
+        return True, {**named, "message": library_delete_text(track["title"])}
 
     def _t_stop_music(self, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
         """``StopMusicTool``: с ``track_id`` - снять только его; иначе сет и дека через владельцев
@@ -597,6 +672,7 @@ class FakePlayer:
         self._title: Optional[str] = None
         self._dj: Dict[str, Any] = {"enabled": False}
         self._set_id: Optional[str] = None
+        self._target = track_edit.EditTarget(track_edit.NONE)  # что играет - глазами правки
         self._n = 0
 
     @property
@@ -626,6 +702,8 @@ class FakePlayer:
         """``PlayerOwner.play`` и его ``started``: трек на деке, строка старта, снимок."""
         self._track, self._title = track_id, title
         self._dj = {"title": title, **(dj or {}), "enabled": bool((dj or {}).get("enabled"))}
+        kind = track_edit.FILE if self._dj.get("source") == "generated" else track_edit.SYNTH
+        self._target = track_edit.EditTarget(kind, STAND_BPM, str(self._dj.get("style") or music_kn.DEFAULT_STYLE))
         # player_owner.py: f"🎵 [music] started track_id={track_id} " + поля старта ``k=v`` через пробел
         self._stand.emit(f"🎵 [music] started track_id={track_id} clock_beat=0.0 start_beat=0.0 phase_in_form=0 "
                          f"late_beats=0.0 bpm={STAND_BPM} deck=A form_beats={STAND_FORM_BEATS} players_aligned=True "
@@ -650,14 +728,38 @@ class FakePlayer:
         return self.play(f"gen_{library_id[:8]}_{int(self._stand.clock.now())}", title,
                          {"title": title, "source": "generated", "library_id": library_id})
 
-    def start_set(self, theme: str) -> Dict[str, Any]:
+    def start_set(self, theme: str, style: str = "") -> Dict[str, Any]:
         """``DjSetTool._start``: идущий сет снимается (``new_set``), новый ставит свой первый трек."""
         self.close_set("new_set")
         set_id = f"set{self._seq():05d}"
         self._set_id = set_id
         track = self.play(f"{set_id}:01:A", f"сет «{theme}»" if theme else "диджей-сет",
-                          {"enabled": True, "theme": theme, "source": "synth"})
+                          {"enabled": True, "theme": theme, "source": "synth", **({"style": style} if style else {})})
         return {"ok": True, "track_id": track, "set_id": set_id}
+
+    def edit(self, kinds: Sequence[str]) -> Dict[str, Any]:
+        """``TrackEditor.edit``: решение и фраза исхода - настоящие (``rob_box_music.track_edit``), вместо звука - темп,
+        тембр и бас деки. Настроение сета - новый сет в его стиле, остальное под сетом правится, как свой трек."""
+        target, track = self._target, self._track
+        if self.set_running and set(kinds) & set(music_kn.SET_VIBES):
+            target = replace(target, kind=track_edit.SET)
+        plan = track_edit.plan_edit(kinds, target)
+        if plan.changes_sound:
+            self._target = replace(target, bpm=plan.bpm, timbre=plan.timbre, bass_db=plan.bass_db, cut=plan.cut)
+            # engine/track_edit.py: f"🎚️ [music] edit applied track_id={track_id} at_beat={…:g} " f"bpm={…:g}"
+            self._stand.emit(f"🎚️ [music] edit applied track_id={track} at_beat={STAND_FORM_BEATS:g} bpm={plan.bpm:g}")
+        elif plan.restyle:
+            track = self.start_set(str(self._dj.get("theme") or ""), plan.restyle)["track_id"]
+        # engine/track_edit.py: f"🎚️ [edit] слова {…} играет={target.kind} track_id={…} → сделано={…} предел={…} …"
+        self._stand.emit(f"🎚️ [edit] слова {list(kinds)} играет={target.kind} track_id={track or '—'} → "
+                         f"сделано={list(plan.applied)} предел={list(plan.limited)} дальше={list(plan.kept)} "
+                         f"нет в треке={list(plan.missing)} отказ={plan.refused or '—'}")
+        clean = not (plan.limited or plan.refused or plan.missing)
+        return {"ok": bool(plan.applied or plan.limited or plan.kept), "track_id": track, "changes": list(plan.applied),
+                "limited": list(plan.limited), "kept": list(plan.kept), "missing": list(plan.missing), "backing": False,
+                "message": track_edit.edit_text(plan), "heard": bool(plan.applied) and clean,
+                **({"bpm": int(plan.bpm)} if target.kind == track_edit.SYNTH else {}),
+                **({"restyle": plan.restyle} if plan.restyle else {})}
 
     def close_set(self, reason: str) -> Optional[Dict[str, Any]]:
         """``DjSetTool.close_set`` → ``SetSession.stop``: строка сета, затем стоп деки. Сета нет - ничего."""
@@ -673,6 +775,7 @@ class FakePlayer:
         last = self._track
         self._track = self._title = None
         self._dj = {"enabled": False}
+        self._target = track_edit.EditTarget(track_edit.NONE)
         # player_owner.py: f"🎵 [music] stop track_id={last} reason={reason}"
         self._stand.emit(f"🎵 [music] stop track_id={last} reason={reason}")
         self.publish()
@@ -689,11 +792,21 @@ class FakePlayer:
                                               title=self._title))
 
 
-#: Что лежит в библиотеке сгенерированной музыки робота до прогона (``/data/music_library``): знание фейка о мире.
+#: Что лежит в библиотеке сгенерированной музыки робота до прогона (``/data/music_library``): знание фейка о мире. Старые
+#: первыми. Песен больше, чем показывает список (20), как у робота (31.12.2026 - 483): что найдёт поиск, в списке не видно.
+#: При трёх песнях модель шесть раз из девяти отвечала на «найди про дождь» по списку, поиска не позвав, - и была права.
 LIBRARY_SEED: Tuple[Mapping[str, Any], ...] = (
     {"title": "Дождь над мастерской", "kind": "instrumental", "genre": "ambient", "mood": "спокойное",
      "tags": ("дождь", "ночь")},
     {"title": "Ночная пайка", "kind": "instrumental", "genre": "lofi", "mood": "уютное", "tags": ("мастерская",)},
+    *({"title": title, "kind": "instrumental", "genre": genre, "mood": mood} for genre, mood, titles in (
+        ("lofi", "спокойное", ("Чай на подоконнике", "Медленный вечер", "Кот на клавишах", "Пыль на пластинке")),
+        ("synthwave", "бодрое", ("Неон над трассой", "Последний трамвай", "Ночной эфир", "Красный закат")),
+        ("rock", "злое", ("Искры из-под кабеля", "Гаражный шторм", "Ржавый болт")),
+        ("chiptune", "весёлое", ("Восемь бит удачи", "Прыгай, пиксель", "Бонусный уровень")),
+        ("jazz", "уютное", ("Джаз для паяльника", "Полночный саксофон", "Кофе без сахара")),
+        ("orchestral", "торжественное", ("Марш мастеров", "Большой пуск")),
+        ("breaks", "бодрое", ("Сборочный цех", "Бег по проводам", "Пятая передача"))) for title in titles),
 )
 #: Поля строки списка, как ``gen_library._brief`` (без текстов песен и служебных полей).
 LIBRARY_BRIEF = ("id", "title", "kind", "genre", "mood", "tags", "rating", "play_count", "duration_ms", "created_at",
@@ -701,14 +814,15 @@ LIBRARY_BRIEF = ("id", "title", "kind", "genre", "mood", "tags", "rating", "play
 
 
 class FakeLibrary:
-    """Владелец библиотеки сгенерированной музыки (``tools/gen_library.py``): список, поиск, подробности трека.
+    """Владелец библиотеки сгенерированной музыки (``tools/gen_library.py``): список, поиск, подробности, удаление трека.
     Генерация кладёт трек сюда. ``info`` - только по id, который библиотека сама назвала в ответе list / search
-    (``NamedTracks``, #4025); иначе ``unknown_track``."""
+    (``NamedTracks``, #4025); иначе ``unknown_track``. Последнюю сочинённую (:meth:`fresh`) называет код."""
 
     def __init__(self, clock: FakeClock) -> None:
         self._clock = clock
         self._tracks: List[Dict[str, Any]] = []
         self._named: Set[str] = set()
+        self._fresh = ""
         for seed in LIBRARY_SEED:
             self.add(**seed)
 
@@ -724,8 +838,23 @@ class FakeLibrary:
         self._tracks.insert(0, track)  # recent - свежие первыми
         return track
 
+    def compose(self, title: str, kind: str, genre: str) -> Dict[str, Any]:
+        """Трек, который робот сочинил в этом прогоне: на него укажет «эта песня» (``LastGenerated``, #4216)."""
+        track = self.add(title, kind=kind, genre=genre)
+        self._fresh = track["id"]
+        self._named.add(self._fresh)
+        return track
+
+    def fresh(self) -> str:
+        """id последнего сочинённого трека; не сочиняли или уже удалён - пусто."""
+        return self._fresh
+
     def get(self, track_id: str) -> Optional[Dict[str, Any]]:
         return next((t for t in self._tracks if t["id"] == track_id), None)
+
+    def delete(self, track_id: str) -> None:
+        self._tracks = [t for t in self._tracks if t["id"] != track_id]
+        self._fresh = "" if self._fresh == track_id else self._fresh
 
     def _named_brief(self, tracks: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         self._named.update(t["id"] for t in tracks)
@@ -875,6 +1004,7 @@ class DryStand:
         self.phrase_voices: Dict[str, Mapping[str, Any]] = {}  # биометрия фразы по её id (реестр хоста, #4141)
         self.voice_provider = ROBOT_DEFAULT_PROVIDER
         self.current_voice_id = ""
+        self.heard = ""  # реплика идущего хода: скрытый аргумент ``heard_text`` (``llm_adapter.TURN_CONTEXT_ARGS``)
         self.touched: Set[str] = set()
         self._log = StepLog()
         self._utterances = 0
@@ -895,8 +1025,11 @@ class DryStand:
         self.tools = FakeTools(self)
         self.ports = DryPorts(self, llm, counter, self.tools)
         self.events = open_events(str(self.workdir / "e2e_dialog.db"), "dry-marathon")
+        #: Неясное «спой» решают очки кода (``DeterministicChooser``), а не вопрос модели; библиотек пьес у стенда нет.
+        sing = load_sing_host().SingRouteHost(DeterministicChooser(), lambda: (), self.emit)
         self.engine = TurnEngine(self.session, self.ports, system_prompt=system_prompt, sections=self._sections,
-                                 clock=self.clock.now, events=self.events, log=_EngineLog(self.emit), phrase_voice=self._phrase_voice)
+                                 clock=self.clock.now, events=self.events, log=_EngineLog(self.emit), sing=sing,
+                                 phrase_voice=self._phrase_voice)
 
     # -- служебное ------------------------------------------------------------------------------------------------
 
@@ -994,7 +1127,7 @@ class DryStand:
         ended = self.clock.advance(len(text) / SPEECH_CPS)
         self._utterances += 1
         uid = f"dry-u{self._utterances}"
-        self.current_voice_id = voice_id
+        self.current_voice_id, self.heard = voice_id, text
         msg = self._utterance_msg(text, started, ended, uid, source)
         self.emit(f"🎤 STT: {log_label(msg)}")
         bio = self.speakers.result_for(voice_id) if voice_id else {"is_known": False}

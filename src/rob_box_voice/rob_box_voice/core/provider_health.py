@@ -12,6 +12,7 @@ from typing import Any, List, Tuple
 
 from rob_box_dialog.degrade import ProviderState
 from rob_box_llm.errors import TTSAuthError, TTSConnectionError, TTSRateLimitError, TTSTimeoutError
+from rob_box_llm.minimax_limits import is_plan_rate_limit
 from rob_box_voice.core.own_stt import active_chain
 from rob_box_voice.stt_fallback import provider_health_class
 
@@ -40,13 +41,15 @@ def tts_failure_class(error: BaseException, permanent: bool) -> str:
     ``TTSRateLimitError`` сам по себе не «кончились деньги»: HTTP 429 без признака
     пустого счёта → ``degraded`` (нет ключа rate-limit в phrases, не ``provider.exhausted.quota``).
     402 / 2056 / QUOTA_HINTS в тексте → ``quota`` (#4694). ``TTSAuthError`` со словами пустого плана
-    (:data:`_TTS_PLAN_HINTS`) - тоже ``quota``, а не «ключ не подходит» (#5800).
+    (:data:`_TTS_PLAN_HINTS`) - тоже ``quota``, а не «ключ не подходит» (#5800). Лимит частоты той же подписки
+    (2062, «Token Plan rate limit reached») - ``degraded``: деньги есть, вслух о них ни слова.
 
     ``permanent`` - решение ``_mark_provider_dead`` (ключ, права на папку Yandex): долгий TTL = ключ не подошёл.
     """
     text = str(error).lower()
     if isinstance(error, TTSRateLimitError):
-        return "quota" if any(hint in text for hint in _TTS_QUOTA_HINTS) else "degraded"
+        empty = not is_plan_rate_limit(text) and any(hint in text for hint in _TTS_QUOTA_HINTS)
+        return "quota" if empty else "degraded"
     if isinstance(error, TTSAuthError) and any(hint in text for hint in _TTS_PLAN_HINTS):
         return "quota"
     if isinstance(error, TTSAuthError) or permanent:

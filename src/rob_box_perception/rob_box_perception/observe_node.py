@@ -15,6 +15,9 @@
 ``{"request_id", "what"}``, итог ``/perception/read/result`` ``{"request_id", "ok", "reason", "texts", ...}``. Взгляд на
 комнату на обходе (:mod:`room_look`) - тоже: запрос ``/perception/room/request`` ``{"request_id", "who"}``. Камера общая,
 поэтому разом они не идут: второму - ``busy``.
+
+Надписи узел читает и сам (:mod:`local_read`), когда облако молчит; в ``exhibition`` - только сам, и кадр не сохраняет.
+С ``SIGNS_ON_THE_WAY=true`` - ещё и на ходу, без запроса (:mod:`road_reader`): прочитанное - той же темой, на карту.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ from __future__ import annotations
 import array
 import collections
 import json
+import math
 import os
 import threading
 import time
@@ -32,8 +36,9 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from std_msgs.msg import String
 
+from . import local_read
 from . import observe_runner as orun
-from . import read_text, room_look, vision_llm
+from . import read_text, road_reader, room_look, sign_watch, vision_llm
 from .observation_frames import BASE_FRAME, NoTransform, RigidTransform, Tf2Lookup, TransformStale
 from .ros_exit import shutdown_rclpy
 
@@ -56,6 +61,9 @@ ENV_MAX_PER_HOUR = "OBSERVE_VLM_MAX_PER_HOUR"
 DEFAULT_MAX_PER_HOUR = 60
 #: Только переднюю камеру: потолочная видит сверху, рамки её - в другом кадре.
 FRONT_SOURCE = "oak_d"
+#: Читать таблички на ходу; где робот - по этой теме (``nav_msgs/Odometry``).
+ENV_ON_THE_WAY = "SIGNS_ON_THE_WAY"
+ODOM_TOPIC = "/odom"
 
 
 #: Работа по запросу и отправка её итога: наблюдение и чтение отличаются только ими.
@@ -83,9 +91,32 @@ def observation_dict(message: Any) -> Dict[str, Any]:
     }
 
 
+def odometry_place(message: Any) -> sign_watch.Place:
+    """``Odometry`` → где робот: x, y и курс."""
+    pose = message.pose.pose
+    turn = pose.orientation
+    yaw = math.atan2(2.0 * (turn.w * turn.z + turn.x * turn.y), 1.0 - 2.0 * (turn.y * turn.y + turn.z * turn.z))
+    return sign_watch.Place(float(pose.position.x), float(pose.position.y), yaw)
+
+
 def near_stamp(items: List[Dict[str, Any]], stamp: float, window_s: float = NEAR_STAMP_S) -> List[Dict[str, Any]]:
     """Наблюдения передней камеры не дальше ``window_s`` от кадра."""
     return [item for item in items if item.get("source") == FRONT_SOURCE and abs(item["stamp"] - stamp) <= window_s]
+
+
+class RoadEyes:
+    """Передняя камера с глубиной, открытая на время езды (:class:`road_reader.Eyes`)."""
+
+    def __init__(self, node: "ObserveNode") -> None:
+        from .gaze import OakDSource  # noqa: PLC0415 - камера только на время чтения
+
+        self._camera = OakDSource(node)
+
+    def view(self) -> Optional[read_text.View]:
+        return ObserveNode._view(self._camera)
+
+    def close(self) -> None:
+        self._camera.stop()
 
 
 class ObserveNode(Node):
@@ -99,6 +130,7 @@ class ObserveNode(Node):
         self._budget = vision_llm.budget_from_env(env, ENV_MAX_PER_HOUR, DEFAULT_MAX_PER_HOUR)
         self._room_budget = vision_llm.budget_from_env(env, room_look.ENV_MAX_PER_HOUR, room_look.DEFAULT_MAX_PER_HOUR)
         self._privacy = (env.get("FACE_PRIVACY_MODE") or "").strip().lower()
+        self._own_reader = local_read.OnDemand(log=self.get_logger().info)
         self._root = orun.observations_root(env)
         self._busy = threading.Lock()
         self._results = self.create_publisher(String, RESULT_TOPIC, 10)
@@ -109,10 +141,50 @@ class ObserveNode(Node):
         self.create_subscription(String, REQUEST_TOPIC, self._on_request, 10)
         self.create_subscription(String, read_text.REQUEST_TOPIC, self._on_read_request, 10)
         self.create_subscription(String, room_look.REQUEST_TOPIC, self._on_room_request, 10)
+        on_the_way = (env.get(ENV_ON_THE_WAY) or "").strip().lower() == "true" and self._own_reader.ready
+        if on_the_way:
+            self._read_on_the_way()
         self.get_logger().info(
-            f"#6158 наблюдение: {REQUEST_TOPIC} → {RESULT_TOPIC}; {why}; чтение: {reader}; "
+            f"#6158 наблюдение: {REQUEST_TOPIC} → {RESULT_TOPIC}; {why}; чтение: {reader}, {self._own_reader.about}"
+            f"{', на ходу - на карту' if on_the_way else ''}; "
             f"потолок {self._budget.per_window}/ч; архив {self._root} (неделя, ≤500 МБ)"
         )
+
+    def _read_on_the_way(self) -> None:
+        """Чтение на ходу: своим потоком и своей камерой; пока робот отвечает на вопрос, ждёт."""
+        from nav_msgs.msg import Odometry  # noqa: PLC0415 - ROS-типы только в рантайме ноды
+
+        from .utils.pull_subscription import PullQueue, never_called, pull_group  # noqa: PLC0415
+
+        subscription = self.create_subscription(Odometry, ODOM_TOPIC, never_called, 1, callback_group=pull_group())
+        odom = PullQueue(self, subscription)
+        seats: Dict[str, Any] = {}  # как стоит камера: узнаём один раз
+        place: List[sign_watch.Place] = []
+
+        def where() -> Optional[sign_watch.Place]:
+            message = odom.newest()
+            if message is not None:
+                place[:] = [odometry_place(message)]
+            return place[0] if place else None
+
+        def camera(frame_id: str) -> Optional[RigidTransform]:
+            from .utils.pull_tf import PullTfBuffer  # noqa: PLC0415
+
+            if seats.get(frame_id) is None:
+                frames = PullTfBuffer(self)
+                seats[frame_id] = self._camera_on_robot(frames, frame_id)
+                frames.close()
+            return seats[frame_id]
+
+        road_reader.RoadReader(
+            place=where,
+            open_eyes=lambda: RoadEyes(self),
+            camera=camera,
+            read=self._own_reader,
+            publish=self._publish_reading,
+            busy=self._busy.locked,
+            log=self.get_logger().info,
+        ).start()
 
     def _mosaic_publisher(self) -> Any:
         from sensor_msgs.msg import CompressedImage  # noqa: PLC0415 - ROS-типы только в рантайме ноды
@@ -171,7 +243,7 @@ class ObserveNode(Node):
         self._take(message, self._observe, self._publish)
 
     def _on_read_request(self, message: Any) -> None:
-        self._take(message, self._read, self._publish_reading)
+        self._take(message, self._read, self._publish_reading, at_home=self._own_reader.ready)
 
     def _on_room_request(self, message: Any) -> None:
         self._take(message, self._shoot_room, self._publish_room)
@@ -179,8 +251,8 @@ class ObserveNode(Node):
     def _publish_room(self, request_id: str, result: Dict[str, Any]) -> None:
         self._rooms.publish(result_message(request_id, result))
 
-    def _take(self, message: Any, work: Work, publish: Publish) -> None:
-        """Запрос - в свой поток; приватность и занятая камера - отказ сразу."""
+    def _take(self, message: Any, work: Work, publish: Publish, at_home: bool = False) -> None:
+        """Запрос - в свой поток; приватность и занятая камера - отказ сразу. ``at_home`` - обойдётся без облака."""
         try:
             request = json.loads(message.data)
         except (TypeError, ValueError):
@@ -188,7 +260,7 @@ class ObserveNode(Node):
         request_id = str(request.get("request_id") or "") if isinstance(request, dict) else ""
         if not request_id:
             return
-        if self._privacy == "exhibition":
+        if self._privacy == "exhibition" and not at_home:
             publish(request_id, {"ok": False, "reason": orun.REASON_PRIVACY})
             return
         if not self._busy.acquire(blocking=False):
@@ -236,18 +308,20 @@ class ObserveNode(Node):
         from .gaze import OakDSource  # noqa: PLC0415 - камера только на время чтения
         from .utils.pull_tf import PullTfBuffer  # noqa: PLC0415
 
+        private = self._privacy == "exhibition"
         camera = OakDSource(self)  # с глубиной: по ней видно, где надпись висит
         frames = PullTfBuffer(self)
         try:
             self._wait_first_frame(camera)
             reader = read_text.TextReader(
                 view=lambda: self._view(camera),
-                describe=self._read_frame,
+                describe=None if private else self._read_frame,
                 budget=self._budget,
                 camera=lambda frame_id: self._camera_on_robot(frames, frame_id),
+                own=self._own_reader,
                 log=self.get_logger().info,
             )
-            return reader.run(request, orun.Archive(self._root, "read", time.time()))
+            return reader.run(request, None if private else orun.Archive(self._root, "read", time.time()))
         finally:
             camera.stop()
             frames.close()
@@ -265,6 +339,7 @@ class ObserveNode(Node):
                 view=lambda: self._view(camera),
                 describe=self._describe,
                 budget=self._room_budget,
+                enumerate_things=self._read_frame,
                 log=self.get_logger().info,
             )
             jpeg = look.shoot()

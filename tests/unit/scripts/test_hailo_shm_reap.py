@@ -132,7 +132,7 @@ def test_cli_warns_when_shm_still_low(tmp_path: Path) -> None:
 
 def test_start_scripts_call_reaper_before_launch() -> None:
     for name, args in (
-        ("start_vision_hailo.sh", '"${HEF_PATH}" || true'),
+        ("start_vision_hailo.sh", '"${HEF_PATH}" "${POSE_HEF_PATH}" "${PERSON_LOOK_HEF_PATH}" || true'),
         ("start_vision_face.sh", '"${HEF_PATH}" "${ARCFACE_HEF_PATH}" || true'),
     ):
         text = (HAILO_SCRIPTS / name).read_text(encoding="utf-8")

@@ -1942,22 +1942,21 @@ run_hil on HIL_SIM_CEILING_CAMERA=true FAKE_CEILING_SOURCE_IGNORED=1; rc=$?
 check "on с потолочной камерой: у ceiling-camera нет метки стенда — отказ (rc=$rc), проба детектора не звалась, робот возвращён" \
     '[ "$rc" -ne 0 ] && grep -q "HIL_CEILING_SOURCE=.unset., ждали .sim." "$WORK/out.log" && ! grep -q "apriltag/detections" "$WORK/ssh.log" && [ ! -e "$WORK/tmp/hil.lock" ] && ! grep -q "HIL включён" "$WORK/out.log"'
 
-# ── 14. вход на песочницу ждём дольше ─────────────────────────────────────
-# 19.12.2026 09:37Z: перегруженная песочница отдавала баннер sshd дольше минуты, off упал на «нет ssh» и бросил
-# робота в HIL. Каждый вызов к песочнице — с её ConnectTimeout первым (у ssh побеждает первое), к платам — общий.
+# ── 14. входа по ssh ждём долго ───────────────────────────────────────────
+# Песочница под симулятором отвечает медленно, а к платам ходят через неё же: 19.12.2026 и 31.12.2026 off сдался на
+# входе и бросил робота в HIL. Терпение одно на все машины, на каждый вызов.
 reset_state
 run_hil on; rc_on=$?
 run_hil off; rc_off=$?
-N_SBX=$(grep -c '^sbx|' "$WORK/ssh.log.timeouts")
-N_SBX_WAIT=$(grep -c '^sbx|ConnectTimeout=90$' "$WORK/ssh.log.timeouts")
-N_PI=$(grep -c -E '^(main|vision|sound)\|' "$WORK/ssh.log.timeouts")
-N_PI_FAST=$(grep -c -E '^(main|vision|sound)\|ConnectTimeout=10$' "$WORK/ssh.log.timeouts")
-check "on/off: песочнице — вход до 90 с в каждом вызове ($N_SBX_WAIT из $N_SBX), платам — 10 с ($N_PI_FAST из $N_PI)" \
-    '[ "$rc_on" -eq 0 ] && [ "$rc_off" -eq 0 ] && [ "$N_SBX" -gt 0 ] && [ "$N_SBX" -eq "$N_SBX_WAIT" ] && [ "$N_PI" -gt 0 ] && [ "$N_PI" -eq "$N_PI_FAST" ]'
+N_SBX=$(grep -c '^sbx|ConnectTimeout=90$' "$WORK/ssh.log.timeouts")
+N_PI=$(grep -c -E '^(main|vision|sound)\|ConnectTimeout=90$' "$WORK/ssh.log.timeouts")
+N_SSH=$(grep -c '|' "$WORK/ssh.log.timeouts")
+check "on/off: вход до 90 с в каждом вызове: песочнице $N_SBX, платам $N_PI, всего $N_SSH" \
+    '[ "$rc_on" -eq 0 ] && [ "$rc_off" -eq 0 ] && [ "$N_SBX" -gt 0 ] && [ "$N_PI" -gt 0 ] && [ "$((N_SBX + N_PI))" -eq "$N_SSH" ]'
 reset_state
-run_hil status HIL_SANDBOX_CONNECT_S=45; rc=$?
-check "status: HIL_SANDBOX_CONNECT_S задаёт ожидание входа на песочницу (rc=$rc)" \
-    'grep -q "^sbx|ConnectTimeout=45$" "$WORK/ssh.log.timeouts" && ! grep -q "^sbx|ConnectTimeout=90$" "$WORK/ssh.log.timeouts"'
+run_hil status HIL_CONNECT_S=45; rc=$?
+check "status: HIL_CONNECT_S задаёт ожидание входа (rc=$rc)" \
+    'grep -q "^main|ConnectTimeout=45$" "$WORK/ssh.log.timeouts" && ! grep -q -v "ConnectTimeout=45$" "$WORK/ssh.log.timeouts"'
 # ── 15. голос стенда на e2e-базах (#6053 п.2) ─────────────────────────────
 # Сценарий «познакомься»: живой голос за людей сима переименовал бы боевой профиль (#4054). Флаг HIL_VOICE_E2E
 # включает режим e2e робота (#3904) после пересоздания voice-assistant; без подтверждения — отказ и возврат в бой.

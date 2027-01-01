@@ -93,7 +93,6 @@ services:
       TTS_CACHE_DIR: /cache/tts
       TZ: Europe/Moscow
       ROBOT_TIMEZONE: Europe/Moscow
-      OPENAI_LOG: info
       MCP_SPIN_DIAG: "0"
       ROB_BOX_MCP_TOKEN_FILE: /data/.mcp_token
       # Адреса мониторинга и Ollama — боевые умолчания: в пробе они недостижимы, как на роботе без площадки.
@@ -210,8 +209,8 @@ services:
     init: true
     stop_signal: SIGINT
     network_mode: "service:turn-voice"
-    mem_limit: 512m
-    memswap_limit: 640m
+    mem_limit: 640m
+    memswap_limit: 768m
     environment:
       <<: [*trial-ros, *trial-keys]
       TELEGRAM_BOT_TOKEN: "4242:turn-trial-not-a-token"

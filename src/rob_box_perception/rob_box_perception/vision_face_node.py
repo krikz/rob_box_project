@@ -53,6 +53,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Sequence
 
+from rob_box_perception import night_sight
 from rob_box_perception.face_quality import log_samples
 from rob_box_perception.ros_exit import shutdown_rclpy
 from rob_box_perception.vision_face_loader import make_face_loader
@@ -349,6 +350,7 @@ class VisionFaceNode(VisionHailoNode):
             stub_period_sec=self.stub_period_sec,
             confidence_threshold=self.confidence_threshold,
             nms_iou_threshold=self.nms_iou_threshold,
+            lift=self._night_sight,
         )
 
         arcface_enabled = bool(self.get_parameter('arcface_enabled').value)
@@ -440,6 +442,7 @@ class VisionFaceNode(VisionHailoNode):
             ),
             min_crop_mean=min_crop_mean,
             min_crop_contrast=min_crop_contrast,
+            sure_face=night_sight.SURE_FACE if self._night_sight else None,
             store_snapshots=(mode != 'strict'),
             namer=namer,
             log_fn=self._recognizer_log,
@@ -677,11 +680,12 @@ class VisionFaceNode(VisionHailoNode):
         # причины отказа.
         self.get_logger().info(
             "[лицо] выравнивание: align_used=%d align_fallback=%d | "
-            'бюджет NPU: embed_skipped_budget=%d'
+            'бюджет NPU: embed_skipped_budget=%d | яркость кадра: %.0f %%'
             % (
                 stats.get('align_used_total', 0),
                 stats.get('align_fallback_total', 0),
                 stats.get('embed_skipped_budget', 0),
+                100.0 * self._light,
             )
         )
         # Третья строка - что ворота качества ИЗМЕРИЛИ за период сводки (последний годный кроп и последний

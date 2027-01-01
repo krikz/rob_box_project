@@ -10,7 +10,6 @@ import math
 import numpy as np
 import pytest
 from rob_box_nav_common.tof_zones import (
-    DEFAULT_HEIGHT_M,
     DEFAULT_PITCH_DEG,
     DEFAULT_RANGE_M,
     TILT_LEVER_M,
@@ -22,7 +21,7 @@ from rob_box_nav_common.tof_zones import (
 from rob_box_sim.tof_cloud import RAYS, ray_distances, zone_distances, zone_noise
 
 INF, NAN = math.inf, math.nan
-HEIGHT, PITCH, REACH = DEFAULT_HEIGHT_M, math.radians(DEFAULT_PITCH_DEG), DEFAULT_RANGE_M
+HEIGHT, PITCH, REACH = 0.15, math.radians(DEFAULT_PITCH_DEG), DEFAULT_RANGE_M
 FLOOR = floor_limits(HEIGHT, PITCH)
 NO_FLOOR = np.full(ZONES * ZONES, INF)
 

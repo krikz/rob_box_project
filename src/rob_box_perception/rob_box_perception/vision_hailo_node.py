@@ -66,7 +66,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from std_msgs.msg import String
 
-from rob_box_perception import camera_frame, item_portrait
+from rob_box_perception import camera_frame, item_portrait, night_sight, person_look_stage
 from rob_box_perception.gaze import (
     DEFAULT_DEPTH_SYNC_TOLERANCE_SEC,
     GazeSourceUnavailable,
@@ -90,7 +90,6 @@ from rob_box_perception.vision_hailo_loader import (
     HEFLoader,
     VISION_EVENT_FIELDS,
     empty_frame_event,
-    filter_by_confidence,
     frame_clear,
     is_stub_event,
     make_loader,
@@ -182,6 +181,9 @@ class VisionHailoNode(Node):
             встала камера (#6955). Docker healthcheck
             (``healthcheck_frame.sh`` / ``healthcheck_face_frame.sh``)
             проверяет возраст этого файла вместо ``ros2 topic echo``.
+        person_look_hef_path (str, default ""): модель вида людей (#7610) —
+            во что каждый одет, числами, в ``/perception/people_looks``, пока
+            тему слушают (``person_look_stage``). Пусто — выключено.
         infer_failure_exit_sec (float, default 20.0): инференс на реальном
             кадре уже проходил и не проходит столько секунд подряд —
             процесс выходит с кодом 1, docker поднимает контейнер заново
@@ -218,6 +220,11 @@ class VisionHailoNode(Node):
     _exit_process = staticmethod(os._exit)
     #: stamp кадра, на котором узел уже считал. None — кадров ещё не было.
     _last_frame_stamp: Optional[float] = None
+    #: Средняя яркость этого кадра, доля белого, и действуют ли правила темноты (``night_sight``).
+    _light: float = 1.0
+    _night_sight: bool = False
+    #: Вид людей (#7610), None — выключен.
+    _looks: Optional[person_look_stage.PersonLookStage] = None
 
     def __init__(self) -> None:
         super().__init__(self.NODE_NAME)
@@ -243,6 +250,7 @@ class VisionHailoNode(Node):
         # NMS IoU. Базовый YOLOv8n-нода не меняет дефолт; сабкласс
         # vision_face_node прокидывает его в make_face_loader.
         self.declare_parameter('nms_iou_threshold', 0.45)
+        self.declare_parameter('person_look_hef_path', '')
         # Heartbeat живости (issue #2703, #2704). Пустая строка = авто
         # (/tmp/{NODE_NAME}_heartbeat).
         self.declare_parameter('heartbeat_path', '')
@@ -304,6 +312,8 @@ class VisionHailoNode(Node):
         # использовать одну и ту же переменную. Старый код считал mode
         # двумя разными способами и мог лгать ("mode=real" при _is_real_mode=False).
         self._is_real_mode = bool(self.hailo_enabled and self.hef_path)
+
+        self._night_sight = night_sight.enabled(os.environ)
 
         # ============ HEF loader ============
         # Phase 1.5: stub vs real через make_loader (не зависит от gaze).
@@ -384,6 +394,9 @@ class VisionHailoNode(Node):
         )
         #: Кто рассматривает Предметы карты и просит у модели приметы и клички (ADR-0169 §3).
         self._portraits = item_portrait.attach(self, os.environ) if self.FRAMES_TOPIC else None
+        if self._is_real_mode:
+            look_hef = str(self.get_parameter('person_look_hef_path').value).strip()
+            self._looks = person_look_stage.attach(self, look_hef)
 
         # ============ base_link / map для наблюдений ============
         self._frames = self._make_frame_resolver()
@@ -496,6 +509,7 @@ class VisionHailoNode(Node):
         self._has_received_frame = True
         self._last_frame_id = frame.frame_id
         self._last_frame_stamp = frame.stamp
+        self._light = night_sight.brightness(frame.rgb)
         return frame
 
     def _tick(self) -> None:
@@ -602,11 +616,14 @@ class VisionHailoNode(Node):
         stamp = self.get_clock().now().to_msg()
         self._publish_frame_clear(raw_events, frame, stamp)
         observations = []
-        for event_dict in filter_by_confidence(raw_events, self.confidence_threshold):
+        light = self._light if self._night_sight else 1.0
+        for event_dict in night_sight.believed(raw_events, self.confidence_threshold, light):
             observation = self._publish_event(event_dict, frame, stamp)
             if observation is not None:
                 observations.append(observation)
         camera = self._publish_frame(frame, observations)
+        if frame is not None and self._looks is not None:
+            self._looks.look(frame, observations)
         portraits = getattr(self, '_portraits', None)
         if frame is not None and portraits is not None:
             portraits.look(frame, observations, raw_events, camera)

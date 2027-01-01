@@ -193,6 +193,7 @@ try:
         TTSBadRequestError as MiniMaxTTSBadRequestError,
         TTSRateLimitError as MiniMaxTTSRateLimitError,
     )
+    from rob_box_llm.minimax_limits import is_plan_rate_limit
 
     MINIMAX_AVAILABLE = True
 except ImportError:  # pragma: no cover — only triggered if rob_box_llm not built
@@ -204,6 +205,9 @@ except ImportError:  # pragma: no cover — only triggered if rob_box_llm not bu
     MiniMaxTTSAuthError = Exception  # type: ignore[assignment,misc]
     MiniMaxTTSBadRequestError = Exception  # type: ignore[assignment,misc]
     MiniMaxTTSRateLimitError = Exception  # type: ignore[assignment,misc]
+
+    def is_plan_rate_limit(text: str | None) -> bool:  # без MiniMax его лимитов нет
+        return False
 
 # Issue #2702 — общий health-кэш LLM-провайдеров (rob_box_harness.health).
 # тариф MiniMax общий для чата (LLM) и синтеза речи (T2A): если
@@ -240,6 +244,15 @@ except ImportError:  # pragma: no cover — harness может быть не у�
             or "permission_denied" in text
             or "unauthenticated" in text
         )
+
+
+def _minimax_is_permanent_failure(error: BaseException) -> bool:
+    """Ключ отвергнут или подписка кончилась - долгий срок (#1083).
+
+    «Token Plan rate limit reached» (2062) - только слишком частые вопросы: отпускает за минуту, и говорить из-за
+    этого пять минут чужим голосом незачем.
+    """
+    return isinstance(error, (MiniMaxTTSAuthError, MiniMaxTTSRateLimitError)) and not is_plan_rate_limit(str(error))
 
 
 def _yandex_is_permanent_failure(provider_name: str, error: BaseException) -> bool:
@@ -3226,7 +3239,8 @@ class TTSNode(Node):
         Классификация TTL:
         * quota/auth MiniMax (квота, 401/403,
           ``MiniMaxTTSAuthError``/``MiniMaxTTSRateLimitError``) → длинный TTL
-          (``provider_dead_ttl_s``, default 300 с) — issue #1083;
+          (``provider_dead_ttl_s``, default 300 с) — issue #1083; лимит частоты
+          подписки (2062) — короткий, :func:`_minimax_is_permanent_failure`;
         * Yandex ``PERMISSION_DENIED``/``UNAUTHENTICATED`` → тоже длинный TTL
           (issue #2702 п.2, ADR-0124) — права на папку не «рассосутся» за
           30 секунд, как и протухший ключ;
@@ -3241,7 +3255,7 @@ class TTSNode(Node):
         """
         permanent = False
         if ttl_s is None:
-            if isinstance(error, (MiniMaxTTSAuthError, MiniMaxTTSRateLimitError)):
+            if _minimax_is_permanent_failure(error):
                 ttl_s = getattr(self, "provider_dead_ttl_s", 300.0)
                 permanent = True
             elif _yandex_is_permanent_failure(provider_name, error):

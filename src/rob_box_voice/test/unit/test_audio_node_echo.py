@@ -115,6 +115,7 @@ def _ensure_rclpy_mock(monkeypatch):
 
     class _AudioMsg:
         AudioData = MagicMock()
+        AudioDataStamped = MagicMock()
 
     monkeypatch.setitem(sys.modules, "audio_common_msgs", _AudioMsg())
     monkeypatch.setitem(sys.modules, "audio_common_msgs.msg", _AudioMsg)

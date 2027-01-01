@@ -130,6 +130,7 @@ def test_age_sec_none_on_garbage_content(tmp_path):
 
 pytest.importorskip('rclpy')
 
+import numpy as np  # noqa: E402
 from rob_box_perception.vision_hailo_node import VisionHailoNode  # noqa: E402
 
 
@@ -164,7 +165,7 @@ class _Camera:
         if self.alive:
             self._stamp += 0.5
             self._frame = types.SimpleNamespace(
-                rgb=object(), stamp=self._stamp, frame_id='cam', source_name='oak_d',
+                rgb=np.zeros((8, 8, 3), np.uint8), stamp=self._stamp, frame_id='cam', source_name='oak_d',
             )
         return self._frame
 

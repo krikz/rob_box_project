@@ -619,3 +619,52 @@ docker exec rob-box-hil-gazebo ffmpeg -y -loglevel error -framerate 10 -start_nu
 Для текстурированных моделей отдельно проверь узнавание через `vision-face`, запас RTF с обеими камерами,
 проезд с `gpu_lidar` (он видит визуалы) и локализацию после перезапуска `rtabmap`. Сеанс дольше получаса
 в эти замеры не входил.
+
+### 10.7 Робот-тренер: новогодний холл, трое приседают
+
+Сцена под просьбу Шифу 31.12.2026 «пусть манекены приседают, а робот считает и следит за качеством» и стенд для позы
+человека на Hailo (#7602). Без HIL и без Nav2: хватает трёх служб.
+
+```bash
+PYTHONPATH=src/rob_box_sim python3 -m rob_box_sim.trainer --world src/rob_box_sim/worlds/building.sdf \
+    --out src/rob_box_sim/worlds/local/trainer/hall_trainer.sdf        # печатает, куда ставить робота
+export SIM_WORLD=local/trainer/hall_trainer SIM_SPAWN_X=-3.4 SIM_SPAWN_Y=-1.82 SIM_SPAWN_YAW=0.8727
+export SIM_CAMERA=true SIM_CAMERA_WIDTH=1280 SIM_CAMERA_HEIGHT=720 SIM_CAMERA_HZ=10 SIM_STAGE_DIR=$HOME/stage
+export SIM_CHASE_CAMERA_BACK=2.35 SIM_CHASE_CAMERA_SIDE=0.85 SIM_CHASE_CAMERA_UP=1.8 SIM_CHASE_CAMERA_AHEAD=3.4
+docker compose -f docker/sim/compose.yaml -f docker/sim/compose.stage.yaml up -d zenoh-router robot-state-publisher gazebo
+docker exec rob-box-sim-gazebo /entrypoint.sh gz topic -t /rob_box/trainees -m gz.msgs.StringMsg -p 'data: "start"'
+```
+
+- Приседает каждый по-своему, углы — в `trainer.TRAINEES`: первая как надо, второй мелко, третий валит спину. Слова
+  тренера — `start`, `rest`, `deeper`, `upright`, `cheer` (руки вверх); с именем — одному: `deeper trainee_2`.
+  Поправляется человек со следующего приседания. Движение — `src/rob_box_sim/src/trainer.cpp`,
+  образ сима пересобрать.
+- Стоят боком и в 4,7 м: глубину и спину видно только сбоку, а щиколотки в кадре робота — с 3,9 м.
+- Кадры передней камеры на диск — `SIM_CAMERA_SAVE_DIR=/sim_stage/frames/eyes` службам `gazebo` и
+  `robot-state-publisher`: `rob_box::base_footprint::oak_rgb_sensor_<n>.png`, кадр `n` снят в `n × шаг`.
+- [измерено 31.12.2026, веса `yolov8s_pose` из набора Hailo, пять кадров в секунду] люди найдены во всех кадрах; бедро
+  внизу приседа 81–88° при заданных 95°, спина 29–30° при 29°. Дальнюю ногу поза угадывает плохо — брать ближнюю.
+
+### 10.8 Робот-хореограф: пятеро танцуют, робот сверяет с образцом
+
+Просьба Шифу 31.12.2026: «а можно как хореограф ещё, например группа что танцует?» Сначала танцует одна, и робот запоминает,
+потом — все, а он смотрит, кто отстал, у кого не та рука и кто не дотягивает. Мир и служба — как у тренера (10.7):
+
+```bash
+PYTHONPATH=src/rob_box_sim python3 -m rob_box_sim.dancers --world src/rob_box_sim/worlds/building.sdf \
+    --out src/rob_box_sim/worlds/local/dancers/hall_dancers.sdf       # печатает, куда ставить робота
+export SIM_WORLD=local/dancers/hall_dancers SIM_CHASE_CAMERA_BACK=1.9 SIM_CHASE_CAMERA_SIDE=0.7 SIM_CHASE_CAMERA_UP=1.05
+export SIM_CHASE_CAMERA_AHEAD=5 SIM_CHASE_CAMERA_FOV=1.25             # остальное — как в 10.7
+gz topic -t /rob_box/dancers -m gz.msgs.StringMsg -p 'data: "music 12.5"'
+gz topic -t /rob_box/dancers -m gz.msgs.StringMsg -p 'data: "dance dancer_1 0 16"'
+```
+
+- Танец — таблица `dancers.DANCE`, поза на долю, 104 удара в минуту; движение — `src/rob_box_sim/src/dancers.cpp`, образ сима
+  пересобрать. Слова: `music`, `dance`, `cheer`, а поправляют человека `sooner`, `other` и `higher` — со следующего такта.
+- `dance` заменяет прежний: пока первая танцует одна, `dance all …` не слать, иначе она остановится.
+- Сверяет `rob_box_perception.dance_check`: на входе поза (`/perception/poses`) и доля — музыку играет сам робот, и он её
+  знает. Стенд звал функцию сам, узла пока нет.
+- [измерено 01.01.2027, веса `yolov8s_pose`, пять кадров в секунду] пока люди ошибались, все 85 выводов верны: «отстаёт» —
+  ровно на полдоли, «не та рука», «руки ниже». Когда поправились и у тех двоих, кто не ошибался, — 438 верных из 443,
+  остальные пять — «не так, а почему, не ясно».
+- С обеими камерами и пятью людьми мир идёт в пять раз медленнее настоящего: минута ролика — пять минут ожидания.

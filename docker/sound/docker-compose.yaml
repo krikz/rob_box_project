@@ -233,11 +233,11 @@ services:
       # Город, о котором «какая завтра погода» без места (rob_box_core.web_search); другой - в .env площадки.
       - HOME_PLACE=${HOME_PLACE:-Москва}
       - *deepseek-via  # мозг: DeepSeek через подписку MiniMax
-      # OpenAI SDK logging (set to debug for HTTP traffic dump, info for request-level, off for silent)
-      - OPENAI_LOG=info
       # Executor spin diagnostics (mcp_server): logs wakeups + ready-entity distribution every ~10s.
       # 1 = on (diagnosing idle CPU spin); 0 = off.
       - MCP_SPIN_DIAG=${MCP_SPIN_DIAG:-0}
+      # Ухо (#7608): true - узел ear_node говорит, откуда и насколько громко звучит вокруг; включать - в .env рядом.
+      - EAR_ENABLED=${EAR_ENABLED:-false}
       # /mcp/execute sender authentication (see rob_box_mcp_tools/mcp_auth.py).
       # dialogue_node and mcp_server run in THIS container, so they share the
       # secret through a file on the /data volume — created automatically on
@@ -582,8 +582,10 @@ services:
       # issue #3655: ``/faces`` берёт список у владельца ``/perception/people``
       # (vision-face на Vision Pi). Том ``./data/faces`` боту не монтируем —
       # копия-снимок отставала от живой галереи и врала «лиц нет».
-    mem_limit: 512m
-    memswap_limit: 640m
+    # mem_limit ADR-0111: 215 MB RSS замер 31.12.2026; ещё 330 MB берёт отдельный процесс Vosk, пока разбирает голосовое,
+    # которое не взял Яндекс (voice_processor.py).
+    mem_limit: 640m
+    memswap_limit: 768m
     command: ["/ros_scripts/ros_with_namespace.sh", "/scripts/start_telegram_bot.sh"]
     depends_on:
       - zenoh-router

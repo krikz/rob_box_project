@@ -53,6 +53,7 @@ CONSTRUCTS_IN_CI = (
     ("rob_box_perception.health_monitor", "HealthMonitor"),
     ("rob_box_perception.observe_node", "ObserveNode"),
     ("rob_box_perception.perception_bridge", "PerceptionBridge"),
+    ("rob_box_perception.pose_node", "PoseNode"),
     ("rob_box_perception.vision_face_node", "VisionFaceNode"),
     ("rob_box_perception.vision_hailo_node", "VisionHailoNode"),
     ("rob_box_supervisor.arbiter_node", "AvatarArbiter"),
@@ -61,6 +62,7 @@ CONSTRUCTS_IN_CI = (
     ("rob_box_teleop.proximity_guard_node", "ProximityGuardNode"),
     ("rob_box_voice.command_node", "CommandNode"),
     ("rob_box_voice.dialog_node", "DialogNode"),
+    ("rob_box_voice.ear_node", "EarNode"),
 )
 
 # Чего не хватает в образе CI. Значение - строка, которая должна быть в ошибке создания узла. Модуль назван по имени:

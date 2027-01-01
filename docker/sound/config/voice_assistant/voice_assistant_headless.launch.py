@@ -12,6 +12,8 @@ start_voice_assistant.sh передаёт тот же config_dir явно.
 dotted-имена, которые ноды не читали (issue #1004).
 """
 
+import os
+
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
@@ -176,6 +178,21 @@ def generate_launch_description():
         arguments=['--ros-args', '--log-level', 'info']
     )
 
+    # === Ухо (#7608): откуда и насколько громко звучит вокруг, числами в /audio/heard ===
+    # Включает EAR_ENABLED (docker/sound/.env). Пока выключено, audio_node сырых микрофонов не издаёт, журнал звуков пуст.
+    ear_nodes = []
+    if os.environ.get('EAR_ENABLED', 'false').strip().lower() == 'true':
+        ear_nodes.append(Node(
+            package='rob_box_voice',
+            executable='ear_node',
+            name='ear_node',
+            namespace=namespace,
+            output='screen',
+            respawn=True,
+            respawn_delay=5.0,
+            arguments=['--ros-args', '--log-level', 'info']
+        ))
+
     return LaunchDescription([
         config_dir_arg,
         namespace_arg,
@@ -189,4 +206,5 @@ def generate_launch_description():
         speaker_id_node,
         mcp_server,
         face_sightings_node,
+        *ear_nodes,
     ])

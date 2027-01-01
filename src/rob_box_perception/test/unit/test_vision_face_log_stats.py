@@ -105,6 +105,7 @@ class _FakeNode:
         self._e2e_voice_skip_total = 0
         self._log_stats_calls = 0
         self._mixed_told: Dict[str, str] = {}
+        self._light = 0.04
         self._logger = _FakeLogger()
 
     def get_logger(self) -> _FakeLogger:
@@ -268,7 +269,7 @@ def test_log_stats_reproduces_robot_incident_line():
 
     assert diagnostics == (
         "[лицо] выравнивание: align_used=0 align_fallback=118 | "
-        'бюджет NPU: embed_skipped_budget=0'
+        'бюджет NPU: embed_skipped_budget=0 | яркость кадра: 4 %'
     )
 
     # align_used=0 при fallback=118 — первая сводка обязана предупредить.

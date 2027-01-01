@@ -1,4 +1,5 @@
-"""Кого робот видит и слышит - делам «когда придёт Маша…», «когда увидишь кошку…», «когда все уйдут…» (ADR-0182).
+"""Кого и что робот видит и слышит - делам «когда придёт Маша…», «когда увидишь кошку…», «когда залает собака…», «когда все уйдут…»
+(ADR-0182).
 
 События лица, человека и предмета в кадре и узнанный голос - в ``MeetWatch`` ядра; он решает, кто пришёл, и пока в списке есть дело до
 встречи, говорит об этом тулу ``later`` темой ``meet_watch.TOPIC``. Молчит, когда самому заговорить нельзя: робот занят, рот заклеен, руль у
@@ -7,21 +8,30 @@
 Все ушли - десять минут ни человека в кадре, ни слова рядом. Что камера при этом жива, говорит она сама темой :data:`CLEAR_TOPIC`: кадр
 прогнан, и людей в нём нет (ADR-0174).
 
+Звуки называет ухо (``ear_node``, #7608): стекло, плач и стук - сразу, остальные - раз в пять секунд; ухо выключено - тем нет. О писке
+датчика, разбитом стекле и незакрытой воде робот скажет и сам (``sound_alarm``). О руке выше головы - «когда подниму руку, подъезжай» -
+говорит владелец списка дел (``hand_up.TOPIC``, #7602): он смотрит на людей, только пока такое дело есть.
+
 Условное слово - «когда я скажу „вечеринка“, включи музыку» - диалог узнаёт сам (:func:`by_word`): тул здесь только хранит список.
 """
 
 from __future__ import annotations
 
 import json
-from typing import Any, Optional
+import time
+from typing import Any, Callable, Optional, Sequence
 
+from rob_box_core import speech_client
+from rob_box_core.utterance import Utterance
 from rob_box_dialog.address import ASK_REPLY, SOURCE_OPERATOR, SOURCE_RESPEAKER, Addressed, Decision
 from rob_box_dialog.later_meet import ANYONE
+from rob_box_dialog.later_sign import HAND_UP
 from rob_box_dialog.later_wait import Seen
 from rob_box_dialog.meeting import MeetingMarker
 from rob_box_dialog_host.meet_watch import TOPIC, MeetWatch
+from rob_box_nav_common import hand_up, heard_status, sound_event
 
-from . import quiet_start
+from . import quiet_start, sound_alarm
 
 #: Как часто смотреть, не освободился ли робот, с.
 TICK_S = 1.0
@@ -44,7 +54,54 @@ def watch(node: Any) -> MeetWatch:
     meets = MeetWatch(tell, node._later_plan.waiting, lambda: node._later.ready() and not quiet_start.read().quiet, node._people.called)
     node.create_timer(TICK_S, meets.tick)
     node.create_subscription(String, CLEAR_TOPIC, lambda message: on_clear(meets, message.data), 10)
+    node.create_subscription(String, sound_event.TOPIC, lambda message: on_sound(meets, message.data), 10)
+    node.create_subscription(String, hand_up.TOPIC, lambda message: on_hand(meets, message.data), 5)
+    warns = _warner(node, node.create_publisher(String, sound_alarm.TOPIC, 10))
+    node.create_subscription(String, heard_status.TOPIC, lambda message: on_heard(meets, message.data, warns), 10)
     return meets
+
+
+def _warner(node: Any, publisher: Any) -> Callable[[Sequence[str], float], None]:
+    """Сказать о звуке без просьбы: вслух - просьбой владельцу речи, хозяину - темой бота."""
+    from std_msgs.msg import String  # noqa: PLC0415 - модуль без ROS в тестах
+
+    alarm = sound_alarm.SoundAlarm()
+    speech_client.prepare(node, "request")
+
+    def warns(sounds: Sequence[str], alone_s: float) -> None:
+        for notice in alarm.heard(sounds, alone_s, time.monotonic(), time.localtime().tm_hour):
+            node.get_logger().info(f"🔔 [ear] {notice.written}")
+            message = String()
+            message.data = notice.wire()
+            publisher.publish(message)
+            if notice.spoken:
+                speech_client.say(node, Utterance(text=notice.spoken), agent=speech_client.SYSTEM_AGENT)
+
+    return warns
+
+
+def on_sound(meets: MeetWatch, line: Any) -> None:
+    """Звук, который ждать не может: стекло, плач, стук."""
+    event = sound_event.parse(line)
+    if event is not None:
+        meets.sound(event.name)
+
+
+def on_heard(meets: MeetWatch, line: Any, warns: Callable[[Sequence[str], float], None] = lambda sounds, alone_s: None) -> None:
+    """Всё, что прозвучало за пять секунд: лай, храп, хлопки. ``warns`` - сказать о том, о чём говорят и без просьбы."""
+    status = heard_status.parse(line)
+    if status is None:
+        return
+    for name in status.sounds:
+        meets.sound(name)
+    warns(status.sounds, meets.alone())
+
+
+def on_hand(meets: MeetWatch, line: Any) -> None:
+    """Кто-то держит руку выше головы: где он в кадре."""
+    place = hand_up.parse(line)
+    if place is not None:
+        meets.sign(HAND_UP, place)
 
 
 def on_clear(meets: MeetWatch, line: Any) -> None:
@@ -100,4 +157,4 @@ def on_reply(node: Any, decision: Addressed) -> None:
         node._meets.tell(Seen("" if due.met == ANYONE else due.met, said=decision.text))
 
 
-__all__ = ["CLEAR_TOPIC", "TICK_S", "by_word", "on_clear", "on_event", "on_reply", "overheard", "watch"]
+__all__ = ["CLEAR_TOPIC", "TICK_S", "by_word", "on_clear", "on_event", "on_hand", "on_heard", "on_reply", "on_sound", "overheard", "watch"]

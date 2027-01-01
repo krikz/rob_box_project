@@ -52,26 +52,37 @@ def test_bridge_carries_every_sensor_of_the_urdf_into_one_topic():
         assert (entry["ros_type_name"], entry["direction"]) == ("sensor_msgs/msg/PointCloud2", "GZ_TO_ROS")
 
 
-def test_sensors_look_where_the_floor_filter_thinks_they_do():
-    """По этим углам наклон корпуса делится на «этот датчик опустился» и «поднялся»."""
-    yaws = dict(re.findall(r'<xacro:tof_sensor name="(\w+)" [^>]*yaw="([^"]+)"/>', XACRO))
-    turned = {"0": 0.0, "${pi}": math.pi, "${pi / 2}": math.pi / 2, "${-pi / 2}": -math.pi / 2}
-    assert {name: turned[yaw] for name, yaw in yaws.items()} == pytest.approx(tof_zones.SENSOR_YAW)
+def _yaw(text: str) -> float:
+    degrees = re.fullmatch(r"\$\{radians\((-?\d+)\)\}", text)
+    return math.radians(float(degrees.group(1))) if degrees else {"${pi / 2}": 1, "${-pi / 2}": -1}[text] * math.pi / 2
+
+
+def test_sensors_stand_where_the_floor_filter_thinks_they_do():
+    """По высоте из зон вычитается пол, по курсу наклон корпуса делится на «этот датчик опустился» и «поднялся»."""
+    place = r'<xacro:tof_sensor name="(\w+)" x="([^"]+)" y="([^"]+)" z="([^"]+)" yaw="([^"]+)"/>'
+    places = {name: (float(x), float(y), float(z), _yaw(yaw)) for name, x, y, z, yaw in re.findall(place, XACRO)}
+    assert places == {name: pytest.approx(tuple(place)) for name, place in tof_zones.PLACES.items()}
 
 
 def test_defaults_of_the_urdf_compose_and_the_cloud_node_agree():
     environment = _compose("compose.yaml")["x-sim-env"]
     assert environment["SIM_TOF"] == "${SIM_TOF:-}"  # без флага датчиков нет, как на роботе
     defaults = {
-        "SIM_TOF_HEIGHT": ("--height", tof_zones.DEFAULT_HEIGHT_M),
         "SIM_TOF_PITCH_DEG": ("--pitch-deg", tof_zones.DEFAULT_PITCH_DEG),
         "SIM_TOF_RANGE": ("--range", tof_zones.DEFAULT_RANGE_M),
     }
     for name, (option, value) in defaults.items():
         assert environment[name] == f"${{{name}:-{_optenv(name)}}}"
         assert float(_optenv(name)) == value
-        # узел вычитает пол и чистит карту по той же высоте, наклону и дальности, с какими датчик стоит в URDF
+        # узел вычитает пол и чистит карту по тем же наклону и дальности, с какими датчик стоит в URDF
         assert f'"{option}", os.environ.get("{name}", "{_optenv(name)}")' in LAUNCH
+
+
+def test_common_height_is_for_experiments_and_reaches_the_urdf_and_the_cloud_node_together():
+    """Без неё у каждого датчика своя высота, из ``PLACES``; одна и та же переменная ставит датчик и вычитает пол."""
+    assert _compose("compose.yaml")["x-sim-env"]["SIM_TOF_HEIGHT"] == "${SIM_TOF_HEIGHT:-}"
+    assert '<xacro:property name="tof_height" value="$(optenv SIM_TOF_HEIGHT)"/>' in XACRO
+    assert '*(["--height", os.environ["SIM_TOF_HEIGHT"]] if os.environ.get("SIM_TOF_HEIGHT") else []),' in LAUNCH
 
 
 def test_rays_of_the_urdf_lie_on_the_centres_and_borders_of_the_zones():

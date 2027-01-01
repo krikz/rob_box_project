@@ -1,7 +1,7 @@
 """Обход: в каком порядке ехать, куда смотреть и что доложить. Без ROS.
 
 Тул ``patrol`` (:mod:`..tools.patrol`) объезжает точки карты и на каждой оглядывается кругом. Про каждый снимок узел зрения отвечает на
-три вопроса (``rob_box_perception.room_look``): открыто ли окно, есть ли на полу вода, горит ли свет.
+три вопроса (``rob_box_perception.room_look``): открыто ли окно, есть ли на полу вода, горит ли свет, - и перечисляет, что где лежит.
 """
 
 from __future__ import annotations
@@ -28,6 +28,8 @@ NO_TIME = "не успел"
 FLOOR_UNSEEN = "Пол не разглядел: про воду сказать не могу."
 #: Точек на карте нет - робот осматривается там, где стоит.
 HERE = "здесь"
+#: ``DialogOutput.kind``: снимок по id наблюдения - берёт и отправляет бот (``rob_box_telegram.observe_video``).
+PHOTO_KIND = "video"
 
 
 @dataclass
@@ -39,6 +41,8 @@ class Room:
     looks: List[Tuple[Mapping[str, str], str]] = field(default_factory=list)
     #: Почему робот там не был (:data:`NOT_REACHED`, :data:`NO_TIME`); был - пусто.
     missed: str = ""
+    #: Что здесь лежит: ``name``, ``look``, ``place`` и ``photo`` - ``id`` снимка.
+    things: List[Mapping[str, str]] = field(default_factory=list)
 
     def answer(self, question: str) -> str:
         """``yes`` - так хоть на одном снимке; ``no`` - видно, что нет; пусто - не видно нигде."""

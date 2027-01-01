@@ -320,6 +320,36 @@ def test_tick_uses_same_frame_for_infer_and_observation(msgs):
     assert obs.distance_m == pytest.approx(3.0)
 
 
+@pytest.mark.parametrize('level, night_sight, told', [(5, True, 1), (5, False, 0), (120, True, 0)],
+                         ids=['темно', 'темно, но выключено', 'светло'])
+def test_in_the_dark_an_unsure_person_is_told_about(msgs, level, night_sight, told):
+    """#7610: в темноте детектор не уверен и в настоящих людях; выключатель и яркость узел смотрит на каждом кадре."""
+    frame = _frame()
+    frame.rgb[:] = level
+    node = _bare_node(loader=_FakeLoader([_event(confidence=0.4)]), frame=frame)
+    node._night_sight = night_sight
+    node._tick()
+    assert len(node._observation_publisher.published) == told
+
+
+def test_looks_are_taken_on_the_frame_and_the_boxes_of_the_observations(msgs):
+    """#7610: у вида человека те же штамп и рамка, что у наблюдения, - по ним «иди за мной» их и сводит."""
+    asked = []
+    frame = _frame()
+    node = _bare_node(loader=_FakeLoader([_event(), _event(bbox_cx=0.2)]), frame=frame)
+    node._looks = types.SimpleNamespace(look=lambda *given: asked.append(given))
+    node._tick()
+    [(looked, people)] = asked
+    assert looked is frame
+    told = [(obs.bbox_cx_px, obs.bbox_w_px) for obs in node._observation_publisher.published]
+    assert [(seen['bbox_cx_px'], seen['bbox_w_px']) for seen in people] == told
+
+    node._looks = None  # выключено
+    node._gaze = types.SimpleNamespace(poll_latest=lambda: _frame(stamp=frame.stamp + 0.5))
+    node._tick()
+    assert len(asked) == 1 and len(node._observation_publisher.published) == 4
+
+
 def test_tick_of_a_real_empty_frame_publishes_empty_frame_and_no_observation(msgs):
     """#3780 C: кадр прогнан, людей нет — факт empty_frame, не детекция и не наблюдение."""
     frame = _frame()

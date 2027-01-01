@@ -5,6 +5,7 @@
   2. Снимок и ответ о нём - два сообщения узла зрения: робот поворачивается, не дожидаясь ответа.
   3. Доклад - ``summary``: где что не так, потом остальное; снимки находок - хозяину, даже если обход прервали.
   4. Место не достать - следующее; стоп, руль, потеря карты - конец обхода. Слепой и без позы - не едет вовсе.
+  5. Что где лежит - в журнал вещей, со снимком, на котором это видно.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from rob_box_mcp_tools.base import MCPToolResult
 from rob_box_mcp_tools.core import action_outcome as ao
 from rob_box_mcp_tools.core import patrol
 from rob_box_mcp_tools.map_pose import MapPose
+from rob_box_mcp_tools.things_store import ThingsStore
 
 from .._ros_stubs import RosStubs
 
@@ -38,10 +40,10 @@ OPEN_WINDOW = {"window": "yes", "water": "not_visible", "light": "no"}
 
 
 class Eyes:
-    """Узел зрения: на просьбу - «снял» и сразу ответ. ``seen`` - ответ по месту и номеру взгляда на нём."""
+    """Узел зрения: на просьбу - «снял» и сразу ответ. ``seen`` - ответ по месту и номеру взгляда на нём, ``things`` - вещи."""
 
-    def __init__(self, seen=lambda place, look: SPOTLESS, refusal="", silent=False):
-        self.seen, self.refusal, self.silent = seen, refusal, silent
+    def __init__(self, seen=lambda place, look: SPOTLESS, refusal="", silent=False, things=lambda place, look: []):
+        self.seen, self.refusal, self.silent, self.things = seen, refusal, silent, things
         self.asked = []
         self.box = None
 
@@ -54,8 +56,10 @@ class Eyes:
             self.box.deliver({"request_id": request["request_id"], "ok": False, "reason": self.refusal})
             return
         self.box.deliver({"request_id": request["request_id"], "ok": True, "reason": ""})
-        answers = self.seen(place, self.asked.count(place) - 1)
+        look = self.asked.count(place) - 1
+        answers = self.seen(place, look)
         said = {"ok": True, "answers": answers} if answers else {"ok": False, "reason": "vlm_failed"}
+        said["things"] = self.things(place, look)
         photo = f"20261230T0600{len(self.asked):02d}Z_обход"
         self.box.deliver({"request_id": request["request_id"] + tool_module.ANSWER_SUFFIX, "id": photo, **said})
 
@@ -75,18 +79,17 @@ class Wheels:
 
 @pytest.fixture
 def walk(monkeypatch):
-    """Обход с заглушками: ``walk(eyes, wheels, points, places)`` → итог, снимки в чат."""
+    """Обход с заглушками: ``walk(eyes, wheels, points, places)`` → итог, снимки в чат. Журнал вещей - ``things``."""
     monkeypatch.setattr(tool_module, "SHOT_WAIT_S", 0.05)
     monkeypatch.setattr(tool_module, "ANSWERS_WAIT_S", 0.05)
 
-    def go(eyes=None, wheels=None, points=(KITCHEN, HALL), places="", pose=START, lock=None, times=1):
+    def go(eyes=None, wheels=None, points=(KITCHEN, HALL), places="", pose=START, lock=None, times=1, things=None):
         eyes, wheels = eyes or Eyes(), wheels or Wheels()
         monkeypatch.setattr(tool_module, "_send_nav_goal", wheels)
         waypoints, posted = MagicMock(), []
         waypoints.list_waypoints.return_value = list(points)
-        tool = tool_module.PatrolTool(
-            MagicMock(), waypoints, lambda: pose, lambda *message: posted.append(message), publish=eyes
-        )
+        post = lambda *message: posted.append(message)  # noqa: E731
+        tool = tool_module.PatrolTool(MagicMock(), waypoints, lambda: pose, post, things or MagicMock(), publish=eyes)
         tool.twist_locks = MagicMock()
         tool.twist_locks.block.return_value = lock
         eyes.box = tool._box
@@ -204,6 +207,21 @@ def test_places_the_time_ran_out_for_are_named(walk, monkeypatch):
     monkeypatch.setattr(tool_module, "trip_ceiling_s", lambda: 1.0)
     result, _ = walk()
     assert result.success and result.data["summary"] == "Зал, кухня: не успел."
+
+
+def test_what_lies_where_goes_to_the_journal_with_its_photo(walk, tmp_path):
+    bag = {"name": "рюкзак", "look": "чёрный", "place": "у двери"}
+    store = ThingsStore(str(tmp_path / "registry.db"))
+    eyes = Eyes(lambda place, look: SPOTLESS if look else None, things=lambda place, look: [bag] if (place, look) == ("кухня", 0) else [])
+    result, _ = walk(eyes, things=store)
+    (row,) = store.seen()
+    assert (row["room"], row["name"], row["place"], row["photo"]) == ("кухня", "рюкзак", "у двери", "20261230T060008Z_обход")
+    assert result.success, "про окна на том снимке модель смолчала, а вещь назвала"
+
+
+def test_a_journal_that_does_not_open_does_not_spoil_the_round(walk, tmp_path):
+    result, _ = walk(things=ThingsStore(str(tmp_path / "нет папки" / "registry.db")))
+    assert result.success and result.data["summary"] == "Зал, кухня: окна закрыты, свет выключен."
 
 
 def test_a_silent_model_is_not_a_clean_room(walk):

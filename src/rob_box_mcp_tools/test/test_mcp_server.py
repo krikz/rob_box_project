@@ -74,6 +74,10 @@ class _FakeServer:
         """Снимок с камеры уходит в чат сам (``_chat_post``); куда именно - дело его теста."""
         return object()
 
+    def create_subscription(self, *_args, **_kwargs):
+        """Ухо робота слушают два тула одной подпиской (``ear_feed``)."""
+        return object()
+
     def _register_gen_library_tools(self):
         self.gen_library_registered = True
 
@@ -280,9 +284,9 @@ def test_deeds_for_later_live_in_a_file_and_the_clock_of_the_node_checks_them(mo
     class _Later:
         name, tick_s = "later", 1.0
 
-        def __init__(self, _node, path, charging, playing):
+        def __init__(self, _node, path, charging, playing, hears):
             paths.append(path)
-            self.charging, self.playing = charging, playing
+            self.charging, self.playing, self.hears = charging, playing, hears
 
         def tick(self):
             """Чей срок подошёл."""
@@ -292,7 +296,9 @@ def test_deeds_for_later_live_in_a_file_and_the_clock_of_the_node_checks_them(mo
             self.listens = True
 
     module.LaterTool = _Later
+    ears = []
     node = types.SimpleNamespace(
+        count_publishers=ears.count,
         registry=_FakeRegistry(),
         get_parameter=lambda name: _FakeParameter({"later_file": "/data/later.json"}[name]),
         create_timer=lambda period, tick: timers.append((period, tick)),
@@ -307,6 +313,9 @@ def test_deeds_for_later_live_in_a_file_and_the_clock_of_the_node_checks_them(mo
     assert later.playing() is None, "деки ещё нет"
     node._player_owner = types.SimpleNamespace(is_playing=lambda: True)
     assert later.playing() is True
+    assert later.hears() is False, "ухо выключено: темы звуков нет - «когда залает собака» обещать нельзя"
+    ears.append("/audio/heard")
+    assert later.hears() is True
 
 
 @pytest.mark.unit

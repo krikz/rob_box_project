@@ -7,7 +7,7 @@
 #   ./scripts/dialogue/run.sh --db ~/.rob_box/console_memory.e2e.db --variant B
 #
 # Выбирает интерпретатор: .venv в корне репозитория → python3.13/3.12 →
-# python3 (ядру нужен Python 3.10+, #4245). Нужны пакеты `openai`, `httpx`, `pyyaml` (зависимости rob_box_llm).
+# python3 (ядру нужен Python 3.10+, #4245). Нужны пакеты `httpx`, `pyyaml` (зависимости rob_box_llm).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

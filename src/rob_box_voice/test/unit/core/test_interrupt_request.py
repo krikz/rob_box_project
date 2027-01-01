@@ -26,6 +26,15 @@ def test_offer_publishes_segment_with_wake_word_once_per_text():
     assert (msg.stamp.sec, msg.stamp.nanosec) == (100, 250000000)
 
 
+def test_second_recognizer_does_not_repeat_the_stop_of_the_same_phrase():
+    offer, sent = _offer()
+    assert offer.offer("робот", "u1") and offer.offer("робот стой", "u1", first=True), "стопа ещё не было"
+    assert not offer.offer("робот стоп", "u1", first=True)
+    assert offer.offer("Робот, стой.", "u1"), "слова облака - как раньше"
+    assert offer.offer("робот стой", "u2", first=True), "другая фраза - другой стоп"
+    assert len(sent) == 4
+
+
 def test_offer_ignores_phrases_without_wake_word_on_word_boundaries():
     offer, sent = _offer()
     assert not offer.offer("у меня всё работает", "u1")
