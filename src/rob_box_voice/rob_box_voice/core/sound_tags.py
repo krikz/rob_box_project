@@ -2,8 +2,9 @@
 
 Слушает ``ced-tiny`` (Xiaomi, Apache-2.0) через ``sherpa_onnx``, который уже стоит ради узнавания голоса. Модель знает
 527 звуков AudioSet; здесь - те, на которые роботу есть что ответить. Ей верим не на слово: у каждого звука свой порог,
-тому, что тянется, - только со второго раза подряд, а похожему - если рядом нет того, на что он похож. Откуда пороги и
-сколько звуков находит - ``docs/dialog/sound_tags.md``.
+тому, что тянется, - только со второго раза подряд, а похожему - если рядом нет того, на что он похож. Слова об одном и том
+же складываем: «кран», «журчит» и «жидкость», каждое вполголоса, - это вода. Откуда пороги и сколько звуков находит -
+``docs/dialog/sound_tags.md``.
 
 Ни тем, ни узла здесь нет: на входе звук, на выходе - что слышно. Зовёт ``ear_node`` (#7608), раз в секунду, последними
 тремя секундами сырых микрофонов, из которых вычтен шум самого робота (``core/sound_clean.py``): в обработанном канале
@@ -13,6 +14,7 @@
 from __future__ import annotations
 
 import csv
+import math
 from pathlib import Path
 from typing import Any, Callable, Mapping, NamedTuple, Sequence
 
@@ -28,7 +30,8 @@ NUM_THREADS = 1
 
 
 class Kind(NamedTuple):
-    """Звук, который нам нужен: как его зовёт модель, с какой уверенности верим, сколько раз подряд и с чем путаем."""
+    """Звук, который нам нужен: какими словами его зовёт модель, с какой уверенности в них вместе верим, сколько раз подряд и с чем
+    путаем."""
 
     labels: Sequence[str]
     border: float
@@ -44,21 +47,21 @@ class Sound(NamedTuple):
 
 SOUNDS: Mapping[str, Kind] = {
     # Льющаяся вода звенит, как битое стекло.
-    "glass": Kind(("Glass", "Shatter", "Breaking", "Smash, crash"), 0.15, unless="water"),
-    "cry": Kind(("Baby cry, infant cry", "Crying, sobbing"), 0.15),
+    "glass": Kind(("Glass", "Shatter", "Breaking", "Smash, crash"), 0.20, unless="water"),
+    "cry": Kind(("Baby cry, infant cry", "Crying, sobbing"), 0.20),
     "scream": Kind(("Screaming",), 0.20),
-    "bark": Kind(("Bark", "Dog", "Bow-wow", "Yip"), 0.35, unless="snore"),
-    "meow": Kind(("Meow", "Cat", "Caterwaul"), 0.15),
-    "knock": Kind(("Knock",), 0.30),
-    "doorbell": Kind(("Doorbell", "Ding-dong"), 0.10),
-    "phone": Kind(("Telephone bell ringing", "Ringtone"), 0.20),
+    "bark": Kind(("Bark", "Dog", "Bow-wow", "Yip"), 0.50, unless="snore"),
+    "meow": Kind(("Meow", "Cat", "Caterwaul"), 0.20),
+    "knock": Kind(("Knock",), 0.25),
+    "doorbell": Kind(("Doorbell", "Ding-dong"), 0.15),
+    "phone": Kind(("Telephone bell ringing", "Ringtone"), 0.30),
     # Датчик дыма пищит, пока не выключат, а микроволновка - раз.
     "alarm": Kind(
-        ("Smoke detector, smoke alarm", "Fire alarm", "Alarm", "Alarm clock", "Beep, bleep", "Buzzer"), 0.10, times=2
+        ("Smoke detector, smoke alarm", "Fire alarm", "Alarm", "Alarm clock", "Beep, bleep", "Buzzer"), 0.15, times=2
     ),
     "siren": Kind(
         ("Siren", "Civil defense siren", "Ambulance (siren)", "Police car (siren)", "Fire engine, fire truck (siren)"),
-        0.30,
+        0.35,
     ),
     "water": Kind(
         (
@@ -69,15 +72,21 @@ SOUNDS: Mapping[str, Kind] = {
             "Fill (with liquid)",
             "Water",
             "Trickle, dribble",
+            "Toilet flush",
+            "Liquid",
+            "Gush",
+            "Gurgling",
+            "Stream",
+            "Drip",
         ),
-        0.20,
+        0.45,
         times=2,
     ),
     "cough": Kind(("Cough",), 0.25),
     "snore": Kind(("Snoring",), 0.15, times=2),
-    "vacuum": Kind(("Vacuum cleaner",), 0.10, times=2),
+    "vacuum": Kind(("Vacuum cleaner",), 0.08, times=2),
     "clap": Kind(("Clapping", "Applause"), 0.10),
-    "firework": Kind(("Fireworks", "Firecracker"), 0.10),
+    "firework": Kind(("Fireworks", "Firecracker"), 0.12),
 }
 
 
@@ -118,7 +127,10 @@ class SoundTags:
         stream = self._model.create_stream()
         stream.accept_waveform(RATE, np.asarray(samples, dtype=np.float32))
         sure = {event.index: event.prob for event in self._model.compute(stream, self._count)}
-        best = {name: max(sure.get(place, 0.0) for place in places) for name, places in self._places.items()}
+        best = {
+            name: 1.0 - math.prod(1.0 - sure.get(place, 0.0) for place in places)
+            for name, places in self._places.items()
+        }
         heard = {name for name, kind in SOUNDS.items() if best[name] >= kind.border}
         found = []
         for name, kind in SOUNDS.items():
