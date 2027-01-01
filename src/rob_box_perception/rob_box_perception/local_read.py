@@ -46,10 +46,14 @@ READ_MAX_WIDTH = 2400
 UPRIGHT = 1.5
 #: Строке верим, если уверены в такой доле её букв.
 SURE_LINE = 0.7
-#: Строки - одна надпись: просвет не больше высоты строки во столько раз, буквы сравнимой высоты, наклон общий.
-SIGN_GAP = 0.9
-SIGN_TALLER = 2.0
+#: Строки - одна надпись: просвет между ними - не больше высоты меньшей во столько раз, буквы крупнее не больше чем во
+#: столько, наклон общий. Одна под другой: под номером кабинета - мелкая подпись; рядом в строке: «ЭТАЖ   1».
+UNDER_GAP, UNDER_TALLER = 0.9, 6.0
+BESIDE_GAP, BESIDE_TALLER = 1.5, 2.0
 SIGN_TURN_DEG = 10.0
+
+#: Какую долю высоты рамки занимает сама буква.
+LETTER_SHARE = 0.5
 
 #: Сеть: вход → ответ.
 Net = Callable[[np.ndarray], np.ndarray]
@@ -160,7 +164,8 @@ def for_reading(picture: np.ndarray) -> np.ndarray:
 
 
 def signs_of(lines: Sequence[Line], width: int, height: int) -> List[Dict[str, Any]]:
-    """Строки → надписи ``{"text", "place", "box"}``: строки одной таблички - вместе, крупные надписи первыми."""
+    """Строки → надписи ``{"text", "place", "box"}``: строки одной таблички - вместе, крупные надписи первыми.
+    ``letter`` - высота самой крупной буквы в долях кадра."""
     ours, theirs = (sum(counts) for counts in zip((0, 0), *(scripts_of(line.text) for line in lines)))
     groups: List[List[Line]] = []
     for line in lines:
@@ -174,6 +179,7 @@ def signs_of(lines: Sequence[Line], width: int, height: int) -> List[Dict[str, A
             "text": " ".join(tidy(line.text, ours >= theirs) for line in _in_order(group)),
             "place": "",
             "box": _box(group, width, height),
+            "letter": round(max(line.height for line in group) * LETTER_SHARE / height, 4),
         }
         for group in groups
     ]
@@ -187,15 +193,15 @@ def _from(line: Line, point: Tuple[float, float], angle: float) -> Tuple[float, 
 
 
 def _one_sign(one: Line, other: Line) -> bool:
-    """Строки одной таблички: одна под другой или рядом в ряду, буквы сравнимой высоты, наклон общий."""
-    low, high = sorted((one.height, other.height))
-    if high > SIGN_TALLER * low or abs(one.angle - other.angle) > SIGN_TURN_DEG:
+    """Строки одной таблички: одна под другой или рядом в ряду, наклон общий."""
+    if abs(one.angle - other.angle) > SIGN_TURN_DEG:
         return False
+    low, high = sorted((one.height, other.height))
     along, down = map(abs, _from(one, other.centre, (one.angle + other.angle) / 2.0))
     along -= (one.width + other.width) / 2.0
     down -= (one.height + other.height) / 2.0
-    under = along < 0.0 and down < SIGN_GAP * low
-    beside = down < -0.5 * low and along < SIGN_GAP * low
+    under = along < 0.0 and down < UNDER_GAP * low and high < UNDER_TALLER * low
+    beside = down < -0.5 * low and along < BESIDE_GAP * low and high < BESIDE_TALLER * low
     return under or beside
 
 

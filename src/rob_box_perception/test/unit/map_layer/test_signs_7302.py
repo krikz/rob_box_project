@@ -9,8 +9,17 @@ from dataclasses import replace
 import pytest
 
 from rob_box_perception.map_layer.model import Pose
-from rob_box_perception.map_layer.signs import NEW, READ_AGAIN, REPLACED, CameraTrack, Reading, SignBoard, reading_of
-from rob_box_perception.map_layer.signs import Sighting, same_text
+from rob_box_perception.map_layer.signs import (
+    NEW,
+    READ_AGAIN,
+    REPLACED,
+    CameraTrack,
+    Reading,
+    Sighting,
+    SignBoard,
+    reading_of,
+    same_text,
+)
 
 from .test_runner_4369 import DACHA, HOME, Node, node  # noqa: F401 - стенд слоя и его фикстура
 
@@ -64,8 +73,12 @@ def test_a_sign_gets_its_place_and_side(camera, where, place, facing):
     "message, seen, trouble",
     [
         (result(stamp=200.0), track(), "где стояла камера, неизвестно"),
-        (result(), track((99.8, Pose(0, 0, 0)), (100.3, Pose(0.3, 0, 0))), "робот ехал, когда читал"),
-        (result(), track((99.8, Pose(0, 0, 0)), (100.3, Pose(0, 0, 0.2))), "робот ехал, когда читал"),
+        (
+            result(),
+            track((99.6, Pose(0, 0, 0)), (99.9, Pose(0.3, 0, 0))),
+            "робот ехал, когда читал, а следующего кадра нет",
+        ),
+        (result(), track((99.8, Pose(0, 0, 0)), (100.3, Pose(0, 0, 0.5))), "робот поворачивал, когда читал"),
         (result(ahead_m=7.0), track(), "глубины у надписей нет"),
         (
             json.dumps(
@@ -80,6 +93,15 @@ def test_a_sign_gets_its_place_and_side(camera, where, place, facing):
 def test_a_sign_without_a_place_says_why(message, seen, trouble):
     reading = reading_of(message, seen)
     assert (reading.sightings, reading.trouble) == ((), trouble)
+
+
+@pytest.mark.parametrize("stamp, ahead", [(99.8, 0.0), (99.9, 0.05), (100.0, 0.1), (100.3, 0.25)])
+def test_a_sign_read_on_the_way_gets_the_place_of_its_own_frame(stamp, ahead):
+    """Робот ехал 0,5 м/с: кадр чтения - между двумя кадрами детектора, и камера - между двумя их местами."""
+    seen = track((99.8, Pose(0.0, 0.0, 0.0)), (100.3, Pose(0.25, 0.0, 0.0)), (100.8, Pose(0.5, 0.0, 0.0)))
+    reading = reading_of(result(stamp=stamp), seen)
+    assert reading.sightings[0].x == pytest.approx(2.0 + ahead)
+    assert reading.stamp in (99.8, 100.3), "ворота знают только кадры детектора"
 
 
 @pytest.mark.parametrize(
@@ -138,6 +160,16 @@ def test_a_letter_not_made_out_does_not_erase_the_sign(partly):
     put(board, replace(STEP, text="Каб. 312"))
     assert put(board, replace(STEP, text=partly), at=160.0) == [READ_AGAIN]
     assert [(sign.text, sign.reads) for sign in board.signs()] == [("Каб. 312", 2)]
+
+
+def test_a_number_read_from_afar_gets_its_caption_and_keeps_it():
+    """Издали робот прочёл номер, вблизи - и подпись, потом снова один номер: надпись та же, подпись остаётся."""
+    board = SignBoard()
+    number, whole = replace(STEP, text="201"), replace(STEP, text="201 АУДИТОРИЯ", up_m=0.16)
+    assert [put(board, one) for one in (number, whole, number)] == [[NEW], [READ_AGAIN], [READ_AGAIN]]
+    [sign] = board.signs()
+    assert (sign.text, sign.reads) == ("201 АУДИТОРИЯ", 3)
+    assert put(board, replace(STEP, text="207")) == [NEW, REPLACED], "другой номер - другая табличка"
 
 
 def test_the_sign_is_read_to_the_end_next_time():

@@ -548,6 +548,9 @@ services:
       - OBSERVE_VLM_MAX_PER_HOUR=${OBSERVE_VLM_MAX_PER_HOUR:-}
       # ...а у обхода («обойди дом») потолок свой: круг в каждой комнате - шесть вызовов.
       - PATROL_VLM_MAX_PER_HOUR=${PATROL_VLM_MAX_PER_HOUR:-}
+      # #7610: читать таблички на ходу и класть на карту (true - включить; пусто - только по вопросу). Читает процессор
+      # платы своими моделями: взгляд раз в три секунды, пока робот едет, - 1-2 с одного ядра с низким приоритетом.
+      - SIGNS_ON_THE_WAY=${SIGNS_ON_THE_WAY:-}
       - OBSERVE_DIR=/data/observations
       # Ночное зрение (#7610): лица в темноте ищем на осветлённом кадре.
       - NIGHT_SIGHT=${NIGHT_SIGHT:-false}
