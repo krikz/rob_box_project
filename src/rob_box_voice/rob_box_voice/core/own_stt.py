@@ -11,6 +11,9 @@
 Имя знакомого, которое облако услышало другим словом («лейтенанта» вместо «Литвина»), берём у своего распознавания
 (:func:`named`, правило - ``core/own_names.py``). GigaAM ждём только при таком слове и не дольше :data:`NAME_WAIT_S`.
 
+Имя робота облако тоже теряет: «рогат все хватит замолчи». Своё услышало, что робота зовут, - берём его фразу
+(:func:`called`).
+
 Ясный стоп («Робот, стой») уходит в диалог, как только его услышало своё распознавание: облако отвечает за полсекунды,
 но каждая сороковая фраза ждёт его от двух до пяти секунд, а робот всё это время едет (:func:`_stop_now`).
 """
@@ -48,6 +51,8 @@ WAITING_MAX = 2
 #: Сколько ждать своё распознавание ради имени знакомого. Вечер 28.12.2026 на роботе, 56 фраз: к ответу Яндекса
 #: GigaAM готов в 30, девять из десяти - не позже 0,31 с после него, дольше всех - 0,61 с.
 NAME_WAIT_S = 0.35
+#: Сколько ждать его же, когда в ответе облака робота не зовут: фраза иначе уйдёт в бэклог, и человек скажет её снова.
+CALL_WAIT_S = 0.6
 
 
 def _open(folder: Path = FOLDER) -> Any:
@@ -242,6 +247,27 @@ def named(node: Any, microphone: bool, key: str, attempts: Sequence[Any], text: 
     return fixed
 
 
+def called(node: Any, microphone: bool, key: str, attempts: Sequence[Any], text: str) -> str:
+    """Фраза своего распознавания, если робота зовут в ней, а в ответе Яндекса - нет; иначе - ответ Яндекса.
+
+    За 29.12.2026-1.01.2027 из 999 фраз облако услышало имя иначе в восьми: «рыба тихо у нас сейчас», «ребутся глуши», «а
+    вот сколько будет семью восемь». Во всех восьми робота и правда звали, на пять он промолчал, а лишнего зова своё
+    распознавание не услышало ни разу. Берём фразу целиком: рядом с именем облако ослышалось и в соседних словах. Ждём не
+    дольше :data:`CALL_WAIT_S` и только когда робота не зовут: позвали - ответ не медлит. В журнал - только время."""
+    own = getattr(node, "_own_stt", None)
+    if own is None or not (text and microphone) or is_called(text, node.wake_words):
+        return text
+    if len(attempts) != 1 or getattr(attempts[0], "provider", "") != "yandex":
+        return text
+    began = time.monotonic()
+    heard = own.waited(key, CALL_WAIT_S)
+    if not heard or not is_called(heard, node.wake_words):
+        return text
+    waited_ms = round((time.monotonic() - began) * 1000)
+    node.get_logger().info(f"👂 [own-call] робота зовут, а облако имени не услышало: фраза своя, ждал {waited_ms} мс")
+    return heard
+
+
 def active_chain(node: Any, chain: Sequence[str]) -> list[str]:
     """Не обещать запасного распознавателя без загруженной модели."""
     own = getattr(node, "_own_stt", None)
@@ -257,4 +283,5 @@ def adapter(node: Any, make: Callable[..., Any]) -> Any:
     return None if own is None or own.broken else make(NAME, own.text)
 
 
-__all__ = ["NAME", "NAME_WAIT_S", "OwnStt", "active_chain", "adapter", "beside", "compare", "named", "start"]
+__all__ = ["CALL_WAIT_S", "NAME", "NAME_WAIT_S", "OwnStt", "active_chain", "adapter", "beside", "called", "compare",
+           "named", "start"]

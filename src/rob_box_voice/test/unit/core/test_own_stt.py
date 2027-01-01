@@ -367,3 +367,70 @@ def test_a_phrase_that_was_not_made_out_stops_nothing(heard):
     beside(robot, CLOCK)
     _heard_out(own)
     assert not sent and not robot.get_logger().info.called
+
+
+# --- имя робота, которое потеряло облако ---
+
+
+def _called(own, robot, cloud, provider="yandex", microphone=True):
+    answer = SimpleNamespace(provider=provider, reason="ok", text=cloud)
+    return own_stt.called(robot, microphone, own_stt.compute_utterance_id(CLOCK), [answer], cloud)
+
+
+def _call_lines(robot):
+    return [call.args[0] for call in robot.get_logger().info.call_args_list if "[own-call]" in call.args[0]]
+
+
+@pytest.mark.parametrize("cloud, own_words", [  # так облако ослышалось на роботе 29.12.2026 и 1.01.2027
+    ("рогат все хватит замолчи", "робот все хватит замолчи"),
+    ("рыба тихо у нас сейчас", "робот тихо у нас сейчас"),
+    ("ребутся глуши", "робот заглуши"),
+    ("а вот сколько будет семью восемь", "робот сколько будет семью восемь"),
+])
+def test_the_robot_is_called_even_when_the_cloud_lost_its_name(heard, cloud, own_words):
+    own = heard(Model({16000: own_words}))
+    robot = node(own)
+    beside(robot, CLOCK)
+    assert _called(own, robot, cloud) == own_words
+    [line] = _call_lines(robot)
+    assert "робота зовут" in line and own_words not in str(robot.get_logger().mock_calls)
+
+
+def test_talk_beside_the_robot_stays_as_the_cloud_heard_it(heard):
+    """Имени не слышит никто - слова облака: своё распознавание его не поправляет."""
+    own = heard(Model({16000: "и вот этот станок работает"}))
+    robot = node(own)
+    beside(robot, CLOCK)
+    assert _called(own, robot, "и вот это станок работает") == "и вот это станок работает" and not _call_lines(robot)
+
+
+@pytest.mark.parametrize("cloud, provider, microphone", [
+    ("робот который час", "yandex", True),   # позвали - ответ не медлит
+    ("рогат который час", "minimax", True),  # ответ запасного провайдера
+    ("рогат который час", "yandex", False),  # не микрофон
+    ("", "yandex", True),                    # облако не услышало слов вовсе: ADR-0124 §2.5
+])
+def test_nothing_else_waits_for_the_own_recognizer(heard, cloud, provider, microphone):
+    model = Model()
+    model.gate.clear()
+    own = heard(model)
+    robot = node(own)
+    beside(robot, CLOCK)
+    try:
+        assert _called(own, robot, cloud, provider, microphone) == cloud and not _call_lines(robot)
+    finally:
+        model.gate.set()
+
+
+def test_a_lost_name_is_awaited_no_longer_than_the_limit(heard, monkeypatch):
+    monkeypatch.setattr(own_stt, "CALL_WAIT_S", 0.05)
+    model = Model()
+    model.gate.clear()
+    own = heard(model)
+    robot = node(own)
+    beside(robot, CLOCK)
+    try:
+        assert _called(own, robot, "рогат который час") == "рогат который час"
+    finally:
+        model.gate.set()
+    assert _called(SimpleNamespace(), SimpleNamespace(), "рогат который час") == "рогат который час"  # без модели
