@@ -30,6 +30,11 @@ def face(sec=1, **fields):
     return event(sec=sec, cls="face", event_type="face", w=0.1, h=0.1, **fields)
 
 
+def portrait(sec=1, **fields):
+    """Лицо, которое не шелохнётся (``portrait_watch``): тот же детектор лиц, тот же кадр, имя другое."""
+    return event(sec=sec, cls="portrait", event_type="portrait", w=0.1, h=0.1, **fields)
+
+
 def clear(absent, sec=1, nanosec=0):
     """``/vision/frame_clear`` детектора: ``absent`` — кого он не нашёл в кадре ``stamp``."""
     return SimpleNamespace(data=json.dumps({"absent": absent, "stamp": {"sec": sec, "nanosec": nanosec}}))
@@ -175,6 +180,19 @@ def test_no_faces_in_the_frame_does_not_blink_the_person() -> None:
         clock.now += 0.25
         frames.tick()
         assert classes(sent[-1]) == ["person"]
+
+
+def test_a_portrait_on_the_wall_does_not_blink_with_the_things() -> None:
+    """#7610: чехол с лицом у двери. Портрет находит ``vision_face``, предметы — ``vision_hailo``, кадры у них свои: в одной корзине они
+    вытесняли бы друг друга. «Лиц нет» детектор говорит на каждом таком кадре — портрет от этого не гаснет."""
+    frames, sent, clock = make()
+    show(frames, clock, event(sec=1, cls="chair"), portrait(sec=1, nanosec=500))
+    for second in range(2, 8):
+        frames.on_event(event(sec=second, cls="chair"))
+        frames.on_event(portrait(sec=second, nanosec=500))
+        show(frames, clock)
+        frames.on_clear(clear("face", sec=second, nanosec=500))
+        assert classes(sent[-1]) == ["portrait", "chair"]
 
 
 def test_no_people_in_the_frame_leaves_things_and_faces() -> None:

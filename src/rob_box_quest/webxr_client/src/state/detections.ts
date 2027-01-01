@@ -109,7 +109,9 @@ export const COCO_RU: Readonly<Record<string, string>> = {
   "scissors": "ножницы",
   "teddy bear": "плюшевый мишка",
   "hair drier": "фен",
-  "toothbrush": "зубная щётка"
+  "toothbrush": "зубная щётка",
+  // не класс детектора: лицо, которое десять минут не шелохнулось (`rob_box_perception/portrait_watch.py`)
+  "portrait": "лицо на картинке"
 };
 
 const EXTRA_RU: Readonly<Record<string, string>> = { person: "человек", face: "лицо" };
