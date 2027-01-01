@@ -568,7 +568,7 @@ class TestTelegramBridge(unittest.IsolatedAsyncioTestCase):
                 notice = MagicMock(data=words)
                 with patch.dict(os.environ, {"HEALTH_ALERT_CHAT_ID": "495"}):
                     self._subscription_for(topic).callback(notice)
-                loop.call_soon_threadsafe.assert_called_once_with(queue.put_nowait, (495, words))
+                loop.call_soon_threadsafe.assert_called_once_with(queue.put_nowait, (495, words, "", "notice"))
                 with patch.dict(os.environ, {"HEALTH_ALERT_CHAT_ID": ""}):  # некому: строка в журнал, а не сбой
                     self._subscription_for(topic).callback(notice)
                 loop.call_soon_threadsafe.assert_called_once()

@@ -284,7 +284,7 @@ map ──(rtabmap)──► icp_odom ──(odom_tf_ahead)──► odom ──
 | `/rtabmap/map` | Карта | `rtabmap` | `nav2`, консоль |
 | `/battery_state` | Напряжение и заряд | `perception` | лицо, инструменты диалога, консоль |
 | `/battery/notice` | «Батарея садится» хозяину в чат | `perception` | бот Telegram |
-| `/audio/notice` | «Что-то пищит и не умолкает», «разбилось стекло, а рядом никого» хозяину в чат | `dialog_node` в `voice-assistant` | бот Telegram |
+| `/audio/notice` | «Что-то пищит и не умолкает», «разбилось стекло, а рядом никого» хозяину в чат, с кнопкой «найди и пришли фото» | `dialog_node` в `voice-assistant` | бот Telegram |
 | `/camera/camera/color/image_raw` | Цветной кадр OAK-D | `oak-d` | `vision-hailo`, `vision-face` |
 | `/detections` | Метки в кадре OAK-D | `oak-d` | `rtabmap`, `perception` |
 | `/vision/hailo/events` | События: предмет, человек, лицо | `vision-hailo`, `vision-face` | `perception`, лицо, консоль |
