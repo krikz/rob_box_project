@@ -909,7 +909,8 @@ class MCPServer(Node):
         self.registry.register(ClearWaypointsTool(self, self.waypoint_store))
         self.registry.register(GetCurrentPoseTool(self, self.map_pose_source))
         # #6035: подъехать к человеку в кадре; поза - тот же сеанс TF, что у «где ты». Ядро знает тул с 0.7.102
-        self.registry.register(ApproachPersonTool(self, self.map_pose_source, waypoint_store=self.waypoint_store))
+        self.registry.register(ApproachPersonTool(self, self.map_pose_source, waypoint_store=self.waypoint_store,
+                                                  raised=lambda: self._later.look.place()))  # кто звал рукой (#7602)
         # «найди Максима»: кадр, затем места из журнала встреч (#6146) и подъезд; ядро знает тул с 0.7.130
         self.registry.register(FindPersonTool(self, self.map_pose_source, waypoint_store=self.waypoint_store))
         # #6158: «понаблюдай» - вопрос по серии кадров (узел observe_node на Vision); ядро знает тул с 0.7.133

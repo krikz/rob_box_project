@@ -83,9 +83,10 @@ TALK = "talk"
 HURRY = 6.0
 #: Строка сцены «→ Маша»: человек подошёл, и робот узнал его (на роботе - лицо и голос, тема ``/dialog/met``). Кого он знает в лицо.
 COMES, PEOPLE = "→ ", ("Маша", "Саша")
-#: «→ кошка» - кошка перед камерой, «→ лай» - его услышало ухо; «⚙ без провода» - переменилось у самого робота: провод зарядки и музыка
-#: (``later_events.OwnState``).
-SEES: Mapping[str, str] = {"кошка": "*cat", "собака": "*dog", "лай": "*bark", "плач": "*cry", "стук": "*knock", "храп": "*snore"}
+#: «→ кошка» - кошка перед камерой, «→ лай» - его услышало ухо, «→ рука» - её подняли выше головы; «⚙ без провода» - переменилось у
+#: самого робота: провод зарядки и музыка (``later_events.OwnState``).
+SEES: Mapping[str, str] = {"кошка": "*cat", "собака": "*dog", "лай": "*bark", "плач": "*cry", "стук": "*knock", "храп": "*snore",
+                          "рука": "*hand_up"}
 #: «→ никого» - все ушли: столько секунд рядом ни души (``later_events.LEFT_S``), часы дел за это время бегут вперёд.
 NOBODY = "никого"
 TURNS = "⚙ "
@@ -241,7 +242,7 @@ class Ride:
         plan = self.plan = LaterRegistry(robot_zone(), self.hurry)
         ports._planned = plan.planned  # noqa: SLF001 - что запланировано, на роботе - темой
         self.book = Later("", self.hurry, robot_zone(), lambda line: self.note("дело", line), self.hurry, plan.feed, people=lambda: PEOPLE,
-                          charging=lambda: self.wired, playing=lambda: self.plays, hears=lambda: True)
+                          charging=lambda: self.wired, playing=lambda: self.plays, hears=lambda: True, sees=lambda: True)
         self.turns = later_turns.LaterTurns(lambda: self.stand.engine, self.stand.engine.run, None,
                                             lambda line: self.note("дело", line), moving=lambda: self.left is not None)
         return self
@@ -478,6 +479,12 @@ SCENES: Mapping[str, Scene] = {
     "snore": Scene("«если я захраплю, разбуди меня»", (
         (0, "Робот, если я захраплю, разбуди меня"), (10, "→ храп")),
         told("захрапишь", lambda ride: len(ride.said) > 1 and not ride.gone)),
+    "hand": Scene("«когда помашу, сфотографируй нас»", (
+        (0, "Робот, когда помашу рукой, сфотографируй нас"), (8, "→ кошка"), (12, "→ рука")),
+        told("Когда поднимешь руку выше головы", lambda ride: ride.shots == [(START, False)])),
+    "hand_trip": Scene("«когда подниму руку, поезжай в столовую»", (
+        (0, "Робот, когда подниму руку, поезжай в столовую"), (10, "→ рука")),
+        told("Когда поднимешь руку выше головы", came("столовая"))),
     "plug": Scene("«когда отключу провод, поезжай в столовую»", (
         (0, "⚙ провод"), (2, "Робот, когда отключу провод, поезжай в столовую"), (14, "⚙ без провода")),
         told("Замечу не сразу", came("столовая"))),

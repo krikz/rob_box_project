@@ -91,6 +91,9 @@ CLUSTER_GAP_M = 0.3
 #: Ноги человека - это несколько лучей; одиночный луч ближе всех - шум, а не человек.
 CLUSTER_MIN_POINTS = 2
 
+#: Тот же ли это человек, что поднял руку: место в кадре (-1 - левый край, 1 - правый) отличается не больше.
+SAME_PLACE = 0.15
+
 #: Откуда взята точка человека (поле данных тула ``position_source``).
 SOURCE_MAP = "depth_map"
 SOURCE_BASE = "depth_base"
@@ -197,13 +200,18 @@ def fresh(sightings: Sequence[Sighting], window_s: float = FRESH_S) -> List[Sigh
     return [s for s in sightings if s.stamp >= newest - window_s]
 
 
-def pick_target(sightings: Sequence[Sighting], ids: Optional[Iterable[str]] = None) -> Optional[Sighting]:
+def pick_target(
+    sightings: Sequence[Sighting], ids: Optional[Iterable[str]] = None, place: Optional[float] = None
+) -> Optional[Sighting]:
     """Кого объезжать: ближайший человек (по глубине), а без глубины - с самым высоким боксом.
 
-    ``ids`` - записи лиц, которые подходят по имени; ``None`` - любой человек.
+    ``ids`` - записи лиц, которые подходят по имени; ``None`` - любой человек. ``place`` - где в кадре тот, кто только
+    что поднял руку: звал он, а не ближайший.
     """
     wanted = tuple(ids) if ids is not None else None
     people = fresh([s for s in sightings if is_person(s, wanted)])
+    if place is not None:
+        people = [s for s in people if abs(2.0 * s.bbox[0] / s.image[0] - 1.0 - place) <= SAME_PLACE] or people
     if not people:
         return None
     measured = [s for s in people if s.base_range is not None]

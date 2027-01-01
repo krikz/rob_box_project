@@ -9,7 +9,8 @@
 прогнан, и людей в нём нет (ADR-0174).
 
 Звуки называет ухо (``ear_node``, #7608): стекло, плач и стук - сразу, остальные - раз в пять секунд; ухо выключено - тем нет. О писке
-датчика, разбитом стекле и незакрытой воде робот скажет и сам (``sound_alarm``).
+датчика, разбитом стекле и незакрытой воде робот скажет и сам (``sound_alarm``). О руке выше головы - «когда подниму руку, подъезжай» -
+говорит владелец списка дел (``hand_up.TOPIC``, #7602): он смотрит на людей, только пока такое дело есть.
 
 Условное слово - «когда я скажу „вечеринка“, включи музыку» - диалог узнаёт сам (:func:`by_word`): тул здесь только хранит список.
 """
@@ -24,10 +25,11 @@ from rob_box_core import speech_client
 from rob_box_core.utterance import Utterance
 from rob_box_dialog.address import ASK_REPLY, SOURCE_OPERATOR, SOURCE_RESPEAKER, Addressed, Decision
 from rob_box_dialog.later_meet import ANYONE
+from rob_box_dialog.later_sign import HAND_UP
 from rob_box_dialog.later_wait import Seen
 from rob_box_dialog.meeting import MeetingMarker
 from rob_box_dialog_host.meet_watch import TOPIC, MeetWatch
-from rob_box_nav_common import heard_status, sound_event
+from rob_box_nav_common import hand_up, heard_status, sound_event
 
 from . import quiet_start, sound_alarm
 
@@ -53,6 +55,7 @@ def watch(node: Any) -> MeetWatch:
     node.create_timer(TICK_S, meets.tick)
     node.create_subscription(String, CLEAR_TOPIC, lambda message: on_clear(meets, message.data), 10)
     node.create_subscription(String, sound_event.TOPIC, lambda message: on_sound(meets, message.data), 10)
+    node.create_subscription(String, hand_up.TOPIC, lambda message: on_hand(meets, message.data), 5)
     warns = _warner(node, node.create_publisher(String, sound_alarm.TOPIC, 10))
     node.create_subscription(String, heard_status.TOPIC, lambda message: on_heard(meets, message.data, warns), 10)
     return meets
@@ -92,6 +95,13 @@ def on_heard(meets: MeetWatch, line: Any, warns: Callable[[Sequence[str], float]
     for name in status.sounds:
         meets.sound(name)
     warns(status.sounds, meets.alone())
+
+
+def on_hand(meets: MeetWatch, line: Any) -> None:
+    """Кто-то держит руку выше головы: где он в кадре."""
+    place = hand_up.parse(line)
+    if place is not None:
+        meets.sign(HAND_UP, place)
 
 
 def on_clear(meets: MeetWatch, line: Any) -> None:
@@ -147,4 +157,4 @@ def on_reply(node: Any, decision: Addressed) -> None:
         node._meets.tell(Seen("" if due.met == ANYONE else due.met, said=decision.text))
 
 
-__all__ = ["CLEAR_TOPIC", "TICK_S", "by_word", "on_clear", "on_event", "on_heard", "on_reply", "on_sound", "overheard", "watch"]
+__all__ = ["CLEAR_TOPIC", "TICK_S", "by_word", "on_clear", "on_event", "on_hand", "on_heard", "on_reply", "on_sound", "overheard", "watch"]

@@ -37,7 +37,7 @@ from rob_box_dialog.later import Due, Later  # noqa: E402
 from rob_box_dialog_host import meet_watch  # noqa: E402
 from rob_box_dialog_host.command_bridge import CommandResponse, for_turn  # noqa: E402
 from rob_box_llm.provider import ToolResult  # noqa: E402
-from rob_box_nav_common import heard_status, sound_event  # noqa: E402
+from rob_box_nav_common import hand_up, heard_status, sound_event  # noqa: E402
 from rob_box_voice import dialog_node as dn  # noqa: E402
 from rob_box_voice.core import dialog_v2_parity as parity  # noqa: E402
 from rob_box_voice.core import registry_feeds, sound_alarm  # noqa: E402
@@ -183,7 +183,8 @@ def test_the_model_knows_what_is_planned(robot):
 
 def _waits_for(node, when):
     """В списке владельца - дело до встречи: диалог узнаёт о нём темой."""
-    book = Later("", tell=lambda deeds: registry_feeds.feeder(node._later_plan)(types.SimpleNamespace(data=deeds)), hears=lambda: True)
+    book = Later("", tell=lambda deeds: registry_feeds.feeder(node._later_plan)(types.SimpleNamespace(data=deeds)), hears=lambda: True,
+                 sees=lambda: True)
     book.call({"do": "remind", "when": when, "what": "ужин в холодильнике"})
 
 
@@ -241,6 +242,15 @@ def test_the_knock_comes_at_once(robot):
     for line in ("", "не JSON", sound_event.payload(sound_event.SoundEvent(1.0, "knock", 0.7))):
         parity.meet_feed.on_sound(node._meets, line)
     assert [seen["name"] for seen in _met(node)] == ["*knock"]
+
+
+def test_the_raised_hand_comes_with_its_place(robot):
+    """«Когда подниму руку, подъезжай» (#7602): знак приносит владелец списка дел, а диалог знает, свободен ли робот."""
+    node = robot()
+    _waits_for(node, "когда подниму руку")
+    for line in ("", "не JSON", "{}", hand_up.payload(-0.4)):
+        parity.meet_feed.on_hand(node._meets, line)
+    assert [(seen["name"], seen["place"]) for seen in _met(node)] == [("*hand_up", -0.4)]
 
 
 def test_a_long_beep_is_told_without_being_asked(robot, monkeypatch):

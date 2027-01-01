@@ -391,6 +391,8 @@ class ApproachPersonTool(MCPTool):
     event_source = "action:/navigate_to_pose"
     #: Сторож локализации, замки руля и сторож чужих целей - как у поездки по координатам; ставит ``__init__``.
     localization_watch: Optional[LocalizationWatch] = None
+    #: Где в кадре тот, кто только что поднял руку (``hand_look.HandLook.place``); ставит ``__init__``.
+    _raised: Callable[[], Optional[float]] = staticmethod(lambda: None)
 
     def __init__(
         self,
@@ -401,8 +403,10 @@ class ApproachPersonTool(MCPTool):
         path_check: Optional[RosPathCheck] = None,
         waypoint_store: Any = None,
         journal_factory: Optional[Callable[[], Any]] = None,
+        raised: Callable[[], Optional[float]] = lambda: None,
     ) -> None:
         super().__init__(node)
+        self._raised = raised
         self.nav_client = ActionClient(node, NavigateToPose, "navigate_to_pose")
         self.controller_halt = ControllerHalt(node)
         self.localization_watch = LocalizationWatch(node)
@@ -591,8 +595,11 @@ class ApproachPersonTool(MCPTool):
                 return named
             who, ids = named
         sightings, heard = self._sensors.observations(LOOK_S)
-        sighting = ap.pick_target(sightings, ids)
+        place = None if said else self._raised()
+        sighting = ap.pick_target(sightings, ids, place)
         if sighting is not None:
+            if place is not None:
+                self.log_info(f"✋ подъезжаю к тому, кто поднял руку: место в кадре {place:+.2f}")
             return sighting, who, sightings
         if not heard:
             return _failure(APPROACH_VISION_SILENT, target)
