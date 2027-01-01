@@ -37,10 +37,10 @@ class Room:
     name: str
     #: Что ответило зрение, по взглядам: ``(ответы, id снимка в архиве наблюдений)``.
     looks: List[Tuple[Mapping[str, str], str]] = field(default_factory=list)
-    #: Что здесь лежит: ``name``, ``look``, ``place`` и ``photo`` - ``id`` снимка.
-    things: List[Mapping[str, str]] = field(default_factory=list)
     #: Почему робот там не был (:data:`NOT_REACHED`, :data:`NO_TIME`); был - пусто.
     missed: str = ""
+    #: Что здесь лежит: ``name``, ``look``, ``place`` и ``photo`` - ``id`` снимка.
+    things: List[Mapping[str, str]] = field(default_factory=list)
 
     def answer(self, question: str) -> str:
         """``yes`` - так хоть на одном снимке; ``no`` - видно, что нет; пусто - не видно нигде."""
