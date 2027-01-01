@@ -4,8 +4,8 @@
 размер). Камера та же, что на главном экране (``camera_rear`` = ``/camera/camera/color/image_raw``), поэтому рамки
 ложатся на видео без пересчёта.
 
-Детекторов два: ``vision_face`` — лица, ``vision_hailo`` — люди и предметы. Кадры у них свои, поэтому лица и остальное
-собираются порознь, а шлему уходят вместе (#6955). Кадр детектора — события с одним ``stamp``. Он собран, когда пришло
+Детекторов два: ``vision_face`` — лица и портреты, ``vision_hailo`` — люди и предметы. Кадры у них свои, поэтому
+лица и остальное собираются порознь, а шлему уходят вместе (#6955). Кадр детектора — события с одним ``stamp``. Он собран, когда пришло
 событие со следующим ``stamp`` или после :data:`FRAME_LINGER_S` тишины. Шлему — не чаще :data:`MIN_PERIOD_S` (5 Гц):
 собранное раньше срока ждёт следующей отправки, а не теряется.
 
@@ -45,6 +45,8 @@ MAX_DETECTIONS = 24
 PERSON_ID_MAX = 64
 #: Класс рамки лица: и ``event_type`` события, и ``cls`` в кадре, и ``absent`` пустого кадра.
 FACE = "face"
+#: Лицо, которое не шелохнётся, — картинка (``rob_box_perception.portrait_watch``): детектор и кадр те же, что у лиц.
+PORTRAIT = "portrait"
 #: События без кадра за ними (ADR-0089 §2.2) и без рамки.
 _SKIP_TYPES = frozenset({"stub", "scene"})
 
@@ -190,7 +192,7 @@ class DetectionFrames:
         self._send_if_due(now)
 
     def _part_of(self, kind: str) -> _Part:
-        return self._faces if kind == FACE else self._others
+        return self._faces if kind in (FACE, PORTRAIT) else self._others
 
     def _open(self, part: _Part, stamp: tuple[int, int], now: float) -> None:
         """Детектор сказал что-то о кадре ``stamp``: новый кадр закрывает прежний."""

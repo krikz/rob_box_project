@@ -13,6 +13,9 @@ name: "G: WebXR glTF Pipeline Verify"
 # committed glTF/glb under public/models/. The path filter keeps PRs
 # unrelated to WebXR fast (the rest of the repo runs in the ROS2 +
 # Python workflows).
+# Plus every file outside the client that its tests read: detections.test.ts
+# compares the class names with perception_projection.py. Without it #7649
+# added a name on the robot and develop went red unseen.
 on:
   pull_request:
     branches:
@@ -21,6 +24,7 @@ on:
       - 'feature/**'
     paths:
       - 'src/rob_box_quest/webxr_client/**'
+      - 'src/rob_box_mcp_tools/rob_box_mcp_tools/perception_projection.py'
       - 'src/rob_box_quest/webxr_client/public/models/**/*.glb'
       - 'src/rob_box_quest/webxr_client/public/models/**/*.gltf'
       - '.github/workflows/G-WebXR-gltf-verify.yml'
@@ -31,6 +35,7 @@ on:
       - 'feature/**'
     paths:
       - 'src/rob_box_quest/webxr_client/**'
+      - 'src/rob_box_mcp_tools/rob_box_mcp_tools/perception_projection.py'
       - 'src/rob_box_quest/webxr_client/public/models/**/*.glb'
       - 'src/rob_box_quest/webxr_client/public/models/**/*.gltf'
   workflow_dispatch:
