@@ -44,8 +44,9 @@ ECHO_AFTER = 2
 ECHO_TIMES = 4.0
 #: За сколько секунд эхо в комнате стихает на 60 дБ. Точное число не важно: проверено на комнатах от 0,2 до 1,1 с.
 ECHO_FADE_S = 0.45
-#: Во сколько раз звук должен быть громче фона, чтобы отсчёту верить: шум сам по себе изредка вспыхивает вшестеро.
-OVER_FLOOR = 8.0
+#: Во сколько раз звук должен быть громче фона, чтобы отсчёту верить: шум сам по себе изредка вспыхивает вшестеро. Второе
+#: число - когда своё уже вычтено: остаток вспыхивает чаще, и слабый намёк на лидар увёл бы поиск звука.
+OVER_FLOOR, OVER_REST = 8.0, 16.0
 #: Остаток своего шума не тише этой доли всего: без дна деление на почти ноль кричало бы о любом шорохе.
 LEAST_OWN = 1e-2
 #: У ровного шума пятая часть отсчётов тише этой доли среднего: по ней фон виден и сквозь речь.
@@ -183,7 +184,8 @@ def _burst(spectra: np.ndarray, own: Optional[OwnNoise]) -> np.ndarray:
     past = np.maximum.accumulate(np.log(power) + fade, axis=0)
     echo = np.zeros_like(power)
     echo[ECHO_AFTER:] = np.exp(past[:-ECHO_AFTER] - fade[ECHO_AFTER:])
-    fresh = np.clip(1.0 - ECHO_TIMES * echo / power, 0.0, None) * np.clip(1.0 - OVER_FLOOR * floor / power, 0.0, None)
+    over = OVER_FLOOR if own is None else OVER_REST
+    fresh = np.clip(1.0 - ECHO_TIMES * echo / power, 0.0, None) * np.clip(1.0 - over * floor / power, 0.0, None)
     fresh = fresh * _band(BURST_HZ)
     phases = spectra / (np.abs(spectra) + _TINY)
     pairs = np.einsum("ptf,ptf,tf->pf", phases[_FIRST], phases[_SECOND].conj(), fresh, optimize=True)
