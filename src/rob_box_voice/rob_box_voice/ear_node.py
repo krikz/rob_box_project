@@ -78,8 +78,9 @@ class EarNode(Node):
         for event in self._ear.name():
             self._events.publish(String(data=sound_event.payload(event)))
             self._say(f"👂 {event.name}, уверенность {event.sure:.2f}")
-        status = self._ear.listen() if self._ticks % self._every == 0 else None
+        status = self._ear.listen() if self._ticks >= self._every else None
         if status is not None:
+            self._ticks = 0
             self._heard.publish(String(data=heard_status.payload(status)))
 
     def _on_raw(self, message: Any) -> None:

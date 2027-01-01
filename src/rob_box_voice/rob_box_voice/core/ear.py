@@ -22,8 +22,9 @@ from rob_box_nav_common.sound_event import SoundEvent
 from rob_box_voice.core import sound_direction
 from rob_box_voice.core.sound_direction import RATE, OwnNoise
 
-#: Сколько последних секунд слушаем за раз: ради угла и ради имени.
-SECONDS = 4.0
+#: Сколько последних секунд слушаем за раз: ради угла и ради имени. Отрезки идут встык: датчик с севшей батарейкой пищит раз в
+#: сорок секунд, и попади писк в просвет между ними - попадал бы туда каждый раз.
+SECONDS = 5.0
 NAMED_S = 3.0
 MICROPHONES = 4
 #: В сообщении темы после микрофонов идёт опорный канал - то, что играет сам робот.

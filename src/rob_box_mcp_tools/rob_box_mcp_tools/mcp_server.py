@@ -78,6 +78,7 @@ from .tools import (
     ObserveTool,
     PatrolTool,
     ReadTextTool,
+    FindSoundTool,
     HearAroundTool,
     CountSquatsTool,
     FollowObjectTool,
@@ -175,6 +176,7 @@ except ImportError as _exc:  # noqa: BLE001
     _GEN_LIBRARY_IMPORT_ERROR = str(_exc)
 from .mcp_auth import RequestAuthenticator
 from .slice_authority import ToolSliceAuthority, load_default_authority
+from .ear_feed import EarFeed
 from .things_store import ThingsStore
 from .waypoint_store import WaypointStore
 from .waypoint_adapter import WaypointAdapter
@@ -915,7 +917,12 @@ class MCPServer(Node):
         # «что тут написано?» - надписи перед роботом, тот же узел на Vision (#7302); ядро знает тул с 0.7.295
         self.registry.register(ReadTextTool(self))
         # «что ты слышишь?», «откуда звук?» - ухо робота (#7608); ядро знает тул с 0.7.394
-        self.registry.register(HearAroundTool(self))
+        ear = EarFeed(self)
+        self.registry.register(HearAroundTool(self, ear))
+        # «найди, где пищит»: прислушался, отъехал, прислушался ещё, подъехал; ядро знает тул с 0.7.395
+        self.registry.register(
+            FindSoundTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source, ear)
+        )
         # «посчитай приседания»: тренер по позе из камеры (#7602); ядро знает тул с 0.7.396
         self.registry.register(CountSquatsTool(self, _speech_teller(self)))
         # «обойди дом, проверь окна и свет»: точки карты по кругу, глазами того же узла; ядро знает тул с 0.7.380

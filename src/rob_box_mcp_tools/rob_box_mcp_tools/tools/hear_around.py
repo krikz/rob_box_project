@@ -1,23 +1,20 @@
 #!/usr/bin/env python3
 """hear_around.py - тул ``hear_around``: «что ты слышишь?», «откуда звук?» (#7608).
 
-Слушает ухо робота (``ear_node``, тема ``/audio/heard``); фразу строит ``core.hear_around``. Годится только отрезок, который начался
-после вопроса: в прежнем звучит сам вопрос.
+Слушает ухо робота (``ear_feed``); фразу строит ``core.hear_around``. Годится только отрезок, который начался после вопроса: в прежнем
+звучит сам вопрос.
 """
 
 from __future__ import annotations
 
-import threading
 import time
 from typing import Any, Callable, List, Optional
 
-from rob_box_nav_common import heard_status
-from rob_box_nav_common.heard_status import HeardStatus
-
 from ..base import MCPTool, MCPToolParameter, MCPToolResult, ToolExecutionType
 from ..core import board_turn, hear_around
+from ..ear_feed import EarFeed
 
-#: Сколько ждать, с: робот договорит «прислушаюсь», ухо услышит четыре секунды и ответит в свой черёд, раз в пять.
+#: Сколько ждать, с: робот договорит «прислушаюсь», кончится начатый отрезок, и ухо выслушает свой, по пять секунд.
 WAIT_S = 16.0
 
 #: Почему не ответил - ``reason`` данных.
@@ -33,28 +30,14 @@ class HearAroundTool(MCPTool):
     def __init__(
         self,
         node: Any,
+        ear: EarFeed,
         turn: Callable[[], Optional[board_turn.Turn]] = board_turn.known,
         clock: Callable[[], float] = time.time,
     ) -> None:
         super().__init__(node)
+        self._ear = ear
         self._turn = turn
         self._clock = clock
-        self._news = threading.Condition()
-        self._heard: Optional[HeardStatus] = None
-        self._listen()
-
-    def _listen(self) -> None:
-        from std_msgs.msg import String  # noqa: PLC0415 - ROS-типы только в рантайме ноды
-
-        self.node.create_subscription(String, heard_status.TOPIC, lambda message: self.on_heard(message.data), 5)
-
-    def on_heard(self, text: str) -> None:
-        """Сообщение ``/audio/heard``."""
-        status = heard_status.parse(text)
-        if status is not None:
-            with self._news:
-                self._heard = status
-                self._news.notify_all()
 
     @property
     def name(self) -> str:
@@ -89,18 +72,14 @@ class HearAroundTool(MCPTool):
         return False
 
     def execute(self) -> MCPToolResult:
-        if self.node.count_publishers(heard_status.TOPIC) == 0:
+        if not self._ear.works():
             return _refused(NO_EAR, "Не могу прислушаться: слух сейчас выключен")
-        asked = self._clock()
-        with self._news:
-            if not self._news.wait_for(lambda: self._after(asked), timeout=WAIT_S):
-                return _refused(NOT_HEARD, "Не расслышал: сам говорил или играла музыка")
-            message, data = hear_around.told(self._heard, self._turn())
+        heard = self._ear.after(self._clock(), WAIT_S)
+        if heard is None:
+            return _refused(NOT_HEARD, "Не расслышал: сам говорил или играла музыка")
+        message, data = hear_around.told(heard, self._turn())
         self.log_info(f"👂 {message}")
         return MCPToolResult(success=True, message=message, data=data)
-
-    def _after(self, asked: float) -> bool:
-        return self._heard is not None and self._heard.ended - self._heard.seconds >= asked
 
 
 def _refused(reason: str, message: str) -> MCPToolResult:
