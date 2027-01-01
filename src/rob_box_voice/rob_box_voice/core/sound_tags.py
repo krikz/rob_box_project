@@ -87,6 +87,35 @@ SOUNDS: Mapping[str, Kind] = {
     "vacuum": Kind(("Vacuum cleaner",), 0.08, times=2),
     "clap": Kind(("Clapping", "Applause"), 0.10),
     "firework": Kind(("Fireworks", "Firecracker"), 0.12),
+    # Об этих робот сам не заговорит: они для «что ты слышишь?», поиска и карты шума.
+    "speech": Kind(
+        (
+            "Speech",
+            "Male speech, man speaking",
+            "Female speech, woman speaking",
+            "Child speech, kid speaking",
+            "Conversation",
+            "Narration, monologue",
+        ),
+        0.70,
+        times=2,
+    ),
+    # Музыкой модель зовёт и стук, и каплю, но ненадолго.
+    "music": Kind(("Music",), 0.50, times=4),
+    "laugh": Kind(("Laughter", "Giggle", "Belly laugh", "Chuckle, chortle", "Snicker"), 0.20, times=2),
+    "sneeze": Kind(("Sneeze",), 0.40),
+    "typing": Kind(("Typing", "Computer keyboard", "Typewriter"), 0.50, times=2),
+    "tool": Kind(
+        ("Sawing", "Chainsaw", "Power tool", "Drill", "Jackhammer", "Sanding", "Filing (rasp)", "Tools"), 0.40, times=2
+    ),
+    "bird": Kind(("Bird", "Bird vocalization, bird call, bird song", "Chirp, tweet"), 0.40, times=2),
+    "crow": Kind(("Crow", "Caw"), 0.30, times=2),
+    "horn": Kind(
+        ("Vehicle horn, car horn, honking", "Toot", "Air horn, truck horn", "Train horn", "Honk", "Foghorn"),
+        0.20,
+        times=2,
+    ),
+    "bell": Kind(("Church bell", "Change ringing (campanology)"), 0.10),
 }
 
 

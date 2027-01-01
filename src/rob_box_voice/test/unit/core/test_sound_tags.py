@@ -5,9 +5,11 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from rob_box_nav_common.sound_words import WORDS
+
 from rob_box_voice.core import sound_tags as st
 
-LABELS = [label for kind in st.SOUNDS.values() for label in kind.labels] + ["Speech", 'Music, "live"']
+LABELS = [label for kind in st.SOUNDS.values() for label in kind.labels] + ["Wind", 'Noise, "pink"']
 SOUND = np.full(int(st.RATE * st.SECONDS), 0.05, np.float32)
 
 
@@ -43,7 +45,7 @@ def ear(tmp_path):
 
 
 def test_quiet_room_is_quiet(ear):
-    ear.model.hears = {"Speech": 0.9, "Bark": 0.05}
+    ear.model.hears = {"Wind": 0.9, "Bark": 0.05}
     assert ear.hear() == []
     assert ear.model.asked == [(16000, np.float32, 48000)]
 
@@ -91,6 +93,12 @@ def test_a_beep_is_believed_when_it_goes_on(ear):
     assert ear.hear() == [("alarm", 0.2)] and ear.hear() == [("alarm", 0.2)]
 
 
+def test_music_is_what_goes_on(ear):
+    """Стук и каплю модель на миг тоже зовёт музыкой: верим с четвёртого раза подряд."""
+    ear.model.hears = {"Music": 0.8}
+    assert [ear.hear() for _ in range(5)] == [[], [], [], [("music", 0.8)], [("music", 0.8)]]
+
+
 def test_a_glass_breaks_once(ear):
     ear.model.hears = {"Glass": 0.4}
     assert ear.hear() == [("glass", 0.4)]
@@ -112,5 +120,6 @@ def test_without_files_it_says_which_one(tmp_path, name):
 
 def test_the_table_makes_sense():
     for name, kind in st.SOUNDS.items():
-        assert 0.05 <= kind.border <= 0.5 and kind.times in (1, 2) and kind.unless in {"", *st.SOUNDS} - {name}, name
-        assert len(set(kind.labels)) == len(kind.labels)
+        assert 0.05 <= kind.border <= 0.7 and kind.times in (1, 2, 4) and kind.unless in {"", *st.SOUNDS} - {name}, name
+        assert name in WORDS, "робот его слышит, а назвать не может"
+    assert len(set(LABELS)) == len(LABELS), "одно слово модели - один наш звук"
