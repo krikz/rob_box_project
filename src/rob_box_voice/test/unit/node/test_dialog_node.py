@@ -1191,6 +1191,27 @@ def test_snapshot_remembers_confirmed_speaker_3919(node, tmp_path):
     assert '\\"dialog_count\\":2' in second
 
 
+def test_memory_is_of_the_one_who_speaks_even_when_his_voice_comes_after_the_text(node, tmp_path):
+    """n758 (марафон 01.01.2027): голос Саши узнан на 60 мс позже текста - в снимок ехал Борис с прошлой фразы и его чай."""
+    _remember(node, tmp_path)
+    node.test_llm.responses.append(_reply({"speech": "Ещё раз."}))
+
+    def voice(uid, person, name):
+        known = {"is_known": True, "speaker_id": person, "name": name, "confidence": 0.9, "utterance_id": uid}
+        node._on_speaker(_voice(known))
+
+    voice("u-1", "spk-boris", "Борис")
+    node._on_utterance(_long("Робот, что скажешь", "u-1"))
+    node.last_turn.result(timeout=10)
+    node._on_utterance(_long("Робот, кто с тобой говорит", "u-2"))
+    time.sleep(0.05)
+    voice("u-2", "spk-sasha", "Саша")
+    node.last_turn.result(timeout=10)
+    first, second = (json.dumps(m[-1], ensure_ascii=False, default=str) for m in node.test_llm.messages)
+    assert "Борис" in first and "зелёный чай" in first
+    assert '<speaker>{\\"name\\":\\"Саша\\"' in second and "Борис" not in second and "зелёный чай" not in second
+
+
 def test_e2e_mode_of_the_owner_keeps_the_live_profile_untouched_3919(node, tmp_path, monkeypatch):
     """#3904 + #3919: владелец режима сказал e2e (`/e2e/mode`) — профиль не в боевую harness_voice.db, факты не боевые."""
     _remember(node, tmp_path)

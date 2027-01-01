@@ -146,7 +146,7 @@ from .core.chat_stop import TurnSteps, interrupt_chat, on_chat_stop, on_motion_s
 from .core.dialog_metrics import llm_metrics, record_interrupt
 from .core.provider_reporter import ProviderStateReporter, on_provider_states, reporter_context
 from .core.turn_context import tts_voices
-from .core.utterance_speaker import UtteranceSpeakerRegistry
+from .core.utterance_speaker import UtteranceSpeakerRegistry, settle_speaker
 
 #: ``DialogControl.Request.ACTION_*`` -> действие :func:`rob_box_dialog.scenes.apply_control`.
 _CONTROL_ACTIONS = {
@@ -908,6 +908,7 @@ class DialogNode(Node):
     async def _note_speaker(self, decision: Addressed) -> None:
         """Начало хода: профиль подтверждённого собеседника ведёт код, раздел ``speaker_memory`` - в снимок (#3919).
         Подхват бэклога - профиль автора фразы, а не того, кто сказал «Робот» (``pickup_parties``, 05.11)."""
+        await settle_speaker(self._speakers, self._session, decision.utterance_id, self.get_logger())
         speaker = rights_speaker(decision, self._session.snapshot.speaker)
         counts = decision.source != BARE_WAKE and bool(decision.text.strip())  # пустой ход - не диалог (как у v1)
         section = await self._speaker_memory.section(speaker) if counts else None
