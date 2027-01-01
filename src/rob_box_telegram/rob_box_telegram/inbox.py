@@ -40,10 +40,11 @@ _LOG = logging.getLogger(__name__)
 
 #: Чаты, чьи вложения сохраняются в файл (владелец; вложения чужих чатов в диск контейнера не пишем).
 SAVE_ATTACHMENTS_FOR = frozenset({495039871})
-#: Папка вложений в контейнере и сколько последних файлов в ней держим (диск контейнера не резиновый).
+#: Папка вложений в контейнере и сколько последних файлов и байтов в ней держим (диск контейнера не резиновый).
 INBOX_DIR = "/tmp/tg_inbox"
 KEEP_FILES = 50
-#: Предел размера вложения (лимит скачивания Bot API - 20 МБ).
+KEEP_BYTES = 2 * 1024 ** 3
+#: Предел размера вложения (лимит скачивания Bot API - 20 МБ); что больше - ``big_files``.
 MAX_FILE_BYTES = 20 * 1024 * 1024
 #: Интернет робота пропадает на секунды: паузы перед новыми попытками скачать файл и срок одной попытки, с.
 RETRY_PAUSES_S = (2.0, 5.0)
@@ -144,26 +145,35 @@ def log_incoming(node: Any, chat_id: int, text: str, reply_to: str = "", file: s
         _LOG.info(line)
 
 
-def _prune(root: str, keep: int) -> None:
+def prune(root: str) -> None:
+    """Старое - долой: держим последние ``KEEP_FILES`` и не больше ``KEEP_BYTES``; самый новый остаётся всегда."""
     try:
-        names = sorted(os.listdir(root))
+        paths = [os.path.join(root, name) for name in sorted(os.listdir(root), reverse=True)]
     except OSError:
         return
-    for name in names[:-keep] if keep > 0 else names:
+    total = 0
+    for number, path in enumerate(paths):
         try:
-            os.remove(os.path.join(root, name))
+            total += os.path.getsize(path)
+            if number and (number >= KEEP_FILES or total > KEEP_BYTES):
+                os.remove(path)
         except OSError:
             pass
 
 
+def inbox_path(root: str, message_id: int, ext: str, clock: Any = time.time) -> str:
+    """``<root>/<ts>_<message_id>.<ext>``. Имя строит код из метки времени и номера сообщения: имя файла от отправителя
+    в путь не попадает."""
+    safe_ext = "".join(c for c in (ext or "bin").lower() if c.isalnum())[:5] or "bin"
+    return os.path.join(root, f"{int(clock())}_{int(message_id)}.{safe_ext}")
+
+
 def save_attachment(data: bytes, message_id: int, ext: str, root: str = INBOX_DIR,
                     clock: Any = time.time) -> Optional[str]:
-    """Вложение -> ``<root>/<ts>_<message_id>.<ext>``; путь или ``None`` (слишком большое / диск не пишется).
-    Имя строит код из метки времени и номера сообщения: имя файла от отправителя в путь не попадает."""
+    """Вложение -> :func:`inbox_path`; путь или ``None`` (слишком большое / диск не пишется)."""
     if not data or len(data) > MAX_FILE_BYTES:
         return None
-    safe_ext = "".join(c for c in (ext or "bin").lower() if c.isalnum())[:5] or "bin"
-    path = os.path.join(root, f"{int(clock())}_{int(message_id)}.{safe_ext}")
+    path = inbox_path(root, message_id, ext, clock)
     try:
         os.makedirs(root, exist_ok=True)
         with open(path, "wb") as handle:
@@ -171,7 +181,7 @@ def save_attachment(data: bytes, message_id: int, ext: str, root: str = INBOX_DI
     except OSError as exc:
         _LOG.warning("вложение не сохранено (%s): %r", path, exc)
         return None
-    _prune(root, KEEP_FILES)
+    prune(root)
     return path
 
 

@@ -74,6 +74,8 @@ RUN rm -f /etc/apt/apt.conf.d/02proxy
 # а в корне образа оставались файлы `=3.9`, `=10.0`, `=1.24`, `=0.20.0`, `=0.3.45` (в боевом образе Humble
 # лежат до сих пор, numpy там 1.21.5 при заявленном >=1.24). На Lyrical рамки выполняются сами: numpy 2.3.5
 # системный, остальное pip берёт свежим.
+# telethon и cryptg - файлы больше 20 МБ из чата владельца (big_files.py): Bot API их не отдаёт. cryptg - шифр на C: без него
+# расшифровка идёт на питоне, мегабайт в секунду.
 RUN pip3 install --no-cache-dir \
     "python-telegram-bot[job-queue]==21.*" \
     "aiohttp>=3.9" \
@@ -81,6 +83,8 @@ RUN pip3 install --no-cache-dir \
     "numpy>=1.24" \
     "prometheus_client>=0.20.0" \
     "vosk>=0.3.45" \
+    "telethon>=1.42,<2" \
+    "cryptg>=0.5" \
     && pip3 cache purge
 
 # ============================================================================
