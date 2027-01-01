@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, Optional, Tuple
 
@@ -75,6 +76,12 @@ class Camera:
     cx: float
     cy: float
     up: Tuple[float, float, float]
+
+    def rise(self, x: float, y: float) -> float:
+        """Насколько точка кадра выше камеры, в долях расстояния до неё по полу. Отсчёт - от отвеса, а не от края кадра."""
+        ray = ((x - self.cx) / self.fx, (y - self.cy) / self.fy, 1.0)
+        tall = sum(one * other for one, other in zip(ray, self.up))
+        return tall / math.sqrt(max(1e-9, sum(one * one for one in ray) - tall * tall))
 
 
 @dataclass(frozen=True)

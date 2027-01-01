@@ -79,6 +79,17 @@ def test_without_depth_the_tallest_box_is_the_nearest():
 
 
 @pytest.mark.unit
+def test_who_raised_a_hand_is_called_before_the_nearest():
+    """#7602: «подъезжай к тому, кто поднимет руку» - не к тому, кто просто стоит ближе."""
+    near = _sighting(bbox=(320.0, 360.0, 160.0, 500.0), base=(1.5, 0.6, 0.5))
+    caller = _sighting(bbox=(960.0, 360.0, 90.0, 330.0), base=(3.5, -1.2, 0.5))
+    face = _sighting(class_name="face", bbox=(970.0, 210.0, 30.0, 40.0), base=(3.6, -1.2, 1.6))
+    assert ap.pick_target([near, caller, face], place=0.5) is caller
+    assert ap.pick_target([near, caller, face], place=None) is near
+    assert ap.pick_target([near], place=0.5) is near, "ушёл из кадра - ближайший, как раньше"
+
+
+@pytest.mark.unit
 def test_named_target_needs_recognized_face():
     stranger = _sighting(base=(1.5, 0.0, 0.5))
     masha = _sighting(class_name="face", candidate_id="abcd1234ffff", base=(3.0, 0.5, 1.5))

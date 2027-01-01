@@ -15,7 +15,7 @@ import math
 from collections import deque
 from typing import Any, Callable, Deque, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
-from rob_box_nav_common.people_pose import Camera, Person, PoseFrame
+from rob_box_nav_common.people_pose import Person, PoseFrame
 
 #: Сустав видно, если модель уверена в нём хотя бы настолько.
 SEEN = 0.35
@@ -71,20 +71,13 @@ def spans(frame: PoseFrame, person: Person) -> Optional[Spans]:
 
     def height(joint: str) -> Optional[float]:
         sides = [person.joint(f"{side}_{joint}") for side in ("left", "right")]
-        seen = [_rise(frame.camera, x, y) for x, y, sure in sides if sure >= SEEN and 0 <= x <= frame.width and 0 <= y <= frame.height]
+        seen = [frame.camera.rise(x, y) for x, y, sure in sides if sure >= SEEN and 0 <= x <= frame.width and 0 <= y <= frame.height]
         return sum(seen) / len(seen) if seen else None
 
     shoulder, hip, knee = height("shoulder"), height("hip"), height("knee")
     if shoulder is None or hip is None or knee is None:
         return None
     return Spans(hip - knee, shoulder - hip)
-
-
-def _rise(camera: Camera, x: float, y: float) -> float:
-    """Насколько точка кадра выше камеры, в долях расстояния до неё по полу. Камера робота смотрит вверх, и отсчёт - от отвеса."""
-    ray = ((x - camera.cx) / camera.fx, (y - camera.cy) / camera.fy, 1.0)
-    tall = sum(one * other for one, other in zip(ray, camera.up))
-    return tall / math.sqrt(max(1e-9, sum(one * one for one in ray) - tall * tall))
 
 
 class Posture:
