@@ -20,7 +20,8 @@
 
 - Модели зрения и пороги — `config/hailo_models.yaml`; какие модели включены — `.env`
   ([ADR-0120](../../docs/adr/0120-vision-face-env-namespace-alignment.md) §8). Там же ночное зрение, `NIGHT_SIGHT`
-  ([замер](../../docs/research/2027-01-01-night-sight.md)).
+  ([замер](../../docs/research/2027-01-01-night-sight.md)). Что сделано, но выключено, и в каком порядке включать —
+  [новые чувства](../../docs/runbooks/new-senses.md).
 - Ключи — `.env.secrets`, в репозитории его нет.
 - Модели `.hef` кладёт на плату ресурсный пак при выкатке
   ([ADR-0125](../../docs/adr/0125-resource-pack-host-delivery-seam.md)).
