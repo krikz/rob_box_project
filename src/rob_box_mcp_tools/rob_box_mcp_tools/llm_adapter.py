@@ -71,6 +71,9 @@ TURN_CONTEXT_ARGS: Mapping[str, Tuple[str, ...]] = {
     "later": ("chat", "heard_text", "known_speaker_name"),
     # снимок по просьбе из чата придёт в тот же чат, вслух - хозяину
     "camera_photo": ("chat",),
+    # «где мой рюкзак?» из чата - вместе со снимком, где робот его видел (#7610)
+    "map_items": ("chat",),
+    "map_item_photo": ("chat",),
 }
 
 TurnContextProvider = Callable[[], Mapping[str, Any]]

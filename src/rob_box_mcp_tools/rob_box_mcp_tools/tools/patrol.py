@@ -47,8 +47,6 @@ if TYPE_CHECKING:
 REQUEST_TOPIC = "/perception/room/request"
 RESULT_TOPIC = "/perception/room/result"
 ANSWER_SUFFIX = "/answer"
-#: ``DialogOutput.kind``: снимок по id наблюдения - берёт и отправляет бот (``rob_box_telegram.observe_video``).
-PHOTO_KIND = "video"
 
 #: Сколько ждать «снял», с: первый кадр (до 5), выбор резкого (1), сеть между платами.
 SHOT_WAIT_S = 12.0
@@ -180,7 +178,7 @@ class PatrolTool(MCPTool):
         self._hear(walk)
         self._remember(rooms)
         for photo, caption in (found for room in rooms for found in room.photos()):
-            self._post(OWNER, json.dumps({"id": photo, "caption": caption}, ensure_ascii=False), PHOTO_KIND)
+            self._post(OWNER, json.dumps({"id": photo, "caption": caption}, ensure_ascii=False), patrol.PHOTO_KIND)
         return self._told(rooms, failed)
 
     def _points(self, places: str, pose: MapPose) -> Tuple[List[Dict[str, Any]], List[str]]:

@@ -31,6 +31,7 @@ from rob_box_mcp_tools.core import map_items
 from rob_box_mcp_tools.map_layer_source import MapLayerSource
 from rob_box_mcp_tools.map_pose import MapPose
 from rob_box_mcp_tools.perception_projection import ru_class
+from rob_box_mcp_tools.thing_memory import ThingMemory
 from rob_box_mcp_tools.things_store import ThingsStore
 from rob_box_mcp_tools.waypoint_store import WaypointStore
 from rob_box_nav_common import map_layer_status
@@ -567,7 +568,7 @@ def server(monkeypatch):
     store.set_active_map(store.create_map("дом", db_path="/maps/home.db"))
     store.save_waypoint("кухня", KITCHEN["x"], KITCHEN["y"], 0.0, frame_id="map")
     node = Node()
-    things = ThingsStore(":memory:")
+    things = ThingMemory(ThingsStore(":memory:"), lambda *sent: None, lambda text: None)
     yield SimpleNamespace(node=node, tool=MapItemsTool(node, store, lambda: HERE, MapLayerSource(node), things))
     store.close()
 
