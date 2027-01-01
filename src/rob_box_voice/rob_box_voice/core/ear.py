@@ -22,9 +22,11 @@ from rob_box_nav_common.sound_event import SoundEvent
 from rob_box_voice.core import sound_direction
 from rob_box_voice.core.sound_direction import RATE, OwnNoise
 
-#: Сколько последних секунд слушаем за раз: ради угла и ради имени. Отрезки идут встык: датчик с севшей батарейкой пищит раз в
-#: сорок секунд, и попади писк в просвет между ними - попадал бы туда каждый раз.
+#: Сколько секунд слушаем за раз: ради угла и ради имени. Отрезки ради угла идут встык: датчик с севшей батарейкой пищит раз в
+#: сорок секунд, и попади писк в просвет между ними - попадал бы туда каждый раз. Спрашивают нас раз в секунду, поэтому помним
+#: чуть больше отрезка.
 SECONDS = 5.0
+SPARE_S = 1.5
 NAMED_S = 3.0
 MICROPHONES = 4
 #: В сообщении темы после микрофонов идёт опорный канал - то, что играет сам робот.
@@ -137,7 +139,7 @@ class Ear:
         self._book = book
         self._tags = tags
         self._lock = threading.Lock()
-        self._ring = np.zeros((int(SECONDS * RATE), CHANNELS), np.int16)
+        self._ring = np.zeros((int((SECONDS + SPARE_S) * RATE), CHANNELS), np.int16)
         self._filled = 0
         self._ended = 0.0
         #: До какого мига отрезок уже отвечен.
@@ -158,7 +160,7 @@ class Ear:
 
     def name(self) -> List[SoundEvent]:
         """Раз в секунду: что звучит. Имена копятся до следующего :meth:`listen`, а что ждать не может - в ответе."""
-        clip, ended = self._last(NAMED_S)
+        clip, ended = self._clip(NAMED_S)
         if self._tags is None or clip is None:
             return []
         sounds = self._tags(clip[:, 0].astype(np.float32) / 32768.0)
@@ -168,9 +170,10 @@ class Ear:
         return [SoundEvent(ended, one.name, one.sure) for one in news]
 
     def listen(self) -> Optional[HeardStatus]:
-        """Что слышно в последнем отрезке; его ещё нет целиком, он уже отвечен или звучал сам робот - ``None``."""
-        clip, ended = self._last(SECONDS)
-        if clip is None or ended - self._answered < SECONDS - GAP_S:
+        """Что слышно в следующем отрезке: он начинается там, где кончился прошлый, а отстали - берём последний. Его ещё нет
+        целиком или в нём звучал сам робот - ``None``."""
+        clip, ended = self._clip(SECONDS, self._answered + SECONDS)
+        if clip is None:
             return None
         self._answered = ended
         named, self._named = tuple(sorted(self._named)), set()
@@ -181,11 +184,15 @@ class Ear:
         self._book.add(microphones, heard.level_dba, ended)
         return HeardStatus(ended, SECONDS, around, own is not None, tuple(heard.angles.tolist()), named)
 
-    def _last(self, seconds: float) -> Tuple[Optional[np.ndarray], float]:
-        """Последние секунды и когда они кончились. Их ещё нет или в них звучал сам робот - ``None``."""
+    def _clip(self, seconds: float, until: float = -math.inf) -> Tuple[Optional[np.ndarray], float]:
+        """Отрезок, который кончается в ``until``, и его конец; такого уже не помним - последний. Отрезка ещё нет или в нём звучал сам
+        робот - ``None``."""
+        size = int(seconds * RATE)
         with self._lock:
-            size = int(seconds * RATE)
-            clip, ended = (self._ring[-size:] if self._filled >= size else None), self._ended
+            late = (self._ended - until) * RATE
+            back = round(late) if late <= self._filled - size else 0
+            end = len(self._ring) - back
+            clip, ended = self._ring[end - size : end] if back >= 0 and self._filled >= size else None, self._ended - back / RATE
         if clip is None or np.sqrt(np.square(clip[:, MICROPHONES].astype(np.float32)).mean()) > PLAYING:
             return None, ended
         return clip, ended
