@@ -80,11 +80,18 @@ class QuietBook:
             pairs=np.mean([quiet.noise.pairs for quiet in self._quiet], axis=0),
         )
 
+    def own_dba(self) -> Optional[float]:
+        """Громкость самого робота; ещё не узнана - ``None``."""
+        if len(self._quiet) < NEED_QUIET:
+            return None
+        return 10.0 * math.log10(np.mean([10.0 ** (quiet.level_dba / 10.0) for quiet in self._quiet]))
+
     def around(self, level_dba: float) -> float:
         """Громкость вокруг - без шума самого робота: лидар у микрофонов громче тихой комнаты. Себя не узнал - как есть."""
-        if len(self._quiet) < NEED_QUIET:
+        own_dba = self.own_dba()
+        if own_dba is None:
             return level_dba
-        own = float(np.mean([10.0 ** (quiet.level_dba / 10.0) for quiet in self._quiet]))
+        own = 10.0 ** (own_dba / 10.0)
         rest = max(10.0 ** (level_dba / 10.0) - own, own * 10.0 ** (-BELOW_OWN_DB / 10.0))
         return 10.0 * math.log10(rest)
 
@@ -187,9 +194,9 @@ class Ear:
         named, self._named = tuple(sorted(self._named)), set()
         own = self._book.own()
         heard = sound_direction.heard(microphones, own)
-        around = self._book.around(heard.level_dba)
+        around, own_dba = self._book.around(heard.level_dba), self._book.own_dba()
         self._book.add(microphones, heard.level_dba, ended)
-        return HeardStatus(ended, SECONDS, around, own is not None, tuple(heard.angles.tolist()), named)
+        return HeardStatus(ended, SECONDS, around, own is not None, tuple(heard.angles.tolist()), named, own_dba)
 
     def voice(self, began: float, ended: float) -> Optional[HeardStatus]:
         """С какой стороны говорили от ``began`` до ``ended``; от длинной речи - конец. Слишком коротко или говорил сам робот - ``None``."""
