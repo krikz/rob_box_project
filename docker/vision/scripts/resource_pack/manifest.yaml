@@ -141,6 +141,51 @@ resources:
     degrade_note: "«Иди за мной» узнаёт человека только по дороге, без одежды; остальное зрение работает."
     consumers:
       - "vision-hailo (person_look_stage, docker/vision/config/hailo_models.yaml:vision_hailo_node.person_look_hef_path)"
+  # Надписи без облака (#7610): PP-OCRv5 mobile в ONNX - перевод RapidAI, обе сети Apache-2.0. Первая находит строки,
+  # вторая читает: восточнославянская, алфавит - в её метаданных. Считает их процессор, Hailo не занят. Чем проверено -
+  # docs/research/2027-01-01-signs-without-internet.md. Суммы сняты 01.01.2027 с файлов, на которых сделан экзамен.
+  - name: signs-find-ppocrv5
+    type: open
+    kind: model-file
+    url: https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/det/ch_PP-OCRv5_det_mobile.onnx
+    sha256: "4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae"
+    size_bytes: 4819576
+    unpack: none
+    target: /opt/rob_box/models/pp-ocrv5/find.onnx
+    required: soft
+    on_missing: degrade
+    degrade_note: "Без облака надписей не прочесть; с ним - как прежде."
+    consumers:
+      - "observe_node (src/rob_box_perception/rob_box_perception/local_read.py)"
+
+  - name: signs-read-ppocrv5-eslav
+    type: open
+    kind: model-file
+    url: https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/eslav_PP-OCRv5_rec_mobile.onnx
+    sha256: "08705d6721849b1347d26187f15a5e362c431963a2a62bfff4feac578c489aab"
+    size_bytes: 7911802
+    unpack: none
+    target: /opt/rob_box/models/pp-ocrv5/read_eslav.onnx
+    required: soft
+    on_missing: degrade
+    degrade_note: "Последствия те же, что без signs-find-ppocrv5."
+    consumers:
+      - "observe_node (src/rob_box_perception/rob_box_perception/local_read.py)"
+
+  # Русские слова, 1,5 млн форм (danakt/russian-words, MIT), cp1251: по ним читалка решает близкие споры.
+  - name: signs-words-ru
+    type: open
+    kind: model-file
+    url: https://raw.githubusercontent.com/danakt/russian-words/d68c007fe9260d2d40ce413f13f77335c5af1e62/russian.txt
+    sha256: "ba83a6c3b175e0a2258c775bd0d375aebdb005512bbb03bf85d43181a4786bf8"
+    size_bytes: 18265134
+    unpack: none
+    target: /opt/rob_box/models/pp-ocrv5/russian.txt
+    required: soft
+    on_missing: degrade
+    degrade_note: "Своя читалка читает и без словаря, неразобранных букв вдвое больше."
+    consumers:
+      - "observe_node (src/rob_box_perception/rob_box_perception/local_letters.py)"
 
   - name: retinaface-hef
     type: open
