@@ -2385,15 +2385,9 @@ emit_step_fail_or_vad() {
     return 1
 }
 
-# eq_command_wav IN OUT [VOICE] — фильтр реплики перед колонкой: highpass + громкость + лимитер (клиппинг-фикс 514e7e87) и
-# 1.5 с тишины спереди (adelay; модель окна VAD -- test_e2e_scenario_playable.sh). Одно место на все реплики шага.
+# eq_command_wav IN OUT [VOICE] — реплика для колонки: фильтр — eq_filter (e2e_voice_lib.sh). Одно место на все реплики шага.
 eq_command_wav() {  # $1=синтезированный wav $2=wav для колонки $3=голос сценария (необязательный)
-    local filter="highpass=f=100,volume=3.0,alimiter=limit=0.98,adelay=1500|all=1"
-    case "${3:-}" in
-        # #4693: живой A/B/C — только шёпот Валеры получает измеренные +12 dB перед limiter; другие голоса не меняются.
-        filipp|kostya) filter="highpass=f=100,volume=3.0,volume=12dB,alimiter=limit=0.98,adelay=1500|all=1" ;;
-    esac
-    ffmpeg -nostdin -y -i "$1" -af "$filter" -ac 1 -ar 16000 "$2" 2>/dev/null
+    ffmpeg -nostdin -y -i "$1" -af "$(eq_filter "${3:-}")" -ac 1 -ar 16000 "$2" 2>/dev/null
 }
 
 # check_eq_vad_budget LABEL EQ_WAV [PREFIX=STEP] [VOICE]

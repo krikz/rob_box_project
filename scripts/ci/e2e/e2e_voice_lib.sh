@@ -62,6 +62,25 @@ wake_voice() {
     esac
 }
 
+# eq_filter [VOICE] — фильтр ffmpeg для реплики перед колонкой: highpass, громкость, лимитер (клиппинг-фикс 514e7e87) и 1.5 с
+# тишины спереди (adelay; модель окна VAD -- test_e2e_scenario_playable.sh).
+#
+# E2E_VOICE_DB — на сколько дБ иначе обычного марафона говорит команда, 0 или пусто — как всегда. Как всегда — это во весь голос
+# в упор: в микрофонах робота на 48 дБ громче его собственного шума. Люди так не говорят, и марафон был зелёным, пока робот не
+# слышал обычного голоса вовсе (#7419, docs/dialog/far_speech.md). -44 — обычный голос в двух шагах.
+eq_filter() {  # $1=голос сценария (необязательный)
+    local louder="volume=3.0" quieter=""
+    case "${1:-}" in
+        # #4693: живой A/B/C — только шёпот Валеры получает измеренные +12 dB перед limiter; другие голоса не меняются.
+        filipp|kostya) louder="volume=3.0,volume=12dB" ;;
+    esac
+    case "${E2E_VOICE_DB:-0}" in
+        0) ;;
+        *) quieter=",volume=${E2E_VOICE_DB}dB" ;;
+    esac
+    printf 'highpass=f=100,%s,alimiter=limit=0.98%s,adelay=1500|all=1' "$louder" "$quieter"
+}
+
 # map_tts_voice() — голос сценария → голос выбранного TTS-провайдера.
 #
 # Сценарии (.github/e2e/scenarios/*.json) называют голоса ПО-ЯНДЕКСОВСКИ

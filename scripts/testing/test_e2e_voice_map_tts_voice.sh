@@ -131,6 +131,21 @@ assert_voice silero aidar aidar "native голос не переводим"
 assert_voice silero "" aidar "пустой голос → дефолт провайдера"
 assert_four_distinct silero
 
+echo "== громкость команды: E2E_VOICE_DB - после лимитера, иначе он вернул бы её назад (#7419) =="
+assert_filter() {  # $1=E2E_VOICE_DB $2=голос $3=ожидаемый фильтр
+    local actual
+    actual="$(E2E_VOICE_DB="$1" eq_filter "$2")"
+    if [ "$actual" = "$3" ]; then
+        PASS=$((PASS + 1)); printf '%sOK%s   %4s дБ %-6s -> %s\n' "$GRN" "$NC" "$1" "$2" "$actual"
+    else
+        FAIL=$((FAIL + 1)); printf '%sFAIL%s %4s дБ %-6s -> %s (ожидалось %s)\n' "$RED" "$NC" "$1" "$2" "$actual" "$3"
+    fi
+}
+assert_filter "" anton "highpass=f=100,volume=3.0,alimiter=limit=0.98,adelay=1500|all=1"
+assert_filter 0 filipp "highpass=f=100,volume=3.0,volume=12dB,alimiter=limit=0.98,adelay=1500|all=1"
+assert_filter -44 anton "highpass=f=100,volume=3.0,alimiter=limit=0.98,volume=-44dB,adelay=1500|all=1"
+assert_filter -44 filipp "highpass=f=100,volume=3.0,volume=12dB,alimiter=limit=0.98,volume=-44dB,adelay=1500|all=1"
+
 echo
 printf 'PASS=%s FAIL=%s\n' "$PASS" "$FAIL"
 exit "$FAIL"

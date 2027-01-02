@@ -35,6 +35,8 @@
 #   TTS_PROVIDER (default minimax) — кто озвучивает команды на билд-машине: auto|minimax|silero|yandex.
 #              Роли разведены только голосами MiniMax: у Yandex Борис для робота — тот же человек, что Саша
 #              (ADR-0134 §2.2).
+#   VOICE_DB   (default 0)        — громкость команд: 0 — во весь голос в упор, -44 — обычный голос в двух шагах (#7419).
+#              Марафон во весь голос не видит, слышит ли робот людей: плата микрофонов замечает только громкое.
 #   E2E_RELEASE_CMD (default пусто) — команда снятия режима e2e на роботе: раннер выполнит её в trap,
 #              если марафон оборвался, не дойдя до последнего акта (#3972). Пусто - режим снимет таймер
 #              владельца speaker_id_node (~3 ч от начала последнего акта).
@@ -64,6 +66,7 @@ MAX_WAIT="${MAX_WAIT:-3600}"
 DRY_RUN="${DRY_RUN:-0}"
 STOP_ON_FOUNDATION_FAIL="${STOP_ON_FOUNDATION_FAIL:-1}"
 TTS_PROVIDER="${TTS_PROVIDER:-minimax}"
+VOICE_DB="${VOICE_DB:-0}"
 
 # --- robot-busy sentinel (взаимное исключение с e2e-ротацией) ---------------
 # Робот один: ротация (agent-flow-e2e-process.sh, cron every 20m) и марафон
@@ -216,7 +219,7 @@ fi
 
 n_acts="$(printf '%s\n' "$plan" | wc -l | tr -d ' ')"
 [ -n "$START_FROM_ACT" ] && log "START_FROM_ACT=$START_FROM_ACT: пропущены акты [${START_SKIPPED:-}], prior_steps из их сценариев как $PRIOR_STEPS_ASSUMED ($(printf '%s' "$START_PRIOR" | tr ',' '\n' | grep -c .) меток)"
-log "REF=$REF  актов=$n_acts  tts_provider=$TTS_PROVIDER  отчёт=$REPORT"
+log "REF=$REF  актов=$n_acts  tts_provider=$TTS_PROVIDER  громкость=${VOICE_DB} дБ  отчёт=$REPORT"
 printf '%s\n' "$plan" | while IFS=$'\t' read -r a_n a_title a_stab a_steps a_scn a_acc a_phase a_hold; do
     log "  акт $a_n  «$a_title»  ($a_steps шагов, $a_stab)$([ "$a_phase" != - ] && echo "  → режим e2e марафона: $a_phase")$([ "$a_hold" = hold ] && echo '  → режим e2e держит для следующего (наследует)')"
 done
@@ -359,6 +362,7 @@ while IFS=$'\t' read -r a_n a_title a_stab a_steps a_scn a_acc a_phase a_hold; d
             triggered_by_reason="night marathon act $a_n: $a_title${E2E_SERIES_ID:+ series=$E2E_SERIES_ID}" \
             ${PRIOR_STEPS:+prior_steps="$PRIOR_STEPS"} \
             tts_provider="$TTS_PROVIDER" \
+            voice_db="$VOICE_DB" \
             ${HOLD_VALUES[@]+"${HOLD_VALUES[@]}"} \
             2> >(while IFS= read -r _l; do log "  dispatch: $_l"; done); then
         log "  ❌ dispatch не прошёл (акт $a_n) — пропускаю"

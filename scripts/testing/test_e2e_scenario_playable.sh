@@ -132,7 +132,8 @@ else:
 
 # --- CHECK 2: adelay в EQ совпадает с моделью ------------------------------
 print("CHECK 2: adelay в EQ-фильтре совпадает с моделью оценки")
-adelays = set(re.findall(r"adelay=(\d+)", harness))
+library = pathlib.Path(sys.argv[2]).with_name("e2e_voice_lib.sh").read_text(encoding="utf-8")  # фильтр - eq_filter
+adelays = set(re.findall(r"adelay=(\d+)", library))
 if adelays == {"1500"}:
     print(f"  ✅ adelay=1500ms ({ADELAY}s), как в модели")
 else:
