@@ -436,7 +436,7 @@ jobs:
 
           # #7419 — громкость команды: её читает eq_command_wav (e2e_voice_test.sh).
           VOICE_DB_CLEAN=$(printf '%s' "${VOICE_DB:-0}" | tr -d '\r\n ')
-          if ! printf '%s' "$VOICE_DB_CLEAN" | grep -Eq '^-?[0-9]{1,2}$'; then
+          if ! grep -Eq '^-?[0-9]{1,2}$' <<<"$VOICE_DB_CLEAN"; then
             echo "E2E_FATAL: voice_db='$VOICE_DB_CLEAN' — ожидаются целые децибелы, например -44" >&2
             exit 2
           fi
