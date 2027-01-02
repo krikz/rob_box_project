@@ -336,7 +336,7 @@ def build_host(node: Any) -> Tuple[Any, Any]:
     engine = TurnEngine(session, ports,
                         system_prompt=operator_prompt(operator_rules(profile.operator_persona), owners=profile.owners),
                         log=node.get_logger(),
-                        sections=lambda _snap, _text: {**now_section(), "operator_journal": node._render_journal_context(),
+                        sections=lambda _snap, text: {**now_section(text), "operator_journal": node._render_journal_context(),
                                                        "robot_tasks": robot_tasks.section()},
                         events=mind)
     wire_late(base, engine, ports)  # поздний итог - журналу хода и оператору (#5824)

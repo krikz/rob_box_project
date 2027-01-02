@@ -47,4 +47,4 @@ def test_the_tasks_are_a_section_of_the_tars_snapshot_next_to_the_journal():
     sections = next(k.value for k in engine.keywords if k.arg == "sections")
     told = {key and ast.literal_eval(key): ast.unparse(value) for key, value in zip(sections.body.keys, sections.body.values)}
     assert list(told) == [None, "operator_journal", "robot_tasks"] and told["robot_tasks"] == "robot_tasks.section()"
-    assert told[None] == "now_section()"  # какой сегодня день, ТАРС знает как и робот
+    assert told[None] == "now_section(text)"  # какой сегодня день — и «вчера» с «завтра» числом, ТАРС знает как и робот

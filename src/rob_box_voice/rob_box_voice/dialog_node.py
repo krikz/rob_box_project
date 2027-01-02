@@ -535,7 +535,7 @@ def build_chats(
             log=_RosLog(node.get_logger()),  # потолок хода (В31)
             sing=sing,
             voices=voices,
-            sections=lambda _snap, _text: now_section(),
+            sections=lambda _snap, text: now_section(text),
         )
         base.on_late = functools.partial(late_outcome, engine, ports.late)
         base.on_quiet = functools.partial(late_outcome, engine, no_words)  # итог без слов - журналу чата (#5824)
@@ -1031,7 +1031,7 @@ class DialogNode(Node):
         #4370) и род речи робота по нему (``speech_gender``) — данные, не правила; журнал смены — на вопрос о ней
         (``shift_log.shift_asked``, #4076): самого собеседника он кличкой не зовёт (ADR-0164 §4.1)."""
         return {
-            **now_section(),
+            **now_section(text),
             **host_sections(snap, self._music, reporter_context(self._reporter), self._turn_memory),
             "tts_context": plan_host.tts_context(self),
             "speech_gender": plan_host.speech_gender(self),
