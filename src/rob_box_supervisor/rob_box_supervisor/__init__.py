@@ -1,11 +1,10 @@
 """rob_box_supervisor — Avatar Supervisor (single coordinator for Quest/Telegram clients).
 
-Skeleton package (AV-2) per `docs/adr/0028-avatar-supervisor.md` §4.6.
-The actual FSM, LockManager, dispatcher and aggregator land in later cards
-(AV-3..AV-6). For Phase 1 (AV-9) the supervisor runs in monitor-only mode
-and just publishes ``/avatar/state``.
+Two nodes (`docs/adr/0028-avatar-supervisor.md`, ADR-0051 §2.2): ``avatar_arbiter``
+(who holds the wheel, dead-man, ``/avatar/state``) and ``avatar_supervisor``
+(operator agent TARS and the voice of the operator).
 
-Public surface kept intentionally small for the skeleton phase:
+Public surface of the package itself is intentionally small:
     - ``__version__`` (semver string, sync'd with ``package.xml``/``setup.py``)
     - the ``rob_box_supervisor.supervisor_node`` console-script module
       (its ``main()`` is the entry point declared in ``setup.py``).

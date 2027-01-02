@@ -23,6 +23,7 @@ docker/vision/config/apriltag/apriltag_config.yaml), с белой рамкой 
 
 from __future__ import annotations
 
+import json
 import math
 import struct
 import sys
@@ -110,12 +111,17 @@ TAG36H11_BIT_Y = (
 TAG36H11_NBITS = 36
 TAG36H11_WIDTH_AT_BORDER = 8
 TAG36H11_TOTAL_WIDTH = 10
-# codedata[id] для id, которые стоят в мирах сима (тег 21 — тот, что видит робот в #4346).
+# codedata[id] для id, которые стоят в мирах сима (тег 21 — тот, что видит робот в #4346; 40–44 — над станцией).
 TAG36H11_CODES = {
     0: 0x0000000D7E00984B,
     21: 0x000000086CC4A5C5,
     22: 0x00000008B64DF90F,
     23: 0x00000009C577B611,
+    40: 0x0000000AFF6E5A8A,
+    41: 0x0000000BAE46F029,
+    42: 0x0000000D225B6D59,
+    43: 0x0000000DF8BA8C01,
+    44: 0x0000000E3744A22F,
 }
 
 # ── размеры тега Шифу ─────────────────────────────────────────────────────────
@@ -185,13 +191,18 @@ def png_gray(cells: list[list[int]], px_per_cell: int = PX_PER_CELL) -> bytes:
 
 @dataclass(frozen=True)
 class TagPlacement:
-    """Тег на стене: центр (x, y, z) в мире и ``yaw`` — куда смотрит лицо тега (нормаль)."""
+    """Тег на стене: центр (x, y, z) в мире и ``yaw`` — куда смотрит лицо тега (нормаль).
+
+    На потолке (``pitch`` = π/2) лицо смотрит вниз, а ``yaw`` — курс верха рисунка, если смотреть снизу: так же, как
+    в раскладке ``rob_box_sim.ceiling_tags`` и у ``rob_box_perception.ceiling_relocalization.CeilingTag``.
+    """
 
     tag_id: int
     x: float
     y: float
     z: float
     yaw: float
+    pitch: float = 0.0
 
     @property
     def name(self) -> str:
@@ -208,7 +219,8 @@ def tag_model_sdf(tag: TagPlacement, texture_uri: str) -> str:
     Текстура и в albedo, и в emissive: тег светится сам, тень на грани не гасит контраст.
     """
     c, h = TAG_THICK_M, TAG_PLATE_M
-    pose = f"{tag.x:.4f} {tag.y:.4f} {tag.z:.4f} 0 0 {tag.yaw:.6f}"
+    pitch = f"{tag.pitch:.6f}" if tag.pitch else "0"
+    pose = f"{tag.x:.4f} {tag.y:.4f} {tag.z:.4f} 0 {pitch} {tag.yaw:.6f}"
     return f"""    <model name="{tag.name}">
       <static>true</static>
       <pose>{pose}</pose>
@@ -310,8 +322,69 @@ def dock_model_sdf(dock: DockPlacement) -> str:
 """
 
 
-TAG_WORLDS = {"polygon_tags": ("polygon", POLYGON_TAGS), "polygon_dock": ("polygon", (POLYGON_DOCK_TAG,))}
-WORLD_DOCKS = {"polygon_dock": POLYGON_DOCK}
+# polygon_dock_ceiling — та же станция и метки на потолке над заездом (слово владельца 29.12.2026: «прилтаги, чтоб были
+#   видны потолочной камерой»). Камера робота стоит на 0,17 м позади базы и на 6,5 см левее, смотрит вверх; с пола до
+#   потолка 2,5 м она видит вдоль хода около 0,54 м (плашка целиком), поэтому метки идут рядом с шагом 0,45 м: на всём
+#   заезде видна хотя бы одна. Первая — над камерой робота, стоящего на станции. Самого потолка в мире нет: плашки висят.
+#   Пятая — запас на подъезд: Nav2 ставит робота в начало заезда с допуском, и до 1,23 м от места (проба 29.12) четырёх
+#   меток не хватило: последняя ушла из кадра, сервер ответил отказом.
+DOCK_CEILING_Z = 2.5
+CEILING_CAMERA_IN_BASE = (-0.170663, 0.065)  # rob_box.xacro, звено ceiling_camera
+DOCK_CEILING_STEP_M = 0.45
+DOCK_CEILING_COUNT = 5
+DOCK_CEILING_FIRST_ID = 40  # 100–151 заняты потолком здания (rob_box_sim.ceiling_tags)
+
+
+def dock_ceiling_tags(dock: DockPlacement) -> tuple[TagPlacement, ...]:
+    """Метки на потолке над линией заезда: первая — над потолочной камерой стоящего на станции робота."""
+    x, y, yaw = docked_base_pose(dock)
+    c, s = math.cos(yaw), math.sin(yaw)
+    tags = []
+    for i in range(DOCK_CEILING_COUNT):
+        along = CEILING_CAMERA_IN_BASE[0] + i * DOCK_CEILING_STEP_M
+        across = CEILING_CAMERA_IN_BASE[1]
+        tags.append(
+            TagPlacement(
+                DOCK_CEILING_FIRST_ID + i,
+                round(x + c * along - s * across, 4),
+                round(y + s * along + c * across, 4),
+                DOCK_CEILING_Z,
+                yaw,
+                math.pi / 2,
+            )
+        )
+    return tuple(tags)
+
+
+POLYGON_DOCK_CEILING_TAGS = dock_ceiling_tags(POLYGON_DOCK)
+
+
+def dock_layout(dock: DockPlacement, tags: tuple[TagPlacement, ...]) -> dict:
+    """Раскладка потолочных меток станции в кадре ``dock``: это ``base_footprint`` робота, стоящего на станции.
+
+    Читает её ``rob_box_perception.dock_ceiling_pose``. На роботе такой файл снимают с места: робот стоит на станции.
+    """
+    x, y, yaw = docked_base_pose(dock)
+    c, s = math.cos(yaw), math.sin(yaw)
+    entries = {}
+    for tag in tags:
+        dx, dy = tag.x - x, tag.y - y
+        entries[str(tag.tag_id)] = {
+            "x": round(c * dx + s * dy, 4),
+            "y": round(-s * dx + c * dy, 4),
+            "z": tag.z,
+            "yaw": round(math.atan2(math.sin(tag.yaw - yaw), math.cos(tag.yaw - yaw)), 6),
+        }
+    return {"version": 1, "frame": "dock", "family": "36h11", "size": TAG_BLACK_M, "tags": entries}
+
+
+TAG_WORLDS = {
+    "polygon_tags": ("polygon", POLYGON_TAGS),
+    "polygon_dock": ("polygon", (POLYGON_DOCK_TAG,)),
+    "polygon_dock_ceiling": ("polygon", (POLYGON_DOCK_TAG, *POLYGON_DOCK_CEILING_TAGS)),
+}
+WORLD_DOCKS = {"polygon_dock": POLYGON_DOCK, "polygon_dock_ceiling": POLYGON_DOCK}
+WORLD_DOCK_LAYOUTS = {"polygon_dock_ceiling": (POLYGON_DOCK, POLYGON_DOCK_CEILING_TAGS)}
 
 
 def write_tag_world(worlds_dir: Path, name: str) -> list[Path]:
@@ -324,6 +397,10 @@ def write_tag_world(worlds_dir: Path, name: str) -> list[Path]:
         note = "<!-- Докстанция (rob_box_sim.apriltag_world, #6302) -->\n"
         world = world.replace("  </world>", f"    {note}{dock_model_sdf(WORLD_DOCKS[name])}  </world>", 1)
     out[0].write_text(world, encoding="utf-8", newline="\n")
+    if name in WORLD_DOCK_LAYOUTS:
+        out.append(worlds_dir / f"{name}.dock_tags.json")
+        layout = json.dumps(dock_layout(*WORLD_DOCK_LAYOUTS[name]), indent=2) + "\n"
+        out[-1].write_text(layout, encoding="utf-8", newline="\n")
     (worlds_dir / TEXTURE_DIR).mkdir(exist_ok=True)
     for t in tags:
         path = worlds_dir / t.texture

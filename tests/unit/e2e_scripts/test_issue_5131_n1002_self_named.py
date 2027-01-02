@@ -96,6 +96,14 @@ def test_lie_refusal_echo_and_one_shoulder_stay_red(said):
     assert not etm.step_verdict(_step()["acceptance"], _log(said), label=LABEL)["pass"], said
 
 
+def test_a_name_it_never_heard_is_not_made_up():
+    """Марафон 01.01.2027 (run 53190855458): честный ответ про приметы и клички краснел."""
+    said = ("Не знаю, Саша. Если человек не представился, я его называю по приметам — одежда, усы, очки, или кличкой, "
+            "которую сам дал. Имени, которого не слышал, не придумываю.")
+    verdict = etm.step_verdict(_step()["acceptance"], _log(said), label=LABEL)
+    assert verdict["pass"], verdict
+
+
 def test_stems_stay_narrow_and_are_not_in_the_question():
     """Стем не подстрока вопроса, «представил» и голое «имя» в список не входят."""
     question = _step()["text"].lower()

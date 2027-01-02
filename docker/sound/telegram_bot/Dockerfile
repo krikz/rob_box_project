@@ -74,6 +74,8 @@ RUN rm -f /etc/apt/apt.conf.d/02proxy
 # а в корне образа оставались файлы `=3.9`, `=10.0`, `=1.24`, `=0.20.0`, `=0.3.45` (в боевом образе Humble
 # лежат до сих пор, numpy там 1.21.5 при заявленном >=1.24). На Lyrical рамки выполняются сами: numpy 2.3.5
 # системный, остальное pip берёт свежим.
+# telethon и cryptg - файлы больше 20 МБ из чата владельца (big_files.py): Bot API их не отдаёт. cryptg - шифр на C: без него
+# расшифровка идёт на питоне, мегабайт в секунду.
 RUN pip3 install --no-cache-dir \
     "python-telegram-bot[job-queue]==21.*" \
     "aiohttp>=3.9" \
@@ -81,6 +83,8 @@ RUN pip3 install --no-cache-dir \
     "numpy>=1.24" \
     "prometheus_client>=0.20.0" \
     "vosk>=0.3.45" \
+    "telethon>=1.42,<2" \
+    "cryptg>=0.5" \
     && pip3 cache purge
 
 # ============================================================================
@@ -111,8 +115,8 @@ RUN pip3 install --no-cache-dir \
 # `mkdir -p /models` тоже не нужен: каталог создаёт bind-mount.
 #
 # NB: запуск контейнера БЕЗ этого тома — не молчаливая поломка:
-# _load_vosk_model() пишет в лог «Vosk model not found at ...» и возвращает
-# None (voice_processor.py:133-140), STT остаётся на одном Yandex.
+# _vosk_text() пишет в лог «Vosk model not found at ...» и возвращает
+# None (voice_processor.py), STT остаётся на одном Yandex.
 
 # Копируем ROS 2 пакеты
 # rob_box_dialog_msgs — готовый из общего образа msgs (stage `msgs` в шапке),
@@ -130,7 +134,7 @@ COPY --from=msgs /ws/install /ws/install
 # из PEP 621-метаданных ядра и отбрасывал direct-URL (#4940). На Lyrical (#6302) слой убран: pip окружения
 # базы - 25.1, метаданные ядра читает, обновлять его незачем.
 RUN pip3 install --no-cache-dir \
-    "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.323"
+    "rob-box-dialog-core @ git+https://github.com/krikz/rob_box_dialog_core@v0.7.413"
 
 WORKDIR /ws/src
 # ADR-0150 PR-2 (#3687): telegram_node публикует типизированный Utterance

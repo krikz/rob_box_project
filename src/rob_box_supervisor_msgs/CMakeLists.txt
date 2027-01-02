@@ -19,16 +19,13 @@ find_package(builtin_interfaces REQUIRED)
 # Phase 1 (issue #2002, ADR-0051 §2.1) — добавлены Command.msg,
 # Response.msg и ExecuteCommand.srv для единого шва
 # «клиент ↔ avatar_supervisor». Эти типы — типизированный union
-# вместо разрозненных сервисов (acquire/release/set_avatar_mode +
-# топик /avatar/set_voice_mode).
+# вместо разрозненных сервисов (acquire/release + топик
+# /avatar/set_voice_mode).
 rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/AcquireFloor.srv"
   "srv/ReleaseFloor.srv"
-  "srv/SetAvatarMode.srv"
   "srv/ExecuteCommand.srv"
   "msg/TeleopHeartbeat.msg"
-  "msg/FloorState.msg"
-  "msg/AvatarStateMsg.msg"
   "msg/Command.msg"
   "msg/Response.msg"
   DEPENDENCIES

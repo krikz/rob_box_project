@@ -65,7 +65,6 @@ def arbiter_reply_fields(response: Any, srv_name: str, *, kind_hint: str, client
       другой» — это ``applied=True, granted=False``: заявка дошла до ``LockManager``, руль не выдан; ``held_by``
       называет держателя.
     * ``"release"`` — ``ReleaseFloor``: поля ``granted`` в ответе нет, ``accepted`` = ``applied``.
-    * ``"set_mode"`` — ``SetAvatarMode``: ``accepted`` = ``applied``, ``mode`` → ``actual_mode``.
 
     Поля читаются через ``getattr``: у ответа ровно те поля, что в его ``.srv``.
     """
@@ -79,14 +78,6 @@ def arbiter_reply_fields(response: Any, srv_name: str, *, kind_hint: str, client
         }
     applied = bool(getattr(response, "applied", False))
     reason = _text(getattr(response, "reason", ""))
-    if kind_hint == "set_mode":
-        return {
-            "accepted": applied,
-            "applied": applied,
-            "reason": reason,
-            "actual_mode": _text(getattr(response, "mode", "")),
-            "contacted_service": srv_name,
-        }
     if kind_hint == "release":
         return {
             "accepted": applied,

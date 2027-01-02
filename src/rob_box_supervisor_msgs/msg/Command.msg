@@ -17,7 +17,7 @@
 uint8 KIND_UNKNOWN          = 0
 uint8 KIND_ACQUIRE_FLOOR    = 1
 uint8 KIND_RELEASE_FLOOR    = 2
-uint8 KIND_SET_AVATAR_MODE  = 3
+# 3 — режим аватара, снят (ADR-0028 §4.1). Номер не занимать.
 uint8 KIND_SET_VOICE_MODE   = 4
 uint8 KIND_EMERGENCY_STOP   = 5
 uint8 KIND_HEARTBEAT        = 6
@@ -28,9 +28,6 @@ uint8 kind
 # KIND_ACQUIRE_FLOOR / KIND_RELEASE_FLOOR:
 string client_id            # кто отправил (для floor-логики)
 string floor                # "teleop" | "voice" | "" для других команд
-
-# KIND_SET_AVATAR_MODE:
-string avatar_event         # off | telegram_active | avatar_present | mixed | ...
 
 # KIND_SET_VOICE_MODE (допустимые значения см. ADR-0027 §3.4):
 string voice_mode           # respeaker | quest_passthrough | quest_ttts | quest_stt | quest_llm_formalize | off

@@ -647,6 +647,7 @@ class EchoWindow:
         self._began: Optional[float] = None
         self._last: Tuple[float, FrozenSet[str], Optional[float]] = (float("-inf"), frozenset(), None)
         self._reply_until = float("-inf")
+        self._called_at = float("-inf")
         self._voices: Dict[str, bool] = {}
 
     def on_reply_window(self, seconds: float) -> None:
@@ -656,6 +657,15 @@ class EchoWindow:
     def reply_open(self) -> bool:
         """Открыто ли окно ответа (#4509): фраза из эхо-окна тогда сверяется словами, а не молчит."""
         return self._clock() < self._reply_until
+
+    def on_heard(self, text: str, wake_words: Sequence[str]) -> None:
+        """Фраза с микрофона принята: позвали по имени — разговор идёт, хотя сам робот ещё молчит."""
+        if has_wake_word(text, wake_words):
+            self._called_at = self._clock()
+
+    def quiet_s(self) -> float:
+        """Сколько секунд назад кончился разговор — слова робота или зов: ``0`` — робот говорит сейчас."""
+        return 0.0 if self.speaking else self._clock() - max(self.ended_at, self._called_at)
 
     def on_speaker(self, msg: Any) -> None:
         """``SpeakerResult`` биометрии (:data:`SPEAKER_RESULT_TOPIC`): фраза, чей голос узнан по имени, — голос человека
@@ -696,6 +706,14 @@ class EchoWindow:
         elif not active and self._open is not None:
             self._closed |= self._open | {self.where()}
             self._open = None
+
+    def on_far(self, began: float, ended: float) -> None:
+        """Следующую фразу заметила не плата, а ухо (``core/far_calls.py``), всплесков VAD у неё нет: звучала от ``began`` до ``ended``,
+        часы платы. Ухо слушает, только пока робот молчит: место - эхо-окно или тишина."""
+        now = self._clock() - time.time()
+        after = [moment + now - self.ended_at for moment in (began, ended)]
+        self._closed = {GRACE if 0.0 <= seconds < self.grace_s else FREE for seconds in after}
+        self._began = after[0]
 
     def heard(self) -> Tuple[FrozenSet[str], Optional[float]]:
         """Где звучал голос доставленной фразы и через сколько секунд после конца речи робота он начался (и забыть

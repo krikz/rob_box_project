@@ -57,10 +57,10 @@ def _events(rig, kind):
 # --- started: сетка тактов ------------------------------------------------------------------------------------------
 
 def test_started_carries_beat_at_by_the_one_formula_and_bar_length():
-    snap = {"bpm": 120.0, "late_beats": 0.5, "latency_s": 0.25}
-    assert beat_fields(snap, 1000.0) == {"beat_at": pytest.approx(beat_heard_at(1000.0, 0.5, 120.0, 0.25)),
-                                         "bar_beats": float(BEATS_PER_BAR)}
-    assert beat_fields({"bpm": 0}, 1000.0) == {}  # темпа нет — выступление читает без тактов
+    snap = {"bpm": 120.0, "start_at": 999.75, "latency_s": 0.25}
+    assert beat_fields(snap) == {"beat_at": pytest.approx(beat_heard_at(1000.0, 0.5, 120.0, 0.25)),
+                                 "bar_beats": float(BEATS_PER_BAR)}
+    assert beat_fields({"bpm": 0}) == {}  # темпа нет — выступление читает без тактов
 
 
 def test_every_started_event_now_has_the_grid():

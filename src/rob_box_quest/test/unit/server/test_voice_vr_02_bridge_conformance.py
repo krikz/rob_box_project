@@ -4,13 +4,12 @@
     webxr_client (TS) шлёт команды через JSON_CMD{cmd: "..."}.
     Сервер ``WSSServer._on_json_cmd`` их диспатчит по имени cmd.
     Контракт: каждое имя cmd, которое клиент реально использует, должно
-    иметь обработчик на сервере. Иначе — молчаливый дроп (как
-    ``avatar_set_mode`` сейчас: клиент шлёт, сервер игнорирует, кнопки
-    режима на мостике не работают, см. [voice-vr 09]).
+    иметь обработчик на сервере. Иначе — молчаливый дроп (так до
+    [voice-vr 09] пропадали кнопки мостика: клиент шлёт, сервер игнорирует).
 
 Что фиксирует:
     - [voice-vr 09 / issue #2194] ЗАКРЫТ: сервер теперь обрабатывает
-      ``avatar_set_mode``, ``avatar_acquire_floor``, ``avatar_release_floor``
+      ``avatar_acquire_floor``, ``avatar_release_floor``
       (см. ``ws_server.py`` — ветки avatar_* рядом с legacy supervisor_*).
       ``xfail(strict=True)`` с теста снят — это больше не честный FAIL по
       ADR-0018, а обычное зелёное утверждение контракта.
@@ -18,7 +17,7 @@
 Что НЕ проверяет (out of scope):
     - Каталог протокола [voice-vr 07] — этот тест переживёт его появление
       и будет читать каталог вместо грепа.
-    - Сами обработчики (payload schema, FSM-переходы и т.п.) — это
+    - Сами обработчики (payload schema и т.п.) — это
       функциональные тесты вроде ``test_voice_floor_e2e_full_flow``.
 
 События (JSON_EVENT) сверяются симметрично — но в режиме ОТЧЁТА
@@ -172,7 +171,7 @@ def test_client_cmds_have_server_handlers() -> None:
 
     Проверяет инвариант «мостик не теряет команды молча» (ADR-0080 §2.2,
     инвариант 3). [voice-vr 09 / issue #2194] закрыл серверную сторону
-    (avatar_set_mode / avatar_acquire_floor / avatar_release_floor теперь
+    (avatar_acquire_floor / avatar_release_floor теперь
     обрабатываются) — маркер ``xfail(strict=True)`` снят, тест стал
     обычным зелёным утверждением контракта.
     """
@@ -203,7 +202,6 @@ def test_server_handlers_have_client_user() -> None:
     # (см. ADR-0028). Допустимо, что webxr_client их не шлёт напрямую:
     # мостик их форвардит. Исключаем из dead-code списка.
     KNOWN_SERVER_ONLY = {
-        "supervisor_set_mode",
         "supervisor_acquire_floor",
         "supervisor_release_floor",
         "supervisor_get_state",
@@ -221,11 +219,6 @@ def test_server_handlers_have_client_user() -> None:
         # потока по реестру и отвечает, состояния не меняет. Убрать команду
         # из протокола или дать ей дело — решается в issue #5752.
         "stream_select",
-        # avatar_set_mode: мостик его больше не шлёт — пульт «РЕЖИМЫ» убран (issue #5844: кнопки режима
-        # оператору не нужны). Обработчик остаётся: страница, собранная до #5844, живёт в шлеме, пока не
-        # перезагрузится, и с пульта шлёт avatar_set_mode; режим меняют и другие клиенты супервизора
-        # (supervisor_set_mode выше). Убрать команду из протокола — отдельная задача.
-        "avatar_set_mode",
     }
     suspicious = sorted(server_cmds - client_cmds - KNOWN_SERVER_ONLY)
     assert not suspicious, (

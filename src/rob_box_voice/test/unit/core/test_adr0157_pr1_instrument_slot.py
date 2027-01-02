@@ -120,9 +120,10 @@ def test_set_orders_are_not_changed():
 
 def test_honest_degradation_phrase_is_built_from_the_table():
     """Решение Шифу В2: пака нет — «могу сыграть на <соседи из таблицы>» и играет первым соседом."""
-    assert instrument_text({"instrument": "balalaika", "instrument_played": "guitar"}) == (
-        "Для балалайки у меня нет пака, могу сыграть на гитаре или на арфе или на ситаре — играю на гитаре.")
+    assert instrument_text({"instrument": "organ", "instrument_played": "piano"}) == (
+        "Для органа у меня нет пака, могу сыграть на пианино или на баяне — играю на пианино.")
     assert instrument_text({"instrument": "trombone", "instrument_played": "trombone"}) == "Играю на тромбоне."
+    assert instrument_text({"instrument": "gusli", "instrument_played": "gusli"}) == "Играю на гуслях."  # #7152
     assert instrument_text({"instrument": "flute", "instrument_played": ""}) == (
         "Для флейты у меня нет пака — играю своим звуком.")
     assert instrument_text({}) == "" and with_instrument("Ставлю «Баха».", {}) == "Ставлю «Баха»."
@@ -136,12 +137,12 @@ def test_named_play_phrase_comes_from_the_request_music_result():
         calls.append((name, args))
         if name == "lookup_melody":
             return True, repr({"name": "j_s_bach", "title": "Bach", "match": {"unmatched": [], "ignored": []}})
-        return True, "ok\n" + repr({"title": "Bach", "instrument": "balalaika", "instrument_played": "guitar"})
+        return True, "ok\n" + repr({"title": "Bach", "instrument": "organ", "instrument_played": "piano"})
 
-    outcome = asyncio.run(run_named_play(execute, parse_media_command("сыграй Баха на балалайке").name))
+    outcome = asyncio.run(run_named_play(execute, parse_media_command("сыграй Баха на органе").name))
     assert outcome.status is NamedPlayStatus.PLAYED and calls[0] == ("lookup_melody", {"name": "баха"})
     assert outcome_text(outcome, "Баха") == (
-        "Ставлю «Баха». Для балалайки у меня нет пака, могу сыграть на гитаре или на арфе или на ситаре — играю на гитаре.")
+        "Ставлю «Баха». Для органа у меня нет пака, могу сыграть на пианино или на баяне — играю на пианино.")
 
 
 def test_llm_turn_phrase_about_the_instrument_is_code():

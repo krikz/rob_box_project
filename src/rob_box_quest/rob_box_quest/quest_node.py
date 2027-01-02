@@ -38,7 +38,6 @@ from typing import Any, Callable, Optional
 # int-константы, чтобы quest_node не зависел от IDL на mock-стенде.
 _KIND_ACQUIRE_FLOOR: int = 1
 _KIND_RELEASE_FLOOR: int = 2
-_KIND_SET_AVATAR_MODE: int = 3
 
 from audio_common_msgs.msg import AudioData
 from geometry_msgs.msg import PolygonStamped, PoseWithCovarianceStamped, Twist
@@ -133,6 +132,7 @@ from .streams.voice_picker import (
 )
 from .streams.wifi import read_wifi_rssi
 from .faces_relay import FacesRelay  # noqa: E402
+from .head_relay import HeadRelay  # noqa: E402
 from .streams.detections import (  # noqa: E402
     FRAME_CLEAR_DEMAND,
     DetectionFrames,
@@ -474,12 +474,12 @@ class QuestBridge:
         self._heartbeat_pub = heartbeat_pub
         # Phase 2 (issue #2002): supervisor service-client — ЕДИНЫЙ
         # /supervisor/execute (ExecuteCommand). Legacy Trigger-клиенты
-        # на /avatar_arbiter/{acquire_floor,release_floor,set_avatar_mode}
-        # удалены в Phase 2 C3 (см. ADR-AF-0013 — маленькие PR).
+        # на /avatar_arbiter/{acquire_floor,release_floor} удалены в
+        # Phase 2 C3 (см. ADR-AF-0013 — маленькие PR).
         # None в unit-тестах моста; реальный клиент создаётся в QuestNode
         # и прокидывается через ``supervisor_execute_client=``. Sync-обёртки
-        # supervisor_acquire_floor / supervisor_release_floor /
-        # supervisor_set_mode живут ниже и идут через _srv_execute.
+        # supervisor_acquire_floor / supervisor_release_floor живут ниже
+        # и идут через _srv_execute.
         self._srv_execute = supervisor_execute_client
         self._state_sub = avatar_state_subscription
         # Локальный кеш последнего /avatar/state snapshot (msgpack bytes).
@@ -1422,35 +1422,9 @@ class QuestBridge:
             floor=floor,
         )
 
-    def supervisor_set_mode(self, client_id: str, mode: str) -> dict:
-        """``SET_MODE`` (0x30) → ``execute(KIND_SET_AVATAR_MODE)``.
-
-        Phase 2 (issue #2002): клиент шлёт ExecuteCommand с
-        ``Command(avatar_event=mode)`` на /supervisor/execute.
-        Supervisor проксирует в avatar_arbiter.SetAvatarMode.
-
-        Целевой режим уходит на провод КАК ЕСТЬ. Маппинг «режим → FSM-
-        событие» живёт только в арбитре
-        (``arbiter_node.MODE_TRANSITIONS``, AV-12): одно событие значит
-        разные переходы из разных режимов, поэтому клиентская копия
-        таблицы обязана разъехаться. Здесь она и была неверной —
-        ``mixed`` жёстко маппился в ``quest_acquire_floor_teleop_only``,
-        что верно только из ``telegram_active``, а неизвестный режим по
-        умолчанию превращался в ``force_off``, то есть опечатка выключала
-        аватар.
-        """
-        if self._srv_execute is None:
-            return self._supervisor_unavailable("set_avatar_mode")
-        return self._run_supervisor_execute(
-            "set_avatar_mode",
-            kind=_KIND_SET_AVATAR_MODE,
-            client_id=client_id,
-            avatar_event=mode,
-        )
-
     @staticmethod
     def _supervisor_unavailable(name: str) -> dict:
-        # «applied=False» + reason — клиент получит MODE_CONFLICT/FLOOR_HELD,
+        # «applied=False» + reason — клиент получит FLOOR_HELD,
         # что совпадает с поведением supervisor в monitor-режиме. Если бы
         # возвращали INTERNAL, дев-сессии и монитор-развёртывания не смогли бы
         # тестировать WS-контракт без полного supervisor'а.
@@ -1467,7 +1441,6 @@ class QuestBridge:
         kind: int,
         client_id: Optional[str] = None,
         floor: Optional[str] = None,
-        avatar_event: Optional[str] = None,
     ) -> dict:
         """Собрать ``ExecuteCommand.Request`` и дождаться ответа ``/supervisor/execute``.
 
@@ -1482,8 +1455,6 @@ class QuestBridge:
             command_obj.client_id = client_id
         if floor is not None:
             command_obj.floor = floor
-        if avatar_event is not None:
-            command_obj.avatar_event = avatar_event
         return call_supervisor(
             self._srv_execute,
             request_obj,
@@ -1568,7 +1539,6 @@ class QuestBridge:
         return AvatarFloorSnapshot(
             teleop_holder=(teleop.client_id if teleop is not None else None),
             voice_holder=(voice.client_id if voice is not None else None),
-            avatar_mode=str(state.mode) if state.mode else "off",
             schema_version=int(state.version) if state.version else None,
         )
 
@@ -1797,7 +1767,7 @@ class QuestNode(Node):
         self._preview_error_sub = self.create_subscription(
             String, "/avatar/preview_voice/error", self._on_preview_error, 10
         )
-        # ADR-0055 / issue #1993 — обратный канал ТАРС в шлем (шаг 5б):
+        # ADR-0078 / issue #1993 — обратный канал ТАРС в шлем (шаг 5б):
         # /avatar/tts/audio (AudioData int16 LE PCM) → ws_server.deliver_audio(
         # stream="operator_tts", ...) для воспроизведения в шлеме. Тот же
         # формат и QoS, что у /voice/audio/speech (см. tts_node audio_qos).
@@ -1818,7 +1788,7 @@ class QuestNode(Node):
             depth=10,
             durability=_Durability.VOLATILE,
         )
-        # Параметры: ADR-0055 §quest_node.
+        # Параметры: ADR-0078 §2.
         self.declare_parameter("avatar_tts_audio_topic", "/avatar/tts/audio")
         # ADR-0078 §4 follow-up (issue #2162) — side-channel sample_rate
         # (String JSON от tts_node). Параметризован для тестов.
@@ -2111,8 +2081,8 @@ class QuestNode(Node):
         # Phase 2 (issue #2002, ADR-AF-0013): supervisor service-client —
         # ЕДИНЫЙ /supervisor/execute (ExecuteCommand.srv, ADR-0051 §2.1).
         # supervisor.execute(Command) реально проксирует в avatar_arbiter
-        # (LockManager/FSM, ADR-0051 §2.2). Старые Trigger-клиенты
-        # на /avatar_arbiter/{acquire_floor,release_floor,set_avatar_mode}
+        # (LockManager, ADR-0051 §2.2). Старые Trigger-клиенты
+        # на /avatar_arbiter/{acquire_floor,release_floor}
         # удалены в Phase 2 C3 — клиент ходит только через execute.
         from rob_box_supervisor_msgs.srv import ExecuteCommand as _Exc  # noqa: PLC0415
         from rob_box_supervisor_msgs.msg import Command as _Cmd  # noqa: PLC0415
@@ -2332,6 +2302,8 @@ class QuestNode(Node):
         # Экран «ЛИЦА» (#6033): команды face_* берут FacesRelay как bridge.faces (server/faces_cmd.py). Мост сервера —
         # QuestBridge, не узел: без этой строки консоль отвечала шлему «unavailable» (консоль площадки 16.12 18:41Z).
         self.bridge.faces = self.faces
+        # Поворот головы оператора → глаза робота: команду head_pose берёт server/head_cmd.py.
+        self.bridge.head = HeadRelay(self)
         # issue #3151: nav-цели из VR → Nav2 NavigateToPose; nav_status —
         # broadcast всем сессиям, по завершении цели гасим путь на полу.
         nav2 = create_nav2_goal_bridge(
@@ -2689,7 +2661,7 @@ class QuestNode(Node):
         except Exception as exc:  # noqa: BLE001
             self.get_logger().warning(f"preview_error deliver failed: {exc}")
 
-    # ── ADR-0055 / issue #1993 — обратный канал ТАРС в шлем ────────────
+    # ── ADR-0078 / issue #1993 — обратный канал ТАРС в шлем ────────────
 
     def _on_headset_speech_request(self, msg: SpeechRequest) -> None:
         """Side-channel: ``SpeechRequest(sink=headset)`` → register ws (#4252).
@@ -2711,23 +2683,23 @@ class QuestNode(Node):
             return
 
         # Определяем целевой ws (детерминированная привязка).
-        # ADR-0055 §quest_node: на Quest один оператор → активная WS-сессия
+        # ADR-0078 §2: на Quest один оператор → активная WS-сессия
         # единственная; выбираем её (или самую свежую при >1).
         ws = self._pick_active_operator_ws()
         if ws is None:
             self.get_logger().warning(
-                "🎧 [ADR-0055] avatar TTS request, но нет активной WS-сессии — "
+                "🎧 [ADR-0078] avatar TTS request, но нет активной WS-сессии — "
                 f"DROP (request_id={request_id[:8]})"
             )
             return
 
-        # Регистрируем request_id → ws в ws_server (per-stream, ADR-0055 C1).
+        # Регистрируем request_id → ws в ws_server (per-stream, ADR-0078 §2).
         ok = self.ws_server.register_audio_session(
             "operator_tts", request_id, ws,
         )
         if not ok:
             self.get_logger().warning(
-                "🎧 [ADR-0055] register_audio_session(operator_tts) вернул False "
+                "🎧 [ADR-0078] register_audio_session(operator_tts) вернул False "
                 f"(лимит/UNKNOWN_STREAM), request_id={request_id[:8]} — "
                 "реплика ТАРС потеряется"
             )
@@ -2738,7 +2710,7 @@ class QuestNode(Node):
         # issue #3253 (Ш2), #4252: speech_id связывает реплику с её SpeechEvent.
         self._tars_relay.on_request(request_id, request_id)
         self.get_logger().debug(
-            f"🎧 [ADR-0055] avatar TTS request зарегистрирован: "
+            f"🎧 [ADR-0078] avatar TTS request зарегистрирован: "
             f"request_id={request_id[:8]}, ws={id(ws)}"
         )
 
@@ -2766,7 +2738,7 @@ class QuestNode(Node):
             # + warning; supervisor увидит finished(Fail) и не будет
             # переспрашивать.
             self.get_logger().warning(
-                "🎧 [ADR-0055] /avatar/tts/audio без предрегистрации "
+                "🎧 [ADR-0078] /avatar/tts/audio без предрегистрации "
                 "(request_id/ws None) — DROP"
             )
             return
@@ -2778,7 +2750,7 @@ class QuestNode(Node):
             # (НЕ ``bytes``/``bytearray``). Прежний isinstance-guard
             # ``isinstance(msg.data, (bytes, bytearray))`` ловил ТОЛЬКО эти
             # типы, а ``array.array`` пропускал → audio_bytes = b"" → оператор
-            # слышал тишину (issue #2136, ADR-0055 §quest_node).
+            # слышал тишину (issue #2136, ADR-0078 §2).
             #
             # ``bytes(msg.data)`` корректно работает для ``array.array``,
             # ``bytes``, ``bytearray`` и любой iterable-of-int (см. образец
@@ -2805,19 +2777,19 @@ class QuestNode(Node):
             # Факт доставки в WS — оставляем info-лог, чтобы было видно
             # прохождение чанка до оператора (issue #2136 DoD).
             self.get_logger().info(
-                f"🎧 [ADR-0055] deliver_audio(operator_tts) ok: "
+                f"🎧 [ADR-0078] deliver_audio(operator_tts) ok: "
                 f"{len(audio_bytes)}B, sample_rate={cached_sample_rate}, "
                 f"request_id={request_id[:8]}"
             )
         except Exception as exc:  # noqa: BLE001
             self.get_logger().warning(
-                f"🎧 [ADR-0055] deliver_audio(operator_tts) failed: {exc}"
+                f"🎧 [ADR-0078] deliver_audio(operator_tts) failed: {exc}"
             )
 
     def _pick_active_operator_ws(self) -> Optional[Any]:
         """Возвращает ws текущей активной операторской WS-сессии.
 
-        ADR-0055 §quest_node: на Quest один оператор → активная WS-сессия
+        ADR-0078 §2: на Quest один оператор → активная WS-сессия
         единственная. ``ws_server.get_active_sessions() == 1`` → этот ws.
         Иначе (теоретический случай: >1 сессии) — самая свежая
         (последняя в ``ws_server._sessions`` по insertion order).
@@ -2881,7 +2853,7 @@ class QuestNode(Node):
         """1 Hz robot_status broadcast."""
         self._status.update_wifi(read_wifi_rssi(iface=self._wifi_iface))
         self._status.set_mode(self.bridge.current_mode(time.monotonic()))
-        # Видна ли служба руля и режимов (#5817): итог — в robot_status, перемена — в журнал.
+        # Видна ли служба руля (#5817): итог — в robot_status, перемена — в журнал.
         report_service_visibility(
             self._service_watch,
             self._srv_execute,

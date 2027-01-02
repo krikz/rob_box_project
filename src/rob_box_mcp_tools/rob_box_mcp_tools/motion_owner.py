@@ -1,4 +1,5 @@
-"""Кто сейчас ведёт робота: скрипт не снимает чужую поездку (разбор записи шлема 18.12.2026, bridgeqa).
+"""Кто сейчас ведёт робота: скрипт не снимает чужую поездку (разбор записи шлема 18.12.2026, bridgeqa), а просьба из чата не стронет его с
+провода зарядки.
 
 Сцена владельца, 07:28:11Z: владелец голосом начал ``find_person`` (доклад Петру Сергеевичу), а в 07:28:21.843Z харнесс
 стенда прислал по ``/mcp/execute`` ``navigate_to_waypoint(холл)``. Тулы движения ставят цель одному action-серверу Nav2
@@ -9,6 +10,10 @@
 как ``harness``) при живой поездке другого отправителя (голос, ТАРС, агент Telegram) - отказ с причиной, пока запрос не
 просит перехват явно (``"takeover": true``, :data:`TAKEOVER_FIELD`). Стоп (``stop_navigation``) и тулы без движения
 проходят всегда; человек снимает поездку скрипта, как и раньше; две поездки одного скрипта друг другу не мешают.
+
+Второе правило - о проводе. Кто просит вслух, стоит рядом и провод видит. Из чата (:data:`REMOTE_SENDERS`) просят издалека - хоть той же
+кнопкой «Найди и пришли фото» под сообщением о писке, - а робот как раз дома на зарядке: поедет и потянет провод за собой. Поэтому на
+проводе тул движения из чата - отказ с причиной. Дела на потом ждут провода сами (``rob_box_dialog.later``).
 
 Модуль без ROS: что считать движением, решает ``is_motion`` (сервер - по ``event_source`` тула), часы подставляются.
 """
@@ -22,6 +27,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, FrozenSet, Iterable, Optional, Tuple
 
 from . import motion_calls
+from .mcp_auth import TELEGRAM_SENDER
 
 #: Отправители-скрипты: подпись ``harness`` (``scripts/ci/e2e/e2e_voice_lib.sh``, проверки и стенд HIL).
 SCRIPTED_SENDERS: FrozenSet[str] = frozenset({"harness"})
@@ -29,6 +35,11 @@ SCRIPTED_SENDERS: FrozenSet[str] = frozenset({"harness"})
 TAKEOVER_FIELD = "takeover"
 #: ``data.reason`` отказа.
 MOTION_BUSY = "motion_busy"
+#: Кто просит издалека и провода зарядки может не видеть.
+REMOTE_SENDERS: FrozenSet[str] = frozenset({TELEGRAM_SENDER})
+#: ``data.reason`` и слова отказа на проводе.
+ON_CABLE = "on_cable"
+ON_CABLE_SAID = "Не поеду: я на проводе зарядки и потяну его за собой. Отключите провод и попросите ещё раз."
 #: Источник событий тулов, что ставят цель Nav2.
 NAV_ACTION_SOURCE = "action:/navigate_to_pose"
 
@@ -54,8 +65,10 @@ class MotionOwner:
         is_motion: Callable[[str], bool],
         scripted: Iterable[str] = SCRIPTED_SENDERS,
         clock: Callable[[], float] = time.monotonic,
+        on_cable: Callable[[], bool] = lambda: False,
     ) -> None:
         self._is_motion = is_motion
+        self._on_cable = on_cable
         self._scripted = frozenset(scripted)
         self._clock = clock
         self._trips: Dict[int, Trip] = {}
@@ -87,11 +100,13 @@ class MotionOwner:
         execute: Callable[[], Any],
         refuse: Callable[[str, Dict[str, object]], Any],
     ) -> Any:
-        """Исполнить тул под учётом поездок: мешает чужая поездка - ``refuse(причина, данные)`` вместо исполнения.
+        """Исполнить тул под учётом поездок: мешает чужая поездка или провод - ``refuse(причина, данные)`` вместо исполнения.
 
         Поездка снимается с учёта, как бы тул ни кончился: успех, отказ, вытеснение, исключение. Когда начатый вызов
         обязан кончиться («стой», новая команда), решает ``motion_calls`` (#7025).
         """
+        if sender in REMOTE_SENDERS and self._is_motion(tool) and self._on_cable():
+            return refuse(ON_CABLE_SAID, {"reason": ON_CABLE, "summary": ON_CABLE_SAID})
         ticket, busy = self.admit(sender, tool, request_id, takeover)
         if busy is not None:
             busy_s = self.busy_for(busy)

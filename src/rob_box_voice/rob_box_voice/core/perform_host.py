@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import itertools
 import logging
 import threading
@@ -31,11 +32,14 @@ from rob_box_core.utterance import Utterance
 from rob_box_dialog import knowledge as kn
 from rob_box_dialog.command import Performance
 from rob_box_dialog.plan.backing import Backing, MusicStop
+from rob_box_dialog.plan.cries import CRY_KEY
 from rob_box_dialog.plan.perform import (AskReplace, Cancel, PerformBlock, Say, context_block, edit_asks_backing,
                                          repeats_said, repeats_whole)
 from rob_box_dialog.plan.plan_events import PlanEvent
 from rob_box_dialog.plan.rap_pauses import split_lines
+from rob_box_dialog.plan.step_clock import StepClock, shift
 from rob_box_llm.provider import ToolCall, ToolResult
+from rob_box_mcp_tools.chimera_package import creatures
 
 _LOG = logging.getLogger(__name__)
 AGENT = "personality"
@@ -149,13 +153,15 @@ class PerformHost:
                  clock: Callable[[], float] = time.time, playing: Callable[[], str] = str,
                  on_ask: Callable[[str], None] = lambda title: None,
                  speaking: Callable[[], bool] = lambda: False,
-                 on_start: Callable[[], None] = lambda: None) -> None:
+                 on_start: Callable[[], None] = lambda: None,
+                 steady: Optional[Callable[[], float]] = None) -> None:
         self._latency_ms = int(output_latency_ms)
         #: Блок выступления создан — запустить таймер тика (он стоит, пока выступлений нет, #6604).
         self._on_start = on_start
         #: Голос занят чужой речью (столбец ``speech`` снимка планировщика): сторож выступления её не считает сбоем.
         self._speaking = speaking
-        self._clock = clock
+        #: Стенные часы выступления; ``steady`` — монотонные, по ним видно, что стенные переставили (:func:`_clock_set`).
+        self._clock = StepClock(functools.partial(_clock_set, self), clock, steady)
         self._lock = threading.RLock()
         self._ids = itertools.count(1)
         self.block: Optional[PerformBlock] = None
@@ -228,7 +234,7 @@ class PerformHost:
             self._run.turn_id, self._run.epoch = turn_id, epoch
             self.block = PerformBlock(perf, f"perform-{turn_id or next(self._ids)}", turn_id=turn_id, epoch=epoch,
                                       output_latency_ms=self._latency_ms, log=self._run.log,
-                                      voice_busy=self._speaking)
+                                      voice_busy=self._speaking, cries=creatures())
             playing = self._playing() if perf.backing in kn.PERFORM_BACKING_MOODS else ""
             self._run.apply(self.block.start(self._clock(), playing))
             self._on_start()
@@ -328,17 +334,26 @@ class PerformHost:
         return bool(effects)
 
 
+def _clock_set(host: "PerformHost", step_s: float) -> None:
+    """Часы платы переставили: батарейки часов нет, и chrony ставит время, когда появится сеть (29.12.2026 — на 910 с).
+    Идущее выступление едет вместе с часами: без этого сторож блока видел «нет событий N с» и снимал сказку посреди слова,
+    как у колонки 30.12.2026. Зовут часы хоста, под его замком. Функция модуля, не метод (ADR-0145)."""
+    block = host.block
+    if block is not None and block.phase not in ("new", "ended"):
+        shift(block, step_s)
+
+
 def heard(host: "PerformHost", speech_id: str, spoken_chars: int) -> Optional[tuple]:
     """``(turn_id, текст, символы)`` реплики выступления, которая кончилась: сколько человек слышал.
 
     ``finished`` (состояние ``done``) — текст целиком. ``cancelled`` — ``spoken_chars`` символов, не больше текста.
-    Пред-синтез без звука, фраза ещё не отдана и чужой ``speech_id`` — ``None``: в «повтори» не идут. Функция модуля,
-    не метод: класс хоста на пороге бюджета (ADR-0145).
+    Пред-синтез без звука, фраза ещё не отдана, крик зверя и чужой ``speech_id`` — ``None``: в «повтори» не идут.
+    Функция модуля, не метод: класс хоста на пороге бюджета (ADR-0145).
     """
     with host._lock:
         block = host.block
         line = None if block is None else block.lines.find(speech_id)
-        if line is None or not line.speak:
+        if line is None or not line.speak or line.key == CRY_KEY:
             return None
         text = line.tts_text
         chars = len(text) if line.state == "done" else min(max(0, int(spoken_chars or 0)), len(text))

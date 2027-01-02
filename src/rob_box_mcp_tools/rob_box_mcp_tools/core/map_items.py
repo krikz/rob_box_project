@@ -46,7 +46,7 @@ _CLASS_BY_WORD = {word: class_name for class_name, words in CLASS_WORDS.items() 
 _THIS = frozenset("это этот эта эту этого этой этому эти вот вон то тот та ту того той тому".split())
 _WALL_WORDS = ("стена", "стенка")
 #: Стороны робота против часовой стрелки, через 45°.
-_SIDES = ("впереди", "впереди слева", "слева", "сзади слева", "сзади", "сзади справа", "справа", "впереди справа")
+SIDES = ("впереди", "впереди слева", "слева", "сзади слева", "сзади", "сзади справа", "справа", "впереди справа")
 
 
 class Place(NamedTuple):
@@ -399,16 +399,23 @@ def _spot(item: Dict[str, Any], question: _Question, pose: MapPose, through_wall
     if not pose.ok:
         return _Spot(item, by_wall, mark, mark_m, None, "")
     dx, dy = item["x"] - pose.x, item["y"] - pose.y
-    eighth = round((math.atan2(dy, dx) - pose.theta) / (math.pi / 4.0))
-    return _Spot(item, by_wall, mark, mark_m, math.hypot(dx, dy), _SIDES[eighth % len(_SIDES)])
+    return _Spot(item, by_wall, mark, mark_m, math.hypot(dx, dy), side_word(math.atan2(dy, dx) - pose.theta))
+
+
+def side_word(turn: float) -> str:
+    """Сторона робота словом: 0 - впереди, плюс - влево, рад."""
+    return SIDES[round(turn / (math.pi / 4.0)) % len(SIDES)]
 
 
 def _beside(item: Dict[str, Any], mark: Dict[str, Any], walls: Iterable[Dict[str, float]]) -> bool:
     """Рядом ли предмет с ориентиром: не дальше :data:`NEAR_WAYPOINT_M` и не за стеной - та уже в другой комнате."""
+    return math.dist((item["x"], item["y"]), (mark["x"], mark["y"])) <= NEAR_WAYPOINT_M and not behind_wall(item, mark, walls)
+
+
+def behind_wall(item: Dict[str, Any], mark: Dict[str, Any], walls: Iterable[Dict[str, float]]) -> bool:
+    """Закрывает ли предмет от ориентира стена; у самих предмета и ориентира её не ищем: край шкафа на карте - тоже стена."""
     distance = math.dist((item["x"], item["y"]), (mark["x"], mark["y"]))
-    if distance > NEAR_WAYPOINT_M:
-        return False
-    return distance <= 2.0 * OWN_FACE_M or not any(_cuts(wall, item, mark, OWN_FACE_M / distance) for wall in walls)
+    return distance > 2.0 * OWN_FACE_M and any(_cuts(wall, item, mark, OWN_FACE_M / distance) for wall in walls)
 
 
 def _cuts(wall: Dict[str, float], item: Dict[str, Any], mark: Dict[str, Any], margin: float) -> bool:

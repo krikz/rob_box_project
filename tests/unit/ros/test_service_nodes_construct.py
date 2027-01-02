@@ -53,6 +53,7 @@ CONSTRUCTS_IN_CI = (
     ("rob_box_perception.health_monitor", "HealthMonitor"),
     ("rob_box_perception.observe_node", "ObserveNode"),
     ("rob_box_perception.perception_bridge", "PerceptionBridge"),
+    ("rob_box_perception.pose_node", "PoseNode"),
     ("rob_box_perception.vision_face_node", "VisionFaceNode"),
     ("rob_box_perception.vision_hailo_node", "VisionHailoNode"),
     ("rob_box_supervisor.arbiter_node", "AvatarArbiter"),
@@ -61,6 +62,7 @@ CONSTRUCTS_IN_CI = (
     ("rob_box_teleop.proximity_guard_node", "ProximityGuardNode"),
     ("rob_box_voice.command_node", "CommandNode"),
     ("rob_box_voice.dialog_node", "DialogNode"),
+    ("rob_box_voice.ear_node", "EarNode"),
 )
 
 # Чего не хватает в образе CI. Значение - строка, которая должна быть в ошибке создания узла. Модуль назван по имени:
@@ -126,6 +128,10 @@ ENVIRONMENT = {("rob_box_voice.dialog_node", "DialogNode"): {"DEEPSEEK_API_KEY":
 # Узлы без класса. Значение - аргументы ROS и темы, которые узел открывает до ожидания.
 MAIN_BUILDS_NODE = {
     "rob_box_perception.dock_tag_pose_node": (("-p", "tag_id:=21"), {"sub /tf", "pub /detected_dock_pose"}),
+    "rob_box_perception.dock_ceiling_pose_node": (
+        ("-p", "layout_file:={repo}/src/rob_box_sim/worlds/polygon_dock_ceiling.dock_tags.json"),
+        {"sub /tf_static", "sub /ceiling_camera/apriltag/tf", "pub /detected_dock_pose"},
+    ),
     "rob_box_perception.ceiling_tags_layout_node": ((), {"pub /ceiling_tags/layout"}),
     "rob_box_perception.ceiling_relocalization_node": (
         ("-p", "enabled:=true"),
@@ -394,10 +400,11 @@ def test_main_builds_node_and_shuts_down(module: str, reports) -> None:
     assert report["context_left_open"] is False, f"{module}: main() вышел и не закрыл контекст rclpy"
 
 
-def test_dock_tag_pose_without_tag_exits_with_a_reason() -> None:
-    """Без номера метки узел не ждёт: пишет причину, разбирается и выходит с кодом 1."""
+@pytest.mark.parametrize("module", ["dock_tag_pose_node", "dock_ceiling_pose_node"])
+def test_dock_pose_node_without_its_tag_exits_with_a_reason(module: str) -> None:
+    """Без номера метки и без раскладки узел не ждёт: пишет причину, разбирается и выходит с кодом 1."""
     need_ros()
-    report = run_node("rob_box_perception.dock_tag_pose_node", "", ())
+    report = run_node(f"rob_box_perception.{module}", "", ())
     report.pop("seconds", None)
     assert report == {"constructed": False, "destroyed": True, "exit_code": 1, "context_left_open": False}
 

@@ -11,7 +11,8 @@
 * :func:`prompt`, :data:`SCHEMA`, :func:`parse_texts` - вопрос модели и разбор ответа;
 * :mod:`read_agree` - читаем :data:`READINGS` раза и отвечаем тем, на чём чтения сошлись;
 * :func:`spot_of` - где надпись от камеры: по рамке и глубине; по ней слой карты ставит её на карту;
-* :class:`TextReader` - одно чтение: кадр, модель, итог словарём для темы результата.
+* :class:`TextReader` - одно чтение: кадр, модель, итог словарём для темы результата. Облако не прочло - нет сети,
+  потолок вызовов, приватность - читает сам (:mod:`local_read`): буквы от 12 пикселей вместо восьми, зато без интернета.
 """
 
 from __future__ import annotations
@@ -66,6 +67,9 @@ PLANE_BAND_M = 0.06
 #: Круче не верим: такую табличку камера не прочла бы.
 PLANE_MAX_SLOPE = 2.0
 _UNIT = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+
+#: Своя читалка: кадр RGB → надписи ``{"text", "place", "box"}``; прочесть нечем - ``None``.
+OwnReader = Callable[[Any], Optional[List[Dict[str, Any]]]]
 
 #: Модель ответила не по схеме, не ответила вовсе (сеть, срок) - причины отказа.
 REASON_BAD_ANSWER = "vlm_bad_answer"
@@ -259,6 +263,23 @@ def enlarged(rgb: Any) -> Optional[bytes]:
     return encode_crop(cv2.resize(rgb, size, interpolation=cv2.INTER_CUBIC), None, max_side=max(size))
 
 
+def collect_views(
+    view: Callable[[], Optional[View]], clock: Callable[[], float], sleep: Callable[[float], None]
+) -> List[View]:
+    """Разные кадры за окно; камера молчит - пусто. Глубина догоняет кадр: берём последнее, что о нём знаем."""
+    views: List[View] = []
+    deadline = clock() + FRAMES_WINDOW_S
+    while True:
+        latest = view()
+        if latest is not None and views and latest.stamp == views[-1].stamp:
+            views[-1] = latest
+        elif latest is not None:
+            views.append(latest)
+        if clock() >= deadline:
+            return views
+        sleep(FRAMES_POLL_S)
+
+
 class TextReader:
     """Ответ на «что тут написано?»: собрать кадры, выбрать резкие, прочесть их, сверить чтения, вернуть итог."""
 
@@ -268,6 +289,7 @@ class TextReader:
         describe: Optional[Describe],
         budget: Any,
         camera: Callable[[str], Optional[Camera]] = lambda frame_id: None,
+        own: Optional[OwnReader] = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         wall: Callable[[], float] = time.time,
@@ -277,6 +299,7 @@ class TextReader:
         self._describe = describe
         self._budget = budget
         self._camera = camera
+        self._own = own
         self._clock = clock
         self._sleep = sleep
         self._wall = wall
@@ -284,9 +307,9 @@ class TextReader:
 
     def run(self, request: Dict[str, Any], archive: Optional[Archive]) -> Dict[str, Any]:
         """Прочитать по запросу ``{what}``; итог - словарь для темы результата: ``texts`` либо ``reason``."""
-        if self._describe is None:
+        if self._describe is None and self._own is None:
             return {"ok": False, "reason": REASON_NO_MODEL}
-        views = self._collect()
+        views = collect_views(self._view, self._clock, self._sleep)
         if not views:
             return {"ok": False, "reason": REASON_CAMERA_SILENT}
         sharp = sorted(views, key=lambda view: sharpness(view.rgb), reverse=True)
@@ -294,10 +317,10 @@ class TextReader:
         frames = [enlarged(view.rgb) for view in (sharp * READINGS)[:READINGS]]
         if None in frames:
             return {"ok": False, "reason": REASON_NO_FRAME}
-        paid = [frame for frame in frames if self._budget.try_acquire(self._wall())]
-        if not paid:
-            return {"ok": False, "reason": REASON_BUDGET}
-        result = {**self._ask(paid, str(request.get("what") or "")), "stamp": chosen.stamp, "frames": len(views)}
+        result = self._by_cloud(frames, str(request.get("what") or ""))
+        if not result["ok"]:
+            result = self._by_itself(sharp[:READINGS], result)
+        result.update(stamp=chosen.stamp, frames=len(views))
         camera = self._camera(chosen.frame_id) if result.get("texts") else None
         for row in result.get("texts", ()):
             row["spot"] = spot_of(chosen, row["box"], camera)
@@ -306,19 +329,30 @@ class TextReader:
         self._keep(result, archive, frames[0])
         return result
 
-    def _collect(self) -> List[View]:
-        """Разные кадры за окно; камера молчит - пусто. Глубина догоняет кадр: берём последнее, что о нём знаем."""
-        views: List[View] = []
-        deadline = self._clock() + FRAMES_WINDOW_S
-        while True:
-            view = self._view()
-            if view is not None and views and view.stamp == views[-1].stamp:
-                views[-1] = view
-            elif view is not None:
-                views.append(view)
-            if self._clock() >= deadline:
-                return views
-            self._sleep(FRAMES_POLL_S)
+    def _by_cloud(self, frames: Sequence[bytes], what: str) -> Dict[str, Any]:
+        """Чтение облачной моделью; её нет или потолок вызовов выбран - отказ с причиной."""
+        if self._describe is None:
+            return {"ok": False, "reason": REASON_NO_MODEL}
+        paid = [frame for frame in frames if self._budget.try_acquire(self._wall())]
+        return self._ask(paid, what) if paid else {"ok": False, "reason": REASON_BUDGET}
+
+    def _by_itself(self, views: Sequence[View], refusal: Dict[str, Any]) -> Dict[str, Any]:
+        """Чтение своей читалкой, тоже дважды; её нет или она упала - прежний отказ ``refusal``."""
+        if self._own is None:
+            return refusal
+        started = self._clock()
+        try:
+            with ThreadPoolExecutor(max_workers=len(views)) as pool:
+                readings = list(pool.map(lambda view: self._own(view.rgb), views))
+        except Exception as error:  # noqa: BLE001 - чужая библиотека: причина в журнал, человеку - отказ облака
+            self._log(f"чтение: своя читалка упала: {type(error).__name__}: {str(error)[:200]}")
+            return refusal
+        if None in readings:
+            return refusal
+        texts = agreed(*readings) if len(readings) == READINGS else readings[0]
+        counts = f"надписей {[len(one) for one in readings]}, сошлось {len(texts)}"
+        self._log(f"чтение: облако - {refusal['reason']}, прочёл сам: {counts}, {self._clock() - started:.0f} с")
+        return {"ok": True, "reason": "", "texts": texts, "own": True}
 
     def _ask(self, frames: Sequence[bytes], what: str) -> Dict[str, Any]:
         """Прочесть кадры разом и свести чтения; не вышло ни одно - отказ с причиной, а не «надписей нет»."""

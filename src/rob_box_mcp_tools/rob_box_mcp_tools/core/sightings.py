@@ -176,6 +176,12 @@ class VisitTracker:
         return [visit]
 
 
+def bearing_of(bbox_cx_px: float, image_width: int, hfov_deg: float = CAMERA_HFOV_DEG) -> float:
+    """Под каким углом от носа робота середина рамки, рад. Пиксель правее центра - человек правее: угол отрицательный."""
+    focal_px = (image_width / 2.0) / math.tan(math.radians(hfov_deg) / 2.0)
+    return -math.atan((bbox_cx_px - image_width / 2.0) / focal_px)
+
+
 def person_point(robot: Optional[Pose2], map_point: Optional[Point2], bbox_cx_px: float, image_width: int,
                  face_w_px: float, hfov_deg: float = CAMERA_HFOV_DEG,
                  face_width_m: float = FACE_WIDTH_M) -> Tuple[Optional[Point2], str]:
@@ -186,8 +192,7 @@ def person_point(robot: Optional[Pose2], map_point: Optional[Point2], bbox_cx_px
         return None, ""
     half = math.radians(hfov_deg) / 2.0
     focal_px = (image_width / 2.0) / math.tan(half)
-    # Пиксель правее центра - человек правее робота: угол в кадре базы отрицательный.
-    bearing = -math.atan((bbox_cx_px - image_width / 2.0) / focal_px)
+    bearing = bearing_of(bbox_cx_px, image_width, hfov_deg)
     distance = focal_px * face_width_m / face_w_px
     distance = min(ESTIMATE_RANGE_M[1], max(ESTIMATE_RANGE_M[0], distance))
     heading = robot[2] + bearing

@@ -1,12 +1,8 @@
 // Client-side mode manager: tracks local UI mode (audio / voice / teleop).
-// Архитектурное решение (Phase 2 интеграция): серверный ModeManager FSM
-// (ADR-0028, `rob_box_supervisor`) держит ground truth — но клиенту
-// нужен ОТДЕЛЬНЫЙ лёгкий стор для отслеживания «что я сейчас хочу»
-// (открыт voice picker, отправляю teleop, в режиме radio vs robot_voice).
-//
-// Не путать с серверным avatar_supervisor.ModeManager (FSM
-// off/telegram_active/avatar_present/mixed, ADR-0028 §3). Это
-// чисто UI-state — какая кнопка подсвечена, какой preset выбран.
+// Лёгкий стор «что я сейчас хочу»: открыт voice picker, отправляю teleop,
+// в режиме radio или robot_voice. Кто держит руль, говорит арбитр робота
+// (state/supervisor_state.ts); здесь — чисто UI-state: какая кнопка
+// подсвечена, какой preset выбран.
 //
 // Использование:
 //   const mm = createModeManager();

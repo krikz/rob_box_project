@@ -41,6 +41,24 @@ def test_status():
     )
 
 
+def test_status_of_the_power_board():
+    flags = m.FLAG_POWER_BOARD | m.FLAG_ESTOP | m.FLAG_POWER_OFF
+    payload = struct.pack('<IHHhHHHBB', 1, flags, m.ERR_POWER_OFF, 3125, 0, 0, 0, 0, 0)
+    status = m.parse(frame(m.Msg.STATUS, payload))
+    assert status.estop is True and status.power_off_pending
+    assert m.error_names(status.errors) == ['power_off']
+
+
+def test_hazard():
+    dry = m.parse(frame(m.Msg.HAZARD, struct.pack('<BHH', 0, 30123, 90)))
+    assert dry == m.Hazard(water=(False, False), gas_raw=30123, gas_heated_s=90)
+    wet = m.parse(frame(m.Msg.HAZARD, struct.pack('<BHH', 0b10, m.GAS_NONE, 0)))
+    assert wet.water == (False, True) and wet.gas_raw is None
+    payload = struct.pack('<IHHhHHHBB', 1, m.FLAG_WATER, m.ERR_GAS_SENSOR, 0, 0, 0, 0, 0, 0)
+    status = m.parse(frame(m.Msg.STATUS, payload))
+    assert status.water and m.error_names(status.errors) == ['gas_sensor']
+
+
 def test_error_names_keep_bits_this_host_does_not_know():
     assert m.error_names(m.ERR_ADC_REFERENCE | m.ERR_TOF_SENSOR) == ['adc_reference', 'tof_sensor']
     assert m.error_names(m.ERR_TEMP_MUX | (1 << 15)) == ['temp_mux', 'bit15']
@@ -158,3 +176,11 @@ def test_command_payloads():
     assert m.cmd_set_sim(True, 10) == (m.Cmd.SET_SIM, bytes([1, 10]))
     assert m.cmd_set_led(1, 2, 3) == (m.Cmd.SET_LED, bytes([1, 1, 2, 3]))
     assert m.cmd_reboot(True) == (m.Cmd.REBOOT, bytes([1, 0x07, 0xB0]))
+    assert m.cmd_power_off(76) == (m.Cmd.POWER_OFF, bytes([76, 0xF0, 0x0F]))
+    assert m.cmd_cancel_power_off() == (m.Cmd.POWER_OFF, bytes([0, 0xF0, 0x0F]))
+
+
+@pytest.mark.parametrize('seconds', [0, -1, 256])
+def test_power_off_term_is_checked(seconds):
+    with pytest.raises(ValueError):
+        m.cmd_power_off(seconds)

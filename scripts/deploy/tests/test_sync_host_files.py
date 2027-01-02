@@ -1,11 +1,11 @@
 """scripts/deploy/sync_host_files.sh: юнит автозапуска, агент chuangong, настройка needrestart, срок старта
 containerd, таймер часов, починка журналов контейнеров, файл sshd, настройки chrony, правило udev платы датчиков,
-юнит ровной отправки TCP, настройка ARP и список ключей ssh на плате следуют чекауту (#4375, #5324, #5349, #5364,
-#5384, #5400, #5535, #5611, #5711, #5952).
+юнит ровной отправки TCP, настройка ARP, список ключей ssh, правило sudo и юниты чистого выключения на плате следуют
+чекауту (#4375, #5324, #5349, #5364, #5384, #5396, #5400, #5535, #5611, #5711, #5952).
 
 Скрипт идёт по-настоящему, через bash, на «плате» в каталоге теста (``--root``). ``systemctl``, ``sshd``, ``udevadm``,
-``sysctl``, ``ip`` и ``ping`` подменены в PATH и пишут свои аргументы в журнал; повышения прав нет. Агента ставит настоящий
-``host/chuangong/install.sh`` — в тот же подменённый корень, как в его собственных тестах.
+``sysctl``, ``ip``, ``ping`` и ``visudo`` подменены в PATH и пишут свои аргументы в журнал; повышения прав нет.
+Агента ставит настоящий ``host/chuangong/install.sh`` — в тот же подменённый корень, как в его собственных тестах.
 """
 
 from __future__ import annotations
@@ -32,12 +32,16 @@ BOOT_TRACE_SRC = REPO / "host" / "common" / "boot-trace"
 BOOT_TRACE_UNIT = "robbox-boot-trace.service"
 VISION_MASKED = REPO / "host" / "vision" / "masked-units.txt"
 SSHD_IPQOS_SRC = REPO / "host" / "common" / "ssh" / "10-ipqos-none.conf"
+SSHD_KEYS_ONLY_SRC = REPO / "host" / "common" / "ssh" / "05-keys-only.conf"
 CHRONY_SETUP = REPO / "scripts" / "maintenance" / "setup_chrony.sh"
 SENSOR_HUB_UDEV_SRC = REPO / "host" / "sound" / "udev" / "99-robbox-sensor-hub.rules"
 TCP_PACING_UNIT = "robbox-tcp-pacing.service"
 TCP_PACING_SRC = REPO / "host" / "main" / "net" / TCP_PACING_UNIT
 ARP_SYSCTL_SRC = REPO / "host" / "common" / "sysctl" / "60-robbox-arp.conf"
 AUTHORIZED_KEYS_SRC = REPO / "host" / "common" / "ssh" / "authorized_keys"
+SUDO_RULE_SRC = REPO / "host" / "common" / "sudo" / "robbox-ros2"
+POWER_OFF_SRC = REPO / "host" / "common" / "power"
+POWER_OFF_UNITS = ("robbox-power-off.path", "robbox-power-off.service")
 pytestmark = pytest.mark.skipif(os.name != "posix" or shutil.which("bash") is None, reason="нужен bash и POSIX")
 
 OLD_UNIT = "[Service]\nExecStart=/usr/bin/docker compose up -d --pull never\n"
@@ -116,7 +120,7 @@ exit "${FAKE_SYSTEMCTL_RC:-0}"
 # sshd: ``-t`` отвечает кодом FAKE_SSHD_TEST_RC; ``-T`` печатает действующее значение IPQoS так, как его складывает
 # настоящий sshd с Include в начале sshd_config: последнее значение из файлов sshd_config.d по порядку имён и
 # самого sshd_config (замер 12.12.2026 на OpenSSH 8.9, 9.2, 9.6 и 10.2); без строки IPQoS — значение, которое
-# стояло на платах до #5535.
+# стояло на платах до #5535. Для PasswordAuthentication — первое значение в том же порядке, без строки — yes.
 FAKE_SSHD = r"""#!/usr/bin/env bash
 echo "sshd $*" >> "$FAKE_LOG"
 mode=""
@@ -144,6 +148,9 @@ case "$value" in
 esac
 echo "port 22"
 echo "ipqos $value"
+password="$(cat "$(dirname "$config")"/sshd_config.d/*.conf "$config" 2> /dev/null \
+    | sed -n 's/^PasswordAuthentication[[:space:]]*//p' | head -n 1)"
+echo "passwordauthentication ${password:-yes}"
 """
 # udevadm отказывает на подкоманде из FAKE_UDEVADM_FAIL (control или trigger).
 FAKE_UDEVADM = r"""#!/usr/bin/env bash
@@ -218,6 +225,14 @@ FAKE_PING = r"""#!/usr/bin/env bash
 echo "ping $*" >> "$FAKE_LOG"
 exit "${FAKE_PING_RC:-0}"
 """
+FAKE_VISUDO = r"""#!/usr/bin/env bash
+echo "visudo $*" >> "$FAKE_LOG"
+if [ -n "${FAKE_VISUDO_REJECTS:-}" ]; then
+    echo "$2:12:1: syntax error" >&2
+    exit 1
+fi
+echo "$2: parsed OK"
+"""
 # Ядро платы 16.12.2026: значения ARP по умолчанию.
 KERNEL_ARP_DEFAULTS = "net.ipv4.conf.all.arp_ignore=0\nnet.ipv4.conf.all.arp_announce=0\n"
 
@@ -250,6 +265,7 @@ class Board:
         # Каталога sshd_config.d нет, пока тест не скажет, что sshd на плате его читает.
         self.sshd_config = self.root / "etc/ssh/sshd_config"
         self.sshd_ipqos = self.root / "etc/ssh/sshd_config.d/10-ipqos-none.conf"
+        self.sshd_keys_only = self.root / "etc/ssh/sshd_config.d/05-keys-only.conf"
         # Правила udev платы датчиков нет, пока тест не скажет, что setup_node.sh его ставил.
         self.sensor_hub_udev = self.root / "etc/udev/rules.d/99-robbox-sensor-hub.rules"
         # Программы tc нет, пока тест не скажет, что iproute2 на плате установлен.
@@ -263,6 +279,8 @@ class Board:
         # Каталога /home/ros2 нет, пока тест не скажет, что он на плате есть.
         self.home = self.root / "home/ros2"
         self.authorized_keys = self.home / ".ssh/authorized_keys"
+        # Каталога sudoers.d нет, пока тест не скажет, что он на плате есть.
+        self.sudo_rule = self.root / "etc/sudoers.d/robbox-ros2"
         self.log = tmp_path / "calls.log"
         self.bin = tmp_path / "bin"
         self.systemd.mkdir(parents=True)
@@ -277,12 +295,16 @@ class Board:
             ("sysctl", FAKE_SYSCTL),
             ("ip", FAKE_IP),
             ("ping", FAKE_PING),
+            ("visudo", FAKE_VISUDO),
         )
         for name, text in fakes:
             (self.bin / name).write_text(text, encoding="utf-8")
             (self.bin / name).chmod(0o755)
         self.log.write_text("", encoding="utf-8")
         self.env.write_text(BOARD_ENV, encoding="utf-8")
+        # Юниты выключения выкатка ставит на любую плату: они уже стоят, пока тест не уберёт.
+        for unit in POWER_OFF_UNITS:
+            shutil.copy(POWER_OFF_SRC / unit, self.systemd / unit)
 
     def install_unit(self, text: str | None = None) -> None:
         source = REPO / "host" / self.role / f"robbox-{self.role}.service"
@@ -335,6 +357,12 @@ class Board:
             self.authorized_keys.parent.mkdir(exist_ok=True)
             self.authorized_keys.write_text(keys, encoding="utf-8")
             self.authorized_keys.chmod(0o600)
+
+    def install_sudoers(self, rule: str | None = None) -> None:
+        """Каталог /etc/sudoers.d на плате есть; с ``rule`` — ещё и наше правило с таким содержимым."""
+        self.sudo_rule.parent.mkdir(parents=True, exist_ok=True)
+        if rule is not None:
+            self.sudo_rule.write_text(rule, encoding="utf-8")
 
     def kernel(self, key: str) -> str | None:
         """Действующее значение net.ipv4.conf.all.<key> в «ядре» подменённого sysctl."""
@@ -404,6 +432,10 @@ class Board:
             self.boot_trace_script.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(BOOT_TRACE_SRC / "robbox-boot-trace.sh", self.boot_trace_script)
             shutil.copy(BOOT_TRACE_SRC / BOOT_TRACE_UNIT, self.systemd / BOOT_TRACE_UNIT)
+
+    def power_off_matches(self) -> bool:
+        files = [(POWER_OFF_SRC / unit, self.systemd / unit) for unit in POWER_OFF_UNITS]
+        return all(target.exists() and source.read_bytes() == target.read_bytes() for source, target in files)
 
     def boot_trace_matches(self) -> bool:
         files = [
@@ -610,7 +642,7 @@ def test_failed_unit_install_is_an_error_and_the_agent_is_still_synced(tmp_path)
     assert "установка не удалась" in result.stderr
     assert board.unit.read_text(encoding="utf-8") == OLD_UNIT
     assert board.agent_files() == checkout_agent(), "сбой одного файла не оставляет второй отставшим"
-    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 17" in result.stderr
 
 
 def test_failed_daemon_reload_is_an_error(tmp_path):
@@ -624,35 +656,8 @@ def test_failed_daemon_reload_is_an_error(tmp_path):
     assert "daemon-reload не удался" in result.stderr
 
 
-def test_sudo_password_goes_to_stdin_of_every_command_and_never_to_its_arguments(tmp_path):
-    """Без TTY пароль идёт в `sudo -S` через stdin — каждой команде, а не один раз в кэш.
-
-    Кэш sudo без TTY привязан к pid родителя: вызов из подоболочки или конвейера его не видит
-    (замер 09.12.2026 на трёх платах). В аргументах команд и в выводе пароля нет.
-    """
-    board = Board(tmp_path)
-    board.install_unit(OLD_UNIT)
-    board.install_agent(version="0.1.0")
-    (board.bin / "fake-sudo").write_text(
-        '#!/usr/bin/env bash\necho "sudo $*" >> "$FAKE_LOG"\n'
-        'if [ "$1" = -S ]; then read -r secret; echo "stdin:${#secret}" >> "$FAKE_LOG"; shift 3; fi\nexec "$@"\n',
-        encoding="utf-8",
-    )
-
-    result = board.run("--apply", SYNC_HOST_SUDO="fake-sudo", SUDO_PASSWORD="s3cret-pass")
-
-    assert result.returncode == 0, result.stderr
-    sudo_calls = board.calls("sudo")
-    assert len(sudo_calls) == 3, f"install юнита, daemon-reload, установщик агента: {sudo_calls}"
-    assert all(call.startswith("sudo -S -p  ") for call in sudo_calls), sudo_calls
-    assert board.calls("stdin:") == ["stdin:11"] * 3, "каждая команда получила пароль на stdin"
-    assert "s3cret-pass" not in board.log.read_text(encoding="utf-8")
-    assert "s3cret-pass" not in result.stdout + result.stderr
-    assert board.agent_files() == checkout_agent()
-
-
-def test_without_a_password_sudo_is_called_plainly(tmp_path):
-    """С TTY пароль спрашивает сам sudo: скрипт не подсовывает ему пустой stdin."""
+def test_sudo_is_called_plainly(tmp_path):
+    """Пароля у скрипта нет: на плате его не спрашивает правило, а у человека на терминале спросит сам sudo."""
     board = Board(tmp_path)
     board.install_unit(OLD_UNIT)
     board.install_agent()
@@ -774,7 +779,7 @@ def test_failed_needrestart_install_is_an_error_and_the_rest_is_still_synced(tmp
 
     assert result.returncode == 1
     assert "needrestart 50-robbox.conf: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 17" in result.stderr
     assert not board.needrestart.exists()
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
 
@@ -874,7 +879,7 @@ def test_failed_containerd_timeout_install_is_an_error_and_the_rest_is_still_syn
 
     assert result.returncode == 1
     assert "containerd 10-robbox-start-timeout.conf: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 17" in result.stderr
     assert not board.containerd_timeout.exists()
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
 
@@ -980,7 +985,7 @@ def test_failed_clock_timer_start_is_an_error(tmp_path):
 
     assert result.returncode == 1
     assert "таймер не включился" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 17" in result.stderr
 
 
 def test_docker_log_repair_is_installed_and_enabled_on_a_board_that_has_docker(tmp_path):
@@ -1071,7 +1076,7 @@ def test_failed_docker_log_repair_enable_is_an_error(tmp_path):
 
     assert result.returncode == 1
     assert "юнит не включился" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 17" in result.stderr
 
 
 @pytest.mark.parametrize("role", ["main", "vision", "sound"])
@@ -1163,7 +1168,7 @@ def test_boot_trace_unit_that_does_not_switch_on_is_an_error(tmp_path):
 
     assert result.returncode == 1
     assert "юнит не включился" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 17" in result.stderr
 
 
 def test_sshd_file_stops_the_marking_and_sets_nothing_else() -> None:
@@ -1292,7 +1297,7 @@ def test_settings_that_sshd_rejects_do_not_stay_on_the_board(tmp_path):
 
     assert result.returncode == 1
     assert "sshd -t не принял настройки с новым файлом; на плате возвращено прежнее состояние" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 17" in result.stderr
     assert not board.sshd_ipqos.exists()
     assert "systemctl reload ssh" not in board.calls("systemctl"), "работающий sshd непринятых настроек не читает"
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
@@ -1383,7 +1388,7 @@ def test_failed_sshd_file_install_is_an_error_and_the_rest_is_still_synced(tmp_p
 
     assert result.returncode == 1
     assert "sshd 10-ipqos-none.conf: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 17" in result.stderr
     assert not board.sshd_ipqos.exists()
     assert board.calls("sshd") == [], "файл не встал: проверять и перечитывать нечего"
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
@@ -1544,7 +1549,7 @@ def test_chrony_conf_written_for_another_role_is_an_error_and_is_not_touched(tmp
 
     assert result.returncode == 1
     assert "настройки chrony: файл на плате написан для роли «main», а плата — sound; файл не тронут" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 17" in result.stderr
     assert board.chrony_conf.read_text(encoding="utf-8") == for_main
     assert board.calls() == []
 
@@ -1566,7 +1571,7 @@ def test_settings_that_chronyd_rejects_bring_the_previous_file_back_and_chrony_r
 
     assert result.returncode == 1
     assert "chrony с новыми настройками не стартовал; прежний файл возвращён, chrony стартовал с ним" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 17" in result.stderr
     assert board.chrony_conf.read_text(encoding="utf-8") == old
     # Второй запуск — `restart`, а не `try-restart`: после неудачного старта служба уже не работает.
     assert board.calls("systemctl") == [
@@ -1612,7 +1617,7 @@ def test_failed_chrony_conf_install_is_an_error_and_the_rest_is_still_synced(tmp
 
     assert result.returncode == 1
     assert "настройки chrony: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 17" in result.stderr
     assert board.chrony_conf.read_text(encoding="utf-8") == old
     assert "systemctl restart chrony" not in board.calls("systemctl"), "файл не встал: перезапускать нечего"
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
@@ -1729,7 +1734,7 @@ def test_failed_sensor_hub_rule_install_is_an_error_and_the_rest_is_still_synced
 
     assert result.returncode == 1
     assert "udev 99-robbox-sensor-hub.rules: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 17" in result.stderr
     assert board.sensor_hub_udev.read_text(encoding="utf-8") == BOARD_SENSOR_HUB_RULE
     assert board.calls("udevadm") == [], "правила не перечитываются, если файл не установлен"
     assert board.unit.read_bytes() == (REPO / "host/sound/robbox-sound.service").read_bytes()
@@ -1877,7 +1882,7 @@ def test_failed_pacing_unit_install_is_an_error_and_the_rest_is_still_synced(tmp
 
     assert result.returncode == 1
     assert f"ровная отправка {TCP_PACING_UNIT}: установка не удалась" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 17" in result.stderr
     assert not board.tcp_pacing.exists()
     assert f"systemctl enable --now {TCP_PACING_UNIT}" not in board.calls("systemctl"), "нет файла — нечего включать"
     assert board.unit.read_bytes() == (REPO / "host/main/robbox-main.service").read_bytes()
@@ -2002,7 +2007,7 @@ def test_arp_file_the_kernel_did_not_take_is_rolled_back(tmp_path, env, reason):
     assert result.returncode == 1
     assert reason in result.stderr, result.stderr
     assert "прежний файл и прежние значения ядра возвращены" in result.stderr
-    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 17" in result.stderr
     assert board.arp_sysctl.read_text(encoding="utf-8") == "# прежний файл\nnet.ipv4.conf.all.arp_ignore = 0\n"
     assert (board.kernel("arp_ignore"), board.kernel("arp_announce")) == ("0", "0")
     assert board.calls("ping") == [], "шлюз не спрашивают, если настройка не встала"
@@ -2149,7 +2154,7 @@ def test_failed_masking_is_an_error(tmp_path, env, message):
 
     assert result.returncode == 1
     assert message in result.stderr
-    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 17" in result.stderr
 
 
 # -- 14. ключи ssh (#5400) ----------------------------------------------------------------------------------------
@@ -2291,6 +2296,246 @@ def test_rejected_key_list_leaves_the_board_as_it_was(tmp_path, args):
 
     assert result.returncode == 1
     assert "✗ ключи ssh authorized_keys: " in result.stderr
-    assert "не удалось привести к чекауту: 1 из 14" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 17" in result.stderr
     assert board.authorized_keys.read_text(encoding="utf-8") == "прежний список\n"
     assert [path.name for path in board.authorized_keys.parent.iterdir()] == ["authorized_keys"]
+
+
+def sudoers_board(tmp_path: Path, rule: str | None = None) -> Board:
+    """Плата, на которой всё остальное уже стоит, а правило sudo — ``rule`` или его нет."""
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_sudoers(rule)
+    return board
+
+
+def test_sudo_rule_lets_ros2_run_any_command_without_a_password() -> None:
+    """Файл с ошибкой лишил бы плату sudo, поэтому его читает настоящий visudo (#5400)."""
+    code = [
+        line
+        for line in SUDO_RULE_SRC.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+    assert code == ["ros2 ALL=(ALL:ALL) NOPASSWD: ALL"]
+
+    visudo = shutil.which("visudo", path=f"{os.environ.get('PATH', '')}{os.pathsep}/usr/sbin")
+    if visudo is None and "GITHUB_ACTIONS" not in os.environ:
+        pytest.skip("нужен visudo")
+    checked = subprocess.run([str(visudo), "-cf", str(SUDO_RULE_SRC)], capture_output=True, text=True, timeout=30)
+    assert checked.returncode == 0, checked.stdout + checked.stderr
+
+
+@pytest.mark.parametrize("rule", [None, "ros2 ALL=(ALL) ALL\n"], ids=["missing", "changed"])
+def test_sudo_rule_is_read_by_visudo_and_then_installed(tmp_path, rule):
+    board = sudoers_board(tmp_path, rule)
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert board.sudo_rule.read_bytes() == SUDO_RULE_SRC.read_bytes()
+    assert oct(board.sudo_rule.stat().st_mode & 0o777) == "0o440"
+    assert board.calls() == [f"visudo -cf {SUDO_RULE_SRC}"]
+    assert "приведено к чекауту: 1" in result.stdout
+
+
+def test_sudo_rule_that_visudo_rejects_does_not_reach_the_board(tmp_path):
+    """С ошибкой в /etc/sudoers.d sudo может перестать работать на всей плате, а чинить её без sudo нечем."""
+    before = "ros2 ALL=(ALL) ALL\n"
+    board = sudoers_board(tmp_path, before)
+
+    result = board.run("--apply", FAKE_VISUDO_REJECTS="1")
+
+    assert result.returncode == 1
+    assert "syntax error" in result.stderr, "причину называет visudo"
+    assert "правило sudo robbox-ros2: visudo не принял файл из чекаута — на плате прежнее" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 17" in result.stderr
+    assert board.sudo_rule.read_text(encoding="utf-8") == before
+
+
+def test_show_names_the_missing_sudo_rule_and_writes_nothing(tmp_path):
+    board = sudoers_board(tmp_path)
+
+    result = board.run()
+
+    assert result.returncode == 0, result.stderr
+    assert "правило sudo robbox-ros2: на плате не установлено или отличается от чекаута" in result.stdout
+    assert "Расхождений: 1" in result.stdout
+    assert not board.sudo_rule.exists()
+    assert board.calls() == []
+
+
+def test_sudo_rule_that_matches_is_only_compared(tmp_path):
+    """Правило читает только root, поэтому сравнение идёт через sudo."""
+    board = sudoers_board(tmp_path, SUDO_RULE_SRC.read_text(encoding="utf-8"))
+
+    result = board.run("--apply", SYNC_HOST_SUDO="fake-sudo")
+
+    assert result.returncode == 0, result.stderr
+    assert "правило sudo robbox-ros2: совпадает с чекаутом" in result.stdout
+    assert board.calls() == [f"sudo cmp -s {SUDO_RULE_SRC} {board.sudo_rule}"]
+
+
+def test_failed_sudo_rule_install_is_an_error(tmp_path):
+    board = sudoers_board(tmp_path)
+
+    result = board.run("--apply", SYNC_HOST_SUDO="fake-sudo", FAKE_SUDO_FAIL="0440")
+
+    assert result.returncode == 1
+    assert "правило sudo robbox-ros2: установка не удалась" in result.stderr
+    assert not board.sudo_rule.exists()
+
+
+def test_board_without_sudoers_directory_is_left_alone(tmp_path):
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert "правило sudo robbox-ros2: на плате нет /etc/sudoers.d — пропуск" in result.stdout
+    assert board.calls() == []
+
+
+# --- шаг 16: чистое выключение робота --------------------------------------------------------------------------
+
+
+def power_off_board(tmp_path, installed: bool = False) -> Board:
+    """Плата, на которой юнит и агент стоят; юниты выключения — только с ``installed``."""
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    if not installed:
+        for unit in POWER_OFF_UNITS:
+            (board.systemd / unit).unlink()
+    return board
+
+
+def test_power_off_units_are_installed_and_start_waiting_at_once(tmp_path):
+    """Ждать просьбы плата начинает сразу, а не со следующей загрузки."""
+    board = power_off_board(tmp_path)
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert board.power_off_matches()
+    assert board.calls() == ["systemctl daemon-reload", "systemctl enable --now robbox-power-off.path"]
+    assert "robbox-power-off.path включён и ждёт просьбы робота" in result.stdout
+    assert "приведено к чекауту: 1" in result.stdout
+
+
+def test_show_names_the_missing_power_off_units_and_writes_nothing(tmp_path):
+    board = power_off_board(tmp_path)
+
+    result = board.run()
+
+    assert result.returncode == 0, result.stderr
+    assert "чистое выключение robbox-power-off: на плате нет" in result.stdout
+    assert "Расхождений: 1" in result.stdout
+    assert not any((board.systemd / unit).exists() for unit in POWER_OFF_UNITS)
+    assert board.calls() == []
+
+
+def test_changed_power_off_unit_is_updated_and_a_stopped_one_stays_stopped(tmp_path):
+    """Юнит останавливают, чтобы проверить просьбу, не гася плату: выкатка его не запускает (``try-restart``)."""
+    board = power_off_board(tmp_path, installed=True)
+    (board.systemd / "robbox-power-off.service").write_text("[Service]\nExecStart=/bin/true\n", encoding="utf-8")
+
+    result = board.run("--apply")
+
+    assert result.returncode == 0, result.stderr
+    assert "отличается от чекаута (robbox-power-off.service)" in result.stdout
+    assert board.power_off_matches()
+    assert board.calls() == ["systemctl daemon-reload", "systemctl try-restart robbox-power-off.path"]
+
+
+def test_power_off_unit_that_does_not_start_is_an_error(tmp_path):
+    # В имени теста нет слова «enable»: подменённый sudo отказывает по подстроке, а путь каталога берёт имя теста.
+    board = power_off_board(tmp_path)
+
+    result = board.run("--apply", SYNC_HOST_SUDO="fake-sudo", FAKE_SUDO_FAIL="enable")
+
+    assert result.returncode == 1
+    assert "robbox-power-off.path не запустился" in result.stderr
+    assert "не удалось привести к чекауту: 1 из 17" in result.stderr
+
+
+# -- 17. вход только по ключу (#5400) -------------------------------------------------------------------------------
+
+
+def password_board(tmp_path: Path, keys: str | None = None) -> Board:
+    """Плата, какими они были 31.12.2026: образ пускает по паролю, метка класса уже снята. ``keys`` — список ключей."""
+    board = Board(tmp_path)
+    board.install_unit()
+    board.install_agent()
+    board.install_sshd(SSHD_IPQOS_SRC.read_text(encoding="utf-8"))
+    (board.sshd_ipqos.parent / "50-cloud-init.conf").write_text("PasswordAuthentication yes\n", encoding="utf-8")
+    if keys is not None:
+        board.install_home(keys)
+    return board
+
+
+def test_keys_only_file_switches_the_password_off_and_sets_nothing_else() -> None:
+    code = [
+        line.strip()
+        for line in SSHD_KEYS_ONLY_SRC.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    assert code == ["PasswordAuthentication no"]
+    assert SSHD_KEYS_ONLY_SRC.name < "50-cloud-init.conf", "sshd слушает первое значение, а этот файл образа пускает по паролю"
+
+
+def test_password_login_is_switched_off_on_a_board_with_the_key_list(tmp_path):
+    board = password_board(tmp_path, checkout_keys())
+
+    result = board.run("--apply", FAKE_ACTIVE_UNITS="ssh")
+
+    assert result.returncode == 0, result.stderr
+    assert board.sshd_keys_only.read_bytes() == SSHD_KEYS_ONLY_SRC.read_bytes()
+    assert "действует passwordauthentication no, reload сделан" in result.stdout
+    assert board.calls() == [
+        f"sshd -t -f {board.sshd_config}",
+        f"sshd -T -f {board.sshd_config}",
+        "systemctl is-active ssh",
+        "systemctl reload ssh",
+    ]
+    again = board.run("--apply")
+    assert "sshd 05-keys-only.conf: совпадает с чекаутом" in again.stdout and "расхождений нет" in again.stdout
+
+
+def test_show_says_that_the_board_still_takes_a_password_and_writes_nothing(tmp_path):
+    board = password_board(tmp_path, checkout_keys())
+
+    result = board.run()
+
+    assert result.returncode == 0, result.stderr
+    assert "~ sshd 05-keys-only.conf: на плате нет — плата пускает по паролю" in result.stdout
+    assert "Расхождений: 1" in result.stdout and not board.sshd_keys_only.exists() and board.calls() == []
+
+
+@pytest.mark.parametrize("keys", [None, "чужой список\n"], ids=["нет списка", "другой список"])
+def test_without_the_key_list_the_password_stays(tmp_path, keys):
+    """Выключить и пароль, и ключи — значит закрыть плату совсем: дальше только монитор и клавиатура."""
+    board = password_board(tmp_path, keys)
+    (board.bin / "ssh-keygen").write_text("#!/bin/sh\nexit 255\n", encoding="utf-8")  # чужой список не заменить
+    (board.bin / "ssh-keygen").chmod(0o755)
+
+    result = board.run("--apply", FAKE_ACTIVE_UNITS="ssh")
+
+    assert result.returncode == (0 if keys is None else 1)
+    assert "вход по паролю пока остаётся" in result.stdout
+    assert not board.sshd_keys_only.exists() and board.calls("sshd") == []
+
+
+def test_another_file_that_lets_the_password_in_is_an_error(tmp_path):
+    """Файл, который не действует, не должен выглядеть как «совпадает»: пароль по-прежнему пускал бы."""
+    board = password_board(tmp_path, checkout_keys())
+    (board.sshd_ipqos.parent / "01-site.conf").write_text("PasswordAuthentication yes\n", encoding="utf-8")
+
+    result = board.run("--apply", FAKE_ACTIVE_UNITS="ssh")
+
+    assert result.returncode == 1
+    assert "действующее значение PasswordAuthentication — «yes», а не «no»" in result.stderr
+    assert "на плате возвращено прежнее состояние" in result.stderr
+    assert not board.sshd_keys_only.exists() and "systemctl reload ssh" not in board.calls("systemctl")

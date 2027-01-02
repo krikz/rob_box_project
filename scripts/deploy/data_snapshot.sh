@@ -11,7 +11,7 @@
 # и каталоги вне docker/<плата> в снимок не входят (журнал позиций promtail, сэмплы Renardo из /opt).
 #
 # Запуск — на плате. Чекаут платы не нужен, скрипт можно подать по ssh:
-#   ssh ros2@<плата> 'SUDO_PASSWORD=… bash -s -- take before-lyrical main' < scripts/deploy/data_snapshot.sh
+#   ssh ros2@<плата> 'bash -s -- take before-lyrical main' < scripts/deploy/data_snapshot.sh
 #
 #   data_snapshot.sh take <имя> <плата>      снять копию. Стек может работать: базы SQLite копируются средствами
 #                                            SQLite (согласованная копия при живом писателе), остальное — tar
@@ -28,7 +28,6 @@
 # выкатка спрашивает `dirs` до остановки и отдаёт ответ в `take` через DATA_SNAPSHOT_DIRS (distro_switch.sh stop).
 #
 # Окружение:
-#   SUDO_PASSWORD           пароль sudo (файлы данных принадлежат root: их создаёт docker); без него — sudo -n
 #   DATA_SNAPSHOT_DIRS      каталоги данных для take, через пробел или по строке; задано — контейнеры не спрашиваются
 #   ROBBOX_SNAPSHOT_ROOT    где лежат снимки (по умолчанию $HOME/robbox-snapshots)
 #   ROBBOX_PROJECT_DIR      чекаут платы (по умолчанию $HOME/rob_box_project)
@@ -64,11 +63,10 @@ check_board() {
     esac
 }
 
+# Файлы данных принадлежат root: их создаёт docker. Пароль sudo не спрашивает: правило host/common/sudo/robbox-ros2.
 as_root() {
     if [ "$(id -u)" -eq 0 ] || [ "${DATA_SNAPSHOT_NO_SUDO:-0}" = 1 ]; then
         "$@"
-    elif [ -n "${SUDO_PASSWORD:-}" ]; then
-        printf '%s\n' "$SUDO_PASSWORD" | sudo -S -p '' "$@"
     else
         sudo -n "$@"
     fi

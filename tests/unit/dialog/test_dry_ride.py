@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -41,6 +42,9 @@ def model(text):
         return {"speech": "Объеду.", "actions": [trip("столовая", "спроси, как дела"), trip("холл", "спроси, как дела")]}
     if text.startswith("[приехал:"):
         return {"speech": "Здравствуйте! Как у вас дела?"}
+    if "через пять минут поезжай лучше на склад" in text:
+        later = {"do": "act", "when": "через 5 минут", "what": "поезжай лучше на склад", "promise": "поеду на склад"}
+        return {"actions": [{"tool": kn.LATER_TOOL, "args": later}]}
     if "поезжай лучше на склад" in text:
         return {"actions": [trip("склад")]}
     return {"speech": "Рад слышать."}
@@ -120,6 +124,42 @@ def test_scene_sees_the_question_before_the_trip(ride):
     assert not dr.asked("холл?", dr.came("склад"))(ride)
     ride.lines = [line for line in ride.lines if "ЧЕЛОВЕК" not in line]
     assert not dr.asked("склад?", dr.came("склад"))(ride)
+
+
+def test_a_deed_put_off_is_done_in_time(ride, monkeypatch):
+    """«Через пять минут поезжай на склад» (ADR-0182): список дел настоящий, его часы бегут быстрее, в срок робот едет сам."""
+    monkeypatch.setattr(dr, "HURRY", 1000.0)
+    for name, value in (("TALK_S", 0.05), ("POLL_S", 0.02)):
+        monkeypatch.setattr(dr.later_turns, name, value)
+    assert play(ride, (0, "Робот, через пять минут поезжай лучше на склад"), goes=dr.came("склад")) == []
+    assert ride.said[0] == "Через пять минут поеду на склад." and ride.book.items == []
+
+
+def test_scene_without_an_answer_of_the_model_is_not_about_the_robot(ride):
+    wrong = ["✗ поехал: никуда; приехал: никуда"]
+    assert dr.blame_the_model(ride, wrong) == wrong
+    ride.said.append("minimax не ответил — повтори, пожалуйста.")
+    assert dr.blame_the_model(ride, wrong) == ["? модель не ответила"] and dr.blame_the_model(ride, []) == []
+
+
+def test_scenes_go_in_groups(monkeypatch, capsys):
+    """Подписка модели держит частоту вопросов: больше ``together`` сцен разом не идёт."""
+    going, crowd = [], []
+    verdicts = {"2": ["✗ поехал: никуда"], "3": ["? модель не ответила"]}
+
+    async def run_scene(scene, providers):
+        going.append(scene.title)
+        crowd.append(len(going))
+        await asyncio.sleep(0.01)
+        going.remove(scene.title)
+        return SimpleNamespace(lines=[]), verdicts.get(scene.title, [])
+
+    monkeypatch.setattr(dr, "run_scene", run_scene)
+    scenes = {f"сцена{number}": dr.Scene(str(number), ()) for number in range(7)}
+    assert asyncio.run(dr.run(scenes, ["deepseek"], together=3)) == 1
+    assert max(crowd) == 3
+    shown = capsys.readouterr().out
+    assert "сцен 7, не сошлось 1: сцена2" in shown and "сыграть ещё раз: сцена3" in shown
 
 
 def test_own_scene_and_the_list_of_scenes(capsys):

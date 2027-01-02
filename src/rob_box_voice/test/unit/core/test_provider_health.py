@@ -22,6 +22,8 @@ def test_tts_failure_classes():
     # HTTP 429 без признака пустого счёта — не quota (#4694).
     assert tts_failure_class(TTSRateLimitError("429"), permanent=True) == "degraded"
     assert tts_failure_class(TTSRateLimitError("minimax rate-limited (HTTP 429)"), permanent=False) == "degraded"
+    # Лимит частоты подписки: слова «Token Plan» те же, а деньги есть.
+    assert tts_failure_class(TTSRateLimitError("2062: Token Plan rate limit reached: Upgrade"), permanent=False) == "degraded"
     # 402 / 2056 / QUOTA_HINTS — по-прежнему quota.
     assert tts_failure_class(TTSRateLimitError("402 Payment Required"), permanent=False) == "quota"
     assert (

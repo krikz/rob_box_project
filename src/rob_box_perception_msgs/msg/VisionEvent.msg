@@ -24,7 +24,9 @@ string source_camera
 
 # Event type discriminator — Phase 1 keeps these four stable, Phase 2/3
 # may extend (e.g. "gesture_wave", "scene_change").
-# Allowed: "person" | "face" | "object" | "scene" | "stub"
+# Allowed: "person" | "face" | "portrait" | "object" | "scene" | "stub"
+# "portrait" — лицо, которое десять минут не шелохнулось: картинка, а не
+# человек (rob_box_perception.portrait_watch). Здороваться не с кем.
 # "stub" — событие выдумано заглушкой (hailo_enabled=false), кадра за ним
 # нет. Потребители, решающие «показывать ли это Личности», обязаны его
 # отсекать — ADR-0089 §2.2, предикат vision_hailo_loader.is_stub_event.

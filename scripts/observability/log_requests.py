@@ -51,6 +51,8 @@ _REFUSED_TAIL = re.compile(r"\s+(?:ход_ждёт|запрос)=.*$")
 _CODE = re.compile(r"[a-z][a-z0-9_]*")
 #: Человек сам остановил или сменил дело — это не отказ.
 STOPPED_CODES: FrozenSet[str] = frozenset({"canceled", "cancelled", "preempted", "stopped", "interrupted"})
+#: Тул спросил, прежде чем стереть или погасить (``knowledge.TOOL_QUESTIONS`` ядра): это вопрос человеку, а не отказ.
+_QUESTION = re.compile(r"needs_(?:\w+_)?confirmation")
 
 
 def refusal(line: str) -> Optional[str]:
@@ -60,7 +62,7 @@ def refusal(line: str) -> Optional[str]:
         return None
     tool, status, tail = found.group(1), found.group(2), _REFUSED_TAIL.sub("", found.group(3) or "")
     code = _refusal_code(status, tail.strip())
-    if code in STOPPED_CODES:
+    if code in STOPPED_CODES or _QUESTION.fullmatch(code):
         return None
     return f"{tool if _CODE.fullmatch(tool) else '?'}:{code}"
 

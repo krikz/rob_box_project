@@ -104,11 +104,17 @@
 ## Стенд
 
 <div align="center">
-  <img src="docs/assets/readme/stand.svg" alt="Gazebo считает мир и датчики, платы робота работают как на полу" width="100%"/>
+  <img src="docs/assets/readme/floor.webp" alt="Новогодний холл в симуляторе: робот выезжает из коридора мимо ёлки и людей, на губах — 2027" width="840"/>
 </div>
 
 Прежде чем ехать по полу, робот едет по нарисованному этажу: Gazebo считает мир, а думают и ведут настоящие платы. Так сняты и поручение
 [выше](#одно-поручение-от-начала-до-конца), и проезд [склада](docs/assets/hil/depot-coverage.gif), и [постройка карты](docs/assets/hil/corridor_mapping.gif).
+Люди на этаже — манекены: ходят на перемену, работают за столами, уступают дорогу. На картинке холл снят в Gazebo, а робот поставлен в кадр
+отдельно: его CAD-модель и лицо, которое рисует тот же код, что на настоящем.
+
+<div align="center">
+  <img src="docs/assets/readme/stand.svg" alt="Gazebo считает мир и датчики, платы робота работают как на полу" width="100%"/>
+</div>
 
 Как включить — [hil-video.md](docs/runbooks/hil-video.md), этаж с людьми — [hil-building.md](docs/runbooks/hil-building.md), зрение на стенде —
 [hil-vision.md](docs/runbooks/hil-vision.md).

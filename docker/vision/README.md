@@ -9,7 +9,7 @@
 | `zenoh-router` | связывает контейнеры платы между собой и с другими платами |
 | `oak-d` | камера OAK-D: цвет, глубина и метки AprilTag перед роботом (`/detections`) |
 | `ceiling-camera` | USB-камера в потолок и метки на нём (`/ceiling_tags/seen`) |
-| `vision-hailo` | люди и предметы на ускорителе — `/vision/hailo/events` ([ADR-0089](../../docs/adr/0089-ai-hat-plus-deployment.md)) |
+| `vision-hailo` | люди и предметы на ускорителе — `/vision/hailo/events`; поза людей — `/perception/poses`, во что они одеты — `/perception/people_looks`, обе выключены ([ADR-0089](../../docs/adr/0089-ai-hat-plus-deployment.md)) |
 | `vision-face` | лица: находит и узнаёт, база — `data/faces` ([ADR-0123](../../docs/adr/0123-face-privacy-modes.md)) |
 | `led-matrix` | лицо робота на матрице светодиодов |
 | `health-agent` | отдаёт сторожу на Sound Pi, какие контейнеры живы |
@@ -19,7 +19,9 @@
 ## Настройки
 
 - Модели зрения и пороги — `config/hailo_models.yaml`; какие модели включены — `.env`
-  ([ADR-0120](../../docs/adr/0120-vision-face-env-namespace-alignment.md) §8).
+  ([ADR-0120](../../docs/adr/0120-vision-face-env-namespace-alignment.md) §8). Там же ночное зрение, `NIGHT_SIGHT`
+  ([замер](../../docs/research/2027-01-01-night-sight.md)). Что сделано, но выключено, и в каком порядке включать —
+  [новые чувства](../../docs/runbooks/new-senses.md).
 - Ключи — `.env.secrets`, в репозитории его нет.
 - Модели `.hef` кладёт на плату ресурсный пак при выкатке
   ([ADR-0125](../../docs/adr/0125-resource-pack-host-delivery-seam.md)).

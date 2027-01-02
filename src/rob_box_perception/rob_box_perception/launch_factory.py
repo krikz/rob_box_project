@@ -42,7 +42,14 @@ import os
 from typing import Any, Dict, List, Optional
 
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.actions import (
+    DeclareLaunchArgument,
+    OpaqueFunction,
+    RegisterEventHandler,
+    Shutdown,
+)
+from launch.conditions import IfCondition
+from launch.event_handlers import OnProcessExit
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
@@ -166,7 +173,8 @@ def make_hailo_node_launch(
       extra_params: дополнительные ``{имя: строковый_дефолт}``, которые
         объявляются как launch-аргументы и уезжают в ``parameters``
         ноды как есть. Нужны vision_face под узнавание лица (issue
-        #2599 PR-B, ADR-0123): ``arcface_*``, ``face_*``, пороги Встречи.
+        #2599 PR-B, ADR-0123): ``arcface_*``, ``face_*``, пороги Встречи, —
+        и vision_hailo под вид людей (#7610).
         Держать их здесь, а не отдельным блоком в launch-файле, — то же
         требование DRY, ради которого появилась сама фабрика (ADR-0110).
         Тип параметра выводит launch_ros из строки, ровно как у
@@ -309,14 +317,14 @@ def make_hailo_node_launch(
             'nms_iou_threshold'
         )
 
-    # Дополнительные параметры (узнавание лица — issue #2599 PR-B).
+    # Дополнительные параметры (узнавание лица — issue #2599 PR-B, вид людей — #7610).
     # Объявляем после основных, чтобы порядок аргументов в `ros2 launch
     # --show-args` оставался прежним для уже задеплоенных инструментов.
     for _name, _default in (extra_params or {}).items():
         args.append(DeclareLaunchArgument(
             _name,
             default_value=_default,
-            description=f'Параметр узнавания лица (см. hailo_models.yaml: {_name}).',
+            description=f'Параметр узла, см. hailo_models.yaml: {_name}.',
         ))
         node_parameters[_name] = LaunchConfiguration(_name)
 
@@ -333,3 +341,42 @@ def make_hailo_node_launch(
             parameters=[node_parameters],
         ),
     ])
+
+
+def add_companion(description: LaunchDescription, companion: Node) -> None:
+    """Второй процесс в launch узла зрения: смерть узла гасит launch, смерть соседа — нет.
+
+    Без этого launch переживал узел (испытание Lyrical 20.12.2026, #6302): после fail-fast «камера не дала кадр»
+    контейнер не выходил, ``restart: unless-stopped`` не срабатывал, а по unhealthy Docker сам не перезапускает —
+    лиц не было до ручного перезапуска (10:50:58Z → 12:54Z).
+    """
+    main_node = next(entity for entity in description.entities if isinstance(entity, Node))
+    description.add_action(RegisterEventHandler(OnProcessExit(
+        target_action=main_node,
+        on_exit=[Shutdown(
+            reason=f'{main_node.node_executable} завершился - launch гаснет, контейнер перезапустится'
+        )],
+    )))
+    description.add_action(companion)
+
+
+def add_pose_node(description: LaunchDescription) -> None:
+    """Поза людей (#7602) рядом с узлом предметов. ``pose_enabled=false`` — процесса нет вовсе."""
+    description.add_action(DeclareLaunchArgument(
+        'pose_enabled',
+        default_value='false',
+        description='Поднять pose_node: поза людей в /perception/poses, пока её слушают.',
+    ))
+    description.add_action(DeclareLaunchArgument(
+        'pose_hef_path',
+        default_value='',
+        description='Путь к yolov8s_pose.hef.',
+    ))
+    add_companion(description, Node(
+        package='rob_box_perception',
+        executable='pose_node',
+        name='pose_node',
+        output='screen',
+        parameters=[{'hef_path': LaunchConfiguration('pose_hef_path')}],
+        condition=IfCondition(LaunchConfiguration('pose_enabled')),
+    ))

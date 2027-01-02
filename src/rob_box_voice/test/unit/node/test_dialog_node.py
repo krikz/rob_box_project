@@ -523,6 +523,17 @@ def test_clear_stop_interrupt_cancels_speech_of_epoch(node):
     assert _published(node, "/voice/speech/cancel")
 
 
+@pytest.mark.parametrize("words, stops", [("Робот, стой", 1), ("Робот, помолчи", 0), ("Робот, который час", 0)])
+def test_the_wheels_do_not_wait_for_the_whole_phrase(node, words, stops):
+    """Облако отвечает до пяти секунд, а робот едет: ранний «стой» останавливает колёса сам, не дожидаясь своего хода."""
+    msg = M.InterruptRequest()
+    msg.text_partial, msg.utterance_id = words, "u2"
+    node._on_interrupt(msg)
+    assert [one.kind for one in _published(node, "/dialog/intent")] == ["stop_motion"] * stops
+    node._interrupt("стой", "u3", "utterance")  # это уже ход: свой stop_motion он пошлёт сам
+    assert len(_published(node, "/dialog/intent")) == stops
+
+
 def _hear_sound(node, msg):
     """Событие владельца звука — через подписку, которую нода завела сама."""
     (callback,) = [fake.callback for topic, fake in node._subscribers if topic == "/voice/sound/event"]
@@ -560,7 +571,7 @@ def test_turn_logs_mode_enable_and_disable(node):
 
 def test_speech_port_logs_the_chosen_clip_and_an_empty_catalog(node, tmp_path):
     """Клип и пустой каталог логирует порт речи, когда шаг реально подменяет ответ."""
-    (tmp_path / "bird.wav").write_bytes(b"")
+    (tmp_path / "bird_hello.wav").write_bytes(b"")
     gate = node._sound_answer.gate
     gate.clip_dir = str(tmp_path)
     snap = node._session.snapshot
@@ -568,7 +579,7 @@ def test_speech_port_logs_the_chosen_clip_and_an_empty_catalog(node, tmp_path):
     node._sound_answer.report()
 
     assert node._ports.say("t", 0, "привет") == ""
-    assert "🔇 [sound-answer] клип 'bird'" in _sound_answer_lines(node)
+    assert "🔇 [sound-answer] клип 'bird_hello'" in _sound_answer_lines(node)
 
     empty = tmp_path / "empty.json"
     empty.write_text('{"version": "empty", "clips": []}', encoding="utf-8")
@@ -589,13 +600,13 @@ def test_the_cry_is_the_whole_answer(node, tmp_path):
     """Крик доиграл — робот молчит. До 27.12 он после каждого крика говорил голосом «Сказал.»."""
     from rob_box_dialog_msgs.msg import SoundEvent
 
-    (tmp_path / "bird.wav").write_bytes(b"")
+    (tmp_path / "bird_hello.wav").write_bytes(b"")
     node._sound_answer.gate.clip_dir = str(tmp_path)
     snap = node._session.snapshot
     node._sound_answer.gate.observe("отвечай звуками", snap.session_id, snap.session_generation)
     assert node._ports.say("t", 0, "привет") == ""
     (trigger,) = _triggers(node)
-    assert trigger["sound"] == "bird"
+    assert trigger["sound"] == "bird_hello"
 
     finished = SoundEvent()
     finished.request_id, finished.kind, finished.reason = trigger["request_id"], SoundEvent.KIND_FINISHED, ""
@@ -697,7 +708,7 @@ def test_known_name_from_the_session_is_not_replaced_by_a_clip(node, tmp_path):
     """«Это Маша» остаётся речью: имя собеседника нода отдаёт гейту сама, тест список не подсовывает."""
     from rob_box_dialog.session import SpeakerRef
 
-    (tmp_path / "elephant.wav").write_bytes(b"")
+    (tmp_path / "dog_yes.wav").write_bytes(b"")
     node._sound_answer.gate.clip_dir = str(tmp_path)
     node._session.set_speaker(SpeakerRef(name="Маша", name_state="confirmed"))
     snap = node._session.snapshot
@@ -707,7 +718,7 @@ def test_known_name_from_the_session_is_not_replaced_by_a_clip(node, tmp_path):
 
 def _ready_clip_dir(tmp_path):
     """Каталог с готовым клипом подтверждения. Пустой каталог клип не подменяет."""
-    (tmp_path / "elephant.wav").write_bytes(b"RIFF")
+    (tmp_path / "dog_yes.wav").write_bytes(b"RIFF")
     return str(tmp_path)
 
 
@@ -779,7 +790,7 @@ def test_later_session_reset_still_clears_a_mode_armed_across_idle(node, tmp_pat
 
 def test_reset_clears_the_sound_answer_mode(node, tmp_path):
     """``DialogControl.reset`` — новая сессия при том же session_id: режим не переживает её."""
-    (tmp_path / "bird.wav").write_bytes(b"")
+    (tmp_path / "bird_hello.wav").write_bytes(b"")
     node._sound_answer.gate.clip_dir = str(tmp_path)
     snap = node._session.snapshot
     node._sound_answer.gate.observe("отвечай звуками", snap.session_id, snap.session_generation)
@@ -1178,6 +1189,27 @@ def test_snapshot_remembers_confirmed_speaker_3919(node, tmp_path):
     first, second = (json.dumps(m, ensure_ascii=False, default=str) for m in node.test_llm.messages)
     assert '<speaker_memory>{\\"dialog_count\\":1,\\"facts\\":[\\"любит зелёный чай\\"]}' in first
     assert '\\"dialog_count\\":2' in second
+
+
+def test_memory_is_of_the_one_who_speaks_even_when_his_voice_comes_after_the_text(node, tmp_path):
+    """n758 (марафон 01.01.2027): голос Саши узнан на 60 мс позже текста - в снимок ехал Борис с прошлой фразы и его чай."""
+    _remember(node, tmp_path)
+    node.test_llm.responses.append(_reply({"speech": "Ещё раз."}))
+
+    def voice(uid, person, name):
+        known = {"is_known": True, "speaker_id": person, "name": name, "confidence": 0.9, "utterance_id": uid}
+        node._on_speaker(_voice(known))
+
+    voice("u-1", "spk-boris", "Борис")
+    node._on_utterance(_long("Робот, что скажешь", "u-1"))
+    node.last_turn.result(timeout=10)
+    node._on_utterance(_long("Робот, кто с тобой говорит", "u-2"))
+    time.sleep(0.05)
+    voice("u-2", "spk-sasha", "Саша")
+    node.last_turn.result(timeout=10)
+    first, second = (json.dumps(m[-1], ensure_ascii=False, default=str) for m in node.test_llm.messages)
+    assert "Борис" in first and "зелёный чай" in first
+    assert '<speaker>{\\"name\\":\\"Саша\\"' in second and "Борис" not in second and "зелёный чай" not in second
 
 
 def test_e2e_mode_of_the_owner_keeps_the_live_profile_untouched_3919(node, tmp_path, monkeypatch):

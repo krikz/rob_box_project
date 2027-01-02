@@ -77,6 +77,9 @@ class SimClock:
     def get_bpm(self):
         return self.bpm
 
+    def get_time_at_beat(self, beat):
+        return 1000.0 + (beat - self.beat) * 60.0 / self.bpm  # часы владельца в тестах стоят на 1000
+
     def schedule(self, fn, beat):
         heapq.heappush(self._queue, (float(beat), next(self._seq), fn))
 

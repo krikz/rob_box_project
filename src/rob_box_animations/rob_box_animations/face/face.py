@@ -89,6 +89,7 @@ class Eye:
     color: np.ndarray = field(default_factory=lambda: EYE.copy())
     bright: float = 1.0
     arc: float = 0.0          # closed to an arc: 1 is «^», -1 is «︶»; between — on the way there
+    lift: float = 0.0         # LEDs a smiling arc «^» or the sunglasses jump up: an accent of the voice, a bass hit
     shades: float = 0.0       # 0..1 sunglasses drop-in
     glint: float = -1.0       # sunglasses glint position (-1 = none)
 
@@ -132,29 +133,30 @@ def _memo_put(memo: dict, key, out):
 def draw_eye(arr, e: Eye, side: str):
     """side: 'l' or 'r' in viewer space; inner corner faces the mouth."""
     lids = tuple(_step(v, 8) for v in (e.top, e.slant, e.bot, e.bot_arc, e.gx, e.gy))
+    lift = _step(e.lift, 8) if e.arc > 0 or e.shades > 0 else 0.0
     key = (side, lids, e.pupil, np.asarray(e.color, dtype=float).tobytes(), _step(e.bright, 25), _step(e.arc, 16),
-           e.shades, e.glint)
+           e.shades, e.glint, lift)
     out = _EYE_MEMO.get(key)
     if out is None:
-        out = _memo_put(_EYE_MEMO, key, _draw_eye(e, side, lids, key[4], key[5]))
+        out = _memo_put(_EYE_MEMO, key, _draw_eye(e, side, lids, key[4], key[5], lift))
     arr[:] = out
 
 
-def _draw_eye(e: Eye, side: str, lids, bright: float, arc: float):
+def _draw_eye(e: Eye, side: str, lids, bright: float, arc: float, lift: float):
     if e.shades >= 1:
         out = np.zeros((8, 8, 3))           # opaque sunglasses: the eye under them is black whatever it was
     else:
         light = S.eyeball(*lids, e.pupil, side)
         if arc:
             k = ease_io(abs(arc))
-            light = light * (1.0 - k) + S.eye_arc(math.copysign(1.0, arc)) * k
+            light = light * (1.0 - k) + S.eye_arc(math.copysign(1.0, arc), lift) * k
         out = light[..., None] * np.asarray(e.color, dtype=float) * bright
-    return _put_on_shades(out, e, side) if e.shades > 0 else out
+    return _put_on_shades(out, e, side, lift) if e.shades > 0 else out
 
 
-def _put_on_shades(out, e: Eye, side: str):
-    """Sunglasses ("deal with it"): slide down from above, a glint sweeps the lens."""
-    drop = int(round((1 - ease_io(e.shades)) * -7))
+def _put_on_shades(out, e: Eye, side: str, lift: float):
+    """Sunglasses ("deal with it"): slide down from above, a glint sweeps the lens, ``lift`` tosses them up."""
+    drop = int(round((1 - ease_io(e.shades)) * -7 - lift))
     if e.shades < 1:
         out = out * (1 - e.shades)
     for y, x, lens in _SHADES_CELLS[side]:
@@ -176,12 +178,13 @@ def _put_on_shades(out, e: Eye, side: str):
 # ---------------------------------------------------------------- mouth
 @dataclass
 class Mouth:
-    """Lips (``shapes.lips``). At rest — a short calm line; the voice opens and stretches them (``talk.VOWELS``)."""
+    """Lips (``shapes.lips``). At rest — a short calm line; the voice opens and stretches them (``voice.VOWELS``)."""
     open: float = 0.0          # 0 a line .. 1 all five rows
     wide: float = 0.42         # 0 «у» .. 1 a stretched «и»
     smile: float = 0.5         # corners: 1 up, -1 down
     tilt: float = 0.0          # the line slopes up to the viewer's right ("hmm")
     smirk: float = 0.0         # one corner up: >0 the viewer's right, <0 the left
+    jaw: float = 0.0           # 1: opens downwards first, row by row (a talking mouth)
     teeth: bool = False        # bared teeth in the open mouth instead of the tongue
     bright: float = 1.0
     color: np.ndarray = field(default_factory=lambda: EYE.copy())
@@ -192,7 +195,7 @@ _GRILLE = np.where(np.arange(25)[None, :] % 4 == 0, 0.3, 1.0) * np.where(np.aran
 
 
 def draw_mouth(arr, m: Mouth):
-    form = (_step(m.open, 25), _step(m.wide, 25), _step(m.smile, 20), _step(m.tilt, 20), _step(m.smirk, 20))
+    form = (_step(m.open, 25), _step(m.wide, 25), _step(m.smile, 20), _step(m.tilt, 20), _step(m.smirk, 20), m.jaw)
     key = (form, m.teeth, _step(m.bright, 25), np.asarray(m.color, dtype=float).tobytes())
     out = _MOUTH_MEMO.get(key)
     if out is None:
@@ -362,3 +365,23 @@ def gaze_px(deg: float) -> float:
     """Direction to the speaker (degrees off the robot's nose, + = robot's left)
     -> pupil offset in viewer space: the robot's left is the viewer's right (+)."""
     return clamp(deg / GAZE_FULL_DEG * GAZE_MAX_PX, -GAZE_MAX_PX, GAZE_MAX_PX)
+
+
+GAZE_FULL_UP_DEG = 35.0       # a head raised this far -> pupils at the upper edge
+GAZE_MAX_UP_PX = 1.8
+
+
+def gaze_up_px(deg: float) -> float:
+    """How far up to look (degrees, + = up) -> pupil offset down the panel, so up is minus."""
+    return clamp(-deg / GAZE_FULL_UP_DEG * GAZE_MAX_UP_PX, -GAZE_MAX_UP_PX, GAZE_MAX_UP_PX)
+
+
+def led_gaze(ctx, gx: float, gy: float, keep: float = 0.0):
+    """Where the pupils go when the scene itself looks at (gx, gy). Behind the operator's head
+    (``ctx.gaze_up_deg`` is known) - exactly there; at a speaker - at them, keeping the ``keep`` share of the scene's
+    own sideways life; nobody to look at - as the scene drew it."""
+    if ctx.gaze_deg is None:
+        return gx, gy
+    if ctx.gaze_up_deg is None:
+        return gaze_px(ctx.gaze_deg) + gx * keep, gy
+    return gaze_px(ctx.gaze_deg), gaze_up_px(ctx.gaze_up_deg)

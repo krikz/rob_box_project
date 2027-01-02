@@ -67,17 +67,17 @@ def deliver(bot, layer, text):
 
 
 @pytest.mark.parametrize(
-    "text, item",
+    "text, kind",
     [
-        (payload(), True),
-        (json.dumps({"id": "fff371fe", "caption": "лицо"}), False),
-        (json.dumps({"id": "fff371fe", "kind": kn.COLLAGE_KIND}), False),
-        ("не json", False),
-        ("[]", False),
+        (payload(), kn.ITEM_PHOTO_KIND),
+        (json.dumps({"id": "fff371fe", "caption": "лицо"}), ""),
+        (json.dumps({"id": "fff371fe", "kind": kn.COLLAGE_KIND}), kn.COLLAGE_KIND),
+        ("не json", ""),
+        ("[]", ""),
     ],
 )
-def test_photo_of_an_item_is_told_from_the_photo_of_a_face(text, item):
-    assert item_photo.is_item(text) is item
+def test_photo_of_an_item_is_told_from_the_photo_of_a_face(text, kind):
+    assert item_photo.kind_of(text) == kind
 
 
 def test_photo_goes_out_with_its_caption_and_nothing_is_said_after_it():

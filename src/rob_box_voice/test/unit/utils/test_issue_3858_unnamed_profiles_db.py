@@ -163,6 +163,34 @@ def test_introduction_at_merge_threshold_claims_the_same_profile(db):
     assert [row["name"] for row in db.list_speakers()] == ["Гриша"]
 
 
+def test_short_introduction_gives_the_name_to_the_voice_already_known(db):
+    """n721 (марафон 01.01.2027): «…меня зовут Нина» и хвост «и моток провода», 1,3 с. Имя профилю есть, эталоном хвост не
+    становится."""
+    base = _embedding(61)
+    sid = db.unnamed.register(base, duration_sec=7.2).speaker_id
+
+    outcome = db.register_or_merge("Нина", _phrase_at_cosine(base, 0.765), duration_sec=1.32)
+
+    assert outcome.speaker_id == sid and outcome.claimed_unnamed and outcome.reused
+    assert [row["name"] for row in db.list_speakers()] == ["Нина"] and db.gallery_size(sid) == 1
+
+
+@pytest.mark.parametrize("whose, cosine", [("", 0.73), ("Борис", 0.9), (None, 0.0)])
+def test_short_introduction_of_anyone_else_is_still_too_short(db, whose, cosine):
+    """Голос безымянного - но похож не до порога слияния; голос уже с именем; голос незнакомый."""
+    base = _embedding(62)
+    if whose == "":
+        db.unnamed.register(base, duration_sec=4.0)
+    elif whose:
+        db.register(whose, base, duration_sec=4.0)
+    before = [(row["id"], row["name"]) for row in db.list_speakers()]
+
+    with pytest.raises(se.AudioTooShortError):
+        db.register_or_merge("Нина", _phrase_at_cosine(base, cosine), duration_sec=1.3)
+
+    assert [(row["id"], row["name"]) for row in db.list_speakers()] == before
+
+
 def test_introduction_of_a_different_voice_does_not_touch_nameless_profile(db):
     sid = db.unnamed.register(_embedding(6), duration_sec=4.0).speaker_id
 

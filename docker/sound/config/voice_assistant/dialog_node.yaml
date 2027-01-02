@@ -6,6 +6,7 @@ dialog_node:
   ros__parameters:
     metrics_port: 9100  # #4328 - Prometheus /metrics endpoint (prometheus.yml: dialog_node)
     # Цепочка LLM: первый — основной, дальше — фолбеки; все в режиме команд (command_bridge).
+    # Через кого зовётся deepseek (свой счёт или подписка MiniMax) — DEEPSEEK_VIA в docker/sound/docker-compose.yaml.
     llm_providers: "deepseek,minimax"
     # Профиль продукта робота (ADR-0167 Ш1б): docker/sound/config/assistant.yaml → вейки wake_words.yaml и персона
     # persona.txt рядом; промпт Личности - основа ядра (rob_box_dialog.prompts) с этой персоной, файла промпта нет.

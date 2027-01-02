@@ -23,7 +23,7 @@ Main Pi на месте до Ubuntu 26.04 (#5369). Этот порядок ну�
 | ключи ssh платы `/etc/ssh/ssh_host_*` | копия со старой карты | человек | §4 |
 | netplan: `eth0` metric 100, `wlan0` metric 600 | копия со старой карты. Без копии файл пишет `setup_node.sh main` и спрашивает пароль Wi-Fi | человек | §4, §5 |
 | файл подкачки 4 ГБ | создаётся заново | человек | §4 |
-| docker; чекаут; юнит `robbox-main.service`; chrony в роли сервера времени; агент chuangong; needrestart; список ключей ssh `~/.ssh/authorized_keys` ([ssh-keys.md](ssh-keys.md)); `cgroup_enable=memory`; `insecure-registries`; `can-utils` | репозиторий | `scripts/setup/setup_node.sh main` | §5 |
+| docker; чекаут; юнит `robbox-main.service`; chrony в роли сервера времени; агент chuangong; needrestart; список ключей ssh `~/.ssh/authorized_keys` и правило `sudo` без пароля ([ssh-keys.md](ssh-keys.md)); `cgroup_enable=memory`; `insecure-registries`; `can-utils` | репозиторий | `scripts/setup/setup_node.sh main` | §5 |
 | зеркало Docker Hub и прокси apt на katana | репозиторий | `docker/build/scripts/configure_raspberry_pi.sh` | §6 |
 | оверлеи CAN в `config.txt`; сервис `can-setup` | репозиторий | `host/main/install_host_scripts.sh`, затем перезагрузка | §7 |
 | карты rtabmap `docker/main/maps`; `docker/main/.env.secrets` | копия со старой карты | человек | §8 |
@@ -75,7 +75,7 @@ Ubuntu 24.04 работает на двух платах Rev 1.0. На плат�
 3. Подготовьте:
    - новую карту microSD, не меньше 64 ГБ. На старой карте занято 34 ГБ из 114 (замер 10.12.2026);
    - кардридер и компьютер с программой Raspberry Pi Imager;
-   - пароль пользователя `ros2`. Он тот же, что на Vision Pi и Sound Pi: с ним деплой выполняет `sudo`;
+   - пароль пользователя `ros2`. `sudo` спрашивает его до §5, дальше — нет;
    - пароль сети Wi-Fi `ROS2`.
 4. Убедитесь, что реестр на katana отвечает. На katana выполните `curl -s http://192.168.2.122:5000/v2/`.
    Ожидайте: `{}`.

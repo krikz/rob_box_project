@@ -177,7 +177,6 @@ describe("status HUD: перерисовка по изменению и по т�
   /** Снимок арбитра: руль у сеанса `holder` (или свободен). */
   const arbiter = (holder: string | null, sinceMs = 1) =>
     parseSupervisorState({
-      mode: "avatar_present",
       teleop_floor: holder === null ? null : { client_id: holder, since_ms: sinceMs },
       voice_floor: null,
       since_ms: sinceMs

@@ -408,7 +408,7 @@ def test_trial_rejects_empty_duplicate_or_malformed_pins(bad):
 
 
 def fake_trial_git(
-    monkeypatch, *, extra_path="", sound=None, branch="feature/lyrical", channel="test"
+    monkeypatch, *, extra_path="", sound=None, branch="feature/lyrical", channel="test", diff=""
 ):
     paths = [f"docker/{role}/.image-versions.{channel}" for role in gate.ROLES]
     if sound is None:
@@ -424,6 +424,9 @@ def fake_trial_git(
         if op == "merge-base":
             assert args == ("--is-ancestor", TRIAL_SHA, PIN_SHA)
             return ""
+        if op == "diff" and "--unified=0" in args:
+            assert args[-4:] == (TRIAL_SHA, PIN_SHA, "--", extra_path)
+            return diff
         if op == "diff":
             assert args[-2:] == (TRIAL_SHA, PIN_SHA)
             return "\n".join(paths) + "\n" + extra_path
@@ -457,6 +460,75 @@ def test_trial_rejects_drift_even_if_other_boards_match(monkeypatch, change):
     assert problems
 
 
+EAR_DIFF = """diff --git a/docker/sound/.env b/docker/sound/.env
+--- a/docker/sound/.env
++++ b/docker/sound/.env
+@@ -22 +22 @@ AEC_MODE=hardware
+-EAR_ENABLED=false
++EAR_ENABLED=true
+"""
+
+
+@pytest.mark.parametrize(
+    "diff, turned, foreign",
+    [
+        (EAR_DIFF, ["EAR_ENABLED: false → true"], []),
+        ("@@ -9 +9 @@\n-  pose_enabled: false\n+  pose_enabled: true", ["pose_enabled: false → true"], []),
+        (
+            "@@ -3,2 +3,2 @@\n-A=1\n-B=2\n+A=3\n+B=4\n@@ -9 +9 @@\n-C=5\n+C=6",
+            ["A: 1 → 3", "B: 2 → 4", "C: 5 → 6"],
+            [],
+        ),
+        ("@@ -22,0 +23 @@\n+NEW_KEY=true", [], ["NEW_KEY=true"]),
+        ("@@ -22 +21,0 @@\n-EAR_ENABLED=false", [], ["EAR_ENABLED=false"]),
+        ("@@ -22 +22 @@\n-EAR_ENABLED=false\n+EARS_ENABLED=true", [], ["EAR_ENABLED=false", "EARS_ENABLED=true"]),
+        ("@@ -9 +9 @@\n-  depth: 1\n+    depth: 2", [], ["  depth: 1", "    depth: 2"]),
+        ("@@ -1 +1 @@\n-# было\n+# стало", [], ["# было", "# стало"]),
+        ("", [], []),
+    ],
+    ids=["env", "yaml", "several", "new-key", "lost-key", "renamed", "moved-in-yaml", "comment", "empty"],
+)
+def test_switched_keys(diff, turned, foreign):
+    assert gate.switched_keys(diff) == (turned, foreign)
+
+
+def test_trial_lets_a_named_key_through_and_says_which(monkeypatch, capsys):
+    """Ухо на пробу в готовом наборе №58 (01.01.2027): допуск отказывал на любую правку, кроме пинов."""
+    fake_trial_git(
+        monkeypatch, extra_path="docker/sound/.env", diff=EAR_DIFF, branch="trial/lyrical-0f996a7", channel="dev"
+    )
+    problems = []
+    gate.check_trial_checkout(TRIAL_SHA, problems, PIN_SHA, "develop")
+    assert problems == ["после сборки менялись не только пины: ['docker/sound/.env']"]
+    problems.clear()
+    gate.check_trial_checkout(TRIAL_SHA, problems, PIN_SHA, "develop", ("docker/sound/.env",))
+    assert problems == []
+    assert "повёрнуто - EAR_ENABLED: false → true" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "extra_path, diff, named, why",
+    [
+        ("docker/sound/.env", "@@ -22,0 +23 @@\n+NEW_KEY=true", "docker/sound/.env", "не только в значении ключа"),
+        ("docker/sound/.env", "", "docker/sound/.env", "не только в значении ключа"),
+        ("docker/sound/.env", EAR_DIFF, "docker/vision/.env", "после сборки не менялся"),
+        ("src/rob_box_voice/setup.py", EAR_DIFF, "src/rob_box_voice/setup.py", "не файл платы из чекаута"),
+        ("docker/main/nav2/Dockerfile", EAR_DIFF, "docker/main/nav2/Dockerfile", "не файл платы из чекаута"),
+    ],
+    ids=["new-key", "no-lines", "not-changed", "code", "dockerfile"],
+)
+def test_trial_refuses_more_than_a_turned_key(monkeypatch, extra_path, diff, named, why):
+    fake_trial_git(monkeypatch, extra_path=extra_path, diff=diff, branch="trial/lyrical-0f996a7", channel="dev")
+    problems = []
+    gate.check_trial_checkout(TRIAL_SHA, problems, PIN_SHA, "develop", (named,))
+    assert any(why in problem for problem in problems)
+
+
+def test_switched_needs_a_frozen_trial():
+    with pytest.raises(SystemExit):
+        gate.main(["pre", "--lyrical-build", "123", "--switched", "docker/sound/.env"])
+
+
 def test_lyrical_pre_uses_trial_run_and_keeps_robot_checks(monkeypatch, capsys):
     calls = []
 
@@ -488,7 +560,7 @@ def test_lyrical_pre_uses_trial_run_and_keeps_robot_checks(monkeypatch, capsys):
 
 
 def test_trial_gate_does_not_ignore_a_board_failure(monkeypatch, capsys):
-    monkeypatch.setattr(gate, "check_trial", lambda run_id, problems, frozen: None)
+    monkeypatch.setattr(gate, "check_trial", lambda run_id, problems, frozen, switched: None)
     monkeypatch.setattr(
         gate, "check_boards", lambda problems: problems.append("есть hil.lock")
     )
@@ -547,7 +619,7 @@ def test_develop_pre_queries_ci_of_develop(monkeypatch, capsys):
         seen["inherit"] = branch
         return DONOR_SHA
 
-    def checkout(built, problems, frozen, source):
+    def checkout(built, problems, frozen, source, switched):
         seen["checkout"] = (frozen, source)
 
     monkeypatch.setattr(gate, "gh_json", gh_json)
@@ -721,7 +793,7 @@ def test_no_inheritance_for_a_check_without_a_known_workflow():
 
 def test_trial_gate_takes_the_inherited_lint_verdict_when_lint_never_ran(monkeypatch, capsys):
     monkeypatch.setattr(gate, "inherited_check", lambda name, built, branch: DONOR_SHA if name == gate.LINT else None)
-    monkeypatch.setattr(gate, "check_trial_checkout", lambda built, problems, frozen, source: None)
+    monkeypatch.setattr(gate, "check_trial_checkout", lambda built, problems, frozen, source, switched: None)
 
     def gh_json(args):
         if args[:2] == ["run", "view"]:
@@ -743,7 +815,7 @@ def test_trial_gate_takes_the_inherited_lint_verdict_when_lint_never_ran(monkeyp
 
 def test_trial_gate_takes_the_inherited_verdict_only_when_tests_never_ran(monkeypatch, capsys):
     monkeypatch.setattr(gate, "inherited_run_tests", lambda built, branch: DONOR_SHA)
-    monkeypatch.setattr(gate, "check_trial_checkout", lambda built, problems, frozen, source: None)
+    monkeypatch.setattr(gate, "check_trial_checkout", lambda built, problems, frozen, source, switched: None)
 
     def gh_json(args):
         if args[:2] == ["run", "view"]:

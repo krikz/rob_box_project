@@ -1,0 +1,4 @@
+(fp_lib_table
+  (version 7)
+  (lib (name "robbox-power")(type "KiCad")(uri "${KIPRJMOD}/robbox-power.pretty")(options "")(descr "Посадки этой платы"))
+)

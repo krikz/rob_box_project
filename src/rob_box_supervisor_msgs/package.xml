@@ -6,9 +6,8 @@
   <description>
     ROS 2 IDL for Avatar Supervisor (ADR-0028, ADR-0051 §2.1).
 
-    Provides typed services (AcquireFloor, ReleaseFloor, SetAvatarMode,
-    ExecuteCommand) and messages (TeleopHeartbeat, FloorState,
-    AvatarStateMsg, Command, Response) so external clients (rob_box_quest,
+    Provides typed services (AcquireFloor, ReleaseFloor, ExecuteCommand)
+    and messages (TeleopHeartbeat, Command, Response) so external clients (rob_box_quest,
     rob_box_telegram) talk to avatar_supervisor over a real wire contract
     instead of std_srvs/Trigger + JSON-in-data (transition tech debt that
     motivated this package — see ADR-0028 §4.2).

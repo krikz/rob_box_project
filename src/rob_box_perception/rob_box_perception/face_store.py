@@ -292,7 +292,7 @@ def _medoid(embeddings: List[np.ndarray]) -> np.ndarray:
     который может не совпадать ни с одним реальным эмбеддингом),
     медоид — это конкретная, когда-то реально записанная встреча,
     поэтому годится и как точка допуска в галерею (``_should_enroll``),
-    и как якорь при вытеснении (``_evict_most_distant_from_medoid``).
+    и как якорь при вытеснении (``_evict_extra``).
     Для галереи из одного элемента медоид — он сам."""
     if len(embeddings) == 1:
         return embeddings[0]
@@ -372,6 +372,43 @@ def foreign_groups_similarity(embeddings: Sequence[np.ndarray]) -> Optional[floa
         for a in range(len(groups))
         for b in range(a + 1, len(groups))
     )
+
+
+#: Настолько похожие векторы - один и тот же вид лица, второй галерее ничего не даёт. У тех, кого робот видел до полусотни
+#: раз, таких пар в галерее 1-6 %, у Денчика после 687 встреч - 36 %, у Литвина после 431 - 99 % (галерея робота, 28.12.2026).
+SAME_LOOK = 0.85
+
+
+def extra_vector(embeddings: Sequence[np.ndarray]) -> int:
+    """Какой вектор переполненной галереи лишний:
+
+    1. чужой - не похож ни на один другой (:data:`FOREIGN_GROUPS_CEILING`): одиночка от ошибочной склейки;
+    2. повтор - из самой похожей пары (:data:`SAME_LOOK`) тот, что дальше от медоида: якорь остаётся;
+    3. повторов нет - самый далёкий от медоида (issue #2772).
+
+    Вид, ни на что в галерее не похожий, но снятый дважды, - не ошибка: последние два его кадра остаются.
+
+    До 28.12.2026 уходил только самый далёкий. Чем чаще робот видел человека, тем уже помнил: у Литвина из двадцати векторов
+    остался один поворот. Склейка «это тоже он» не помогала - новый вид уходил первым же. Расчёт на векторах робота (восемь
+    человек, склейка и ещё 120 встреч в привычной позе): своих ракурсов узнавал 33-100 %, стало 72-100 %, за другого человека
+    с именем не принял никого."""
+    matrix = np.stack([np.asarray(vector, dtype=np.float64) for vector in embeddings])
+    likeness, everyone = matrix @ matrix.T, range(len(matrix))
+    to_medoid = matrix @ np.asarray(_medoid(list(embeddings)), dtype=np.float64)
+    np.fill_diagonal(likeness, -np.inf)
+
+    def closest(without: Sequence[int] = ()) -> np.ndarray:
+        rest = [index for index in everyone if index not in without]
+        return likeness[np.ix_(rest, rest)].max(axis=1)
+
+    alone = [index for index in everyone if closest()[index] < FOREIGN_GROUPS_CEILING]
+    if alone:
+        return min(alone, key=lambda index: to_medoid[index])
+    spare = [index for index in everyone if closest([index]).min() >= FOREIGN_GROUPS_CEILING] or list(everyone)
+    first = max(spare, key=lambda index: likeness[index].max())
+    if likeness[first].max() >= SAME_LOOK:
+        spare = [index for index in (first, int(np.argmax(likeness[first]))) if index in spare]
+    return min(spare, key=lambda index: to_medoid[index])
 
 
 def mixed_named(store: Any, ceiling: float = FOREIGN_GROUPS_CEILING) -> List[Tuple[str, str, float, int]]:
@@ -1088,10 +1125,10 @@ class FaceStore:
                 # Первый эмбеддинг новой записи — семя галереи, кладётся
                 # безусловно (сравнивать не с чем, см. докстринг FaceMatch).
                 rec.embeddings.append(emb)
-                self._evict_most_distant_from_medoid(rec)
+                self._evict_extra(rec)
             elif self._should_enroll(rec, emb, sim):
                 rec.embeddings.append(emb)
-                self._evict_most_distant_from_medoid(rec)
+                self._evict_extra(rec)
             else:
                 # issue #2772: identify прошёл (имя будет названо и встреча
                 # засчитана ниже), а enroll — нет. Галерея НЕ растёт и НЕ
@@ -1177,34 +1214,10 @@ class FaceStore:
         medoid = _medoid(rec.embeddings)
         return _cosine(emb, medoid) >= self._enroll_threshold
 
-    def _evict_most_distant_from_medoid(self, rec: _Record) -> None:
-        """ADR-0123 §4.1, issue #2772: при переполнении ``max_embeddings``
-        вытесняется вектор, ДАЛЬШЕ ВСЕХ от медоида галереи (эмбеддинг с
-        максимальной суммой сходств к остальным) — не самый похожий на
-        остальные, и не самый старый.
-
-        Раньше (см. историю метода — ``_evict_most_redundant``)
-        вытеснялся САМЫЙ ТИПИЧНЫЙ эмбеддинг под лозунгом «несёт меньше
-        всего новой информации». Для датасета, который должен покрывать
-        разнообразие, это разумная цель. Галерея личности — не датасет,
-        а эталон ОДНОГО человека: цель здесь — ЧИСТОТА личности, а не
-        разнообразие ракурсов. Многократно подтверждённый, типичный
-        ракурс — это якорь, который держит запись рядом с её настоящим
-        владельцем; выброс (случайный чужой кадр, неудачный угол,
-        промах трекера) — и есть та примесь, которая размывает запись.
-        Старое правило систематически сносило якорь и берегло примесь:
-        живая галерея «Деньчика» (issue #2772) при ``max_embeddings=20``
-        накопила внутренний попарный косинус медиана 0.302 (min −0.007)
-        вместо ожидаемых ~0.9 — потому что именно типичные,
-        подтверждающие личность векторы вымывались первыми, а случайные
-        примеси оставались и множились."""
+    def _evict_extra(self, rec: _Record) -> None:
+        """Переполнена галерея (``max_embeddings``) - лишние векторы уходят по одному (:func:`extra_vector`, ADR-0123 §4.1)."""
         while len(rec.embeddings) > self._max_embeddings:
-            medoid = _medoid(rec.embeddings)
-            n = len(rec.embeddings)
-            worst_idx = min(
-                range(n), key=lambda i: _cosine(rec.embeddings[i], medoid)
-            )
-            rec.embeddings.pop(worst_idx)
+            rec.embeddings.pop(extra_vector(rec.embeddings))
 
     # ── Снимки ───────────────────────────────────────────────────────────
 
@@ -1396,7 +1409,7 @@ class FaceStore:
             if self._mode == MODE_STRICT:
                 _fold_all_into_one_centroid(keep)
             else:
-                self._evict_most_distant_from_medoid(keep)
+                self._evict_extra(keep)
 
             if drop.persisted:
                 self._migrate_snapshot_files(keep, drop)
@@ -1683,7 +1696,7 @@ def refine_gallery(
             return REFINE_NOT_ENROLLED, own
         if slot is None:
             rec.embeddings.append(emb)
-            store._evict_most_distant_from_medoid(rec)
+            store._evict_extra(rec)
         else:
             rec.embeddings[slot] = emb
         if rec.persisted:

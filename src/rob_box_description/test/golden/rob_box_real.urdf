@@ -246,8 +246,8 @@
   <!-- camera_link - основной корпус камеры -->
   <link name="camera_link">
     <visual>
-      <!-- Visual offset из экспорта Fusion (компенсация позиции меша) -->
-      <origin rpy="0 0 0" xyz="0.115772 0.000238 -0.4595"/>
+      <!-- Компенсация позиции меша из экспорта Fusion; по Y — середина корпуса: меш лежит на 15 мм левее оси камеры -->
+      <origin rpy="0 0 0" xyz="0.115772 -0.014762 -0.4595"/>
       <geometry>
         <mesh filename="package://rob_box_description/meshes/camera_oak.stl" scale="0.001 0.001 0.001"/>
       </geometry>
@@ -256,8 +256,8 @@
       </material>
     </visual>
     <collision>
-      <!-- Collision offset из экспорта Fusion -->
-      <origin rpy="0 0 0" xyz="0.115772 0.000238 -0.4595"/>
+      <!-- То же смещение, что у видимого корпуса -->
+      <origin rpy="0 0 0" xyz="0.115772 -0.014762 -0.4595"/>
       <geometry>
         <mesh filename="package://rob_box_description/meshes/camera_oak.stl" scale="0.001 0.001 0.001"/>
       </geometry>
@@ -265,8 +265,8 @@
     <inertial>
       <mass value="0.350"/>
       <!-- 350g из экспорта Fusion -->
-      <origin xyz="0.00875 0.015 0"/>
-      <!-- Из экспорта Fusion -->
+      <origin xyz="0.00875 0 0"/>
+      <!-- середина корпуса -->
       <inertia ixx="0.000264" ixy="0" ixz="0" iyy="0.000032" iyz="0" izz="0.00025"/>
     </inertial>
   </link>
@@ -274,7 +274,7 @@
   <joint name="camera_joint" type="fixed">
     <parent link="base_link"/>
     <child link="camera_link"/>
-    <origin rpy="0 -0.2617993877991494 0" xyz="-0.1079 -0.0002 0.4567"/>
+    <origin rpy="0 -0.2617993877991494 0" xyz="-0.1079 -0.0002 0.4413"/>
   </joint>
   <!-- camera (intermediate frame - используется depthai_ros_driver) -->
   <link name="camera"/>
@@ -325,12 +325,13 @@
     <child link="camera_stereo_camera_optical_frame"/>
     <origin rpy="-1.5708 0 -1.5708" xyz="0 0 0"/>
   </joint>
-  <!-- IMU frame (если используется) -->
+  <!-- Оси IMU: драйвер OAK-D отдаёт отсчёты в осях оптического кадра (X вправо, Y вниз, Z вперёд). Замер на роботе  -->
+  <!-- 30.12.2026, стоя: ускорение (0.05, -9.47, 2.69) м/с², это нос камеры на 15.9° вверх при проставке 15°.          -->
   <link name="camera_imu_frame"/>
   <joint name="camera_imu_frame_joint" type="fixed">
     <parent link="camera"/>
     <child link="camera_imu_frame"/>
-    <origin rpy="3.14159 0 1.5708" xyz="0 0 0"/>
+    <origin rpy="-1.5708 0 -1.5708" xyz="0 0 0"/>
   </joint>
   <!-- camera_link - основной корпус камеры -->
   <link name="ceiling_camera_link">

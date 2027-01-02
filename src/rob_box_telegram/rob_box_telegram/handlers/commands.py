@@ -26,6 +26,7 @@ from PIL import Image
 from telegram import Update
 from telegram.ext import ContextTypes
 
+from .. import camera_photo
 from ..auth import authorized
 from ..chat_refs import NEW_SESSION_WORDS, STOP_ALL_WORDS, STOP_MUSIC_WORDS
 from ..face_roster_view import faces_text, ros_people_list
@@ -103,7 +104,8 @@ async def help_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         "/photo — фото с фронтальной камеры\n"
         "/photo\\_up — фото с потолочной камеры\n"
         "/photo\\_depth — карта глубины (OAK-D)\n"
-        "/photo\\_map — 2D карта помещения (RTAB-Map)\n\n"
+        "/photo\\_map — 2D карта помещения (RTAB-Map)\n"
+        "Словами: «пришли фото», «когда кто-нибудь придёт, пришли фото»\n\n"
         "*Голос:*\n"
         "/say <текст> — произнести текст\n"
         "/playvoice — режим: следующее голосовое проиграть\n"
@@ -238,44 +240,6 @@ def _depth_compressed_to_jpeg(data: bytes) -> bytes:
     return buf.getvalue()
 
 
-def _occupancy_grid_to_png(grid) -> bytes:
-    """Render nav_msgs/OccupancyGrid as a PNG image.
-
-    Color scheme:
-        gray  — unknown (-1)
-        white — free (0)
-        black — occupied (100)
-    """
-    h = grid.info.height
-    w = grid.info.width
-    data = np.array(grid.data, dtype=np.int8).reshape(h, w)
-
-    rgb = np.full((h, w, 3), 128, dtype=np.uint8)  # unknown = gray
-    rgb[data == 0] = [235, 235, 235]  # free = light
-    rgb[data == 100] = [20, 20, 20]  # occupied = dark
-    # Partial occupancy gradient
-    mask = (data > 0) & (data < 100)
-    if mask.any():
-        vals = data[mask].astype(np.float32)
-        col = (235 - vals * 2.1).clip(0, 235).astype(np.uint8)
-        rgb[mask] = np.stack([col, col, col], axis=-1)
-
-    # ROS maps are y-up, flip for correct display
-    rgb = np.flipud(rgb)
-
-    img = Image.fromarray(rgb, mode="RGB")
-    # Scale: min 400px on the short side, max 1200px on the long side
-    min_dim, max_dim = 400, 1200
-    scale = max(min_dim / max(w, h, 1), 1.0)
-    scale = min(scale, max_dim / max(w, h, 1))
-    if abs(scale - 1.0) > 0.05:
-        img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.NEAREST)
-
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    return buf.getvalue()
-
-
 # ─── /photo_depth ────────────────────────────────────────────────────────
 
 
@@ -312,26 +276,8 @@ async def photo_depth_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 @authorized
 async def photo_map_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle /photo_map — send current 2D occupancy map from RTAB-Map."""
-    node = _node(context)
-    grid = getattr(node, "latest_map_grid", None)
-    if grid is None:
-        await update.message.reply_text("⚠️ Карта ещё не построена. Подождите пока rtabmap создаст карту.")
-        return
-
-    try:
-        png = _occupancy_grid_to_png(grid)
-    except Exception as e:
-        logger.exception("Map render error")
-        await update.message.reply_text(f"⚠️ Ошибка рендеринга карты: {e}")
-        return
-
-    res = grid.info.resolution
-    size_m = f"{grid.info.width * res:.1f}×{grid.info.height * res:.1f}"
-    await update.message.reply_photo(
-        photo=io.BytesIO(png),
-        caption=f"🗺 Карта RTAB-Map ({grid.info.width}×{grid.info.height} пикс, {res:.2f}м/пикс, {size_m}м)",
-    )
+    """Handle /photo_map — карта, которую построил робот, с точками маршрута, мебелью и надписями."""
+    await camera_photo.send_map(update.message, _node(context))
 
 
 # ─── /say ────────────────────────────────────────────────────────────────

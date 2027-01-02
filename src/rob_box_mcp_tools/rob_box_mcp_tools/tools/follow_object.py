@@ -69,6 +69,7 @@ class FollowObjectTool(FollowPersonTool, MCPTool):
     """
 
     event_source = "action:/navigate_to_pose"
+    by_clothes = False
     _object: Optional[objects.FollowObject] = None
 
     @property

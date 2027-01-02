@@ -3,7 +3,7 @@ test_system.py - Unit тесты для системных инструмент�
 
 Тестирует:
 - GetRobotStatusTool: чтение реальных данных из /odom и /battery_state,
-  graceful обработка недоступности топиков.
+  graceful обработка недоступности топиков, фраза о системах по сводке здоровья.
 
 Паттерн моков ROS-модулей такой же, как в test_animation.py — тесты
 работают и без установленного ROS 2 (локально), и в CI-контейнере
@@ -51,9 +51,12 @@ _install_ros_mocks_if_needed()
 
 from rob_box_core.tools_db import WAYPOINT_DB_ENV  # noqa: E402  — после ROS-моков, как импорт system выше
 from rob_box_mcp_tools.tools.system import (
+    ALL_WORKS,
+    NO_SYSTEMS,
     SIM_POSE_NOTE,
     SIM_TIME_ENV,
-    STATUS_OK,
+    SYSTEMS_KEYS,
+    SYSTEMS_STALE_S,
     GetCurrentTimeTool,
     GetRobotStatusTool,
     battery_percent_from_state,
@@ -104,6 +107,19 @@ def _make_battery_msg(percentage=0.85, present=True):
     msg.percentage = percentage
     msg.present = present
     return msg
+
+
+def _context(issues=(), missing=(), failed=(), status=None):
+    """Контекст восприятия, как его даёт ``project_perception_event``: здоровье и лишнее рядом."""
+    return {
+        "timestamp": 1.0,
+        "is_moving": False,
+        "system_health_status": status or ("DEGRADED" if issues else "HEALTHY"),
+        "health_issues": list(issues),
+        "failed_nodes": list(failed),
+        "missing_nodes": list(missing),
+        "internet_available": True,
+    }
 
 
 @pytest.mark.unit
@@ -217,9 +233,62 @@ class TestGetRobotStatusTool:
         assert result.data["position"]["y"] == -2.25
         assert abs(result.data["position"]["theta"] - (3.141592653589793 / 2.0)) < 1e-6
         assert result.data["battery_level"] == pytest.approx(42.0)
-        # ADR-0051 §6: 'systems' больше не захардкожен в 'active'.
-        # Если оператору нужен статус нод — это ros2_node_status, не get_robot_status.
-        assert result.data["systems"] == {}
+        # ADR-0051 §6: 'systems' не захардкожен в 'active' - сводки здоровья ещё не было, так и сказано.
+        assert result.data["systems"] == {} and NO_SYSTEMS in result.message
+
+    def test_all_works_is_told_by_the_health_summary(self, mock_node):
+        """Марафон 29.12.2026, n105 «всё ли у тебя работает, ничего не отвалилось?»: ответ - из сводки агрегатора."""
+        tool = GetRobotStatusTool(mock_node, wait_timeout_sec=0.0)
+        mock_node.get_subscription("/odom").callback(_make_odom_msg())
+        mock_node.get_subscription("/battery_state").callback(_make_battery_msg(percentage=0.87))
+        tool.update_systems(_context())
+
+        result = tool.execute()
+
+        assert result.message == f"{ALL_WORKS} Заряд 87 %."
+        assert set(result.data["systems"]) == set(SYSTEMS_KEYS)
+        assert result.data["systems"]["system_health_status"] == "HEALTHY"
+
+    @pytest.mark.parametrize(
+        "context, said",
+        [
+            (_context(issues=["Низкая батарея: 33.5V", "Нет интернета"]),
+             "Есть неполадки: Низкая батарея: 33.5V; Нет интернета."),
+            (_context(issues=["КРИТИЧЕСКАЯ БАТАРЕЯ: 31.0V - СРОЧНО НА ЗАРЯДКУ!"]),
+             "Есть неполадки: КРИТИЧЕСКАЯ БАТАРЕЯ: 31.0V - СРОЧНО НА ЗАРЯДКУ."),
+            (_context(missing=["ls_lidar"]), "Есть неполадки: не видно нод: ls_lidar."),  # агрегатор о ней молчит
+        ],
+    )
+    def test_troubles_are_named(self, mock_node, context, said):
+        tool = GetRobotStatusTool(mock_node, wait_timeout_sec=0.0)
+        mock_node.get_subscription("/battery_state").callback(_make_battery_msg(percentage=0.5))
+        tool.update_systems(context)
+
+        message = tool.execute().message
+
+        assert message.startswith(said) and ALL_WORKS not in message
+
+    def test_with_the_wheels_off_the_systems_still_answer(self, mock_node):
+        """Шасси обесточено - ни /odom, ни /battery_state: сводка здоровья есть, и это ответ, а не отказ тула."""
+        tool = GetRobotStatusTool(mock_node, wait_timeout_sec=0.0)
+        tool.update_systems(_context(issues=["Одометрия: нет данных, движение неизвестно"]))
+
+        result = tool.execute()
+
+        assert result.success is True and "Одометрия: нет данных" in result.message
+        assert "Недоступны топики: /odom, /battery_state." in result.message
+
+    def test_an_old_summary_is_not_the_state_now(self, mock_node):
+        """Восприятие замолчало: «всё работает» пятисекундной давности - не ответ."""
+        now = [100.0]
+        tool = GetRobotStatusTool(mock_node, wait_timeout_sec=0.0, clock=lambda: now[0])
+        mock_node.get_subscription("/odom").callback(_make_odom_msg())
+        tool.update_systems(_context())
+        now[0] += SYSTEMS_STALE_S
+        assert ALL_WORKS in tool.execute().message
+        now[0] += 0.1
+        result = tool.execute()
+        assert NO_SYSTEMS in result.message and result.data["systems"] == {}
 
     def test_battery_unknown_percentage(self, mock_node):
         """percentage == -1.0 (неизвестно по ROS-конвенции) — батарея считается недоступной."""
@@ -274,7 +343,7 @@ class TestGetRobotStatusTool:
         result = tool.execute()
 
         assert result.success is True
-        assert result.message == STATUS_OK
+        assert result.message == f"{NO_SYSTEMS} Заряд 90 %."
         assert "симулятор" not in result.message
         assert result.data["position"]["x"] == 0.0
 
@@ -290,7 +359,7 @@ class TestGetRobotStatusTool:
         assert result.success is True
         assert "симулятор" in result.message
         assert "не пол" in result.message
-        assert result.message == f"{STATUS_OK} (недоступны топики: /battery_state) {SIM_POSE_NOTE}"
+        assert result.message == f"{NO_SYSTEMS} Недоступны топики: /battery_state. {SIM_POSE_NOTE}"
 
     def test_hil_waypoint_db_odom_says_simulator_pose(self, mock_node, monkeypatch):
         """HIL (WAYPOINT_DB_PATH, как compose.hil.yaml у voice-assistant) при /odom — та же фраза."""
@@ -302,7 +371,7 @@ class TestGetRobotStatusTool:
 
         result = tool.execute()
 
-        assert result.message == f"{STATUS_OK} {SIM_POSE_NOTE}"
+        assert result.message == f"{NO_SYSTEMS} Заряд 85 %. {SIM_POSE_NOTE}"
         assert "симулятор" in result.message
 
     def test_hil_without_odom_does_not_invent_simulator_pose(self, mock_node, monkeypatch):
@@ -315,13 +384,14 @@ class TestGetRobotStatusTool:
 
         assert result.success is True
         assert "симулятор" not in result.message
-        assert result.message == f"{STATUS_OK} (недоступны топики: /odom)"
+        assert result.message == f"{NO_SYSTEMS} Заряд 85 %. Недоступны топики: /odom."
 
     def test_use_sim_time_false_is_not_sim(self, monkeypatch):
         monkeypatch.setenv(SIM_TIME_ENV, "false")
         monkeypatch.delenv(WAYPOINT_DB_ENV, raising=False)
         assert sim_pose_active() is False
-        assert "симулятор" not in status_phrase({"x": 0.0}, [], False)
+        status = {"position": {"x": 0.0}, "battery_level": None, "systems": {}}
+        assert "симулятор" not in status_phrase(status, [], False)
 
     def test_node_use_sim_time_parameter(self, monkeypatch):
         monkeypatch.delenv(SIM_TIME_ENV, raising=False)

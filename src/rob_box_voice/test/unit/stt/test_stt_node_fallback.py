@@ -1455,14 +1455,14 @@ class TestProviderChainNormalization:
 
         return _normalize_provider_chain(chain, logger=logger)
 
-    def test_default_order_is_yandex_minimax_vosk(self):
-        """Issue #2866: счёт Yandex пополнен — Yandex снова primary."""
+    def test_default_order_is_the_cloud_then_the_board(self):
+        """Yandex первым (#2866), замолчал — своё распознавание на плате (#7419)."""
         from rob_box_voice.stt_node import DEFAULT_STT_PROVIDER_CHAIN
 
-        assert DEFAULT_STT_PROVIDER_CHAIN == ["yandex", "minimax", "vosk"]
+        assert DEFAULT_STT_PROVIDER_CHAIN == ["yandex", "gigaam", "minimax", "vosk"]
 
     def test_empty_chain_falls_back_to_default(self):
-        assert self._normalize([]) == ["yandex", "minimax", "vosk"]
+        assert self._normalize([]) == ["yandex", "gigaam", "minimax", "vosk"]
 
     def test_vosk_is_forced_last(self):
         """Vosk в середине — переносится в конец: он последний рубеж."""
@@ -1501,6 +1501,7 @@ class TestProviderChainNormalization:
     def test_garbage_chain_falls_back_to_default(self):
         assert self._normalize(["whisper", "azure"]) == [
             "yandex",
+            "gigaam",
             "minimax",
             "vosk",
         ]
@@ -1583,8 +1584,8 @@ class TestProviderChainWiring:
         assert policies["minimax"].timeout_s == 5.0
         assert policies["minimax"].max_retries == 1
         assert policies["yandex"].timeout_s == 12.0
-        # Vosk офлайновый: повтор мусора даст тот же мусор.
-        assert policies["vosk"].max_retries == 0
+        # На плате повтор той же фразы даёт тот же текст.
+        assert policies["vosk"].max_retries == policies["gigaam"].max_retries == 0
 
 
 class TestRecognizeChainEndToEnd:

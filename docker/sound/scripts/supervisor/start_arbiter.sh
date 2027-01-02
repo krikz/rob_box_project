@@ -1,9 +1,9 @@
 #!/bin/bash
 # Startup script для Avatar Arbiter контейнера (ADR-0051 §2.2, issue #1987)
 #
-# Нода avatar_arbiter — арбитр floor/FSM без LLM: LockManager, ModeManager,
-# агрегатор, сервисы /avatar_arbiter/{acquire_floor,release_floor,
-# set_avatar_mode} и публикация /avatar/state. Арбитраж вынесен из
+# Нода avatar_arbiter — арбитр руля без LLM: LockManager, агрегатор,
+# сервисы /avatar_arbiter/{acquire_floor,release_floor}
+# и публикация /avatar/state. Арбитраж вынесен из
 # supervisor_node (там остались голос + супервизор-агент оператора).
 #
 # Источники истины:

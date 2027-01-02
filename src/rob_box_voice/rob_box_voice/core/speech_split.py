@@ -66,6 +66,9 @@ PAUSE_CHUNKS_MAX: int = 4
 PAUSE_SETTLE_S: float = 0.3
 #: Громкость фразы — та, что звучала в ней хотя бы столько, с: хлопок двери короче слова, и мерой фразы он не станет.
 LOUD_FOR_S: float = 0.5
+#: Короткий ответ — «да», «нет», «стой» — звучит меньше :data:`LOUD_FOR_S`; его громкость — та, что звучала хотя бы
+#: столько, с (:func:`spoken_loudness`). Стук и щелчок ещё короче.
+WORD_FOR_S: float = 0.15
 #: Всплеск VAD тише фразы на столько дБ — фон, а не её продолжение. Робот, 26.12: фраза в метре −3…−20 дБ, речь поодаль
 #: −30…−45 дБ, тишина −66…−76 дБ. Слабые слоги самой фразы внутри :data:`BURST_S` отстают от сильных на 6–8 дБ.
 BACKGROUND_DROP_DB: float = 12.0
@@ -98,6 +101,17 @@ def phrase_loudness(buf: bytes, sample_rate: int) -> Optional[float]:
     """Громкость фразы: громче этого в ней звучало :data:`LOUD_FOR_S`; фраза короче — ``None``."""
     levels, count = _levels(buf, sample_rate), int(LOUD_FOR_S / FRAME_S)
     return float(levels[-count]) if len(levels) >= count else None
+
+
+def spoken_loudness(buf: bytes, sample_rate: int) -> Optional[float]:
+    """Громкость сказанного для паузы сразу за ним. У короткого ответа полсекунды голоса не наберётся, и мера фразы
+    попадала в тишину вокруг него: паузы рядом «не было», и ответ ждал все ``speech_continuation``. На роботе
+    28.12.2026 конец «нет, не надо» встык за вопросом робота ушёл в распознавание через 3 с. Такой меряется по
+    :data:`WORD_FOR_S`."""
+    loud, levels, word = phrase_loudness(buf, sample_rate), _levels(buf, sample_rate), round(WORD_FOR_S / FRAME_S)
+    if len(levels) < word or (loud is not None and loud > float(levels[-word]) - PAUSE_DROP_DB):
+        return loud
+    return float(levels[-word])
 
 
 def _quiet_beside(loud: Optional[float], pause: bytes, sample_rate: int) -> bool:
@@ -296,7 +310,8 @@ def emit_pause_chunk(node: Any, silence_s: float) -> Optional[bytes]:
             return None
         if spoken < node.speech_min_duration * second or running.index >= PAUSE_CHUNKS_MAX:
             return None
-        loud = phrase_loudness(buf[:spoken], node.sample_rate)
+        # Короткое слово меряем по-своему, только пока оно — вся речь: в чужом рассказе каждый кусок — платный запрос
+        loud = (phrase_loudness if running.index else spoken_loudness)(buf[:spoken], node.sample_rate)
         if not _quiet_beside(loud, buf[spoken + int(PAUSE_SETTLE_S * node.sample_rate) * 2:], node.sample_rate):
             return None
         cut = len(buf) - int(PAUSE_KEEP_S * node.sample_rate) * 2

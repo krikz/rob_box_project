@@ -16,7 +16,7 @@ from typing import List
 import pytest
 
 from rob_box_voice.core import early_answer, speech_chunks as sc, speech_split as ss
-from rob_box_voice.core.phrase_end import is_finished
+from rob_box_voice.core.phrase_end import call_in, for_dialog, is_finished, is_reply
 
 WAKE = ["робот", "робокс", "роббокс"]
 SR = 16000
@@ -38,6 +38,10 @@ SR = 16000
         "робот расскажи анекдот про программистов",
         "робот запомни что я люблю зелёный чай без сахара",
         "ну ладно робот выключи музыку",
+        "ну вот мы сидели и решили спросить робокс робокс сколько сейчас времени",
+        "плюс подписки провоцируют людей и меня робот выключи музыку",
+        "робот сколько будет семнадцать на три",
+        "робот раздели двадцать на три",
     ],
 )
 def test_a_whole_request_is_finished(text):
@@ -61,11 +65,63 @@ def test_a_whole_request_is_finished(text):
         "включи музыку",
         "они долго шли домой и тогда робот впервые испытал одиночество а потом все молчали и смотрели в окно",
         "и тогда робот впервые испытал одиночество",
-        "ну вот мы сидели и решили спросить робокс робокс сколько сейчас времени",
+        "планируйте обновление робот игры живут очень долго",
+        "робот сколько будет семнадцать на",
     ],
 )
 def test_a_call_a_torn_request_and_talk_beside_the_robot_wait(text):
     assert not is_finished(text, WAKE)
+
+
+#: Рядом говорили другие, и микрофон склеил их слова с просьбой.
+GLUED = {
+    "плюс подписки провоцируют людей и меня робот выключи музыку": "робот выключи музыку",
+    "в школе уже давно стоит какая то тишина робот который сейчас час": "робот который сейчас час",
+    "тробот который час": "робот который час",
+    "робон сфотографируй меня": "робот сфотографируй меня",
+}
+ABOUT = [
+    "по моему опыту хорошие игры пробивают этот барьер и робот сделает игру доступной по всему миру",
+    "третье планируйте обновление робот игры живут очень долго",
+    "новый робот компании уже в продаже",
+    "наш робот который умеет танцевать вчера застрял",
+    "твой робот опять играет музыку",
+    "вчера рома включи свет",
+    "ночью поезд рокот моря",
+]
+
+
+@pytest.mark.parametrize("text, call", GLUED.items())
+def test_a_call_inside_someones_talk_is_found_by_the_request_after_it(text, call):
+    assert call_in(text, WAKE) == call and is_finished(text, WAKE)
+
+
+@pytest.mark.parametrize("text", ABOUT)
+def test_talk_about_the_robot_is_not_a_call(text):
+    assert call_in(text, WAKE) == "" and for_dialog(text, WAKE) == text
+
+
+def test_the_dialog_gets_a_long_talk_from_the_name_and_a_short_one_as_it_is():
+    """В длинной речи ход имени посреди неё не верит; в короткой узнаёт его сам, и слова перед ним - может быть, часть просьбы."""
+    long = "когда у тебя из одного места доступны разные модели и всё это уже настроено робот который сейчас час"
+    assert for_dialog(long, WAKE) == "робот который сейчас час"
+    assert for_dialog("музыку робот выключи", WAKE) == "музыку робот выключи"
+
+
+# --- «да» и «нет» на вопрос робота ---------------------------------------------------------------------------------
+
+POWER = "Выключиться совсем? Потом меня включит только кнопка питания. Скажи «да» — выключусь."
+
+
+@pytest.mark.parametrize("text", ["да", "нет", "нет не надо", "да давай", "робот да", "давай поехали", "конечно"])
+def test_yes_and_no_to_the_robots_question_need_no_name(text):
+    assert is_reply(text, POWER, WAKE)
+    assert not is_reply(text, "Хорошо, остаюсь.", WAKE), "робот ни о чём не спрашивал"
+
+
+@pytest.mark.parametrize("text", ["", "робот", "да но", "нет поезжай в холл", "это надо", "а что будет потом"])
+def test_other_words_after_the_question_wait_for_the_end(text):
+    assert not is_reply(text, POWER, WAKE)
 
 
 # --- микрофон: кусок на паузе ---------------------------------------------------------------------------------------
@@ -157,6 +213,31 @@ def test_words_after_the_pause_are_the_next_chunk_of_the_same_speech():
     assert [m["index"] for m in marks] == [0, 1, 2] and {m["phrase"] for m in marks} == {marks[0]["id"]}
 
 
+@pytest.mark.parametrize("before", [1.5, 0.1])
+def test_a_short_answer_does_not_wait_for_the_whole_pause(before):
+    """«Да», «нет», «стой» звучат четверть секунды: по мере фразы (полсекунды голоса) паузы рядом с ними не было, и
+    ответ на вопрос робота уходил в распознавание через три секунды (робот, 28.12.2026)."""
+    node = _mic()
+    _hear(node, (before, 40), (0.25, 3000), (1.0, 40))
+    chunk = ss.emit_pause_chunk(node, 1.0)
+    assert chunk is not None and _sent(node) == [chunk]
+    _hear(node, (2.0, 40))
+    ss.finish_phrase(node, 3.0)
+    assert _sent(node) == [chunk] and [m["final"] for m in _marks(node)] == [False, True]
+
+
+def test_a_knock_and_a_word_inside_someones_talk_cost_no_extra_recognition():
+    knock = _mic()
+    _hear(knock, (1.5, 40), (0.1, 9000), (1.0, 40))
+    assert ss.emit_pause_chunk(knock, 1.0) is None, "стук короче слова"
+    talk = _mic()
+    _hear(talk, (1.4, 3000), (1.0, 40))
+    assert ss.emit_pause_chunk(talk, 1.0) is not None
+    ss.emit_running_chunk(talk)
+    _hear(talk, (0.8, 40), (0.25, 3000), (1.0, 40))
+    assert ss.emit_pause_chunk(talk, 1.0) is None, "короткое слово посреди рассказа ждёт его продолжения"
+
+
 def test_a_flickering_vad_or_the_robot_talking_does_not_cut_a_word():
     loud = _mic()
     _hear(loud, (1.4, 3000), (1.0, 2000))
@@ -245,10 +326,37 @@ def test_a_call_waits_for_the_words_after_it():
     node = _Stt()
     node.chunk("c0", 0, "робокс")
     assert node.published == []
+    assert any("просьбы пока нет" in line for line in node.log.lines)
     node.chunk("c1", 1, "включи рок")
     assert node.published == [("робокс включи рок", "c1", "yandex")]
     node.end(2)
     assert len(node.published) == 1
+
+
+def _asked(node: "_Stt", *lines: str) -> "_Stt":
+    node._echo = SimpleNamespace(journal=SimpleNamespace(sounded=lambda s: [SimpleNamespace(text=t) for t in lines]))
+    return node
+
+
+def test_the_answer_to_the_robots_question_goes_on_the_pause():
+    """28.12.2026: «нет, не надо» на «Выключиться совсем?» ждало конца речи ещё 1,6 с."""
+    node = _asked(_Stt(), "Выключаю музыку.", POWER)
+    node.chunk("c0", 0, "нет не надо")
+    assert node.published == [("нет не надо", "c0", "yandex")]
+    node.end(1)
+    assert len(node.published) == 1
+
+
+def test_yes_in_someone_elses_talk_is_not_the_answer():
+    node = _asked(_Stt(), POWER)
+    node.chunk("c0", 0, "мы вчера ездили на дачу")
+    node.chunk("c1", 1, "да")
+    assert node.published == []
+    node.end(2)
+    assert [row[0] for row in node.published] == ["мы вчера ездили на дачу да"]
+    silent = _asked(_Stt())
+    silent.chunk("c0", 0, "да")
+    assert silent.published == [], "робот молчал: ждём конца речи, как раньше"
 
 
 def test_talk_beside_the_robot_comes_whole_at_the_end_with_its_voice():
@@ -284,6 +392,12 @@ def test_talk_beside_the_robot_does_not_go_on_with_the_request(why):
     else:
         node.chunk("c1", 1, words)
     assert [row[0] for row in node.published] == ["робокс который сейчас час"]
+    told = [line for line in node.log.lines if "не добавка" in line]
+    if why == "не следом":
+        assert told == []
+    else:
+        assert len(told) == 1 and f"слов {len(words.split())}, через {node.now - 100.0:.1f} с" in told[0]
+        assert f"40° → {node.deg:.0f}°" in told[0], "угол в журнале: по нему видно, та ли это сторона"
     node.end(3)
     assert [row[0] for row in node.published][1:] == [words], "остальное — само по себе, без зова"
 

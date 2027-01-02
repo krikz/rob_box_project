@@ -45,6 +45,7 @@ jobs:
   python-lint:
     name: Python Code Quality
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -148,6 +149,7 @@ jobs:
   unit-offline-tests:
     name: Offline Unit Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -277,7 +279,8 @@ jobs:
       # по списку настоящий sshd из образа раннера на 127.0.0.1; test_setup_authorized_keys.py — тот же список на
       # новой плате.
       # test_deploy_key.py — ключ, которым выкатка входит на платы (#5400): deploy_key.sh идёт через bash, ключи
-      # делает настоящий ssh-keygen; там же порядок шагов выкатки и то, что входа по паролю в ней нет.
+      # делает настоящий ssh-keygen; там же порядок шагов выкатки и то, что пароля — для входа и для sudo — в ней нет.
+      # test_setup_sudo_rule.py — правило sudo для выкатки на новой плате (#5400).
       # test_setup_sound_udev.py — правило udev платы датчиков на новом Sound Pi ставится из чекаута (#5611).
       # test_deploy_sensor_bridge_step.py — деплой поднимает мост платы датчиков всегда, плату мост ждёт сам (#5611).
       # test_check_rmw_zenoh_set.py — страж набора: одна версия rmw_zenoh во всех образах робота и связанная
@@ -333,6 +336,7 @@ jobs:
             scripts/setup/tests/test_set_katana_address.py \
             scripts/setup/tests/test_setup_needrestart.py \
             scripts/setup/tests/test_setup_authorized_keys.py \
+            scripts/setup/tests/test_setup_sudo_rule.py \
             scripts/setup/tests/test_setup_sound_udev.py \
             scripts/setup/tests/test_setup_memory_cgroup.py \
             scripts/setup/tests/test_setup_chuangong_defaults.py \
@@ -632,6 +636,7 @@ jobs:
   repo-guards:
     name: Repo Guards (lint)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
       pull-requests: read  # сторож свежей работы читает текст PR
@@ -741,6 +746,7 @@ jobs:
   yaml-lint:
     name: YAML/Config Files
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -817,6 +823,7 @@ jobs:
   dockerfile-lint:
     name: Dockerfile Best Practices
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -849,6 +856,7 @@ jobs:
   shellcheck-lint:
     name: Shell Scripts
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -1012,6 +1020,7 @@ jobs:
   lint-summary:
     name: Lint Summary
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     needs: [python-lint, unit-offline-tests, unit-tree-tests, repo-guards, yaml-lint, dockerfile-lint, shellcheck-lint]
     if: always()
     steps:

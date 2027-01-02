@@ -8,6 +8,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CompressedImage
 from nav_msgs.msg import OccupancyGrid
+from rob_box_dialog import knowledge as kn
 from rob_box_dialog.address import is_coordinator_call
 from rob_box_dialog.chats import ASK_KIND, PHOTO_KIND, PROGRESS_KIND, chat_of
 from rob_box_dialog_msgs.msg import DialogOutput, SpeechEvent
@@ -40,6 +41,7 @@ from . import bot_errors, polling_guard
 from .camera_cache import CameraCache
 from .camera_on_demand import OnDemandCameraSubscriptions
 from .command_menu import publish_menu
+from .inbox import hide_secrets
 from .handlers import commands as _cmds
 from .handlers.callbacks import callback_handler
 from .handlers.messages import (
@@ -54,7 +56,7 @@ from .update_routing import register_handlers
 
 # AV-23 (issue #1915, P8): per-chat /radio mode — голосовые из Telegram
 # как рация → /avatar/voice_in. См. radio.py + voice_transcode.py.
-from . import chat_refs, item_photo, observe_video, person_photo, route_ask, song_file
+from . import camera_photo, chat_refs, item_photo, notice, observe_video, person_photo, route_ask, song_file
 from .chat_sender import KIND_BEGIN, KIND_STOP, ChatSender
 from .radio import RadioPublisher
 from .speech_receipts import SpeechReceipts
@@ -123,8 +125,8 @@ def _send_chat_text(node, chat_id: int, text: str, role: str = "", kind: str = "
 
 
 def _tell_owner(node, msg) -> None:
-    """``/battery/notice``: робот сам пишет хозяину - в тот же чат, что и сторож здоровья (``health-alert``)."""
-    _send_chat_text(node, int(os.environ.get("HEALTH_ALERT_CHAT_ID") or 0), msg.data)
+    """``/battery/notice``, ``/hub/notice``, ``/audio/notice``: робот сам пишет хозяину - в чат сторожа здоровья (``health-alert``)."""
+    _send_chat_text(node, camera_photo.owner_chat(), msg.data, kind=notice.KIND)
 
 
 def _begin_chat_turn(node, chat_id: int, text: str, ref: str) -> None:
@@ -143,7 +145,7 @@ def _on_speech_event(receipts, send, msg) -> None:
 
 def _on_dialog_output(send, msg) -> None:
     """``/dialog/output`` (v2): ответ телеграм-агента своему чату (ADR-0150 §9.2, PR-12a); чужой канал — мимо."""
-    chat_id = chat_of(msg.channel_ref)
+    chat_id = camera_photo.chat_for(msg.channel_ref)
     if msg.agent != "telegram" or chat_id is None:
         return
     role, kind = str(getattr(msg, "role", "") or ""), str(getattr(msg, "kind", "") or "")
@@ -185,13 +187,18 @@ def _sender_of(app, sender, last_incoming=None):
     return ChatSender(app.bot) if last_incoming is None else ChatSender(app.bot, last_incoming=last_incoming)
 
 
+#: Виды, которым кроме чата и текста ничего не нужно: песня по просьбе из чата (#5542); робот пишет сам, о звуке - с кнопкой (#7608).
+_SENT_AS_IS = {song_file.SONG_KIND: song_file, notice.KIND: notice}
+
+
 async def _dispatch(
     sender, chat_id: int, text: str, role: str, kind: str, fetch=None, ref: str = "", clip_fetch=None, asks=None,
-    item_fetch=None,
+    photos=None,
 ) -> None:
     """Начало, конец и остановка хода и подпись шага - в индикатор процесса, остальное - ответ в чат с оформлением.
     Фраза «остановил» (``kind=stopped``) - обычная реплика. ``asks`` - вопросы о маршруте (:mod:`.route_ask`):
-    новая реплика человека и «стоп» снимают их кнопки."""
+    новая реплика человека и «стоп» снимают их кнопки. ``photos`` - кто пришлёт снимок этого вида (``knowledge.PHOTO_KINDS``);
+    остальные - владелец лиц (``fetch``)."""
     asks = asks or route_ask.RouteAsks()
     if kind == KIND_BEGIN:
         sender.begin(chat_id, ref) if ref else sender.begin(chat_id)
@@ -203,14 +210,14 @@ async def _dispatch(
         await sender.turn_ended(chat_id, ref)
     elif kind == PROGRESS_KIND:
         sender.set_progress(chat_id, text)
-    elif kind == PHOTO_KIND and item_photo.is_item(text):  # #4369: снимок предмета - байты у слоя карты на Main
-        await item_photo.deliver(sender, chat_id, text, item_fetch)
+    elif kind == PHOTO_KIND and item_photo.kind_of(text) in (photos or {}):
+        await photos[item_photo.kind_of(text)](sender, chat_id, text)
     elif kind == PHOTO_KIND:
         await sender.send_person_photo(chat_id, text, fetch)
     elif kind == observe_video.VIDEO_KIND:  # #6158: ролик наблюдения - байты у узла наблюдения на Vision
         await observe_video.deliver(sender, chat_id, text, clip_fetch)
-    elif kind == song_file.SONG_KIND:  # #5542: песня, которую робот спел по просьбе из чата
-        await song_file.deliver(sender, chat_id, text)
+    elif kind in _SENT_AS_IS:
+        await _SENT_AS_IS[kind].deliver(sender, chat_id, text)
     elif kind == ASK_KIND:  # #3868: маршрут из чата - вопросом с кнопками
         await route_ask.deliver(sender, asks, chat_id, text, role, ref)
     elif ref:
@@ -271,6 +278,11 @@ class TelegramNode(Node):
         self.move_duration = float(p("move_duration").value)
         self.camera_cache = CameraCache(ttl=p("camera_cache_ttl").value)
         self.latest_map_grid = self._telegram_app = None
+        #: Точки маршрута активной карты (JSON темы ``/navigation/waypoints``): их номера бот ставит
+        #: на карте («покажи карту»).
+        self.latest_waypoints = None
+        #: Мебель и надписи активной карты (JSON темы ``/map_layer/items``): бот ставит их на ту же картинку.
+        self.latest_map_layer = None
         # Issue #1195 — echo path (LLM replies back into the chat).
         # ``_telegram_loop`` is the asyncio loop owned by the telegram
         # thread; ``_response_queue`` is consumed by ``_chat_echo_worker``
@@ -299,6 +311,8 @@ class TelegramNode(Node):
         self.create_subscription(
             OccupancyGrid, "/rtabmap/grid_prob_map", self._on_map, _TL, callback_group=g
         )
+        self.create_subscription(String, "/navigation/waypoints", self._on_waypoints, _TL, callback_group=g)
+        self.create_subscription(String, camera_photo.LAYER_TOPIC, self._on_map_layer, _TL, callback_group=g)
         # ADR-0150 PR-2: тот же типизированный топик, что у stt_node; источник
         # (telegram/operator) и chat_id - поля, а не префикс "[TG:id]" в тексте.
         self._stt_pub = self.create_publisher(UtteranceMsg, "/voice/stt/utterance", _RE)
@@ -327,9 +341,10 @@ class TelegramNode(Node):
         )
         # Issue #1195 / PR-12a (#3706) — ответ телеграм-агента идёт в чат очередью (``_chat_echo_worker``).
         self._output_sub = _subscribe_replies(self, g)
-        self.create_subscription(
-            String, "/battery/notice", functools.partial(_tell_owner, self), _RE, callback_group=g
-        )
+        tell_owner = functools.partial(_tell_owner, self)
+        self.create_subscription(String, "/battery/notice", tell_owner, _RE, callback_group=g)  # батарея садится
+        self.create_subscription(String, "/hub/notice", tell_owner, _RE, callback_group=g)  # вода, газ, жар, кулер
+        self.create_subscription(String, "/audio/notice", tell_owner, _RE, callback_group=g)  # пищит, разбилось, льётся вода
         # Кнопки движения: в лестнице twist_mux это 50 (ADR-0081). Кто рулит выше, говорит self.wheel.
         self.cmd_vel_pub = self.create_publisher(Twist, "/cmd_vel_web", _RE)
         self.wheel = WheelLocks(self, Bool, _RE, callback_group=g)
@@ -394,6 +409,12 @@ class TelegramNode(Node):
     def _on_map(self, m):
         self.latest_map_grid = m
 
+    def _on_waypoints(self, m):
+        self.latest_waypoints = m.data
+
+    def _on_map_layer(self, m):
+        self.latest_map_layer = m.data
+
     def request_chat_stop(self, chat_id: int) -> None:
         """Человек нажал «стоп» (#4243): индикатор хода снять, хост диалога попросить отменить ход этого чата.
         Останавливать ли что-то на самом деле, решает хост: он же присылает фразу «остановил»."""
@@ -406,6 +427,7 @@ class TelegramNode(Node):
     def forward_to_stt(self, text: str, chat_id: int, message_id: Optional[int] = None) -> None:
         if not text:
             return
+        text = hide_secrets(text)  # дальше — журналы трёх контейнеров, модель и память
         # Issue #1195 — источник реплики: source=telegram + chat_id. По ним dialog_node (PR-12a #3706) отдаёт её
         # телеграм-агенту этого чата, и ответ приходит в чат. chat_id обязателен: реплику без чата диалог считает
         # сказанной роботу вслух, и ответ звучит в комнате (так отвечали кнопки меню).
@@ -432,6 +454,7 @@ class TelegramNode(Node):
         """
         if not text or not text.strip():
             return None
+        text = hide_secrets(text)
         try:
             payload = build_command(
                 source="telegram",
@@ -581,7 +604,11 @@ class TelegramNode(Node):
                         ref,
                         clip_fetch=observe_video.ros_fetch(self),
                         asks=self.route_asks,
-                        item_fetch=item_photo.ros_fetch(self),
+                        photos={
+                            # #4369: снимок предмета - байты у слоя карты на Main; «пришли фото» - кадр этой ноды
+                            kn.ITEM_PHOTO_KIND: functools.partial(item_photo.deliver, fetch=item_photo.ros_fetch(self)),
+                            kn.CAMERA_PHOTO_KIND: functools.partial(camera_photo.deliver, node=self),
+                        },
                     )
                 except Exception as exc:  # noqa: BLE001
                     self.get_logger().warning(f"Failed to echo LLM reply to chat {chat_id}: {exc!r}")

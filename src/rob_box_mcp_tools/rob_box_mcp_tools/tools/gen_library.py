@@ -53,6 +53,7 @@ from ..engine.gen.last_generated import topic_stems
 from ..engine.gen.library import GeneratedMusicLibrary
 from ..engine.gen.library_play import play_library_track
 from ..engine.gen.song_post import FILE_LOST, NO_CHAT, NO_FILE, NO_TRACK, SongPost
+from .confirm_question import DeleteConfirmation
 
 #: Действия, которым нужен ``track_id`` (rate берёт играющий / последний, если id не назван).
 _NEEDS_TRACK = ("info", "play", "update", "delete")
@@ -78,11 +79,6 @@ NEEDS_CONFIRMATION = "needs_confirmation"
 REFUSAL_REASONS: Tuple[str, ...] = (UNKNOWN_TRACK, NEEDS_CONFIRMATION, NO_CHAT, NO_FILE, NO_TRACK, FILE_LOST)
 #: Сколько названных id помнит окно: до 100 строк на вызов ``list`` / ``search``, последние вызовы разговора.
 NAMED_WINDOW_MAX = 200
-#: Вопрос «удалить?» ждёт ответа человека не дольше этого (с, по часам тула); дальше спрашиваем заново.
-CONFIRM_TTL_S = 120.0
-#: Подтверждение в ту же секунду, что и вопрос, - не ответ человека (робот ещё говорит вопрос, человек отвечает, речь
-#: распознаётся): так выглядит цепочка «удали, удали с confirm» одной командой модели. Раньше этого срока - снова вопрос.
-CONFIRM_MIN_WAIT_S = 2.0
 
 
 class NamedTracks:
@@ -117,34 +113,6 @@ class NamedTracks:
             if named:
                 self._ids.move_to_end(key)
             return named
-
-
-class DeleteConfirmation:
-    """Удаление трека в два вызова: вопрос - слово человека - подтверждённый вызов (#4025).
-
-    Тул не слышит человека, но не даёт модели удалить трек одним вызовом: ``confirm=true`` засчитывается, только если
-    этот же тул для этого же трека уже задал вопрос (:meth:`settle` вернул ``False``) не раньше ``CONFIRM_MIN_WAIT_S``
-    и не позже ``CONFIRM_TTL_S`` назад. Подтверждение без вопроса, на другой трек, просроченное или слишком раннее -
-    снова вопрос (слишком раннее срок вопроса не продлевает). Вопрос расходуется подтверждением.
-    """
-
-    def __init__(self, clock: Callable[[], float]) -> None:
-        self._clock = clock
-        self._asked: Optional[Tuple[str, float]] = None
-        self._lock = threading.Lock()
-
-    def settle(self, track_id: str, confirm: bool) -> bool:
-        """``True`` - удалять; ``False`` - человека надо спросить (вопрос зафиксирован)."""
-        now = self._clock()
-        with self._lock:
-            asked_id, asked_at = self._asked or ("", 0.0)
-            waited = now - asked_at if asked_id == track_id else None
-            if confirm and waited is not None and CONFIRM_MIN_WAIT_S <= waited <= CONFIRM_TTL_S:
-                self._asked = None
-                return True
-            if not (confirm and waited is not None and waited < CONFIRM_MIN_WAIT_S):
-                self._asked = (track_id, now)
-            return False
 
 
 class MusicLibraryTool(MCPTool):

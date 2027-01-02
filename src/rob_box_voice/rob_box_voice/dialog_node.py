@@ -10,9 +10,11 @@ Executor → respond``, :class:`rob_box_dialog.turn.TurnEngine`); транспо
   ``/voice/music/event`` (снимок плеера, подложка выступления), ``/voice/providers/state`` (доска провайдеров),
   ``/dialog/interrupt_request`` (ясный стоп рвёт речь эпохи и ход в полёте), ``/dialog/chat/stop`` (кнопка чата) и
   ``/dialog/intent`` (движение остановили не отсюда) — ``core.chat_stop``; сервис ``/dialog/control``
-  (hold/resume/reset), ``/vision/hailo/events`` (встреча лицом и ``FaceSightings``, ``core.dialog_v2_parity``, #3912);
+  (hold/resume/reset), ``/vision/hailo/events`` (встреча лицом и ``FaceSightings``, ``core.dialog_v2_parity``, #3912),
+  ``/dialog/later`` и ``/dialog/later/list`` (дела на потом: чей срок подошёл и что запланировано, ADR-0182);
 * публикации: latched ``/dialog/session``, ``/dialog/turn_event`` и рефлексы, ``/dialog/intent``, ``/dialog/plan_event``
-  (через ``plan_host``), речь — ``speech_client``; ``ActionRequest`` не публикуется (подписчика нет, см. ports);
+  (через ``plan_host``), ``/dialog/met`` (кто рядом - делам до встречи, ``core.meet_feed``), речь — ``speech_client``;
+  ``ActionRequest`` не публикуется (подписчика нет, см. ports);
 * latched ``/voice/llm_status`` и ``/voice/wake_words`` (экран ТАРС, #3912);
 * таймеры: стартовая фраза (один раз), TTL кадров сцен (1 с), переиздание состояния LLM-провайдеров (2 с);
   дедлайн хода — в ``turn.py``.
@@ -51,10 +53,11 @@ import logging
 import threading
 import time
 import uuid
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import rclpy
+from geometry_msgs.msg import PoseWithCovarianceStamped
 from rob_box_mcp_tools.ros_exit import shutdown_rclpy
 from rcl_interfaces.msg import SetParametersResult
 from rclpy.node import Node
@@ -70,6 +73,7 @@ from rob_box_dialog import face_group
 from rob_box_dialog import knowledge as kn
 from rob_box_dialog import stop_talk
 from rob_box_dialog.address import (
+    ASK_REPLY,
     BARE_WAKE,
     HELD,
     Addressed,
@@ -85,6 +89,7 @@ from rob_box_dialog.chats import PROGRESS_KIND, ChatPorts, ChatTurns, channel_re
 from rob_box_dialog.e2e_events import open_events
 from rob_box_dialog.execute import transport_timeouts
 from rob_box_dialog.interrupt import TurnsInFlight, on_interrupt
+from rob_box_dialog.later import heard as later_due
 from rob_box_dialog.memory import profiled_person
 from rob_box_dialog.music_state import MusicStateMemory, music_ref
 from rob_box_dialog.pickup_parties import rights_speaker
@@ -94,17 +99,21 @@ from rob_box_dialog.scenes import HOLD, RESET, RESUME, SceneDirector, apply_cont
 from rob_box_dialog.session import SceneFrame, Session
 from rob_box_dialog.shift_log import ShiftLog
 from rob_box_dialog.speaker_adapter import confident_name, named_self, speaker_ref
-from rob_box_dialog.turn import TurnEngine, host_sections, note_late, say_late
+from rob_box_dialog.turn import TurnEngine, host_sections, name_answered, note_late, say_late
 from rob_box_dialog.turn_log import TurnLog
 from rob_box_dialog.voice_warmth import WarmVoices
+from rob_box_dialog.way_back import WayBack
 from rob_box_dialog.window_reset import REASON_E2E_OFF, REASON_E2E_ON, reset_if_idle
 from rob_box_dialog_host.dialog_v2_ports import CallCounter, V2Ports, assemble_llm
+from rob_box_dialog_host.later_registry import LaterRegistry
+from rob_box_dialog_host.later_turns import LaterTurns
 from rob_box_dialog_host.map_item_registry import MapItemRegistry
 from rob_box_dialog_host.music_player_state import MUSIC_EVENT_TOPIC, MUSIC_STATE_TOPIC, parse_music_state
-from rob_box_dialog_host.now_section import now_section
+from rob_box_dialog_host.now_section import now_section, robot_zone
 from rob_box_dialog_host.speaker_memory import SpeakerMemory
 from rob_box_dialog_host.tts_voice_registry import robot_default_voice
 from rob_box_dialog_host.people_registry import PeopleRegistry
+from rob_box_dialog_host.robot_pose import RobotPose
 from rob_box_dialog_host.trip_confirm_store import TripConfirmStore
 from rob_box_dialog_host.trip_left import TripLeft
 from rob_box_dialog_host.waypoint_registry import WaypointRegistry
@@ -130,14 +139,14 @@ from rob_box_voice.observability import is_metrics_enabled, start_metrics_server
 from . import robot_profile
 from .core import chat_reply
 from .core import dialog_v2_parity as parity
-from .core import early_answer, echo_window, greeting_window, identity_question, mind_feed, plan_host, task_board
+from .core import early_answer, echo_window, greeting_window, identity_question, meet_feed, mind_feed, plan_host, task_board
 from .core import registry_feeds
 from .core.backlog_voice import note_backlog_voice
 from .core.chat_stop import TurnSteps, interrupt_chat, on_chat_stop, on_motion_stop
 from .core.dialog_metrics import llm_metrics, record_interrupt
 from .core.provider_reporter import ProviderStateReporter, on_provider_states, reporter_context
 from .core.turn_context import tts_voices
-from .core.utterance_speaker import UtteranceSpeakerRegistry
+from .core.utterance_speaker import UtteranceSpeakerRegistry, settle_speaker
 
 #: ``DialogControl.Request.ACTION_*`` -> действие :func:`rob_box_dialog.scenes.apply_control`.
 _CONTROL_ACTIONS = {
@@ -325,15 +334,16 @@ async def in_tool_turn(context: Mapping[str, Any], work: Awaitable[Any]) -> Any:
 
 
 def voice_turn_context(
-    speakers: Any, uid: str, text: str, wake_words: Optional[Sequence[str]] = None
+    speakers: Any, uid: str, text: str, wake_words: Optional[Sequence[str]] = None, named: str = ""
 ) -> Dict[str, Any]:
     """Контекст хода голосом для MCP-тулов (``tool_turn_context``): реплика и её id, а для гейта ``register_speaker``
     (#2925, ADR-0127 §8) - как человек назвал себя в реплике (``self_intro_name``, код по её словам) и кем голос ЭТОЙ
     реплики уверенно узнан (``known_speaker_name``, из реестра биометрии по ``utterance_id``, читается при вызове тула:
     биометрия приходит, пока идёт LLM). Без этого гейт в v2 молчал и «запомни, что Саша любит чай» голосом Нины
-    переименовывало бы живой профиль (#4054). Ход чата Telegram ключей гейта не получает: диктора-голоса у него нет."""
+    переименовывало бы живой профиль (#4054). Ход чата Telegram ключей гейта не получает: диктора-голоса у него нет.
+    ``named`` - имя в ответ на «Как тебя зовут?» дел на потом: голое «Саша» - тоже представление (ADR-0182)."""
     context: Dict[str, Any] = {"utterance_id": uid or None, "heard_text": text}
-    intro = named_self(text, wake_words=wake_words)
+    intro = named_self(text, wake_words=wake_words) or named
     if intro:
         context["self_intro_name"] = intro
     if uid:
@@ -510,8 +520,11 @@ def build_chats(
             log=log,
             epoch=lambda: session.snapshot.epoch,
             on_ask=llm_metrics(llm),
+            waypoints=node._waypoints.names,  # точки карты и место старта - те же, что у голоса (ADR-0165 §9.7)
             map_items=node._map_items.names,  # «покажи Барсика» (#4369)
             trip_confirm=node._trip_confirm,  # режим один у голоса и чатов (ADR-0165 §9.3)
+            way_back=node._way_back,
+            planned=functools.partial(node._later_plan.planned, channel_ref(chat_id)),  # свои напоминания (ADR-0182)
         )
         ports = ChatPorts(base, chat_id, send, log, hold, robot, progress)
         chats.adopt(base.executor, chat_id)  # по чату - чьи озвучки снимает его стоп (#3868)
@@ -522,7 +535,7 @@ def build_chats(
             log=_RosLog(node.get_logger()),  # потолок хода (В31)
             sing=sing,
             voices=voices,
-            sections=lambda _snap, _text: now_section(),
+            sections=lambda _snap, text: now_section(text),
         )
         base.on_late = functools.partial(late_outcome, engine, ports.late)
         base.on_quiet = functools.partial(late_outcome, engine, no_words)  # итог без слов - журналу чата (#5824)
@@ -581,6 +594,32 @@ async def chat_turn(node: Any, chat_id: int, decision: Addressed, ref: str, end:
             return await node._chats.run(chat_id, decision)
     finally:
         end.finish()
+
+
+async def later_turn(node: Any, addressed: Addressed) -> None:
+    """Ход Личности по делу, чей срок подошёл (ADR-0182): «стоп» рвёт его, как ход реплики (``TurnsInFlight``)."""
+    turn = asyncio.run_coroutine_threadsafe(node._turn(addressed), node._loop)
+    await asyncio.wrap_future(node._turns.add(turn))
+
+
+async def later_chat_turn(node: Any, chat_id: int, addressed: Addressed) -> None:
+    """То же для дела, о котором просили из чата: ход этого чата. Сообщения человека у него нет, а конец есть - по нему в чате
+    гаснет индикатор; кнопка «стоп» его отменяет."""
+    end = chat_turn_end(node, chat_id, "")
+    turn = asyncio.run_coroutine_threadsafe(chat_turn(node, chat_id, addressed, "", end), node._loop)
+    turn.add_done_callback(end.on_done)
+    await asyncio.wrap_future(node._chat_turns.add(chat_id, "", turn))
+
+
+def on_later(node: Any, msg: Any) -> None:
+    """``/dialog/later``: подошёл срок дела на потом - таймер, напоминание, «через пять минут поезжай в столовую» (ADR-0182).
+    Тулы его хода видят слова просьбы и чат, из которого её дали, - как у реплики."""
+    due = later_due(msg.data)
+    if due is None:
+        node.get_logger().warning(f"⏰ [later] дело не разобрано: {str(msg.data)[:120]!r}")
+        return
+    context = {"heard_text": due.text, **({"chat": due.chat} if due.chat else {}), **recited_context(node)}
+    asyncio.run_coroutine_threadsafe(in_tool_turn(context, node._later.work(due)), node._loop)
 
 
 class DialogNode(Node):
@@ -669,7 +708,15 @@ class DialogNode(Node):
         self.create_subscription(String, registry_feeds.MAP_ITEMS_TOPIC, registry_feeds.feeder(self._map_items),
                                  registry_feeds.latched_qos())
         self._trip_left = TripLeft()  # остаток пути поездки: «далеко ещё?», слова по дороге (ADR-0165 §9.5)
-        self.create_subscription(String, registry_feeds.TRIP_LEFT_TOPIC, registry_feeds.feeder(self._trip_left), 1)
+        self.create_subscription(String, registry_feeds.TRIP_LEFT_TOPIC, registry_feeds.feeder(self._trip_left), 5)
+        # откуда послали: «съезди в холл и вернись сюда», «вернись обратно» (ADR-0165 §9.7) - одно у голоса и чатов
+        pose = RobotPose()
+        self.create_subscription(PoseWithCovarianceStamped, registry_feeds.POSE_TOPIC,
+                                 registry_feeds.pose_feeder(pose), 1)
+        self._way_back = WayBack(pose.spot, self._waypoints.map_name, lambda: self._trip_left.meters() is not None)
+        self._later_plan = LaterRegistry(robot_zone())  # что запланировано: «отмени», «сколько осталось?» (ADR-0182)
+        self.create_subscription(String, registry_feeds.LATER_PLAN_TOPIC, registry_feeds.feeder(self._later_plan),
+                                 registry_feeds.latched_qos())
         self._ports = V2Ports(
             self,
             llm,
@@ -684,7 +731,10 @@ class DialogNode(Node):
             people=self._people.names,
             map_items=self._map_items.names,
             trip_left=self._trip_left.meters,
+            trip_starts=lambda: self._trip_left.starts,
             trip_confirm=self._trip_confirm,
+            way_back=self._way_back,
+            planned=self._later_plan.planned,
         )
         self._sound_answer = wire_sound_answer(self)
         self._reporter = ProviderStateReporter(
@@ -715,6 +765,10 @@ class DialogNode(Node):
             late_outcome, self._engine, functools.partial(say_late, self._engine)
         )  # поздний итог (#3960)
         self._ports.on_quiet = functools.partial(late_outcome, self._engine, no_words)  # он же без слов (#5824)
+        self._later = LaterTurns(lambda: self._engine, functools.partial(later_turn, self),
+                                 SimpleNamespace(run=functools.partial(later_chat_turn, self)), self.get_logger().info,
+                                 moving=lambda: self._trip_left.meters() is not None)
+        self._meets = meet_feed.watch(self)  # кого видит и слышит - делам «когда придёт Маша…» (ADR-0182)
         self._subscribe()
         # Паритет с v1 (#3912): статус LLM/вейков для ТАРС, приветствие по встрече лицом, стартовая фраза.
         self._tars_status_feeds = parity.start_v2_status_feeds(self, String)
@@ -755,6 +809,7 @@ class DialogNode(Node):
         # Кнопка «стоп» чата (#4243); стоп движения от кого угодно гасит вереницы всех разговоров (#3868).
         self.create_subscription(String, chat_reply.STOP_TOPIC, functools.partial(on_chat_stop, self), 10)
         self.create_subscription(IntentMsg, "/dialog/intent", functools.partial(on_motion_stop, self), 10)
+        self.create_subscription(String, registry_feeds.LATER_TOPIC, functools.partial(on_later, self), 10)
 
     # -- вход ---------------------------------------------------------------------------------------------------
 
@@ -770,11 +825,13 @@ class DialogNode(Node):
         heard = heard_from(msg, now=now, person_ref=person_ref_from(self._speakers, uid), faces=self._faces)
         snap = self._session.snapshot
         decision = decide_in_session(heard, self._backlog, self._wake, snap, greeting=greeting_window.window(self))
+        decision = meet_feed.by_word(self, decision, heard)  # «когда я скажу „вечеринка“, включи музыку» (ADR-0182)
         if isinstance(decision, NotAddressed) and decision.reason == HELD:
             self.get_logger().info("[hold] оператор держит личность — реплика не слушается")
             return
         if isinstance(decision, NotAddressed):
             greeting_window.not_a_reply(self, heard)  # окно после приветствия открыто, а фраза не ответ (#3776)
+            meet_feed.overheard(self, heard)  # «спасибо» на напоминание: повторять его не нужно (ADR-0182)
             self._backlog.add(heard)
             self._mind.heard(heard.text, decision.reason)  # #5895: услышано, но не роботу
             voice = self._speakers.peek(uid) if uid else None
@@ -784,16 +841,19 @@ class DialogNode(Node):
                 f"[backlog] accumulated reason={decision.reason} entries=" f"{self._backlog.background_phrases(now)}"
             )
             return
+        self._later.heard(reply=decision.source == ASK_REPLY)
+        meet_feed.on_reply(self, decision)  # что ответил тот, кого просили спросить (ADR-0182)
         greeting = greeting_window.take_reply(self, decision.source, heard)
         self._interrupt(decision.text, uid, "utterance")
-        context = voice_turn_context(self._speakers, uid, decision.text, self._wake)
+        named = name_answered(self._engine, decision.source, decision.text)
+        context = voice_turn_context(self._speakers, uid, decision.text, self._wake, named)
         turn = in_tool_turn({**context, **recited_context(self)}, self._turn(decision, greeting, snap.epoch))
         self.last_turn = self._turns.add(asyncio.run_coroutine_threadsafe(turn, self._loop), uid)
 
     def _on_chat(self, chat_id: int, text: str, now: float, ref: str = "") -> None:
         """Реплика чата — ход телеграм-агента этого чата (не Личности); «Клод …» — никому (координатору).
         ``ref`` — ссылка на сообщение человека (``Utterance.utterance_id`` реплики из чата, #4243)."""
-        decision = self._chats.decide(chat_id, text, now)
+        decision = meet_feed.by_word(self, self._chats.decide(chat_id, text, now), chat=channel_ref(chat_id))
         if isinstance(decision, Addressed):
             interrupt_chat(self, chat_id, decision.text)
             end = chat_turn_end(self, chat_id, ref)
@@ -826,6 +886,7 @@ class DialogNode(Node):
         if enabled:
             self._speaker_memory.reset_e2e()
         self._warm.reset()  # беседа с голосами без имени — заново, как окно диалога
+        self._later.forget()  # просьба другого режима, что ждёт свободного робота, не исполнится (ADR-0182)
         self._loop.call_soon_threadsafe(self._engine.reset_window, REASON_E2E_ON if enabled else REASON_E2E_OFF)
         return True
 
@@ -847,6 +908,7 @@ class DialogNode(Node):
     async def _note_speaker(self, decision: Addressed) -> None:
         """Начало хода: профиль подтверждённого собеседника ведёт код, раздел ``speaker_memory`` - в снимок (#3919).
         Подхват бэклога - профиль автора фразы, а не того, кто сказал «Робот» (``pickup_parties``, 05.11)."""
+        await settle_speaker(self._speakers, self._session, decision.utterance_id, self.get_logger())
         speaker = rights_speaker(decision, self._session.snapshot.speaker)
         counts = decision.source != BARE_WAKE and bool(decision.text.strip())  # пустой ход - не диалог (как у v1)
         section = await self._speaker_memory.section(speaker) if counts else None
@@ -862,6 +924,7 @@ class DialogNode(Node):
             self._speakers.submit(msg.utterance_id, data)
             note_backlog_voice(self, msg.utterance_id, data)  # фраза в бэклоге: кто сказал её (#3767, #3892)
             self._warm.note(data)  # сколько реплик у голоса без имени (voice_warmth)
+            self._meets.voice(confident_name(data) or "")
         self._session.set_speaker(speaker_ref(data, now=time.time(), prev=self._session.snapshot.speaker))
 
     def _on_speech_event(self, msg: Any) -> None:
@@ -921,6 +984,9 @@ class DialogNode(Node):
             self, agent=kn.AGENTS[0], epoch=snap.epoch, reason=f"interrupt:{uid or '-'}", boundary=stop.speech_boundary
         )
         self._stop_sound_answer()
+        if stop.stop_motion and via == "interrupt_request":
+            # Колёса - сразу: свой stop_motion ход стопа пошлёт, когда придёт вся фраза от облака, а это до пяти секунд
+            self._ports.intent("", snap.epoch, "stop_motion")
         cancelled = self._turns.cancel(keep_key=uid)
         record_interrupt()
         self.get_logger().info(
@@ -965,7 +1031,7 @@ class DialogNode(Node):
         #4370) и род речи робота по нему (``speech_gender``) — данные, не правила; журнал смены — на вопрос о ней
         (``shift_log.shift_asked``, #4076): самого собеседника он кличкой не зовёт (ADR-0164 §4.1)."""
         return {
-            **now_section(),
+            **now_section(text),
             **host_sections(snap, self._music, reporter_context(self._reporter), self._turn_memory),
             "tts_context": plan_host.tts_context(self),
             "speech_gender": plan_host.speech_gender(self),

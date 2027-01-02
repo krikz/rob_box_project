@@ -193,7 +193,6 @@ describe("sim encoders ↔ real client decoders", () => {
 
   it("STATE_UPDATE round-trips through parseSupervisorState", () => {
     const bytes = encodeSupervisorState({
-      mode: "avatar_present",
       teleopHolder: "sim-abc",
       voiceHolder: null,
       sinceMs: 1000,
@@ -202,7 +201,6 @@ describe("sim encoders ↔ real client decoders", () => {
     });
     const st = parseSupervisorState(decodeMsgpackMap(bytes));
     expect(st).toEqual({
-      mode: "avatar_present",
       teleopFloor: { clientId: "sim-abc", sinceMs: 1000 },
       voiceFloor: { clientId: null, sinceMs: 0 },
       updatedMs: 1000,

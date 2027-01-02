@@ -41,7 +41,6 @@ def _sync_step(role: str) -> tuple[int, str]:
 def test_every_board_gets_its_host_files_synced_with_apply(role: str) -> None:
     _, body = _sync_step(role)
     assert f"{SCRIPT} --role {role} --apply" in body, "без --apply скрипт только показывает расхождения"
-    assert "SUDO_PASSWORD=" in body, "ssh без TTY: пароль sudo скрипт берёт из переменной"
 
 
 @pytest.mark.parametrize("role", sorted(ROLES))

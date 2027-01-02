@@ -39,6 +39,7 @@ jobs:
   validate-compose:
     name: Validate ${{ matrix.title }} Docker Compose
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -159,6 +160,7 @@ jobs:
   validate-structure:
     name: Validate Project Structure
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -228,6 +230,7 @@ jobs:
   summary:
     name: Validation Summary
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     needs: [validate-compose, validate-structure]
     if: always()
     steps:

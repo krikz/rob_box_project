@@ -7,7 +7,7 @@ acquire/release — это зона LockManager. Этот модуль — read-
 Покрывает:
 - начальное состояние (пустое);
 - update snapshot-а из /avatar/state;
-- read-only свойства holder / voice_holder / avatar_mode;
+- read-only свойства holder / voice_holder;
 - is_held_by / held_by_other — основной gate для teleop_twist;
 - reset — очистка кэша при shutdown.
 """
@@ -38,7 +38,6 @@ def test_initial_state_is_empty():
     cache = AvatarStateFloorCache()
     assert cache.holder is None
     assert cache.voice_holder is None
-    assert cache.avatar_mode == "off"
     assert cache.is_held_by("anyone") is False
     assert cache.is_held_by(None) is False
     assert cache.held_by_other("anyone") is False
@@ -46,7 +45,7 @@ def test_initial_state_is_empty():
 
 def test_update_holder():
     cache = AvatarStateFloorCache()
-    cache.update(AvatarFloorSnapshot(teleop_holder="questA", avatar_mode="avatar_present"))
+    cache.update(AvatarFloorSnapshot(teleop_holder="questA"))
     assert cache.holder == "questA"
     assert cache.is_held_by("questA") is True
     assert cache.is_held_by("questB") is False
@@ -74,12 +73,10 @@ def test_update_voice_holder_independent():
         AvatarFloorSnapshot(
             teleop_holder="questA",
             voice_holder="telegram",
-            avatar_mode="mixed",
         )
     )
     assert cache.holder == "questA"
     assert cache.voice_holder == "telegram"
-    assert cache.avatar_mode == "mixed"
 
 
 def test_held_by_other_when_free_returns_false():
@@ -106,13 +103,11 @@ def test_initial_snapshot_constructor():
     snap = AvatarFloorSnapshot(
         teleop_holder="questA",
         voice_holder="telegram",
-        avatar_mode="mixed",
         schema_version=2,
     )
     cache = AvatarStateFloorCache(initial_snapshot=snap)
     assert cache.holder == "questA"
     assert cache.voice_holder == "telegram"
-    assert cache.avatar_mode == "mixed"
 
 
 def test_reset_clears_snapshot():

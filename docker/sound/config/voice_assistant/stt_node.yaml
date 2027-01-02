@@ -23,13 +23,15 @@ stt_node:
     # живой Yandex на 30–120 с. До ~7,8 с срок прежний, 15 с — 8,25 с.
     yandex_timeout_per_audio_s: 0.45
     yandex_timeout_margin_s: 1.5
-    # #6702: порядок проходов Yandex по готовой фразе; второй — только при пустом первом. FULL_DATA разбирает запись
+    # #6702: порядок проходов Yandex по готовой фразе; второй — только при пустом первом и пока идёт разговор: 30 с
+    # после слов робота или зова по имени (core/yandex_phases.py). FULL_DATA разбирает запись
     # целиком и отвечает за 0,45 с (90 % — до 0,6), REAL_TIME — за 2,25 с (до 3,25). Замер 24.12.2026 на Sound Pi,
     # 180 записей: ошибок по словам 12,8 % против 13,0 %. Partial и speaker_tag (диагностика) даёт только REAL_TIME;
     # перебиванию хватает готового текста: в 3 случаях из 4 он раньше первого partial, иначе позже примерно на 0,1 с.
     # Откат — поменять местами.
     yandex_phase_order: [FULL_DATA, REAL_TIME]
-    yandex_max_retries: 1
+    # Второй раз ту же фразу облаку не отдаём: следующее в цепочке — своё распознавание (own_stt ниже).
+    yandex_max_retries: 0
     retry_backoff_s: 1.0
     min_text_chars: 3
     # Пустой ответ провайдера (речи не услышал) - не отказ: фолбек на нём не зовём. Сутки 17-18.12.2026: 185 фраз
@@ -38,18 +40,18 @@ stt_node:
     # (stt_fallback._heard_nothing).
     stt_fallback_on_empty: false
     # ===== Цепочка STT-провайдеров (issue #2365 Phase 2, ADR-0124) =====
-    # Порядок = приоритет. Vosk принудительно последний: он единственный
-    # работает офлайн и без денег на счету — это последний рубеж.
+    # Порядок = приоритет. gigaam — своё распознавание на плате (own_stt ниже): облако не ответило — фразу отдаёт оно,
+    # без сети и без денег. Vosk принудительно последний: это рубеж на случай, если модель gigaam не встала.
     # Единственный источник истины для порядка (config/stt_chain.yaml
     # удалён: второй YAML для того же значения — класс ошибки #1252/#1734).
     # Issue #2866 (23.09.2026): Yandex первым — товарищ Шифу пополнил счёт
-    # Yandex SpeechKit и решил поставить его primary. MiniMax — второй
-    # эшелон. Значение обязано совпадать с DEFAULT_STT_PROVIDER_CHAIN в
-    # stt_node.py (гард: test_yaml_param_consistency.py).
-    stt_provider_chain: [yandex, minimax, vosk]
+    # Yandex SpeechKit и решил поставить его primary. Значение обязано
+    # совпадать с DEFAULT_STT_PROVIDER_CHAIN в stt_node.py (гард:
+    # test_yaml_param_consistency.py).
+    stt_provider_chain: [yandex, gigaam, minimax, vosk]
     # MiniMax STT. Ключ приезжает из ENV MINIMAX_API_KEY (тот же, что у
     # TTS/LLM — см. docker/sound/.env.secrets.template). Без ключа провайдер тихо
-    # выпадает из цепочки, робот работает на Yandex + Vosk.
+    # выпадает из цепочки.
     minimax_stt_enabled: true
     minimax_stt_api_key_env: MINIMAX_API_KEY
     minimax_stt_base_url: https://api.minimax.io
@@ -65,6 +67,14 @@ stt_node:
     # /data — тот же том, что у tts_provider_state.json (issue #1229):
     # рестарт ноды не должен заново платить таймаут мёртвому облаку.
     provider_state_file: /data/stt_provider_state.json
+    # #7419: своё распознавание (core/own_stt.py, GigaAM-v3 из ресурсного пака). Сравниваем рядом с Яндексом на плате.
+    # В «👂 [own-pair]» только числа — scripts/dialog/own_stt_report.py. Фраза в 5 с — 0,6 с двух ядер Sound Pi,
+    # память — 380 МБ. false — без него: запасными остаются MiniMax и Vosk.
+    own_stt: true
+    # #7419: плата слышит только громкий голос, обычный с двух шагов тонет в шуме лидара. Его приносит ухо (ear_node,
+    # /audio/far_speech), слова разбирает своё распознавание на плате, и зовут робота - фраза идёт в диалог
+    # (core/far_calls.py, docs/dialog/far_speech.md). Облаку такой голос не отдаём вовсе. false - одна плата.
+    far_speech: true
     unclear_phrase: Не расслышал, скажи ещё раз
     unclear_cooldown_s: 5.0
     # tts_grace_s (эхо-окно после речи робота, #989/#4072): дефолт — knowledge.IDENTITY_MIC_GRACE_S, здесь не дублируется.

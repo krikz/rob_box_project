@@ -1,6 +1,6 @@
 # slice_policy.yaml — sender → slices → tools (ADR-0052, issue #1998 §6.2)
 #
-# Каталог инструментов нарезан на пять срезов. Каждый sender
+# Каталог инструментов нарезан на срезы. Каждый sender
 # (``dialog_node``, ``avatar_supervisor``, ``harness``) перечисляет,
 # какие срезы ему доступны. Если sender не указан — он не может
 # вызвать ничего (fail-closed). Если указан, но у него нет нужного
@@ -26,6 +26,7 @@ senders:
   dialogue_node:
     - core
     - personality
+    - voice
 
   # Оператор (avatar_supervisor / ТАРС): привилегированный
   # пользователь, имеет доступ ко всем срезам включая operator.admin.
@@ -63,6 +64,8 @@ slices:
     - get_current_pose
     - get_robot_status
     - get_perception_context
+    # ADR-0182: живой снимок - в чат, откуда просят, или хозяину
+    - camera_photo
     - get_sound_info
     - get_music_state
     - list_waypoints
@@ -91,10 +94,14 @@ slices:
     - request_music
     # #4029: правка играющего (темп, тембр, бас) — не заказ нового трека
     - edit_music
+    # ADR-0182: дела на потом - таймер, напоминание, отложенная просьба
+    - later
     # поиск / память
     - search_web
     - faq_search
     - memory_save
+    # #7152: «забудь, что я люблю чай» - стереть записанное о собеседнике
+    - memory_forget
     - memory_search
     - memory_context
     # генерация музыки (KIE/Suno) и её кэш
@@ -119,6 +126,17 @@ slices:
     - observe
     # «что тут написано?» - надписи перед роботом
     - read_text
+    # «что ты слышишь?» - звуки вокруг
+    - hear_around
+    # «найди, где пищит» - до источника звука
+    - find_sound
+    # «поезжай туда» - куда показывает рука
+    - go_where_pointed
+    - look_where_pointed
+    # «посчитай приседания»: считает вслух тот, кто стоит перед камерой
+    - count_squats
+    # «обойди дом»: точки карты, окна, свет и вода на полу
+    - patrol
     # #6036: ехать за человеком
     - follow_person
     # #6074: ехать за предметом (мяч, мишка, собака…)
@@ -139,6 +157,12 @@ slices:
     - optimize_map
     - load_map
     - delete_map
+
+  # ── VOICE: только голосом, человеку рядом с роботом. Чат, ТАРС и скрипты стенда бывают далеко, а включить
+  # робота потом можно лишь кнопкой на нём.
+  voice:
+    # «робот, выключайся» - docs/runbooks/power-off.md
+    - power_off
 
   # ── OPERATOR.SPEECH: речевой канал оператора (через ТАРС).
   # ``set_voice`` / ``set_tts_provider`` / ``list_tts_voices`` уже

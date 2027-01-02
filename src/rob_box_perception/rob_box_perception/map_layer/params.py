@@ -173,9 +173,10 @@ class SignParams:
 
     #: Кадр детектора к кадру чтения — не дальше, с: на роботе детектор отдаёт два кадра в секунду.
     near_sec: float = 0.6
-    #: За это время камера не сдвинулась и не повернулась больше, м и рад: читает робот стоя.
+    #: Между соседними кадрами камера не повернулась больше, рад: в развороте место надписи уезжает. Кадр только с одной
+    #: стороны — место камеры то же, если робот стоит: за ``near_sec`` сдвинулся не больше, м.
+    turn_rad: float = math.radians(15.0)
     still_m: float = 0.15
-    still_rad: float = math.radians(4.0)
     #: Дальше глубине камеры не верим, м.
     max_distance_m: float = 5.0
     #: Тот же текст не дальше этого — та же надпись, м; похожи буквы не меньше чем на столько.
@@ -191,7 +192,7 @@ class SignParams:
     max_signs: int = 100
 
     def __post_init__(self) -> None:
-        _require(self.near_sec > 0 and self.still_m > 0 and self.still_rad > 0, "near_sec, still_m, still_rad > 0")
+        _require(self.near_sec > 0 and self.still_m > 0 and self.turn_rad > 0, "near_sec, still_m, turn_rad > 0")
         _require(0 < self.same_spot_m <= self.same_sign_m < self.max_distance_m, "same_spot_m <= same_sign_m")
         _require(0 < self.same_text_share <= 1, "0 < same_text_share <= 1")
         _require(self.place_memory_reads >= 1 and self.max_signs >= 1, "place_memory_reads, max_signs >= 1")

@@ -53,7 +53,7 @@ class RouteAsks:
         self.going: Dict[int, int] = {}
 
 
-async def _quietly(change: Awaitable[Any]) -> None:
+async def quietly(change: Awaitable[Any]) -> None:
     """Сменить кнопки. Не вышло (сообщение удалено, кнопок уже нет, сеть) - в журнал: ответ человека от этого не
     зависит."""
     try:
@@ -66,7 +66,7 @@ async def strip(bot: Any, chat_id: int, shown: Dict[int, int]) -> None:
     """Убрать кнопки, которые чат помнит в ``shown`` (:class:`RouteAsks`)."""
     message_id = shown.pop(chat_id, None)
     if message_id is not None:
-        await _quietly(bot.edit_message_reply_markup(chat_id=chat_id, message_id=message_id, reply_markup=None))
+        await quietly(bot.edit_message_reply_markup(chat_id=chat_id, message_id=message_id, reply_markup=None))
 
 
 async def close(bot: Any, chat_id: int, asks: RouteAsks) -> None:
@@ -94,14 +94,14 @@ async def on_button(query: Any, node: Any) -> None:
             asks.going[chat_id] = message_id
         node.forward_to_stt(ROUTE_GO_WORDS if go else ROUTE_NO_WORDS, chat_id, message_id)
         await query.answer()
-        await _quietly(query.edit_message_reply_markup(reply_markup=STOP_MARKUP if go else None))
+        await quietly(query.edit_message_reply_markup(reply_markup=STOP_MARKUP if go else None))
     elif asks.going.get(chat_id) == message_id:  # второе нажатие, пока кнопки не сменились
         await query.answer()
         if not go:
             node.request_chat_stop(chat_id)
     else:
         await query.answer(CLOSED_TEXT)
-        await _quietly(query.edit_message_reply_markup(reply_markup=None))
+        await quietly(query.edit_message_reply_markup(reply_markup=None))
 
 
 __all__ = [
@@ -114,5 +114,6 @@ __all__ = [
     "close",
     "deliver",
     "on_button",
+    "quietly",
     "strip",
 ]

@@ -88,7 +88,7 @@ def test_new_named_map_gets_its_own_file_and_legacy_is_kept(monkeypatch):
     assert rig.store.get_active_map()["name"] == "офис"
     assert rig.state.is_mapping()
     assert _spoken("start_mapping", {"map_name": "офис"}, res) == (
-        "Начал новую карту «офис». Води меня по комнатам, потом скажи «заверши картографирование».")
+        "Начал новую карту «офис». Води меня по комнатам и называй их: «это кухня». Объедем — скажи «заверши картографирование».")
 
 
 @pytest.mark.unit
@@ -123,7 +123,7 @@ def test_unnamed_new_map_gets_its_own_file(monkeypatch):
     assert active["name"] is None and active["db_path"] == unnamed_db_path(1796742934)
     assert _paths(rig.store)["мастерская"] == LEGACY_DB_PATH
     assert _spoken("start_mapping", {}, res) == (
-        "Начал новую карту. Води меня по комнатам, потом скажи «заверши картографирование».")
+        "Начал новую карту. Води меня по комнатам и называй их: «это кухня». Объедем — скажи «заверши картографирование».")
 
 
 @pytest.mark.unit

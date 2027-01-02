@@ -129,10 +129,10 @@ def test_failed_call_names_the_exception() -> None:
     client.call_async.side_effect = RuntimeError("сервис закрыт")
     warnings: list = []
 
-    result = call_supervisor(client, object(), "set_avatar_mode", warn=warnings.append)
+    result = call_supervisor(client, object(), "release_floor", warn=warnings.append)
 
     assert result["granted"] is False
-    assert result["reason"] == "supervisor_service_failed:set_avatar_mode:RuntimeError: сервис закрыт"
+    assert result["reason"] == "supervisor_service_failed:release_floor:RuntimeError: сервис закрыт"
     assert len(warnings) == 1
 
 
@@ -154,12 +154,9 @@ def test_refused_acquire_is_not_granted() -> None:
     assert result["held_by"] == "telegram:7"
 
 
-def test_release_and_mode_change_are_granted_when_accepted() -> None:
+def test_release_is_granted_when_accepted() -> None:
     released = execute_response_to_dict(_reply(accepted=True, applied=True, reason="released"))
-    mode = execute_response_to_dict(_reply(accepted=True, applied=True, reason="applied", actual_mode="avatar_present"))
-
     assert released["granted"] is True
-    assert (mode["granted"], mode["mode"]) == (True, "avatar_present")
 
 
 def test_arbiter_timeout_from_the_facade_is_not_granted() -> None:
@@ -175,7 +172,6 @@ def test_reply_without_fields_gives_empty_strings_not_mock_reprs() -> None:
 
     assert result["reason"] == ""
     assert result["held_by"] == ""
-    assert result["mode"] == ""
 
 
 # --- Служба узлу не видна (#5817) -------------------------------------------------------------------------------

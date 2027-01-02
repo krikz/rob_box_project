@@ -37,10 +37,11 @@ def extract_function(name: str) -> str:
     raise AssertionError(name)
 
 
-def filter_for_voice(tmp_path: Path, voice: str) -> str:
+def filter_for_voice(tmp_path: Path, voice: str, voice_db: str = "") -> str:
     script = "\n".join(
         [
             "set -eu",
+            f'E2E_VOICE_DB="{voice_db}"',
             "ffmpeg() { printf '%s\\n' \"$@\"; }",
             extract_function("eq_command_wav"),
             f'eq_command_wav input.wav output.wav "{voice}"',
@@ -64,6 +65,13 @@ def test_whisper_gets_12_db_before_limiter(tmp_path, voice):
 )
 def test_other_voices_keep_the_original_filter(tmp_path, voice):
     assert filter_for_voice(tmp_path, voice) == BASE_FILTER
+
+
+def test_an_ordinary_voice_is_quieter_after_the_limiter(tmp_path):
+    """#7419: марафон кричит роботу в упор; обычный голос - на 44 дБ тише, и лимитер его назад не поднимет."""
+    assert filter_for_voice(tmp_path, "anton", "0") == BASE_FILTER
+    assert filter_for_voice(tmp_path, "anton", "-44") == BASE_FILTER + ",volume=-44dB"
+    assert filter_for_voice(tmp_path, "filipp", "-44") == WHISPER_FILTER + ",volume=-44dB"
 
 
 def audio_metrics(path: Path) -> tuple[float, float, float]:
@@ -96,6 +104,7 @@ def run_audio_eq(
     script = "\n".join(
         [
             "set -eu",
+            "E2E_VOICE_DB=",
             "RAW=raw.wav",
             "OUT=out.wav",
             extract_function("eq_command_wav"),

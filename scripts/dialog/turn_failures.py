@@ -67,8 +67,8 @@ STT_REJECTED, NO_WAKE, ECHO, MUSIC = "stt_rejected", "no_wake", "echo", "music"
 #: фраза в серию идёт: отказ провайдера — не музыка (голосовой стек деградирует молча).
 STT_ERROR, STT_FAILED = "stt_error", "failed"
 STT_PROVIDER_FAILURES: Tuple[str, ...] = ("timeout", "dead", "error")
-#: Распознаватель без сети, последний в цепочке: его пустота ничего не говорит о том, ответило ли облако.
-STT_OFFLINE = "vosk"
+#: Пустой ответ модели на плате ничего не говорит о том, ответило ли облако.
+STT_OFFLINE = frozenset({"gigaam", "vosk"})
 TURN_OPEN, TURN_END, TIER1, EXECUTED, SPEECH, PERFORM = (
     "turn_open",
     "turn_end",
@@ -421,7 +421,7 @@ def stt_cloud_failed(chain: str) -> bool:
     Ответ «пусто» хоть от одного — фразы в звуке не было, что бы ни случилось у соседа. Живой робот 17–24.12.2026: из
     981 отклонённой фразы 262 — ``minimax:dead->yandex:empty->vosk:empty``, то есть шум при выключенном MiniMax.
     """
-    cloud = [outcome for provider, outcome in _STT_STEP.findall(chain) if provider != STT_OFFLINE]
+    cloud = [outcome for provider, outcome in _STT_STEP.findall(chain) if provider not in STT_OFFLINE]
     return bool(cloud) and all(outcome in STT_PROVIDER_FAILURES for outcome in cloud)
 
 

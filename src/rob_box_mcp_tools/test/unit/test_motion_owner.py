@@ -184,3 +184,24 @@ def test_server_executes_every_tool_through_the_owner_after_the_other_guards():
     assert any("motion_owner.TAKEOVER_FIELD" in ast.unparse(arg) for arg in run_call.args)
     assert len(_calls(handler, "execute_as")) == 1
     assert _calls(_method("__init__"), "motion_owner.nav_goal_tools")
+
+
+def test_the_chat_does_not_pull_the_charging_cable():
+    """Кнопка «Найди и пришли фото» нажата издалека, а робот стоит на проводе: поездка - отказ словами, остальное можно. Кто рядом - видит сам."""
+    plugged = [True]
+    owner = mo.MotionOwner(lambda tool: tool in MOTION, on_cable=lambda: plugged[0])
+
+    def ask(sender, tool):
+        return owner.run(sender, tool, "r1", False, lambda: "поехал", lambda message, data: (message, data))
+
+    assert ask("telegram_agent", "navigate_to_waypoint") == (mo.ON_CABLE_SAID, {"reason": mo.ON_CABLE, "summary": mo.ON_CABLE_SAID})
+    assert ask("telegram_agent", "stop_navigation") == ask("dialogue_node", "navigate_to_waypoint") == "поехал"
+    assert ask("avatar_supervisor", "move_direction") == "поехал", "оператор в шлеме ведёт робота сам"
+    plugged[0] = False
+    assert ask("telegram_agent", "navigate_to_waypoint") == "поехал"
+
+
+def test_the_server_tells_the_owner_about_the_cable():
+    (built,) = _calls(_method("__init__"), "motion_owner.MotionOwner")
+    (cable,) = [word.value for word in built.keywords if word.arg == "on_cable"]
+    assert ast.unparse(cable) == "lambda: on_charger(self.battery_tool.volts)", "тот же порог, что у дел на потом"

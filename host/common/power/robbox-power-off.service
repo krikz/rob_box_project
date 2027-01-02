@@ -1,0 +1,11 @@
+# Погасить плату: робот попросил (robbox-power-off.path). Включить её потом можно только кнопкой.
+[Unit]
+Description=ROBBOX: clean power off requested by the robot
+
+[Service]
+Type=oneshot
+# Кто и почему просит — в журнал платы. Файл убираем до выключения: пока он есть, юнит .path сработал бы снова.
+# «-»: не прочёлся или не удалился — плата всё равно гаснет, просьба уже получена.
+ExecStart=-/usr/bin/cat /run/robbox/power-off
+ExecStart=-/usr/bin/rm -f /run/robbox/power-off
+ExecStart=/usr/bin/systemctl --no-block poweroff

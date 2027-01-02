@@ -14,7 +14,7 @@
 Эти тесты — прямые unit-вызовы ``_handle_supervisor_command``,
 минуя aiohttp WS-handshake. Через реальный WS попасть в default-ветку
 диспетчера нельзя — ``_ws_handler:2582-2591`` маршрутизирует только
-``SET_MODE / ACQUIRE_FLOOR / RELEASE_FLOOR`` (все зарегистрированы).
+``ACQUIRE_FLOOR / RELEASE_FLOOR`` (оба зарегистрированы).
 Default-ветка сработает, если разработчик расширит ``SUPERVISOR_FRAME_TYPES``
 в module-level, но забудет добавить handler — этот тест ловит такую
 ошибку на CI.
@@ -41,7 +41,6 @@ from rob_box_quest.server.ws_server import (
     WSSServer,
     _handle_acquire_floor,
     _handle_release_floor,
-    _handle_set_mode,
 )
 
 
@@ -60,8 +59,7 @@ class _RecordingBridge(NoOpBridge):
         super().__init__()
         self.acquire_calls: list = []
         self.release_calls: list = []
-        self.set_mode_calls: list = []
-        self._state: dict = {"mode": "off", "version": 1}
+        self._state: dict = {"version": 1}
 
     def supervisor_acquire_floor(self, client_id, floor):
         self.acquire_calls.append((client_id, floor))
@@ -70,10 +68,6 @@ class _RecordingBridge(NoOpBridge):
     def supervisor_release_floor(self, client_id, floor):
         self.release_calls.append((client_id, floor))
         return {"applied": True, "reason": "ok"}
-
-    def supervisor_set_mode(self, client_id, mode):
-        self.set_mode_calls.append((client_id, mode))
-        return {"applied": True, "reason": "ok", "actual_mode": mode}
 
     def supervisor_state(self):
         return self._state
@@ -192,17 +186,17 @@ async def test_msgpack_unpack_failure_returns_bad_payload_error():
 
     # Просто невалидный msgpack-байтовый поток.
     await server._handle_supervisor_command(
-        ws, session, FrameType.SET_MODE, b"\xc1\x00not-msgpack"
+        ws, session, FrameType.ACQUIRE_FLOOR, b"\xc1\x00not-msgpack"
     )
 
     err = _decode_error(ws)
     assert err["code"] == "BAD_PAYLOAD"
     # Bridge не должен был быть вызван — pre-guard отбил.
-    assert bridge.set_mode_calls == []
+    assert bridge.acquire_calls == []
 
 
 async def test_acquire_floor_dispatches_to_registered_handler():
-    """SET_MODE / ACQUIRE_FLOOR / RELEASE_FLOOR handler'ы зарегистрированы.
+    """ACQUIRE_FLOOR / RELEASE_FLOOR handler'ы зарегистрированы.
 
     Smoke-test: dispatcher не подменяет handler-ы; handler-ы — module-level
     async-функции (НЕ bound-методы WSSServer), потому что dict инициализируется
@@ -212,7 +206,6 @@ async def test_acquire_floor_dispatches_to_registered_handler():
     import types
 
     for ftype, expected in (
-        (FrameType.SET_MODE, _handle_set_mode),
         (FrameType.ACQUIRE_FLOOR, _handle_acquire_floor),
         (FrameType.RELEASE_FLOOR, _handle_release_floor),
     ):

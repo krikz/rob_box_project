@@ -327,8 +327,87 @@ def test_only_the_setup_step_gets_the_secret():
     assert WORKFLOW.read_text(encoding="utf-8").count(f"secrets.{SECRET}") == 1
 
 
-def test_deploy_has_no_way_in_by_password():
-    """Запасной вход по паролю вернул бы пароль в открытый репозиторий."""
+def test_deploy_knows_no_password():
+    """Запасной вход по паролю или пароль для sudo вернули бы пароль в открытый репозиторий."""
     text = WORKFLOW.read_text(encoding="utf-8")
 
-    assert re.findall(r"sshpass|SSHPASS|PI_PASSWORD|SSH_PASSWORD|PasswordAuthentication", text) == []
+    passwords = r"sshpass|SSHPASS|PI_PASSWORD|SSH_PASSWORD|PasswordAuthentication|SUDO_PASSWORD|sudo -S"
+    assert re.findall(passwords, text) == []
+
+
+# -- sudo без пароля -----------------------------------------------------------------------------------------------
+
+SUDO_STEP = "[All Pi] sudo without a password (#5400)"
+# «Плата» — каталог по её адресу: файл asks_password в нём значит, что правила sudo на плате нет.
+FAKE_SSH = r"""#!/usr/bin/env bash
+echo "$*" >> "$FAKE_LOG"
+address="${@: -2:1}"
+if [ -e "$FAKE_BOARDS/${address#ros2@}/asks_password" ]; then
+    echo "sudo: a password is required" >&2
+    exit 1
+fi
+"""
+
+
+def ask_boards(tmp_path: Path, *asking: str) -> tuple[subprocess.CompletedProcess, list[str]]:
+    """Шаг проверки sudo на трёх платах; ``asking`` — платы, на которых sudo спрашивает пароль."""
+    program = tmp_path / "bin" / "ssh"
+    program.parent.mkdir()
+    program.write_text(FAKE_SSH, encoding="utf-8")
+    program.chmod(0o755)
+    for board in asking:
+        (tmp_path / "boards" / board).mkdir(parents=True)
+        (tmp_path / "boards" / board / "asks_password").touch()
+    step = next(step for step in deploy_steps() if step.get("name") == SUDO_STEP)
+    log = tmp_path / "ssh.log"
+    result = subprocess.run(
+        ["bash", "-e", "-c", re.sub(r"\$\{\{ env\.(\w+)_pi_ip \}\}", r"\1", step["run"])],
+        stdin=subprocess.DEVNULL,
+        env={
+            "PATH": f"{program.parent}{os.pathsep}{os.environ['PATH']}",
+            "SSH_OPTS": "-o BatchMode=yes",
+            "FAKE_BOARDS": str(tmp_path / "boards"),
+            "FAKE_LOG": str(log),
+        },
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    return result, log.read_text(encoding="utf-8").splitlines()
+
+
+def test_deploy_goes_on_when_no_board_asks_for_a_sudo_password(tmp_path):
+    result, calls = ask_boards(tmp_path)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == [f"-o BatchMode=yes ros2@{board} sudo -k -n true" for board in ("main", "vision", "sound")]
+
+
+def test_deploy_stops_and_names_every_board_that_asks_for_a_sudo_password(tmp_path):
+    """Без правила выкатка встала бы на полпути: чекаут платы новый, а хостовые файлы прежние."""
+    result, calls = ask_boards(tmp_path, "vision", "sound")
+
+    assert result.returncode == 1
+    assert len(calls) == 3, "о всех платах сказано сразу, а не по одной за прогон"
+    title = "::error title=sudo (#5400)::"
+    errors = [line.removeprefix(title) for line in result.stdout.splitlines() if line.startswith(title)]
+    assert [line.partition(":")[0] for line in errors] == ["Vision Pi", "Sound Pi"]
+    assert all("docs/runbooks/ssh-keys.md, раздел 8" in line for line in errors)
+
+
+def test_sudo_is_checked_before_the_boards_are_touched():
+    names = [str(step.get("name")) for step in deploy_steps()]
+
+    asked = names.index("[All Pi] Board role check (#4375)")
+    changed = min(number for number, name in enumerate(names) if "Fetch the run commit" in name)
+    assert asked < names.index(SUDO_STEP) < changed
+
+
+def test_sudo_in_the_deploy_never_waits_for_a_password():
+    """Пак ставится по `ssh -tt`: там sudo без `-n` спросил бы пароль и ждал бы его до отмены прогона."""
+    commands = [line for step in deploy_steps() for line in step.get("run", "").splitlines()]
+    calls = [line.strip() for line in commands if re.search(r"\bsudo -|\bsudo [a-z]", line) and "echo" not in line]
+
+    assert len(calls) > 7, "шаги выкатки зовут sudo иначе: проверка их не видит"
+    assert [line for line in calls if not re.search(r"\bsudo (-k )?-n ", line)] == []

@@ -65,7 +65,7 @@ from ..core.action_outcome import (
 )
 from rob_box_dialog import knowledge as kn
 from rob_box_nav_common.follow_path_halt import FOLLOW_PATH_CANCEL_SRV, ZERO_TWIST_REPEATS, HaltTwist
-from .. import hil_pace, trip_left_topic, waypoint_names
+from .. import hil_pace, map_hold, trip_left_topic, waypoint_names
 from ..core.localization_check import stall_fields
 from ..localization_watch import LocalizationWatch
 from ..motion_calls import CALLS, PREEMPTED_BY_TOOL
@@ -315,17 +315,24 @@ def _lock_refusal(tool, what: str) -> Optional[MCPToolResult]:
 #: объезд) - там остаётся наибольшее: срок считается от старта, и длинный путь робот уже ехал.
 _START_SETTLE_SEC = 3.0
 _START_JUMP_M = 1.0
+#: До цели больше стольких метров пути - робот поехал, и диалогу пора говорить «Еду к точке …». Ближе он доедет раньше,
+#: чем договорит: там звучит один итог («Я уже на точке …», «Приехал …»), как и без этого слова.
+_ON_THE_WAY_M = 1.0
 
 
-def _distance_feedback(distances: List[float], latest: Optional[List[float]] = None):
+def _distance_feedback(
+    distances: List[float], latest: Optional[List[float]] = None, on_way: Callable[[], None] = lambda: None
+):
     """Обратная связь Nav2 → ``distance_remaining`` в ``distances`` (путь до цели в начале поездки, #4344).
 
     В списке остаётся одно число — наибольшее из пришедших (его и берёт ``start_distance``): обратная связь идёт с
     частотой дерева навигации (``bt_loop_duration`` 10 мс), а поездка с #5632 длится до потолка срока.
     Исключение — начало поездки (#5760): остаток, упавший скачком, заменяет наибольшее — оно было путём прежней цели.
     ``latest`` (#5741) — последняя обратная связь: ``[остаток пути, момент прихода по часам модуля]``.
+    ``on_way`` — «поехал», один раз: первый остаток больше ``_ON_THE_WAY_M``. Пока путь не посчитан, Nav2 шлёт ноль.
     """
     first_at: List[float] = []
+    going: List[bool] = []
 
     def on_feedback(message) -> None:
         value = getattr(getattr(message, "feedback", None), "distance_remaining", None)
@@ -334,6 +341,9 @@ def _distance_feedback(distances: List[float], latest: Optional[List[float]] = N
         now = time.monotonic()
         if latest is not None:
             latest[:] = [float(value), now]
+        if value > _ON_THE_WAY_M and not going:
+            going.append(True)
+            on_way()
         if not distances:
             distances.append(float(value))
             first_at.append(now)
@@ -938,7 +948,10 @@ def _await_goal(
     """Отправить цель с меткой ``mark`` и дождаться исхода; правила — в :func:`_drive_to_goal`."""
     distances: List[float] = []
     latest: List[float] = []
-    send_future = nav_client.send_goal_async(goal, feedback_callback=_distance_feedback(distances, latest))
+    # Шаг на метр и поворот (срока по длине пути у них нет) - не дорога: ни «поехал», ни остатка пути о них не говорим.
+    tell_left = trip_left_topic.teller(node) if ceiling is not None else (lambda left_m, started=False: None)
+    feedback = _distance_feedback(distances, latest, lambda: tell_left(None, started=True))
+    send_future = nav_client.send_goal_async(goal, feedback_callback=feedback)
     if not wait_future(send_future, timeout_sec=_GOAL_ACCEPT_TIMEOUT_SEC) or send_future.result() is None:
         _GOAL_LEDGER.withdrawn(mark)
         return _halt_after(_nav_failure(NAV_NO_RESPONSE), halt, NAV_NO_RESPONSE)
@@ -953,8 +966,6 @@ def _await_goal(
 
     started = time.monotonic()
     result_future = goal_handle.get_result_async()
-    # Шаг на метр и поворот (срока по длине пути у них нет) - не дорога: остаток пути о них не говорит.
-    tell_left = trip_left_topic.teller(node) if ceiling is not None else (lambda left_m: None)
     try:
         # #7025: «стой», пока цель летела к Nav2, застал бы её непринятой - снимаем сразу после приёма.
         with CALLS.cancel_on_end(lambda: goal_handle.cancel_goal_async(), nav2_replaces=True):
@@ -1286,6 +1297,17 @@ def clamp_turn_degrees(value: Any) -> float:
     return min(MAX_TURN_DEG, max(MIN_TURN_DEG, degrees))
 
 
+def clear_navigation(tool: Any, name: str, label: str) -> None:
+    """Снять идущую поездку перед поворотом или шагом тула ``tool``: контроллер и behavior_server не должны вести робота разом."""
+    client = getattr(tool, "nav_cancel_client", None)
+    if client is None:
+        return
+    call, response = _cancel_all_goals(client, _CANCEL_ALL_LABEL, _CANCEL_ALL_TIMEOUT_SEC)
+    if call.success and classify_cancel_response(response).kind == CANCEL_CONFIRMED:
+        tool.log_warning(f"{label}: шла поездка — снял её перед поворотом/шагом")
+        tool.controller_halt(name, rounds=1)
+
+
 class MoveDirectionTool(MCPTool):
     """Инструмент для движения в направлении."""
 
@@ -1456,14 +1478,7 @@ class MoveDirectionTool(MCPTool):
         return self._finish(result, direction, distance, turn_deg, {"via": (result.data or {}).get("behavior")})
 
     def _clear_navigation(self, direction: str) -> None:
-        """Снять идущую поездку перед действием: контроллер и behavior_server не должны вести робота разом."""
-        client = getattr(self, "nav_cancel_client", None)
-        if client is None:
-            return
-        call, response = _cancel_all_goals(client, _CANCEL_ALL_LABEL, _CANCEL_ALL_TIMEOUT_SEC)
-        if call.success and classify_cancel_response(response).kind == CANCEL_CONFIRMED:
-            self.log_warning(f"#6137 {direction}: шла поездка — снял её перед поворотом/шагом")
-            self.controller_halt("move_direction", rounds=1)
+        clear_navigation(self, "move_direction", f"#6137 {direction}")
 
     def _finish(self, result: MCPToolResult, direction: str, distance: float, turn_deg: Optional[float],
                 extra: Dict[str, Any]) -> MCPToolResult:
@@ -1652,15 +1667,19 @@ class ListWaypointsTool(MCPTool):
 
 
 class SaveWaypointTool(MCPTool):
-    """Сохранить текущую позицию робота как именованную точку."""
+    """Сохранить текущую позицию робота как именованную точку. Можно и посреди съёмки карты: точка держится за узлы графа
+    рядом (``map_hold``) и встаёт на место вместе с ними, когда карта дописана."""
 
     event_source = "inproc:waypoint_store"
 
-    def __init__(self, node, waypoint_store: "WaypointAdapter", pose_source: Callable[[], MapPose], mapping_state=None):
+    #: Граф карты (``mapping.MapGraph``); ``None`` - держаться не за что, точка остаётся, где назвали.
+    map_graph = None
+
+    def __init__(self, node, waypoint_store: "WaypointAdapter", pose_source: Callable[[], MapPose], map_graph=None):
         super().__init__(node)
         self.waypoint_store = waypoint_store
         self._pose_source = pose_source
-        self.mapping_state = mapping_state
+        self.map_graph = map_graph
 
     @property
     def name(self) -> str:
@@ -1671,7 +1690,8 @@ class SaveWaypointTool(MCPTool):
         return (
             "Сохранить текущую позицию робота как именованную точку. "
             "Используй когда пользователь говорит 'запомни это место как кухня', "
-            "'это зал', 'сохрани точку спальня'. "
+            "'это зал', 'тут у нас спальня': назвал место - сохраняй сразу, не переспрашивай. "
+            "Работает и посреди съёмки карты. "
             "Если точка с таким именем уже есть — координаты обновятся."
         )
 
@@ -1681,7 +1701,7 @@ class SaveWaypointTool(MCPTool):
             MCPToolParameter(
                 name="name",
                 type="string",
-                description="Название точки (например 'кухня', 'зал', 'спальня')",
+                description="Название точки словами человека, номер - цифрами (например 'кухня', 'детская', 'аудитория 205')",
                 required=True,
             )
         ]
@@ -1698,13 +1718,6 @@ class SaveWaypointTool(MCPTool):
     def execute(self, name: str) -> MCPToolResult:
         self.log_info(f"Сохранение точки: {name}")
 
-        # Нельзя сохранять точки пока идёт картографирование
-        if self.mapping_state is not None and self.mapping_state.is_mapping():
-            return MCPToolResult(
-                success=False,
-                error="Сейчас идёт картографирование. Завершите картографирование командой 'завершить картографирование', потом сохраняйте точки.",
-            )
-
         pose = self._pose_source()
         if not pose.ok:
             self.log_warning(f"Точку '{name}' не сохранил: {pose.status} {pose.detail}")
@@ -1712,12 +1725,24 @@ class SaveWaypointTool(MCPTool):
 
         self.waypoint_store.save_waypoint(name, pose.x, pose.y, pose.theta, frame_id=pose.frame_id)
         self.log_info(f"✅ Точка '{name}' сохранена: ({pose.x:.2f}, {pose.y:.2f}, {pose.theta:.2f}) [{pose.frame_id}]")
+        if self.map_graph is not None:
+            # rtabmap посреди съёмки отвечает не сразу, а человек ждёт «запомнил»
+            threading.Thread(target=self._hold, args=(name, pose), daemon=True).start()
 
         return MCPToolResult(
             success=True,
             data={"name": name, **pose.as_dict()},
             message=f"Запомнил! Точка '{name}' сохранена ({pose.x:.1f}, {pose.y:.1f})",
         )
+
+    def _hold(self, name: str, pose: MapPose) -> None:
+        """Записать точке узлы графа рядом с ней."""
+        nodes = self.map_graph.near(pose.x, pose.y)
+        holders = map_hold.hold((pose.x, pose.y, pose.theta), nodes) if nodes else None
+        if holders is None:
+            self.log_warning(f"⚠️ Точке '{name}' держаться не за что: узлов карты рядом нет")
+        else:
+            self.waypoint_store.hold_waypoint(name, pose.x, pose.y, holders)
 
 
 # ============================================================

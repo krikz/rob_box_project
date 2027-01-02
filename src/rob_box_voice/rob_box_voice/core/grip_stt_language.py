@@ -29,6 +29,8 @@ _YANDEX_CODES: dict[str, str] = {
 }
 # Панель шлема: ru en fr de zh hi (voice_presets.yaml / LANG_ORDER).
 _MINIMAX_CODES: frozenset[str] = frozenset({"ru", "en", "fr", "de", "zh", "hi"})
+#: Распознаватели на плате: своё (``own_stt``) и Vosk. Оба - только русский.
+ON_BOARD = ("gigaam", "vosk")
 
 _LANGUAGE_NAMES_RU: dict[str, str] = {
     "ru": "русском",
@@ -69,7 +71,7 @@ def minimax_code(language: str) -> Optional[str]:
 def grip_providers(language: str, chain, *, yandex: bool, minimax: bool) -> list[str]:
     """Провайдеры цепочки, которые на ``language`` можно звать.
 
-    Vosk образа знает только русский. На другом языке грипа его нет в списке:
+    Своё распознавание (``own_stt``) и Vosk знают только русский. На другом языке грипа их нет в списке:
     иначе фолбек отдаст русский текст чужой речи.
     """
     code = _short(language)
@@ -87,7 +89,7 @@ def grip_providers(language: str, chain, *, yandex: bool, minimax: bool) -> list
             and (code == DIALOG_STT_LANGUAGE or minimax_code(code))
         ):
             allowed.append(name)
-        elif name == "vosk" and code == DIALOG_STT_LANGUAGE:
+        elif name in ON_BOARD and code == DIALOG_STT_LANGUAGE:
             allowed.append(name)
     return allowed
 
@@ -126,8 +128,8 @@ def recognition_for(
 def grip_can_recognize(language: str, *, yandex: bool, minimax: bool) -> bool:
     """Есть ли живой облачный провайдер, который умеет распознать ``language``.
 
-    Vosk в образе — только ``vosk-model-small-ru-0.22``. Для не-русского он
-    не считается умением: русский текст чужой речи хуже честного отказа.
+    Распознаватели на плате (:data:`ON_BOARD`) знают только русский. Для не-русского они
+    не считаются умением: русский текст чужой речи хуже честного отказа.
     """
     code = _short(language)
     if not code:

@@ -26,9 +26,10 @@ def yaw_from_quaternion(x: float, y: float, z: float, w: float) -> float:
 class LazyStore:
     """Хранилище открывается при первой записи: узел создаётся и там, где базы реестра нет (CI, #5665)."""
 
-    def __init__(self, factory: Callable[[], Any], log: Callable[[str, str], None]) -> None:
+    def __init__(self, factory: Callable[[], Any], log: Callable[[str, str], None], of_what: str = "встреч") -> None:
         self.factory = factory
         self.log = log
+        self.of_what = of_what
         self.store: Any = None
         self.failed = False
 
@@ -38,7 +39,7 @@ class LazyStore:
                 self.store = self.factory()
             except (OSError, sqlite3.Error) as error:
                 self.failed = True
-                self.log("warning", f"📍 база журнала встреч не открылась: {error} - встречи не записываю")
+                self.log("warning", f"📍 база журнала {self.of_what} не открылась, не веду его: {error}")
         return self.store
 
     def active_map_id(self) -> Optional[str]:
@@ -100,6 +101,13 @@ class SightingsRunner:
             self.write(visit)
 
     def write(self, visit: Visit) -> None:
+        try:
+            self._write(visit)
+        except sqlite3.Error as error:
+            # База занята или не открылась: теряем одну встречу, а не узел со всеми открытыми.
+            self.log("warning", f"📍 встречу не записал: {type(error).__name__}: {error}")
+
+    def _write(self, visit: Visit) -> None:
         row = visit.summary()
         map_id = self.store.active_map_id()
         if not map_id:

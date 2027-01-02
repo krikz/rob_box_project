@@ -16,7 +16,7 @@
 # всё остальное в каталоге не трогаем. Каталог не chown-им.
 #
 # Файл на Main Pi — root:root (том /maps пишет контейнер rtabmap от uid 0),
-# а sudo -n там просит пароль (run 44948634286: rm → Permission denied, шаг
+# а sudo -n без правила #5400 просит пароль (run 44948634286: rm → Permission denied, шаг
 # упал и пропустил Stop/Start). Мёртвый файл не критичен для деплоя, но и
 # молча глотать отказ нельзя: отсутствие проверяем и печатаем честно.
 # Код возврата всегда 0. Ветки:
@@ -24,8 +24,8 @@
 #   - симлинк или не обычный файл — не удаляем, ⚠️, exit 0;
 #   - обычный файл, по порядку, пока не исчезнет:
 #       (a) rm -f --
-#       (b) sudo -n rm -f --  (пароль не спрашиваем; на Main Pi sudo -n
-#           отвечает «a password is required», на стенде с NOPASSWD пройдёт)
+#       (b) sudo -n rm -f --  (пройдёт на плате с правилом sudo, #5400; без него
+#           ответ «a password is required»)
 #       (c) docker exec rtabmap rm -f /maps/mapping_state.json — только если
 #           контейнер запущен и inspect показывает Destination=/maps с Source
 #           ровно на этот каталог (не на глаз: HIL монтирует другой каталог);
@@ -156,8 +156,8 @@ if target_remains && [ -s "$rm_err" ]; then
 fi
 rm -f -- "$rm_err"
 
-# (b) sudo -n: пароль не спрашиваем. На Main Pi ответит «a password is
-# required»; на стенде с NOPASSWD снимет root-файл дёшево, без docker.
+# (b) sudo -n: с правилом #5400 снимет root-файл дёшево, без docker; без него
+# ответит «a password is required».
 if target_remains && command -v sudo >/dev/null 2>&1; then
     sudo_err="$(mktemp)"
     sudo -n rm -f -- "$target" 2>"$sudo_err" || true

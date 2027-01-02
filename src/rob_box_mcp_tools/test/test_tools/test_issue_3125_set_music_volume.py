@@ -17,6 +17,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from rob_box_dialog.knowledge import VOICE_STEP_AT_LIMIT
+
 from .._ros_stubs import RosStubs
 
 _ros = RosStubs()
@@ -110,6 +112,8 @@ class TestRelativeSteps:
         assert _sent_gains(send) == [1.0, 1.0]
         assert first.success and second.success
         assert "не изменилась" in second.message
+        # по этой причине диалог говорит «Громче музыку уже не сделать», а не «Сделал музыку громче»
+        assert "reason" not in first.data and second.data["reason"] == VOICE_STEP_AT_LIMIT
 
     def test_quieter_steps_never_mute(self) -> None:
         tool, mgr = _tool(0.06)

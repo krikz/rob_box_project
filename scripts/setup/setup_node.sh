@@ -1368,6 +1368,33 @@ setup_authorized_keys() {
 }
 
 # ═══════════════════════════════════════════════════════════════════════════
+# SUDO БЕЗ ПАРОЛЯ ДЛЯ ВЫКАТКИ (#5400)
+# ═══════════════════════════════════════════════════════════════════════════
+# Пароля sudo у выкатки нет. Без этого шага первая выкатка на новую плату остановится до любых действий.
+# Почему правило такое — host/common/sudo/robbox-ros2. visudo читает файл до установки: с ошибкой в
+# /etc/sudoers.d sudo может перестать работать на всей плате.
+# На работающей плате тот же файл держит равным чекауту шаг деплоя scripts/deploy/sync_host_files.sh.
+
+setup_sudo_rule() {
+    case "$NODE_TYPE" in
+        main|vision|sound) ;;
+        *) return 0 ;;
+    esac
+    log_step "sudo без пароля для выкатки (#5400)"
+    local src="$HOME/rob_box_project/host/common/sudo/robbox-ros2"
+    local dst="${ROBBOX_SUDOERS_DIR:-/etc/sudoers.d}/robbox-ros2"
+    if [ ! -f "$src" ]; then
+        log_warning "$src не найден — sudo на плате спрашивает пароль, выкатка не пройдёт"
+        return 0
+    fi
+    if sudo visudo -cf "$src" > /dev/null && sudo install -m 0440 "$src" "$dst"; then
+        log_success "sudo у ros2 больше не спрашивает пароль"
+    else
+        log_warning "Правило sudo не установлено — выкатка не пройдёт (docs/runbooks/ssh-keys.md, раздел 8)"
+    fi
+}
+
+# ═══════════════════════════════════════════════════════════════════════════
 # УЧЁТ ПАМЯТИ КОНТЕЙНЕРОВ: КОНТРОЛЛЕР MEMORY В CGROUP (#5352)
 # ═══════════════════════════════════════════════════════════════════════════
 # Загрузчик Raspberry Pi на части ядер передаёт ядру cgroup_disable=memory. Тогда контроллера memory нет:
@@ -1525,6 +1552,7 @@ main() {
     setup_chuangong
     setup_needrestart
     setup_authorized_keys
+    setup_sudo_rule
     setup_memory_cgroup
     
     # Итоги

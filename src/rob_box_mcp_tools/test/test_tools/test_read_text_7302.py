@@ -77,6 +77,14 @@ def test_letters_not_made_out_are_named(read_text):
 
 
 @pytest.mark.unit
+def test_it_says_that_it_read_without_the_cloud(read_text):
+    result, _asked = _read(read_text, {"ok": True, "own": True, "texts": [{"text": "К?ФЕ", "place": ""}]})
+    assert result.message == f"Написано: «К?ФЕ». {read_text.PARTLY_READ}. {read_text.READ_ITSELF}"
+    result, _asked = _read(read_text, {"ok": True, "own": True, "texts": []})
+    assert result.message == f"{read_text.NOTHING_WRITTEN}. {read_text.READ_ITSELF}"
+
+
+@pytest.mark.unit
 def test_nothing_written_is_a_true_answer(read_text):
     result, _asked = _read(read_text, {"ok": True, "texts": []})
     assert result.success is True and result.data["texts"] == []

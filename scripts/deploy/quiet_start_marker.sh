@@ -33,7 +33,6 @@
 #   QUIET_START_MINUTES     целое 0..240; 0 или пусто - отметку не ставить и существующую не трогать
 #   QUIET_START_SET_BY      кто поставил;  QUIET_START_REASON - причина;  QUIET_START_RUN_ID - номер запуска деплоя
 #                           При запросе отметки check требует, чтобы причина называла владельца («владелец», «Шифу»).
-#   SUDO_PASSWORD           пароль sudo для запасного пути (как у sync_host_files.sh); без него - sudo -n
 #   QUIET_START_CONTAINERS  через какие контейнеры писать (по умолчанию: voice-assistant avatar-supervisor)
 #   QUIET_START_DIR, QUIET_START_NOW, QUIET_START_BOOT_ID_FILE - каталог данных, «сейчас» и файл boot_id (для тестов)
 #
@@ -98,11 +97,7 @@ write_through_sudo() {
     fi
     staged="$(mktemp)" || return 1
     printf '%s\n' "$json" > "$staged"
-    if [ -n "${SUDO_PASSWORD:-}" ]; then
-        printf '%s\n' "$SUDO_PASSWORD" | sudo -S -p '' install -m 0644 "$staged" "$marker" 2> /dev/null
-    else
-        sudo -n install -m 0644 "$staged" "$marker" 2> /dev/null
-    fi
+    sudo -n install -m 0644 "$staged" "$marker" 2> /dev/null
     rc=$?
     rm -f -- "$staged"
     return "$rc"

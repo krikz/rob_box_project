@@ -427,3 +427,119 @@ def test_performer_speaks_role_voices_of_a_tale(make_env):
                           "kind": "tale"})()
     assert env.stand.ports.perform("t1", 0, perf, False) == {"status": "pending"}
     assert [(s.text, s.voice) for s in env.stand.speech.pending] == [("Жил-был кот.", ""), ("Мяу!", "cat-voice")]
+
+
+# ── Правка играющей музыки, песня по имени «эта» и интернет (сухой марафон 31.12: восемь красных не по делу) ─────────
+
+
+def test_edit_and_question_lines_are_the_formats_of_the_real_owners():
+    """Строки правки и слова вопроса - у живых владельцев такие же: поменяются там - тест красный."""
+    engine = REPO / "src" / "rob_box_mcp_tools" / "rob_box_mcp_tools"
+    editor = (engine / "engine" / "track_edit.py").read_text(encoding="utf-8")
+    assert "🎚️ [music] edit applied track_id={track_id} at_beat=" in editor
+    assert "🎚️ [edit] {'слова' if named else 'слот'} {list(asked)} играет={target.kind}" in editor
+    assert "error=str(data.get(\"message\")" in (engine / "engine" / "engine_tools.py").read_text(encoding="utf-8")
+    library = (engine / "tools" / "gen_library.py").read_text(encoding="utf-8")
+    assert "_refused(NEEDS_CONFIRMATION, library_delete_question_text(title)" in library
+
+
+def edit_rule(env, msgs, tools):
+    """Модель, которая хочет новый трек: правку от заказа отличает не она, а путь хода."""
+    if "edit_music" in tools and "request_music" not in tools:
+        return call("edit_music")
+    return call("request_music", intent="track", text="другой бит") if "request_music" in tools else say("Хорошо.")
+
+
+@pytest.mark.parametrize("label, said", [
+    ("n504_add_bass", "добавил баса"), ("n505_vibe_dark", "мрачнее"), ("n506_faster", "108 BPM")])
+def test_edit_of_the_playing_track_is_decided_by_the_route_not_by_the_model(make_env, label, said):
+    """n504-n506: «добавь баса», «помрачнее», «ускорь» правят играющее - заказ нового закрыт формой хода, трек тот же."""
+    env = make_env(edit_rule)
+    track = env.stand.player.request("ночной бит")
+    report = env.run(marathon_step("5", label))
+    assert report.verdict == dm.PASS, report.fail
+    assert "[edit] путь хода edit:" in report.log and report.tools == ["edit_music"]
+    assert f"🎚️ [music] edit applied track_id={track} " in report.log and env.stand.player.track_id == track
+    assert said in report.said[0]
+
+
+def test_softer_under_a_set_changes_its_mood_and_not_the_track_alone(make_env):
+    """«Помягче» под сетом (#4173): сет продолжается в другом стиле, второй раз - уже предел."""
+    env = make_env(edit_rule)
+    started = env.stand.player.start_set("дискотека")
+    done = env.stand.player.edit(("softer",))
+    assert done["ok"] and done["changes"] == ["softer"] and done["restyle"]
+    assert env.stand.player.set_running and env.stand.player.track_id != started["track_id"]
+    again = env.stand.player.edit(("softer",))
+    assert again["limited"] == ["softer"] and "restyle" not in again
+
+
+def test_silence_and_a_record_are_not_edited(make_env):
+    """В тишине править нечего, готовую запись стенд, как и ``plan_edit``, не пересобирает: честный отказ со словами."""
+    env = make_env(edit_rule)
+    assert not env.stand.player.edit(("faster",))["ok"]
+    env.stand.player.library(env.stand.library.add("Дождь")["id"], "Дождь")
+    refused = env.stand.player.edit(("faster",))
+    assert not refused["ok"] and refused["message"] and env.stand.player.playing
+
+
+def delete_rule(env, msgs, tools):
+    return call("music_library", action="delete") if "music_library" in tools else say("Хорошо.")
+
+
+def test_n710_song_is_deleted_only_after_the_person_says_yes(make_env):
+    """«Удали эту песню» - вопрос, песня цела; «да, удаляй» исполняет код, без модели."""
+    env = make_env(delete_rule)
+    song = env.stand.library.compose("Песня про енота", kind="robot_song", genre="")
+    report = env.run(marathon_step("7", "n710_gen_delete"))
+    assert report.verdict == dm.PASS, report.fail
+    assert report.said == ["Удалить «Песня про енота»? Скажи «да, удаляй»."] and env.stand.library.get(song["id"])
+    calls = env.counter.calls
+    yes = asyncio.run(env.stand.hear("Робот, да, удаляй.", "anton"))
+    assert env.stand.library.get(song["id"]) is None and env.counter.calls == calls
+    assert "Удалил «Песня про енота»" in yes.said[0]
+
+
+def test_n702_song_goes_to_generation_by_the_route(make_env):
+    """n702: «сгенерируй песню» - путь пения решает код; строка пути есть, в библиотеке появилась песня."""
+    env = make_env(lambda env, msgs, tools: call("generate_music", kind="robot_song", theme="енот-механик")
+                   if "generate_music" in tools else say("Хорошо."))
+    before = env.stand.library.count
+    report = env.run(marathon_step("7", "n702_generate_raccoon"))
+    assert re.search(r"\[source\] .*→ generate:robot_song:", report.log), report.log
+    assert env.stand.library.count == before + 1 and env.stand.library.fresh()
+
+
+def search_rule(env, msgs, tools):
+    found = query_data(msgs).get("results")
+    if found is not None:
+        return say(found[0]["title"] if found else "Ничего не нашлось.")
+    return call("search_web", query=user_text(msgs)[-60:]) if "search_web" in tools else say("Хорошо.")
+
+
+def test_n907_space_news_come_from_the_web_of_the_stand(make_env):
+    env = make_env(lambda env, msgs, tools: search_rule(env, msgs, tools) if query_data(msgs)
+                   else call("search_web", query="новости космоса за неделю"))
+    report = env.run(marathon_step("9", "n907_search_space"))
+    assert report.verdict == dm.PASS, report.fail
+    assert report.said == [dry_stand.WEB["косм"][0]["title"]] and report.fakes == ["speaker", "web"]
+
+
+def test_web_of_the_stand_finds_nothing_it_does_not_have(make_env):
+    """Чего в :data:`WEB` нет, того не нашлось: ноль строк, а не отказ и не выдумка (как ``WebSearch._found``)."""
+    env = make_env(lambda env, msgs, tools: say("Ок."))
+    ok, data = env.stand.tools._t_search_web({"query": "расписание автобусов"})  # noqa: SLF001
+    assert ok and data["results"] == []
+    onion = env.stand.tools._t_search_web({"query": "рецепт борща"})[1]["results"][0]["text"]  # noqa: SLF001
+    assert "лук" in onion  # «без лука» робот вспоминает сам: n908
+
+
+@pytest.mark.parametrize("label, fact", [
+    ("n1003_memory_search_food", "Из памяти: вы совсем не едите лук, даже жареный."),
+    ("n1009_memory_context_after_reset", "Зелёный чай, только без сахара.")])
+def test_memory_answer_from_the_snapshot_is_enough_and_an_echo_is_not(make_env, label, fact):
+    """n1003, n1009: факт в речи и есть память, тул не обязателен; эхо вопроса без факта - красный."""
+    env = make_env(lambda env, msgs, tools: say(fact))
+    assert env.run(marathon_step("10", label)).verdict == dm.PASS
+    echo = make_env(lambda env, msgs, tools: say("Сейчас поищу в памяти, что вы едите и какой чай пьёте."))
+    assert echo.run(marathon_step("10", label)).verdict == dm.FAIL

@@ -800,10 +800,13 @@ services:
       - HEALTH_AGENT_PROJECT=main  # имя compose-проекта этой Pi: чужие контейнеры в снимок не попадают
       # Замок HIL (scripts/hil/hil.sh): пока он стоит, сторож молчит про весь робот.
       - HEALTH_AGENT_HIL_LOCK=/host_tmp/hil.lock
+      # Чистое выключение робота (board_power.py): файл-просьба погасить плату, её исполняет хост.
+      - HEALTH_AGENT_POWER_FILE=/run/robbox/power-off
     volumes:
       - ../common/scripts:/ros_scripts:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - /tmp:/host_tmp:ro  # только чтобы увидеть /tmp/hil.lock
+      - /run/robbox:/run/robbox  # здесь файл-просьба, на хосте его ждёт robbox-power-off.path
     entrypoint: ["python3", "/ros_scripts/health/container_agent.py"]
     restart: unless-stopped
     healthcheck:

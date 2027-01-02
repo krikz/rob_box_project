@@ -184,7 +184,7 @@ cat > "$WORK/bin/docker" <<'EOF'
 echo "docker $*" >> "$FAKE_DOCKER_LOG"
 # Камера (#5790): xacro робота (exec в robot-state-publisher) и сима (run образа) печатают camera_joint. FAKE_CAM_MAIN и
 # FAKE_CAM_SIM — origin камеры у каждого (по умолчанию одинаковый, на проставке); __NONE__ — xacro ничего не дал.
-CAM_DEFAULT='rpy="0 -0.2617993877991494 0" xyz="-0.1079 -0.0002 0.4567"'
+CAM_DEFAULT='rpy="0 -0.2617993877991494 0" xyz="-0.1079 -0.0002 0.4413"'
 cam_joint() {
     [ "$1" = __NONE__ ] && exit 1
     printf '  <joint name="camera_joint" type="fixed">\n    <parent link="base_link"/>\n    <child link="camera_link"/>\n    <origin %s/>\n  </joint>\n' "$1"
@@ -580,7 +580,7 @@ check "on: срок сироты FollowPath по умолчанию как на 
 L_CAM_PROBE=$(line_of "docker run --rm -e CAMERA_TILT_UP_DEG=" "$WORK/ssh.log")
 L_LOCK_TAKE=$(line_of "lock-take" "$WORK/ssh.log")
 check "on: камера в URDF робота и сима сверена до замка — camera_joint один, угол 0 в обоих xacro (#5790)" \
-    'grep -qF "камера в URDF робота и сима одна: <origin rpy=\"0 -0.2617993877991494 0\" xyz=\"-0.1079 -0.0002 0.4567\"/> (добавочный наклон 0°)" "$WORK/out.log" && grep -q "^main|docker exec -e CAMERA_TILT_UP_DEG='"'"'0'"'"' robot-state-publisher bash -c " "$WORK/ssh.log" && [ -n "$L_CAM_PROBE" ] && [ -n "$L_LOCK_TAKE" ] && [ "$L_CAM_PROBE" -lt "$L_LOCK_TAKE" ] && ! grep -q "^sbx|grep -q SIM_CAMERA_TILT_UP_DEG" "$WORK/ssh.log"'
+    'grep -qF "камера в URDF робота и сима одна: <origin rpy=\"0 -0.2617993877991494 0\" xyz=\"-0.1079 -0.0002 0.4413\"/> (добавочный наклон 0°)" "$WORK/out.log" && grep -q "^main|docker exec -e CAMERA_TILT_UP_DEG='"'"'0'"'"' robot-state-publisher bash -c " "$WORK/ssh.log" && [ -n "$L_CAM_PROBE" ] && [ -n "$L_LOCK_TAKE" ] && [ "$L_CAM_PROBE" -lt "$L_LOCK_TAKE" ] && ! grep -q "^sbx|grep -q SIM_CAMERA_TILT_UP_DEG" "$WORK/ssh.log"'
 # Лидар в URDF робота и сима сверен до замка (#6715): xacro робота с LIDAR_MOUNT_YAW_DEG из оверлея, origin совпал по числам.
 L_LIDAR_PROBE=$(line_of "docker exec -e LIDAR_MOUNT_YAW_DEG='0' robot-state-publisher" "$WORK/ssh.log")
 check "on: лидар в URDF робота и сима сверен до замка — LIDAR_MOUNT_YAW_DEG=0 из оверлея, «0» и «0.0» равны (#6715)" \
@@ -1942,22 +1942,21 @@ run_hil on HIL_SIM_CEILING_CAMERA=true FAKE_CEILING_SOURCE_IGNORED=1; rc=$?
 check "on с потолочной камерой: у ceiling-camera нет метки стенда — отказ (rc=$rc), проба детектора не звалась, робот возвращён" \
     '[ "$rc" -ne 0 ] && grep -q "HIL_CEILING_SOURCE=.unset., ждали .sim." "$WORK/out.log" && ! grep -q "apriltag/detections" "$WORK/ssh.log" && [ ! -e "$WORK/tmp/hil.lock" ] && ! grep -q "HIL включён" "$WORK/out.log"'
 
-# ── 14. вход на песочницу ждём дольше ─────────────────────────────────────
-# 19.12.2026 09:37Z: перегруженная песочница отдавала баннер sshd дольше минуты, off упал на «нет ssh» и бросил
-# робота в HIL. Каждый вызов к песочнице — с её ConnectTimeout первым (у ssh побеждает первое), к платам — общий.
+# ── 14. входа по ssh ждём долго ───────────────────────────────────────────
+# Песочница под симулятором отвечает медленно, а к платам ходят через неё же: 19.12.2026 и 31.12.2026 off сдался на
+# входе и бросил робота в HIL. Терпение одно на все машины, на каждый вызов.
 reset_state
 run_hil on; rc_on=$?
 run_hil off; rc_off=$?
-N_SBX=$(grep -c '^sbx|' "$WORK/ssh.log.timeouts")
-N_SBX_WAIT=$(grep -c '^sbx|ConnectTimeout=90$' "$WORK/ssh.log.timeouts")
-N_PI=$(grep -c -E '^(main|vision|sound)\|' "$WORK/ssh.log.timeouts")
-N_PI_FAST=$(grep -c -E '^(main|vision|sound)\|ConnectTimeout=10$' "$WORK/ssh.log.timeouts")
-check "on/off: песочнице — вход до 90 с в каждом вызове ($N_SBX_WAIT из $N_SBX), платам — 10 с ($N_PI_FAST из $N_PI)" \
-    '[ "$rc_on" -eq 0 ] && [ "$rc_off" -eq 0 ] && [ "$N_SBX" -gt 0 ] && [ "$N_SBX" -eq "$N_SBX_WAIT" ] && [ "$N_PI" -gt 0 ] && [ "$N_PI" -eq "$N_PI_FAST" ]'
+N_SBX=$(grep -c '^sbx|ConnectTimeout=90$' "$WORK/ssh.log.timeouts")
+N_PI=$(grep -c -E '^(main|vision|sound)\|ConnectTimeout=90$' "$WORK/ssh.log.timeouts")
+N_SSH=$(grep -c '|' "$WORK/ssh.log.timeouts")
+check "on/off: вход до 90 с в каждом вызове: песочнице $N_SBX, платам $N_PI, всего $N_SSH" \
+    '[ "$rc_on" -eq 0 ] && [ "$rc_off" -eq 0 ] && [ "$N_SBX" -gt 0 ] && [ "$N_PI" -gt 0 ] && [ "$((N_SBX + N_PI))" -eq "$N_SSH" ]'
 reset_state
-run_hil status HIL_SANDBOX_CONNECT_S=45; rc=$?
-check "status: HIL_SANDBOX_CONNECT_S задаёт ожидание входа на песочницу (rc=$rc)" \
-    'grep -q "^sbx|ConnectTimeout=45$" "$WORK/ssh.log.timeouts" && ! grep -q "^sbx|ConnectTimeout=90$" "$WORK/ssh.log.timeouts"'
+run_hil status HIL_CONNECT_S=45; rc=$?
+check "status: HIL_CONNECT_S задаёт ожидание входа (rc=$rc)" \
+    'grep -q "^main|ConnectTimeout=45$" "$WORK/ssh.log.timeouts" && ! grep -q -v "ConnectTimeout=45$" "$WORK/ssh.log.timeouts"'
 # ── 15. голос стенда на e2e-базах (#6053 п.2) ─────────────────────────────
 # Сценарий «познакомься»: живой голос за людей сима переименовал бы боевой профиль (#4054). Флаг HIL_VOICE_E2E
 # включает режим e2e робота (#3904) после пересоздания voice-assistant; без подтверждения — отказ и возврат в бой.

@@ -45,10 +45,9 @@ def without_supervisor_package(monkeypatch):
     monkeypatch.delitem(sys.modules, "rob_box_supervisor.core.state", raising=False)
 
 
-def _published_state(state_module, mode: str = "avatar_present"):
+def _published_state(state_module):
     """Состояние, как его собирает арбитр: времена — эпоха в мс, в msgpack это кадр с нулевыми байтами."""
     return state_module.AvatarState(
-        mode=mode,
         teleop_floor=state_module.FloorState(
             client_id="quest:abc", since_ms=1_797_087_408_741, last_heartbeat_ms=1_797_087_408_741
         ),

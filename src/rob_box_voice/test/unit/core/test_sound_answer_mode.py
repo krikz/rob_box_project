@@ -44,15 +44,36 @@ def _wrapped(gate):
     return clip, spoken, published, lines
 
 
-def test_manifest_has_five_ids_and_no_foreign_files():
+def test_every_answer_has_two_animals_and_no_foreign_files():
     body = json.loads(_MANIFEST.read_text(encoding="utf-8"))
-    ids = [row["id"] for row in body["clips"]]
-    assert ids == ["bird", "seal", "elephant", "alligator", "growl"]
-    assert body["version"] == "chimera-1"
-    assert all("/" not in row["file"] and ".." not in row["file"] for row in body["clips"])
+    assert all(row["file"] == f"{row['id']}.wav" for row in body["clips"])
     loaded = load_manifest(str(_MANIFEST))
-    assert loaded.version == "chimera-1"
-    assert len(loaded.clips) == 5
+    assert loaded.version == body["version"] and len(loaded.clips) == len(body["clips"])
+    assert all(len(loaded.by_role(role)) == 2 for role in ("greeting", "surprise", "confirm", "question", "refuse"))
+
+
+@pytest.mark.parametrize("text, role", [
+    ("Привет!", "greeting"),
+    ("Хорошо!", "confirm"),
+    ("Да, поехали!", "confirm"),
+    ("Сейчас покажу", "confirm"),
+    ("Нет!", "refuse"),
+    ("А тебе сколько лет?", "question"),
+    ("Ого, вот это шапка", "surprise"),
+    ("Какая красивая машина!", "surprise"),
+])
+def test_the_mark_does_not_turn_agreement_into_surprise(text, role):
+    """До 28.12 любой ответ с «!» был удивлением: и «Хорошо!», и «Нет!»."""
+    assert choose(text, load_manifest(str(_MANIFEST))).reason == role
+
+
+def test_the_same_answer_comes_from_another_animal_next_time(tmp_path):
+    for clip in load_manifest(str(_MANIFEST)).by_role("confirm"):
+        (tmp_path / clip.file).write_bytes(b"")
+    gate = SoundAnswerGate(str(_MANIFEST), str(tmp_path))
+    gate.observe("отвечай звуками", "s", 0)
+    heard = [gate.instead_of_speech("хорошо", "s", 0) for _attempt in range(12)]
+    assert set(heard) == {"dog_yes", "goose_yes"} and all(a != b for a, b in zip(heard, heard[1:]))
 
 
 def test_enable_and_disable_are_closed_forms():
@@ -81,7 +102,7 @@ def test_enable_and_disable_are_closed_forms():
 )
 def test_the_mode_is_left_in_ones_own_words(text, tmp_path):
     """27.12.2026, набор №32: на «отвечай словами» робот зарычал и рычал дальше ещё четверть часа."""
-    (tmp_path / "elephant.wav").write_bytes(b"")
+    (tmp_path / "dog_yes.wav").write_bytes(b"")
     gate = SoundAnswerGate(str(_MANIFEST), str(tmp_path))
     clip, spoken, published, _lines_out = _wrapped(gate)
     gate.observe("отвечай звуками животных", "s", 0)
@@ -143,17 +164,17 @@ def test_missing_file_leaves_the_reply_in_words(tmp_path):
     gate = SoundAnswerGate(str(_MANIFEST), str(tmp_path))
     gate.observe("отвечай звуками", "s", 0)
     assert gate.instead_of_speech("хорошо", "s", 0) is None
-    assert gate.take_outcome() == ModeOutcome("no_clip", clip_id="elephant", reason="no_file")
+    assert gate.take_outcome() == ModeOutcome("no_clip", clip_id="dog_yes", reason="no_file")
 
 
 def test_speech_wrapper_does_not_speak_and_play(tmp_path):
-    (tmp_path / "elephant.wav").write_bytes(b"")
+    (tmp_path / "dog_yes.wav").write_bytes(b"")
     gate = SoundAnswerGate(str(_MANIFEST), str(tmp_path))
     clip, spoken, published, _log = _wrapped(gate)
     gate.observe("отвечай звуками", "s", 0)
     assert clip("t", 0, "хорошо") == ""
     assert spoken == []
-    assert published and "elephant" in published[0]
+    assert published and "dog_yes" in published[0]
     assert clip("t", 0, "осталось 3") == "speech"
     assert spoken == ["осталось 3"]
     assert len(published) == 1  # точный текст клипом не дублируется
@@ -206,19 +227,19 @@ def test_gate_records_enable_disable_clip_and_empty_catalog(tmp_path):
 
 
 def test_wrapper_logs_every_step_once(tmp_path):
-    (tmp_path / "bird.wav").write_bytes(b"")
+    (tmp_path / "bird_hello.wav").write_bytes(b"")
     gate = SoundAnswerGate(str(_MANIFEST), str(tmp_path))
     clip, _spoken, _published, lines = _wrapped(gate)
     gate.observe("отвечай звуками", "s", 0)
     clip.report()  # включение пишет ход, до ответа модели
     assert clip("t", 0, "привет") == ""
     clip.report()  # второй строки из того же шага нет
-    assert lines == [f"{LOG_PREFIX} включён", f"{LOG_PREFIX} клип 'bird'"]
+    assert lines == [f"{LOG_PREFIX} включён", f"{LOG_PREFIX} клип 'bird_hello'"]
 
 
 def test_known_name_from_the_dialog_is_not_a_clip(tmp_path):
     """«Это Маша» остаётся текстом, когда имя отдаёт диалог, а не тест статическим списком."""
-    (tmp_path / "elephant.wav").write_bytes(b"")
+    (tmp_path / "dog_yes.wav").write_bytes(b"")
     gate = SoundAnswerGate(str(_MANIFEST), str(tmp_path), name_source=lambda: ("Маша",))
     gate.observe("отвечай звуками", "s", 0)
     assert gate.instead_of_speech("это Маша", "s", 0) is None

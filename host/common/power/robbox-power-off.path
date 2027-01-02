@@ -1,0 +1,14 @@
+# Чистое выключение робота: плата гаснет по просьбе, а не от пропажи питания (#5396).
+#
+# Файл-просьбу пишет агент здоровья (docker/common/scripts/health/board_power.py), этот юнит его ждёт и запускает
+# robbox-power-off.service. Файл лежит в /run, то есть в памяти: после включения платы его нет, по кругу она не гаснет.
+# Остановить юнит (systemctl stop robbox-power-off.path) — проверить просьбу, не выключая плату:
+# docs/runbooks/power-off.md.
+[Unit]
+Description=ROBBOX: power off this board when the robot asks for it (/run/robbox/power-off)
+
+[Path]
+PathExists=/run/robbox/power-off
+
+[Install]
+WantedBy=multi-user.target

@@ -22,7 +22,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 from dataclasses import replace
-from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from rob_box_music import knowledge as kn
 from rob_box_music.choice import Choice, Chooser, ChoiceQuestion, DeterministicChooser
@@ -45,6 +45,18 @@ STYLE_CACHE = "style_cache"
 #: тысячи треков), а не это число. Было 200 «с запасом» при девяти треках 13.10; 11.12 в кэше 267, каверы от 13.10 в
 #: двести последних по дате создания не попали - и путь заказал лежащий на диске кавер заново за 12 кредитов.
 CACHE_LIMIT = 100000
+#: Настроение заказа -> стили сочинённого раньше, когда жанр не назван. Робот, 28.12.2026: «что-нибудь спокойное» играло
+#: клуб на 122 удара в минуту, «весёлую музыку» - скрипичное соло на 60, а в кэше лежали и лаунж, и чиптюн: настроение
+#: меняло только энергию своего синта. Спокойный стиль - тот же, в который уходит сет по просьбе «помягче».
+CALM = "calm"
+MOOD_STYLES: Mapping[str, Tuple[str, ...]] = {
+    CALM: (kn.SET_VIBES["softer"].style,),
+    "groove": ("club", "breaks", "synthwave", "dnb"),
+    "bright": ("club", "chiptune", "synthwave", "breaks", "rock"),
+    "playful": ("chiptune", "club", "breaks", "rock"),
+    "dark": ("rave", "synthwave", "metal", "dnb"),
+    "epic": ("orchestral", "rock", "metal"),
+}
 
 
 def _hours_ago(stamp: Optional[str], now: datetime) -> Optional[float]:
@@ -56,6 +68,20 @@ def _hours_ago(stamp: Optional[str], now: datetime) -> Optional[float]:
         return None
     then = then if then.tzinfo else then.replace(tzinfo=timezone.utc)
     return max(0.0, (now - then).total_seconds() / 3600.0)
+
+
+def in_mood(ask: SourceAsk, ctx: SourceContext, mood: Optional[str]) -> Tuple[SourceAsk, SourceContext]:
+    """Просьба без жанра, пути и движка («что-нибудь весёлое»): из сочинённого раньше - только то, что под настроение.
+    Спокойного свой синт не играет (``synth_fit`` лоуфая), и платить за новое не просили: есть в кэше спокойное -
+    играет оно, нет - просьба как была."""
+    styles = MOOD_STYLES.get(mood or "", ())
+    if not styles or not ask.plain or ask.engine or ask.tweak:
+        return ask, ctx
+    fit = replace(ctx, cache=tuple(track for track in ctx.cache if track.style_key in styles))
+    if mood != CALM:
+        return ask, fit
+    calm = replace(ask, genre=styles[0])
+    return (calm, fit.without_generate(THEME_CACHE)) if set_cache(calm, fit) else (ask, ctx)
 
 
 def cache_track(row: Any, now: datetime) -> CacheTrack:
@@ -187,11 +213,24 @@ class SourceRouter:
                        balance=sets.balance() if ready else None,
                        cover_ready=ready and getattr(sets, "cover_ready", lambda: False)())
 
+    def _without_refused(self, ask: SourceAsk, work: Optional[CoverWork]) -> Optional[CoverWork]:
+        """Пьеса, мелодию которой Suno не берёт (``CoverMaker.refused``), идёт своим синтом и без обещаний. На каждую
+        «Калинку» робот говорил «готовлю кавер - секунд через 50», а через секунду «кавера не будет»: исходник он узнавал
+        уже после обещания (28.12.2026). Велел человек («сгенерируй») - пробуем."""
+        if work is None or ask.generated or self._cover is None or not self._cover.refused(work.title):
+            return work
+        self._log().info(f"🎼 [cover] «{work.title}»: Suno мелодию не берёт - кавера не обещаю")
+        return replace(work, material="")
+
     def route(self, ask: SourceAsk, piece: bool = False, work: Optional[CoverWork] = None,
-              gen_failed: str = "", for_set: bool = False) -> Route:
+              gen_failed: str = "", for_set: bool = False, mood: Optional[str] = None) -> Route:
         """``gen_failed`` — выбор заново без ``generate:*`` (В3): песня упала или ещё пишется (``pending``);
-        ``for_set`` — путь сета (PR-8): недостающее заказывает сам сет."""
-        ctx = self.context(ask, for_set)
+        ``for_set`` — путь сета (PR-8): недостающее заказывает сам сет; ``mood`` — настроение заказа без жанра
+        (:func:`in_mood`)."""
+        said, ctx = ask, self.context(ask, for_set)
+        if not (piece or gen_failed or for_set):
+            ask, ctx = in_mood(ask, ctx, mood)
+        work = self._without_refused(ask, work)
         if gen_failed:
             ctx = ctx.without_generate(gen_failed)
         options, reason = source_candidates(ask, ctx, piece, work)
@@ -200,7 +239,8 @@ class SourceRouter:
         listed: List[str] = [o.id for o in options]
         self._log().info(f"🎚️ [source] {ask.describe()} кандидаты={listed} → {route.id} ({route.provider or 'code'}) "
                          f"gen={reason or 'ok'}{_named(work)}")
-        return route
+        # фраза - о том, что сказал человек: лоуфая он не называл, и «лоуфай синтезом не выходит» ему не ответ
+        return replace(route, ask=said)
 
     def route_slots(self, asks: Sequence[SourceAsk], theme_tags: str = "",
                     works: Sequence[CoverWork] = (), seconds: Optional[float] = None,

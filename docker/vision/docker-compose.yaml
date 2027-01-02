@@ -325,9 +325,12 @@ services:
     environment:
       - HEALTH_AGENT_HOST=vision
       - HEALTH_AGENT_PROJECT=vision  # имя compose-проекта этой Pi: чужие контейнеры в снимок не попадают
+      # Чистое выключение робота (board_power.py): файл-просьба погасить плату, её исполняет хост.
+      - HEALTH_AGENT_POWER_FILE=/run/robbox/power-off
     volumes:
       - ../common/scripts:/ros_scripts:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /run/robbox:/run/robbox  # здесь файл-просьба, на хосте его ждёт robbox-power-off.path
     entrypoint: ["python3", "/ros_scripts/health/container_agent.py"]
     restart: unless-stopped
     healthcheck:
@@ -429,6 +432,8 @@ services:
       - FACE_PERSONA_VLM_BASE_URL=${FACE_PERSONA_VLM_BASE_URL:-}
       - FACE_PERSONA_VLM_MODEL=${FACE_PERSONA_VLM_MODEL:-}
       - MAP_LAYER_VLM_MAX_PER_HOUR=${MAP_LAYER_VLM_MAX_PER_HOUR:-}
+      # Ночное зрение (#7610): в темноте верим человеку с меньшей уверенностью. То же имя у vision-face ниже.
+      - NIGHT_SIGHT=${NIGHT_SIGHT:-false}
     env_file:
       - path: .env.secrets
         required: false
@@ -541,7 +546,14 @@ services:
       # #6158: наблюдение «понаблюдай» (узел observe_node в этом контейнере): потолок вызовов модели в час и
       # архив роликов и мозаик (узел чистит сам: старше недели и сверх 500 МБ).
       - OBSERVE_VLM_MAX_PER_HOUR=${OBSERVE_VLM_MAX_PER_HOUR:-}
+      # ...а у обхода («обойди дом») потолок свой: круг в каждой комнате - шесть вызовов.
+      - PATROL_VLM_MAX_PER_HOUR=${PATROL_VLM_MAX_PER_HOUR:-}
+      # #7610: читать таблички на ходу и класть на карту (true - включить; пусто - только по вопросу). Читает процессор
+      # платы своими моделями: взгляд раз в три секунды, пока робот едет, - 1-2 с одного ядра с низким приоритетом.
+      - SIGNS_ON_THE_WAY=${SIGNS_ON_THE_WAY:-}
       - OBSERVE_DIR=/data/observations
+      # Ночное зрение (#7610): лица в темноте ищем на осветлённом кадре.
+      - NIGHT_SIGHT=${NIGHT_SIGHT:-false}
     env_file:
       - path: .env.secrets
         required: false

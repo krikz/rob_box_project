@@ -36,6 +36,8 @@ from .provider import GenJob, GenUnavailable
 _LOG = logging.getLogger(__name__)
 #: Баланс KIE на пути заказа не спрашивается синхронно (сеть): берётся последний известный, старше — обновить в фоне.
 BALANCE_TTL_S = 3600.0
+#: Столько разных исходников одной пьесы отклонил Suno - узнаёт саму мелодию: новый кавер её не обещаем.
+REFUSED_SOURCES = 2
 #: Нота короче этого (с) не рендерится: щелчок, а не звук.
 MIN_NOTE_S = 0.03
 
@@ -152,6 +154,11 @@ class CoverMaker:
     def ready(self) -> bool:
         """Можно ли вообще заказывать: ключ задан и кэш поднят (иначе кавер-кандидата нет — ``not_wired``)."""
         return bool(getattr(self._provider, "configured", False)) and self._library() is not None
+
+    def refused(self, title: str) -> bool:
+        """Suno не берёт мелодию пьесы ``title``: уже отклонил :data:`REFUSED_SOURCES` её исходника (``gen_rejected``)."""
+        library = self._library()
+        return library is not None and library.ledger.refusals(title) >= REFUSED_SOURCES
 
     def balance(self) -> Optional[float]:
         """Последний известный баланс; старше ``BALANCE_TTL_S`` или неизвестен — обновить в фоне (заказ не ждёт)."""

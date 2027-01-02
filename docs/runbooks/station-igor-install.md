@@ -167,6 +167,42 @@ HTTP 200   body: {"result":""}
 
 Лимит REST v1 — 1 МБ на запрос: фраза 12 с × 16 кГц × 2 байта = 384 КБ, влезает.
 
+## Telegram из дома
+
+Из домашней сети `api.telegram.org` не отвечает: 28.12.2026 четыре попытки с колонки по 16 с, все таймаут. С Dell на
+площадке он отвечает за 0,3 с, поэтому там стоит дверь — голый проброс TCP
+([`docker/site/compose.telegram-door.yaml`](../../docker/site/compose.telegram-door.yaml)): слушает на адресе Dell в
+Tailscale, порт 8444, впускает только колонку. TLS поднимает колонка и сама проверяет имя `api.telegram.org`, так что дверь
+видит только шифр, а токена бота на Dell нет.
+
+```bash
+# Dell: адреса — tailscale ip -4 на нём и на колонке
+printf 'DOOR_HOST=<Dell в Tailscale>\nDOOR_GUEST=<колонка в Tailscale>\n' > ~/rob_box_site/telegram-door.env
+cd ~/rob_box_site/repo/docker/site
+docker compose -p telegram-door --env-file ~/rob_box_site/telegram-door.env -f compose.telegram-door.yaml up -d
+docker logs telegram-door        # «refusing connection» — стучался кто-то другой
+```
+
+На колонке — `RBX_TG_VIA=<Dell в Tailscale>:8444`. Проверка с неё, ответ `401 Unauthorized` значит «дошли»:
+
+```bash
+/data/opt/python/bin/python3.12 - <<'EOF'
+import http.client, socket, ssl, sys
+sys.path.insert(0, "/data/opt/rbx/site")
+import certifi
+class Door(http.client.HTTPSConnection):
+    def connect(self):
+        raw = socket.create_connection(("<Dell в Tailscale>", 8444), self.timeout)
+        self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+door = Door("api.telegram.org", timeout=12, context=ssl.create_default_context(cafile=certifi.where()))
+door.request("GET", "/bot1:x/getMe")
+print(door.getresponse().status)
+EOF
+```
+
+Замер 28.12.2026: первый ответ — 0,3–0,4 с, следующий тем же соединением — 0,1 с, после 55 с тишины соединение живо.
+Самое первое соединение оборвалось; повторять надо в любом случае.
+
 ## Рунтайм-ассет
 
 `station-runtime-armv7.tar.gz` приложен к релизу v0.1.5 (`krikz/rob_box_station`), 15 477 753 б,

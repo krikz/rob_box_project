@@ -36,6 +36,7 @@ import { createDesktopWalk, type WalkPose } from "./input/desktop_walk";
 import { bridgeHotkey } from "./input/bridge_hotkeys";
 import { createXrTeleop, pollXrInput } from "./input/xr_teleop";
 import { armedCue, playHaptic, refusalCue, type HapticCue } from "./input/xr_haptics";
+import { createHeadSender, headTurn } from "./input/head_pose";
 import {
   AUTOPILOT_NOTE,
   AUTOPILOT_TOAST,
@@ -98,7 +99,7 @@ import type {
 } from "./wire/messages";
 import { createToast, type Toast } from "./ui/toast";
 import { formatClock } from "./state/tars1_layout";
-import { floorsLine, linkWord, modeTitle, pttTitle } from "./state/bridge_words";
+import { floorsLine, linkWord, pttTitle } from "./state/bridge_words";
 import { parseTarsStatus, type TarsStatusFields } from "./state/tars_status";
 import {
   ALONE_OFF,
@@ -854,7 +855,7 @@ export function bootstrap(opts: BootstrapOptions): {
   let supervisorState: SupervisorState | null = null;
   let supervisorMyClientId: string | null = null;
   let supervisorDegraded = false;
-  // #5817: узел консоли слышит робота, но не видит его службу руля и режимов (robot_status.supervisor_service).
+  // #5817: узел консоли слышит робота, но не видит его службу руля (robot_status.supervisor_service).
   let robotServiceMissing = false;
   // Кэш предыдущего floorLabel для teleop: чтобы зафиксировать переход
   // «my → other» и снять ARM (только на этом переходе).
@@ -1216,7 +1217,7 @@ export function bootstrap(opts: BootstrapOptions): {
       sendCmd({ cmd: "voice_mode", mode: voiceModeForToggles(), ts_ms: Date.now() });
     }
     sendCmd({ cmd: "voice_ptt_start", mode: next, ts_ms: Date.now() });
-    // ADR-0055 / issue #1993 — локальный barge-in: обрываем проигрывание
+    // ADR-0078 / issue #1993 — локальный barge-in: обрываем проигрывание
     // ТАРС в шлем ДО отправки команды на сервер. Оператор должен услышать
     // тишину раньше, чем сервер обработает STOP и перестанет слать чанки
     // в /avatar/tts/audio → ws_server.deliver_audio(stream="operator_tts").
@@ -1255,7 +1256,7 @@ export function bootstrap(opts: BootstrapOptions): {
 
   let ttsState: TtsPickerState = INITIAL_TTS_PICKER_STATE;
   const previewSink: PreviewAudioSink = createPreviewAudioSink();
-  // ADR-0055 / issue #1993 — обратный канал ТАРС в шлем. Симметричен
+  // ADR-0078 / issue #1993 — обратный канал ТАРС в шлем. Симметричен
   // previewSink, но БЕЗ UI-стейта (речь в шлем, не picker). Barge-in:
   // ``stop()`` зовётся на voice_ptt_start ДО отправки на сервер
   // (оператор должен услышать тишину раньше, чем сервер обработает STOP).
@@ -1293,8 +1294,8 @@ export function bootstrap(opts: BootstrapOptions): {
   // TTL сигналов истекает сам по себе (сервер `idle` может не прислать).
   const tarsActivityTicker = setInterval(syncTarsActivity, 500);
   // Правая колонка рамки ТАРС 1 (#3253 Ш1): только то, что клиент реально знает, и словами оператора
-  // (state/bridge_words.ts, issue #5837). Раньше сюда шли имена из кода: CONNECTED, teleop my, avatar_present,
-  // none. Чего клиент не знает — панель рисует прочерк, ничего не выдумываем.
+  // (state/bridge_words.ts, issue #5837). Раньше сюда шли имена из кода: CONNECTED, teleop my, none.
+  // Чего клиент не знает — панель рисует прочерк, ничего не выдумываем.
   let tarsLinkText: string | null = null;
   let tarsLastReplyAtMs: number | null = null;
   // #3253 Ш3: модель, синтез, слова вызова, тема и «кто рядом» — от узла консоли (tars_status). Чего узел на
@@ -1315,7 +1316,6 @@ export function bootstrap(opts: BootstrapOptions): {
       floor: sup
         ? floorsLine(floorLabel(sup, "teleop", supervisorMyClientId), floorLabel(sup, "voice", supervisorMyClientId))
         : null,
-      mode: sup ? modeTitle(String(sup.mode)) : null,
       ptt: pttTitle(voicePttMode),
       lastReplyAt: tarsLastReplyAtMs === null ? null : formatClock(tarsLastReplyAtMs)
     });
@@ -1797,7 +1797,7 @@ export function bootstrap(opts: BootstrapOptions): {
         dispatchTts({ kind: "preview_error", requestId: e.request_id, reason: e.reason });
         return true;
       }
-      // ADR-0055 / issue #1993 + ADR-0078 — обратный канал ТАРС в шлем.
+      // ADR-0078, issue #1993 — обратный канал ТАРС в шлем.
       // Каждый чанк operator_tts_audio САМОДОСТАТОЧНЫЙ: играется сразу по
       // приходу байт (ставя в очередь), НЕ ждём operator_tts_done.
       // sample_rate нужен ручной сборке AudioBuffer из int16-LE PCM.
@@ -2259,7 +2259,7 @@ export function bootstrap(opts: BootstrapOptions): {
           // AV-27: preview-аудио приходит с stream_id = 0 (control), у него
           // нет topic'а в subscribe_ack — маршрутизируем в preview-sink по
           // последней пришедшей мете preview_voice_audio.
-          // ADR-0055: оператор-канал ТАРС идёт через тот же stream_id=0;
+          // ADR-0078: оператор-канал ТАРС идёт через тот же stream_id=0;
           // каждый sink знает свой currentRequestId, поэтому «чужие»
           // чанки просто отбрасываются (sink.onChunk вернёт false).
           if (streamId === 0) {
@@ -2343,11 +2343,7 @@ export function bootstrap(opts: BootstrapOptions): {
           setArbiterSilent(false);
           applySupervisorState(state);
         },
-        onSupervisorError: (code, message) => {
-          if (code !== "FLOOR_HELD") {
-            toast.show(`Режим не разрешён сейчас: ${message}`, { level: "warn", autoHideMs: 5000 });
-            return;
-          }
+        onSupervisorError: (_code, message) => {
           // Причину называет сервер. «У другого оператора» пишем только когда это она и есть: раньше так
           // подписывался любой отказ, в том числе «арбитр не ответил» (#5594).
           const note = floorRefusalNote(message);
@@ -3169,8 +3165,10 @@ export function bootstrap(opts: BootstrapOptions): {
   const inputGuards = {
     teleop: createLoopGuard("руль и кнопки", guardOptions),
     navAim: createLoopGuard("прицел цели", guardOptions),
-    pointer: createLoopGuard("луч указателя", guardOptions)
+    pointer: createLoopGuard("луч указателя", guardOptions),
+    head: createLoopGuard("поворот головы", guardOptions)
   };
+  const sendHead = createHeadSender(sendCmd);
 
   function teleopLoop(): void {
     requestAnimationFrame(teleopLoop);
@@ -3231,6 +3229,11 @@ export function bootstrap(opts: BootstrapOptions): {
         inputGuards.pointer.run(() =>
           bridge.updatePointer(refSpace ? xrPointer.ray(frame, refSpace, xrInputSources) : null)
         );
+        // Глаза робота смотрят туда, куда повёрнута голова.
+        inputGuards.head.run(() => {
+          const viewer = refSpace ? frame.getViewerPose(refSpace) : null;
+          if (viewer) sendHead(headTurn(viewer.transform.orientation), performance.now());
+        });
       };
       xrRafId = session.requestAnimationFrame(xrFrame);
     } catch (err) {

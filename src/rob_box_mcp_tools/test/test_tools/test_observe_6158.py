@@ -137,6 +137,14 @@ def test_anyone_by_epithet_and_without_name(observe):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("said, who", [("Усача", "bbbb2222"), ("дядю Марио", "aaaa1111")])
+def test_he_is_called_as_people_do(observe, said, who):
+    """Как зовут людей, а не точки карты (``people.person_named``): часть клички, «дядя»."""
+    vision = _Vision({"ok": True, "answer": "no", "evidence": "работает ключом"})
+    assert _tool(observe, vision).execute("Курит ли?", who=said).success and vision.requests[0]["ids"] == [who]
+
+
+@pytest.mark.unit
 def test_unknown_name_and_silent_people_refuse_before_watching(observe):
     vision = _Vision({"ok": True, "answer": "no"})
     res = _tool(observe, vision).execute("Курит ли?", who="Вася")

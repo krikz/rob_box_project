@@ -43,7 +43,7 @@ _error_mod.Conflict = Conflict
 
 
 # The bridge stub's filters know VOICE/TEXT/COMMAND only; the node also
-# registers PHOTO and Document.ALL, tells new messages from edits by
+# registers photos, videos, animations and documents and tells new messages from edits by
 # UpdateType (#5603) and a private chat from a group by ChatType (#7034).
 # Fill them in rather than forking the stub.
 class _Filter:
@@ -61,6 +61,9 @@ class _Filter:
 
 _filters = sys.modules["telegram.ext"].filters
 _filters.PHOTO = _Filter()
+_filters.VIDEO = _Filter()
+_filters.VIDEO_NOTE = _Filter()
+_filters.ANIMATION = _Filter()
 _filters.Document = types.SimpleNamespace(ALL=_Filter())
 _filters.COMMAND = _Filter()
 _filters.TEXT = _Filter()

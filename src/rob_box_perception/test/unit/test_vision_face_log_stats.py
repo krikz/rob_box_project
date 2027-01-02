@@ -105,6 +105,7 @@ class _FakeNode:
         self._e2e_voice_skip_total = 0
         self._log_stats_calls = 0
         self._mixed_told: Dict[str, str] = {}
+        self._light = 0.04
         self._logger = _FakeLogger()
 
     def get_logger(self) -> _FakeLogger:
@@ -268,7 +269,7 @@ def test_log_stats_reproduces_robot_incident_line():
 
     assert diagnostics == (
         "[лицо] выравнивание: align_used=0 align_fallback=118 | "
-        'бюджет NPU: embed_skipped_budget=0'
+        'бюджет NPU: embed_skipped_budget=0 | яркость кадра: 4 %'
     )
 
     # align_used=0 при fallback=118 — первая сводка обязана предупредить.
@@ -433,3 +434,26 @@ def test_log_stats_says_nothing_about_galleries_when_the_store_has_none_mixed():
 
 if __name__ == '__main__':  # pragma: no cover
     sys.exit(pytest.main([__file__, '-q']))
+
+
+# ---------------------------------------------------------------------------
+# #7610: портрет - мимо узнавания, но в сводке виден
+# ---------------------------------------------------------------------------
+
+def test_a_portrait_goes_past_the_recognizer_and_out_under_its_own_name():
+    man, poster = {'event_type': 'face', 'bbox_cx': 0.4}, {'event_type': 'face', 'bbox_cx': 0.8}
+    detector, recognizer, portraits = MagicMock(), MagicMock(), MagicMock()
+    detector.infer.return_value = [man, poster]
+    recognizer.process.side_effect = lambda faces, image: [dict(face, display_name='Костя') for face in faces]
+    portraits.split.side_effect = lambda faces: (faces[:1], [dict(faces[1], event_type='portrait')])
+    events = m.RecognizingFaceLoader(detector, recognizer, portraits).infer(frame_id='camera', image='кадр')
+    recognizer.process.assert_called_once_with([man], 'кадр')
+    assert [(one['event_type'], one.get('display_name', '')) for one in events] == [('face', 'Костя'), ('portrait', '')]
+
+
+def test_log_stats_mentions_portraits_only_when_there_is_one():
+    node = _run_log_stats(_base_stats(active_tracks=2))
+    assert 'треков=2 | ' in node._logger.info_lines[0]
+    node._loader = types.SimpleNamespace(portraits=1)
+    m.VisionFaceNode._log_stats(node)
+    assert 'треков=2 портретов=1 | ' in node._logger.info_lines[2]

@@ -8,7 +8,7 @@ try_acquire/release/force_release_for — это зона LockManager. Этот
 
 from __future__ import annotations
 
-from rob_box_quest.server.voice_floor import FloorHolder, FloorState, VoiceFloorCache
+from rob_box_quest.core.floor import FloorHolder, FloorState, VoiceFloorCache
 
 
 def test_initial_state_is_idle():

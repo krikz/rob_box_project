@@ -147,14 +147,8 @@ describe("encodeMsgpack round-trip (AV-17)", () => {
     expect(decodeMsgpackMap(encodeMsgpackMap(payload))).toEqual(payload);
   });
 
-  it("supervisor-payload {client_id, mode} round-trip", () => {
-    const payload = { client_id: "quest-abc-123", mode: "avatar_present" };
-    expect(decodeMsgpackMap(encodeMsgpackMap(payload))).toEqual(payload);
-  });
-
   it("вложенный map + bool + null round-trip (STATE_UPDATE-подобный)", () => {
     const payload = {
-      mode: "mixed",
       teleop_floor: { client_id: "quest-1", since_ms: 1000, last_heartbeat_ms: 1500 },
       voice_floor: null,
       version: 1,

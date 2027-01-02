@@ -6,11 +6,10 @@
 # reason=monitor_mode), чтобы клиент мог отличить «принято» от «сделано».
 #
 # ``reason`` — машинно-читаемыйый код причины (пусто на успехе):
-#   - "unknown_kind"         — kind за пределами [1..6]
+#   - "unknown_kind"         — такой команды нет
 #   - "monitor_mode"         — supervisor в monitor (applied=false)
 #   - "held_by_other"        — floor занят другим клиентом
-#   - "mode_conflict"        — FSM отверг из-за avatar-mode
-#   - "bad_request"          — пустой client_id, нераспознанный floor/mode
+#   - "bad_request"          — пустой client_id, нераспознанный floor
 #   - "not_implemented"      — emergency_stop ещё не задеплоен (Phase 1)
 #   - "voice_mode_rejected"  — недопустимый voice_mode
 #   - "emergency_off"        — emergency=false (снять стоп — accepted=true, applied=false)
@@ -28,7 +27,7 @@ string reason
 # Для ACQUIRE_FLOOR / RELEASE_FLOOR: текущий держатель (если применимо).
 string held_by
 
-# Для SET_AVATAR_MODE / SET_VOICE_MODE: итоговый режим (если применимо).
+# Для SET_VOICE_MODE: итоговый режим (если применимо).
 string actual_mode
 
 # Имя сервиса arbiter, который был вызван (для debug). Пусто, если

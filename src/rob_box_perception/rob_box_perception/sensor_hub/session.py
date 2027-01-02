@@ -45,6 +45,7 @@ class HubSession:
         self.fans: Optional[m.Fans] = None
         self.power: Optional[m.Power] = None
         self.load: Optional[m.Load] = None
+        self.hazard: Optional[m.Hazard] = None
         self.tof: Dict[int, m.Tof] = {}
         self.tof_time: Dict[int, float] = {}
         self.pending_logs: List[m.Log] = []
@@ -187,6 +188,8 @@ class HubSession:
             self.power = message
         elif isinstance(message, m.Load):
             self.load = message
+        elif isinstance(message, m.Hazard):
+            self.hazard = message
         elif isinstance(message, m.Tof):
             self.tof[message.sensor] = message
             self.tof_time[message.sensor] = now

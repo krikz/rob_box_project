@@ -34,6 +34,11 @@ import threading
 import time
 from typing import Any, Dict, Optional
 
+from rob_box_dialog.speaker_adapter import speaker_ref
+
+# Обычный ход ждёт голос своей фразы столько, с. До 29.12.2026 он всегда был готов раньше текста; с тех пор речь разбирает и
+# своя модель (#7419), голос узнаётся дольше, и за 29.12-1.01 текст обогнал его в 73 фразах из 565 - до 0,45 с.
+TURN_WAIT_S = 0.6
 # How long a resolved-or-unclaimed entry survives in the ring buffer before
 # being evicted. Generous relative to the expected 0.6-1.9s biometry
 # latency (issue #2829) so a slightly late resolve() poll still finds it,
@@ -63,6 +68,8 @@ class UtteranceSpeakerRegistry:
         self._results: Dict[str, Dict[str, Any]] = {}
         self._timestamps: Dict[str, float] = {}
         self._poll_interval_sec = poll_interval_sec
+        #: Биометрия отвечала хоть раз. Ни разу - её нет (симулятор) или она греется: ждать нечего.
+        self.answers = False
 
     def submit(self, utterance_id: str, result: Dict[str, Any]) -> None:
         """Record the biometry result for ``utterance_id``.
@@ -74,6 +81,7 @@ class UtteranceSpeakerRegistry:
         """
         if not utterance_id:
             return
+        self.answers = True
         with self._lock:
             self._results[utterance_id] = dict(result)
             self._timestamps[utterance_id] = time.monotonic()
@@ -130,3 +138,27 @@ class UtteranceSpeakerRegistry:
         turn-taking hot path (use :meth:`resolve` there)."""
         with self._lock:
             return self._results.get(utterance_id)
+
+
+async def settle_speaker(
+    registry: UtteranceSpeakerRegistry, session: Any, utterance_id: str, log: Any, wait_s: float = TURN_WAIT_S
+) -> None:
+    """Собеседник хода - голос ЭТОЙ фразы (ADR-0131), а не последний узнанный: от него и имя, и чья память у хода.
+
+    Марафон 01.01.2027, n758: голос узнал Сашу, но на 60 мс позже текста, - и ход достался Борису, сказавшему прошлую
+    фразу: «Сейчас со мной говорит Борис». Ждёт, только пока голоса этой фразы нет; не дождался - собеседник прежний.
+    У подхвата бэклога и голого вейка номера фразы нет: автора решает ``pickup_parties``."""
+    if not utterance_id or not registry.answers:
+        return
+    began = time.monotonic()
+    result = await registry.resolve(utterance_id, wait_s)
+    waited_ms = (time.monotonic() - began) * 1000
+    if result is None:
+        log.info(f"👤 [whose-turn] голоса фразы {utterance_id} нет за {waited_ms:.0f} мс - собеседник прежний")
+        return
+    if waited_ms > 1:
+        log.info(f"👤 [whose-turn] текст обогнал голос фразы {utterance_id}: дождался за {waited_ms:.0f} мс")
+    known = session.snapshot.speaker
+    speaker = speaker_ref(result, now=time.time(), prev=known)
+    if speaker != known:
+        session.set_speaker(speaker)

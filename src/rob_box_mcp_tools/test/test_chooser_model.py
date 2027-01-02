@@ -472,6 +472,12 @@ def test_words_are_written_by_the_senior_model_unless_a_person_named_one(env, mo
     assert cm.writer_model(env) == model
 
 
+def test_without_a_senior_model_the_words_are_written_by_the_usual_one(monkeypatch):
+    """DeepSeek через подписку MiniMax (``DEEPSEEK_VIA``): на имя старшей модели сервер ответил бы 400."""
+    monkeypatch.setitem(cm.LLM_PROVIDER_REGISTRY["deepseek"], "writer_model", "")
+    assert cm.writer_model({}) == ""
+
+
 def test_writer_model_reads_the_process_environment_by_default(monkeypatch):
     monkeypatch.delenv("LLM_HARNESS_PROVIDER", raising=False)
     monkeypatch.delenv("LLM_HARNESS_MODEL", raising=False)

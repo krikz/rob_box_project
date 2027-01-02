@@ -107,7 +107,7 @@ PSU_MAX_CURRENT=5000
 1. HAT на Pi: Через USB-C выход HAT в USB-C порт Pi
 2. Питание HAT: 
    - Для настольной работы: USB-C PD 15V адаптер
-   - Для робота: DC разъем от батареи 9-24V (3S-5S LiPo)
+   - **В нашем роботе так нельзя:** на шине 36–42 В, а вход этой платы — до 24 В
 3. Дополнительная периферия: 5V выход через разъем/пины
 
 **Ссылка**: Искать "52Pi PD Power Expansion Board" или аналоги
@@ -142,47 +142,19 @@ vcgencmd measure_clock arm
 - `Unknown 3000mA` - питание через GPIO
 - `Official 5000mA` - официальный адаптер или правильно настроенный HAT
 
-## Рекомендации для rob_box_project
+## Как сделано на роботе
 
-### Текущая конфигурация
+Общей шины 5 или 12 В нет: у каждой платы свой развязанный блок от батареи 36 В, выход заведён в гребёнку GPIO. Схема — [architecture/wiring/](../architecture/wiring/README.md), блоки и замеры — [HARDWARE.md §2 и §6](../architecture/HARDWARE.md#6-питание).
 
-В нашем проекте используется:
-- **Main Pi** (10.1.1.20): Вычислительная нагрузка (RTAB-Map, robot_state_publisher)
-- **Vision Pi** (10.1.1.21): Сенсоры (OAK-D, LSLIDAR N10 через USB)
+| Плата | Блок | `usb_max_current_enable` | Запас |
+|---|---|---|---|
+| Main Pi | NSD10-48S5: 5 В, 2 А | нет, на USB до 600 мА | мал: сама плата берёт до 5,6 Вт, а ещё лидар, приёмник пульта и плата CAN |
+| Vision Pi | SKMW30G-05: 5 В, 6 А | `1`, до 1600 мА | есть |
+| Sound Pi | NSD10-48S5: 5 В, 2 А | `1`, до 1600 мА | мал: разрешённый ток USB почти равен всему, что даёт блок |
 
-### Рекомендуемая конфигурация питания
-
-#### Main Pi
-- **Потребление**: ~2-3A под нагрузкой SLAM
-- **USB нагрузка**: Минимальная (Ethernet, WiFi dongle?)
-- **Решение**: Питание через GPIO от 5V стабилизатора 5A + `PSU_MAX_CURRENT=5000` в EEPROM
-
-#### Vision Pi
-- **Потребление**: ~1.5-2A базовое
-- **USB нагрузка**: OAK-D (~500-800mA), LSLIDAR (~500mA через /dev/ttyACM0)
-- **Суммарно**: До 3-3.5A пиковое
-- **Решение**: 
-  - **Оптимально**: 52Pi HAT с питанием от основной батареи 12-24V
-  - **Альтернатива**: Мощный 5V стабилизатор 5A + `PSU_MAX_CURRENT=5000` + `usb_max_current_enable=1`
-
-### Расчет батареи
-
-Для робота с двумя Raspberry Pi 5:
-
-```
-Main Pi: 3A @ 5V = 15W
-Vision Pi: 3.5A @ 5V = 17.5W
-Итого Pi: 32.5W
-
-+ Моторы: зависит от конфигурации
-+ Прочее: LED матрица, сервоприводы и т.д.
-
-Пример с 4S LiPo (14.8V номинал):
-5000mAh батарея = 5A * 14.8V = 74Wh
-Только Pi потребляют: 32.5W
-Время работы (только Pi): ~2.3 часа
-Реальное время с моторами: ~1-1.5 часа
-```
+- Мощность — замер 29.12.2026, робот стоит. Просадок не было: `get_throttled` на всех платах `0x0`.
+- На Main и Sound новых прожорливых устройств в USB не добавлять, пока у них блоки по 10 Вт.
+- Сколько робот работает от батареи — тоже в [HARDWARE.md](../architecture/HARDWARE.md#61-батареи): это замер, а не расчёт.
 
 ## Диагностика проблем питания
 
@@ -267,7 +239,6 @@ sudo rpi-eeprom-update -a                    # Обновить если дос�
 - [Официальная документация Raspberry Pi: Power Supply](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#power-supply)
 - [52Pi PD Power Expansion Board](https://wiki.52pi.com/index.php?title=EP-0177) (или поиск на AliExpress/Amazon)
 - [Форум Raspberry Pi: Power issues](https://forums.raspberrypi.com/)
-- [Источник видео: YouTube - Powering Raspberry Pi 5 for Robotics](https://www.youtube.com/watch?v=VIDEO_ID)
 
 ## История изменений
 

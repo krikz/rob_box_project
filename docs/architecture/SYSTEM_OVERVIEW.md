@@ -108,7 +108,7 @@ graph LR
 | `teleop` | `teleop` | — | Пульт: приёмник SBUS → скорость и замок пульта |
 | `proximity-guard` | `proximity-guard` | — | Останавливает перед препятствием; мигалка, писк и «Осторожно!» на подъезде |
 | `followpath-watchdog` | `followpath-watchdog` | — | Снимает осиротевший проезд и цели при потере локализации; доворот на месте у цели |
-| `health-agent` | `health-agent` | — | Отдаёт состояние контейнеров платы по HTTP, без ROS |
+| `health-agent` | `health-agent` | — | Отдаёт состояние контейнеров платы по HTTP, гасит плату по просьбе; без ROS |
 | `cadvisor` | `cadvisor` | `monitoring` | Метрики контейнеров для Prometheus |
 | `promtail` | `promtail` | `monitoring` | Логи контейнеров в Loki |
 
@@ -138,7 +138,7 @@ graph LR
 | `vision-hailo` | `vision-hailo` | — | Предметы и люди в кадре, модель на ускорителе Hailo-8 |
 | `vision-face` | `vision-face` | — | Лица: найти, узнать, запомнить |
 | `led-matrix` | `led-matrix` | — | Лицо робота на светодиодных панелях |
-| `health-agent` | `health-agent-vision` | — | Отдаёт состояние контейнеров платы по HTTP, без ROS |
+| `health-agent` | `health-agent-vision` | — | Отдаёт состояние контейнеров платы по HTTP, гасит плату по просьбе; без ROS |
 | `ollama` | `ollama` | `ai` | Локальная языковая модель |
 | `cadvisor` | `cadvisor-vision` | `monitoring` | Метрики контейнеров для Prometheus |
 | `promtail` | `promtail-vision` | `monitoring` | Логи контейнеров в Loki |
@@ -160,8 +160,8 @@ graph LR
 | `supervisor` | `avatar-supervisor` | — | ТАРС — агент оператора (раздел 5.4) |
 | `telegram-bot` | `telegram-bot` | — | Пульт оператора в Telegram |
 | `sensor-bridge` | `sensor-bridge` | `sensors` | Мост к плате датчиков по USB; нет платы — ждёт, пока её подключат |
-| `health-agent` | `health-agent-sound` | — | Отдаёт состояние контейнеров платы по HTTP, без ROS |
-| `health-alert` | `health-alert` | — | Опрашивает агентов всех плат и площадки; контейнер нездоров дольше пяти минут — пишет владельцу |
+| `health-agent` | `health-agent-sound` | — | Отдаёт состояние контейнеров платы по HTTP, гасит плату по просьбе; без ROS |
+| `health-alert` | `health-alert` | — | Опрашивает агентов всех плат и площадки; контейнер нездоров дольше пяти минут или кончаются деньги у DeepSeek, KIE, MiniMax — пишет владельцу |
 | `cadvisor` | `cadvisor-sound` | `monitoring` | Метрики контейнеров для Prometheus |
 | `promtail` | `promtail-sound` | `monitoring` | Логи контейнеров в Loki |
 
@@ -190,6 +190,16 @@ graph LR
 |---|---|---|---|
 | `promtail-site` | `promtail-site` | — | Логи контейнеров площадки в Loki |
 | `health-agent-site` | `health-agent-site` | — | Отдаёт состояние контейнеров площадки по HTTP |
+
+<!-- /services -->
+
+На той же машине стоит дверь в Telegram для домашней колонки — [`docker/site/compose.telegram-door.yaml`](../../docker/site/compose.telegram-door.yaml):
+
+<!-- services: docker/site/compose.telegram-door.yaml -->
+
+| Служба | Контейнер | Профиль | Что делает |
+|---|---|---|---|
+| `telegram-door` | `telegram-door` | — | Проброс TCP к `api.telegram.org`: из дома он не отвечает. Впускает одну колонку, видит только шифр |
 
 <!-- /services -->
 
@@ -249,7 +259,7 @@ graph LR
 map ──(rtabmap)──► icp_odom ──(odom_tf_ahead)──► odom ──(колёса)──► base_footprint ──(URDF)──► корпус и датчики
 ```
 
-**Карта и локализация.** RTAB-Map работает по одному лидару. Обычный режим — локализация в готовой карте; съёмка новой включается отдельно. Метки AprilTag служат ориентирами. Карту для навигации берут из `/rtabmap/map`. Снять копию карты, вернуть её или откатиться — [порядок](../runbooks/map-lifecycle.md). Узел `ceiling_relocalization` в контейнере `perception` умеет поправлять положение робота по меткам на потолке; пока он выключен ([как включить](../runbooks/ceiling-tags-survey.md)). Узел `map_layer` там же запоминает, где на карте стоит мебель, которую видит камера, и находит на карте стены ([ADR-0169](../adr/0169-semantic-map-layer-static-objects.md)); как предмет выглядит и какую ему дать кличку, говорит облачная модель на Vision Pi. Что где стоит, говорит инструмент `map_items`, к предмету подъезжает `go_to_map_item`, кличку от человека записывает `rename_map_item` через сервис `/map_layer/rename`, снимок предмета в чат Telegram шлёт `map_item_photo`: бот берёт его у слоя сервисом `/map_layer/photo`.
+**Карта и локализация.** RTAB-Map работает по одному лидару. Обычный режим — локализация в готовой карте; съёмка новой включается отдельно. Метки AprilTag служат ориентирами. Карту для навигации берут из `/rtabmap/map`. Снять копию карты, вернуть её или откатиться — [порядок](../runbooks/map-lifecycle.md). Узел `ceiling_relocalization` в контейнере `perception` умеет поправлять положение робота по меткам на потолке; пока он выключен ([как включить](../runbooks/ceiling-tags-survey.md)). Узел `map_layer` там же запоминает, где на карте стоит мебель, которую видит камера, и находит на карте стены ([ADR-0169](../adr/0169-semantic-map-layer-static-objects.md)); как предмет выглядит и какую ему дать кличку, говорит облачная модель на Vision Pi. Что где стоит, говорит инструмент `map_items` — он же скажет, где на обходе попался рюкзак ([что робот запоминает](../research/2027-01-01-where-are-my-things.md)); к предмету подъезжает `go_to_map_item`, кличку от человека записывает `rename_map_item` через сервис `/map_layer/rename`, снимок предмета в чат Telegram шлёт `map_item_photo`: бот берёт его у слоя сервисом `/map_layer/photo`.
 
 **Навигация.** Nav2: путь строит `planner_server` (Navfn), едет по нему `controller_server` (DWB, 20 Гц), порядок действий держит `bt_navigator`. Общая карта стоимости — карта RTAB-Map, препятствия из `/scan` и запас вокруг них; местная — только лидар. Низкие предметы, над которыми луч лидара проходит, обе карты получат от дальномеров у пола; программа готова, модулей на роботе ещё нет — `TOF_SENSORS=0` ([что ставить и как включать](../research/2026-12-22-low-obstacles-tof.md)).
 
@@ -259,7 +269,7 @@ map ──(rtabmap)──► icp_odom ──(odom_tf_ahead)──► odom ──
 
 - **`oak-d`** — драйвер `depthai_ros_driver` в пространстве имён `/camera/camera`: цвет 1280×720, глубина, IMU. Поиск меток `apriltag` идёт в том же процессе и пишет `/detections`.
 - **`ceiling-camera`** — вторая камера, `/ceiling_camera/…`: смотрит в потолок и ищет метки на нём. Где какая висит, знает `/ceiling_tags/layout` (его публикует `perception` на Main Pi).
-- **`vision-hailo`** и **`vision-face`** берут цветной кадр OAK-D и пишут в одни и те же топики: события `/vision/hailo/events` и наблюдения `/perception/observations`. Знакомых людей ведёт `vision-face`, сервис `/perception/people`. Мебель для карты отдаёт `vision-hailo` — `/perception/frames`; он же описывает её через облачную модель и даёт клички — `/map_layer/portraits`.
+- **`vision-hailo`** и **`vision-face`** берут цветной кадр OAK-D и пишут в одни и те же топики: события `/vision/hailo/events` и наблюдения `/perception/observations`. Знакомых людей ведёт `vision-face`, сервис `/perception/people`. Мебель для карты отдаёт `vision-hailo` — `/perception/frames`; он же описывает её через облачную модель и даёт клички — `/map_layer/portraits`. Ещё он умеет сказать, во что одеты люди в кадре, — `/perception/people_looks`; пока выключено. Выключено пока и [ночное зрение](../research/2027-01-01-night-sight.md) — правила обоих узлов для тёмного кадра.
 - **`led-matrix`** — `face_node` собирает лицо (настроение, речь, музыка, события зрения) 25 раз в секунду, кадр панелей уходит в `/panel_image`, драйвер выводит его на светодиоды по SPI. Устройство лица — [`rob_box_animations`](../../src/rob_box_animations/README.md).
 
 Как модель попадает на ускоритель — [ADR-0089](../adr/0089-ai-hat-plus-deployment.md) и [ADR-0112](../adr/0112-hailo-accelerator-seam.md).
@@ -274,19 +284,27 @@ map ──(rtabmap)──► icp_odom ──(odom_tf_ahead)──► odom ──
 | `/rtabmap/map` | Карта | `rtabmap` | `nav2`, консоль |
 | `/battery_state` | Напряжение и заряд | `perception` | лицо, инструменты диалога, консоль |
 | `/battery/notice` | «Батарея садится» хозяину в чат | `perception` | бот Telegram |
+| `/audio/notice` | «Что-то пищит и не умолкает», «разбилось стекло, а рядом никого» хозяину в чат, с кнопкой «найди и пришли фото» | `dialog_node` в `voice-assistant` | бот Telegram |
 | `/camera/camera/color/image_raw` | Цветной кадр OAK-D | `oak-d` | `vision-hailo`, `vision-face` |
 | `/detections` | Метки в кадре OAK-D | `oak-d` | `rtabmap`, `perception` |
 | `/vision/hailo/events` | События: предмет, человек, лицо | `vision-hailo`, `vision-face` | `perception`, лицо, консоль |
 | `/perception/observations` | Наблюдения: кто и что перед роботом | `vision-hailo`, `vision-face` | `voice-assistant` |
 | `/perception/frames` | Кадр целиком: где камера на карте, какая мебель и люди в нём | `vision-hailo` | `perception` |
+| `/perception/people_looks` | Во что одет каждый в кадре, числами; пока выключено, а считается, только когда слушают | `vision-hailo` | «иди за мной» в `voice-assistant` |
+| `/perception/poses` | Где у каждого в кадре суставы и сколько до них метров; пока выключено, а считается, только когда слушают | `vision-hailo` | `mcp_server` в `voice-assistant`: счёт приседаний, поднятая рука, «поезжай туда» |
+| `/perception/hand_up` | Кто-то держит руку выше головы: где он в кадре; только пока такого знака ждёт дело на потом | `mcp_server` в `voice-assistant` | `dialog_node` в `voice-assistant` |
 | `/map_layer/items` | Где на карте стоит мебель и где стены; копит ли узел мебель и почему нет | `perception` | `mcp_server` и `dialog_node` в `voice-assistant`, `vision-hailo`, консоль |
 | `/map_layer/portraits` | Как выглядит предмет карты и какая у него кличка — ответ облачной модели — и сам снимок | `vision-hailo` | `perception` |
-| `/navigation/trip_left` | Сколько метров пути осталось идущей поездке | `mcp_server` в `voice-assistant` | `dialog_node` в `voice-assistant` |
+| `/navigation/trip_left` | Поездка началась и сколько метров пути осталось | `mcp_server` в `voice-assistant` | `dialog_node` в `voice-assistant` |
+| `/dialog/later` | Подошёл срок дела на потом: таймер, напоминание, отложенная просьба ([ADR-0182](../adr/0182-later-deeds.md)) | `mcp_server` в `voice-assistant` | `dialog_node` в `voice-assistant` |
+| `/dialog/later/list` | Всё, что запланировано на потом | `mcp_server` в `voice-assistant` | `dialog_node` в `voice-assistant` |
+| `/dialog/met` | Кто рядом с роботом и что прозвучало, пока он этого ждёт: «когда придёт Маша…», «когда залает собака…» | `dialog_node` в `voice-assistant` | `mcp_server` в `voice-assistant` |
 | `/perception/context_update` | Сводка обстановки для диалога | `perception` | `mcp_server` в `voice-assistant` |
 | `/sensors/data` | Показания платы датчиков, JSON раз в секунду | `sensor-bridge` | — |
 | `/tof/points` | Низкие препятствия от дальномеров у пола; пока выключены | `sensor-bridge` | `nav2`, `proximity-guard` |
 | `/tof/clear` | Докуда у пола свободно: по этим лучам карты стирают метки | `sensor-bridge` | `nav2` |
-| `/avatar/state` | Режим аватара и владельцы прав | `avatar-arbiter` | консоль, `telegram-bot` |
+| `/avatar/state` | Кто держит руль и право на голос | `avatar-arbiter` | консоль шлема |
+| `/avatar/head_pose` | Куда повёрнута голова оператора в шлеме: туда смотрят глаза робота | консоль шлема | `led-matrix` |
 | `/panel_image` | Кадр лица для панелей | `led-matrix` | драйвер панелей |
 
 Топики голоса, музыки, Telegram и ТАРСа с владельцем каждого — в [`architecture/ownership.yml`](../../architecture/ownership.yml); кто пишет топик не по этой карте, того не пропустит CI.
@@ -298,8 +316,7 @@ map ──(rtabmap)──► icp_odom ──(odom_tf_ahead)──► odom ──
 **`avatar_arbiter`** (контейнер `avatar-arbiter`) — арбитр прав, без языковой модели.
 
 - Прав два: `teleop` — руль, `voice` — голос. У каждого не больше одного владельца.
-- Режимы аватара: `off`, `telegram_active`, `avatar_present`, `mixed`; переходы — таблица `MODE_TRANSITIONS`.
-- Сервисы: `/avatar_arbiter/acquire_floor`, `/avatar_arbiter/release_floor`, `/avatar_arbiter/set_avatar_mode` (типы — [`rob_box_supervisor_msgs`](../../src/rob_box_supervisor_msgs/README.md)).
+- Сервисы: `/avatar_arbiter/acquire_floor` и `/avatar_arbiter/release_floor` (типы — [`rob_box_supervisor_msgs`](../../src/rob_box_supervisor_msgs/README.md)).
 - Пока право на руль занято, держит замок `/teleop_lock` (раздел 5.1).
 - Хозяин руля подтверждает себя в `/teleop_heartbeat`. Молчит дольше 500 мс — право снимается.
 
@@ -310,7 +327,7 @@ map ──(rtabmap)──► icp_odom ──(odom_tf_ahead)──► odom ──
 | Тип | `std_msgs/String`: `b64:` и дальше base64 от msgpack |
 | QoS | RELIABLE, TRANSIENT_LOCAL, глубина 1 — новый подписчик сразу получает последнее состояние |
 | Частота | 1 Гц и сразу при каждой перемене |
-| Внутри | режим; у каждого права — владелец, с какого времени и когда подтверждал себя; последнее событие |
+| Внутри | у каждого права — владелец, с какого времени и когда подтверждал себя; последнее событие |
 | Нет свежего | консоль через 3,5 с считает владельца руля неизвестным |
 
 **`avatar_supervisor`** (контейнер `avatar-supervisor`) — ТАРС, агент оператора: получает поручение в `/avatar/command`, сам выбирает инструменты и отвечает в `/avatar/command_result`.
@@ -326,13 +343,14 @@ map ──(rtabmap)──► icp_odom ──(odom_tf_ahead)──► odom ──
 | `audio_node` | Микрофоны ReSpeaker, начало и конец речи, направление на говорящего |
 | `stt_node` | Речь → текст |
 | `speaker_id_node` | Кто говорит, по голосу |
+| `ear_node` | Что, откуда и насколько громко звучит вокруг (`/audio/heard`); стекло, плач, писк датчика дыма - сразу (`/audio/sound_event`); с какой стороны только что говорили (`/audio/voice`). Пока выключен: `EAR_ENABLED` |
 | `dialog_node` | Ход диалога: понять, выбрать действие, ответить |
 | `command_node` | «Стой»: по намерению (`/dialog/intent`) от диалога или мостика снимает всё, чем Nav2 везёт робота, — поездку, поворот, короткий шаг |
 | `mcp_server` | Инструменты модели: поехать, посмотреть, включить музыку, вспомнить человека. По «стой» и по новой команде кончает начатый инструмент движения целиком — следующей цели он не пошлёт |
 | `tts_node` | Текст → речь |
 | `sound_node` | Звуковые сигналы |
 | `led_node` | Кольцо светодиодов на ReSpeaker |
-| `face_sightings` | Журнал встреч: кого, где и когда робот видел |
+| `face_sightings` | Журнал встреч — кого, где и когда робот видел — и журнал звуков: где и когда было громко. По разговорам перед камерой узнаёт, как повёрнута плата микрофонов |
 
 Путь реплики, перебивание, Telegram и ТАРС на том же движке — [dialog-v2-overview.md](dialog-v2-overview.md). Ядро диалога — отдельный репозиторий без ROS, сюда приходит закреплённой версией.
 

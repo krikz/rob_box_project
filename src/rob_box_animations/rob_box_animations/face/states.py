@@ -22,11 +22,13 @@ from . import vehicles as V
 from .scene import SceneSpec
 from .face import (EYE, EYE_MASK, Eye, Frame,
                    Mouth, Track, apply_blink, blink_curve, clamp, col, draw_bars, draw_eye,
-                   draw_mouth, ease_io, gaze_at, gaze_px, lerp, schedule_blinks,
+                   draw_mouth, ease_io, gaze_at, led_gaze, lerp, schedule_blinks,
                    schedule_saccades)
 
 #: Lips at rest: a short calm line, a little dimmer than the eyes.
 REST = Mouth(bright=0.75)
+#: Lips of a robot in a good mood that does nothing: the corners are one LED up, a shade of a smile.
+CALM = Mouth(wide=0.68, smile=1.2, bright=0.75)
 
 
 def put_face(f: Frame, el: Eye, er: Eye, m: Mouth = REST):
@@ -58,11 +60,10 @@ def idle_stare(ticks, seed=1, T=16.0):
         if look_t <= t < look_t + 2.6:
             p = (t - look_t) / 2.6
             gx, gy = -2.6 * math.sin(p * math.pi * 2), 0.0
-        if ticks.ctx.gaze_deg is not None:      # someone speaks: look at them, keep small saccades
-            gx = gaze_px(ticks.ctx.gaze_deg) + gx * 0.25
+        gx, gy = led_gaze(ticks.ctx, gx, gy, 0.25)      # someone speaks: look at them, keep small saccades
         e = blinked(looking(gx, gy), t, blinks)
         f = Frame()
-        put_face(f, e, e, replace(REST, smirk=smirk(t)))
+        put_face(f, e, e, replace(CALM, smirk=smirk(t)))
         yield f
 
 
@@ -97,12 +98,12 @@ def listening(ticks, seed=3, T=9.0):
     target = Track(1.6).hold(4.5).to(4.62, -1.6)
     nods = [2.2, 6.4]
     for t in ticks:
-        jitter = 0.5 if (int(t * 1.3) % 3 == 1) else 0.0
+        jitter = 0.5 if (int(t * 1.3) % 3 == 1) and ticks.ctx.gaze_up_deg is None else 0.0
         nod = max((math.sin(math.pi * (t - n) / 0.4) for n in nods if n <= t < n + 0.4), default=0.0)
-        gx = target(t) if ticks.ctx.gaze_deg is None else gaze_px(ticks.ctx.gaze_deg)
-        e = blinked(Eye(top=perk(t) + 1.4 * nod, gx=gx + jitter, gy=-0.4), t, blinks)
+        gx, gy = led_gaze(ticks.ctx, target(t), -0.4)
+        e = blinked(Eye(top=perk(t) + 1.4 * nod, gx=gx + jitter, gy=gy), t, blinks)
         f = Frame()
-        put_face(f, e, e)
+        put_face(f, e, e, CALM)
         yield f
 
 
@@ -370,8 +371,8 @@ def taped_mouth(ticks, seed=21, T=8.0):
     blinks = schedule_blinks(rng, T, 3.0, 6.0, 0.0)
     glance = Track(0.0).hold(2.0).to(2.3, -1.5).hold(4.0).to(4.3, 1.5).hold(6.0).to(6.4, 0.0)
     for t in ticks:
-        gx = gaze_px(ticks.ctx.gaze_deg) if ticks.ctx.gaze_deg is not None else glance(t)
-        e = blinked(Eye(top=2.2, slant=-0.4, gx=gx, gy=0.6, bright=0.85), t, blinks, 0.3)
+        gx, gy = led_gaze(ticks.ctx, glance(t), 0.6)
+        e = blinked(Eye(top=2.2, slant=-0.4, gx=gx, gy=gy, bright=0.85), t, blinks, 0.3)
         f = Frame()
         put_face(f, e, e)
         tape_mouth(f, t)
@@ -407,13 +408,17 @@ def equalizer(f, ticks, t, bpm):
     draw_bars(f.mouth, ticks.ctx.bands or imagined_bands(t, bpm))
 
 
-def _singing(t, ctx, blinks, looks) -> Frame:
-    """The robot itself sings: lips by the voice, on a long loud note the eyes close with pleasure."""
+def _singing(t, ctx, singer) -> Frame:
+    """The robot itself sings: lips and eyes by the voice, on a long loud note the eyes close with pleasure."""
     f = Frame()
-    gx, gy = gaze_at(looks, t)
-    e = blinked(looking(gx, gy, arc=ease_io(ctx.choir_squint)), t, blinks)
+    e = singer.eye(t, ctx.voice, ctx.mouth_level or 0.0, Eye(top=TK.LID, arc=ease_io(ctx.choir_squint)))
     put_face(f, e, e, TK.lips(ctx.mouth_level or 0.0, ctx.mouth_wide))
     return f
+
+
+def push_of(beat: float) -> float:
+    """0..1, how hard the beat pushes the face: in full on the beat, a third of it an eighth later."""
+    return math.exp(-4.5 * (beat % 1.0))
 
 
 def _grooving(ticks, tb, bpm) -> Frame:
@@ -421,7 +426,8 @@ def _grooving(ticks, tb, bpm) -> Frame:
     f = Frame()
     beat = tb * bpm / 60.0
     side = 1 if int(beat // 2) % 2 == 0 else -1
-    e = Eye(top=1.6 * math.exp(-(beat % 1.0) * 9), gx=1.6 * side * ease_io((beat % 2.0) / 0.25))
+    push = push_of(beat)
+    e = Eye(top=2.4 * push, gy=push, gx=1.6 * side * ease_io((beat % 2.0) / 0.25))
     put_face(f, e, e)
     equalizer(f, ticks, tb, bpm)
     return f
@@ -432,9 +438,7 @@ VOICE_CHANGE_S = 0.24
 
 
 def music_groove(ticks, seed=14, T=8.0, bpm=118):
-    rng = random.Random(seed)
-    blinks = schedule_blinks(rng, T, 3.0, 5.5, 0.0)
-    looks = schedule_saccades(rng, T, every=(1.8, 3.6), rx=1.0, ry=0.5)
+    singer = TK.Acting(random.Random(seed), T)
     voice, last = None, 0.0                 # share of the singing face; None until the first frame
     for t in ticks:
         bpm_, tb = beat_time(ticks, t, bpm)
@@ -442,7 +446,7 @@ def music_groove(ticks, seed=14, T=8.0, bpm=118):
         step = (t - last) / VOICE_CHANGE_S
         voice = float(sings) if voice is None else clamp(voice + (step if sings else -step), 0.0, 1.0)
         last = t
-        f = _singing(t, ticks.ctx, blinks, looks) if voice > 0 else _grooving(ticks, tb, bpm_)
+        f = _singing(t, ticks.ctx, singer) if voice > 0 else _grooving(ticks, tb, bpm_)
         if 0 < voice < 1:
             other = _grooving(ticks, tb, bpm_)
             for panel in ('eye_l', 'eye_r', 'mouth'):
@@ -458,7 +462,8 @@ def music_shades(ticks, seed=15, T=8.0, bpm=118):
         drop = clamp(t / 0.7, 0, 1)
         bar_ph = (beat % 4) / 4
         glint = bar_ph * 16 - 4 if bar_ph < 0.6 else -1
-        e = Eye(shades=drop, glint=glint if drop >= 1 else -1)
+        worn = drop >= 1
+        e = Eye(shades=drop, glint=glint if worn else -1, lift=push_of(beat) if worn else 0.0)
         f = Frame()
         put_face(f, e, e)
         equalizer(f, ticks, tb, bpm_)
@@ -472,7 +477,8 @@ def music_vibe(ticks, seed=16, T=8.0, bpm=96):
         bpm_, tb = beat_time(ticks, t, bpm)
         beat = tb * bpm_ / 60.0
         peep = ease_io((beat % 8.0 - 6.0) / 0.4) * ease_io((8.0 - beat % 8.0) / 0.4)
-        e = Eye(arc=1.0 - peep, bright=0.86 + 0.14 * math.exp(-(beat % 1.0) * 4))
+        push = push_of(beat)
+        e = Eye(arc=1.0 - peep, lift=push, bright=0.86 + 0.14 * push)
         f = Frame()
         put_face(f, e, e)
         equalizer(f, ticks, tb, bpm_)
@@ -597,14 +603,16 @@ def _s(fn, period, group, title, note, **kwargs):
 
 #: Every scene the face can show: name -> generator, length of one pass, lab metadata.
 SCENES = {
-    'idle_stare': _s(idle_stare, 16.0, 'idle', 'Покой · «взгляд»', 'моргания 2–6 с, двойные, живой взгляд, осмотр, ухмылка; смотрит на говорящего по DOA'),
+    'idle_stare': _s(idle_stare, 16.0, 'idle', 'Покой · «взгляд»', 'чуть улыбается; моргания 2–6 с, двойные, живой взгляд, осмотр, ухмылка; смотрит на говорящего по DOA'),
     'idle_bored': _s(idle_bored, 14.0, 'idle', 'Покой · «скучно»', 'через минуту тишины: веки ниже, зевок'),
     'listening': _s(listening, 9.0, 'listening', 'Слушает', 'веки поднимаются, зрачки на говорящего (DOA), кивок'),
     'thinking_teeth': _s(thinking_teeth, 8.0, 'thinking', 'Думает · «огонёк»', 'огонёк бежит по губам туда и обратно, прищур'),
     'thinking_orbit': _s(thinking_orbit, 8.0, 'thinking', 'Думает · «орбита»', 'зрачки по кругу, губы наискось «хмм»'),
     'talk': _s(TK.talking, 10.0, 'talking', 'Говорит',
-               'губы по гласным: «а» широко, «о» кругло, «у» трубочкой, «и» растянуто, «м» сомкнуты; глаза на собеседнике'),
-    'talk_happy': _s(TK.talking, 10.0, 'talking', 'Говорит · радостно', 'глаза ^^, губы улыбаются', mood='happy'),
+               'губы по гласным: «а» широко, «о» кругло, «у» трубочкой, «и» растянуто, «м» сомкнуты; веки вверх на ударении, '
+               'моргает в конце фразы'),
+    'talk_happy': _s(TK.talking, 10.0, 'talking', 'Говорит · радостно',
+                     'глаза ^^ подпрыгивают на ударении, губы улыбаются', mood='happy'),
     'happy': _s(happy, 6.0, 'emotion', 'Радость', 'глаза ^^, смеётся'),
     'in_love': _s(in_love, 6.0, 'emotion', 'Влюблён', 'сердца вместо глаз, бьются в такт треку'),
     'blooming': _s(blooming, 8.0, 'emotion', 'Расцвёл', 'в глазах раскрываются и вращаются цветы'),
@@ -617,8 +625,10 @@ SCENES = {
                     'зрачки меняют форму вразнобой, радужные губы вибрируют на выдохе «бр-р-р»'),
     'victory': _s(V.victory, 6.0, 'emotion', 'Победа', 'глаза ^^, радуга по губам, салют и конфетти сзади'),
     'music_groove': _s(music_groove, 8.0, 'music', 'Музыка · «грув»', 'кивок на долю, эквалайзер от середины рта, кольца-динамики; поёт сам — губы по голосу'),
-    'music_shades': _s(music_shades, 8.0, 'music', 'Музыка · «очки»', 'очки съезжают, блик раз в такт, эквалайзер, диско'),
-    'music_vibe': _s(music_vibe, 8.0, 'music', 'Музыка · «кайф»', 'глаза ^^, раз в восемь долей выглянет, эквалайзер во рту и сзади'),
+    'music_shades': _s(music_shades, 8.0, 'music', 'Музыка · «очки»',
+                       'очки съезжают и подпрыгивают на долю, блик раз в такт, эквалайзер, диско'),
+    'music_vibe': _s(music_vibe, 8.0, 'music', 'Музыка · «кайф»',
+                     'глаза ^^ подпрыгивают на долю, раз в восемь долей выглянет, эквалайзер во рту и сзади'),
     'police_lights': _s(V.police, 7.2, 'emergency', 'Полиция',
                         'робот-патрульный: строгие глаза в отсветах, рот — балка: двойные вспышки, разбег, чередование'),
     'fire_truck': _s(V.fire_truck, 7.0, 'emergency', 'Пожарная', 'глаза — вращающиеся маяки, балка красно-белая, потом «огонь» во рту'),

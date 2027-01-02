@@ -18,14 +18,18 @@ PROTOCOL_VERSION = 1
 TEMP_CHANNELS = 8
 FAN_COUNT = 2
 TOF_SENSORS = 8
+WATER_SENSORS = 2
 TEMP_INVALID = 0x7FFF
 HUMIDITY_INVALID = 0xFF
 SOC_UNKNOWN = 0xFF
+#: Датчика газа нет.
+GAS_NONE = 0xFFFF
 #: Отсчёты зоны дальномера, в которых расстояния нет. «Данных нет» - цель ближе минимума датчика или
 #: измерение негодно: что в зоне, неизвестно. «Цели нет» - зона чиста до предела дальности.
 TOF_NO_DATA = 0
 TOF_NO_TARGET = 0xFFFF
 REBOOT_KEY = 0xB007
+POWER_OFF_KEY = 0x0FF0
 ALL_FANS = 0xFF
 
 
@@ -43,6 +47,7 @@ class Msg(IntEnum):
     POWER = 0x05
     LOAD = 0x06
     TOF = 0x07
+    HAZARD = 0x08
     LOG = 0x0E
     ACK = 0x0F
 
@@ -61,6 +66,7 @@ class Cmd(IntEnum):
     SET_SIM = 0x88
     SET_LED = 0x89
     REBOOT = 0x8A
+    POWER_OFF = 0x8B
 
 
 class AckStatus(IntEnum):
@@ -90,6 +96,8 @@ CAP_LOAD = 1 << 3
 CAP_TOF = 1 << 4
 CAP_SIMULATION = 1 << 5
 CAP_STATUS_LED = 1 << 6
+CAP_POWER_BOARD = 1 << 7
+CAP_HAZARD = 1 << 8
 
 # Status.flags
 FLAG_SIMULATION = 1 << 0
@@ -100,6 +108,10 @@ FLAG_DOCKED = 1 << 4
 FLAG_CHARGING = 1 << 5
 FLAG_TOF_ACTIVE = 1 << 6
 FLAG_FAN_MANUAL = 1 << 7
+FLAG_POWER_BOARD = 1 << 8
+FLAG_ESTOP = 1 << 9
+FLAG_POWER_OFF = 1 << 10
+FLAG_WATER = 1 << 11
 
 # Status.errors
 ERR_TEMP_MUX = 1 << 0
@@ -113,6 +125,8 @@ ERR_RX_ERRORS = 1 << 7
 ERR_WATCHDOG_RESET = 1 << 8
 ERR_ADC_REFERENCE = 1 << 9
 ERR_TOF_SENSOR = 1 << 10
+ERR_POWER_OFF = 1 << 11
+ERR_GAS_SENSOR = 1 << 12
 
 ERROR_NAMES = {
     ERR_TEMP_MUX: 'temp_mux',
@@ -126,6 +140,8 @@ ERROR_NAMES = {
     ERR_WATCHDOG_RESET: 'watchdog_reset',
     ERR_ADC_REFERENCE: 'adc_reference',
     ERR_TOF_SENSOR: 'tof_sensor',
+    ERR_POWER_OFF: 'power_off',
+    ERR_GAS_SENSOR: 'gas_sensor',
 }
 
 
@@ -172,6 +188,21 @@ class Status:
     @property
     def hub_present(self) -> bool:
         return bool(self.flags & FLAG_HUB_PRESENT)
+
+    @property
+    def estop(self) -> Optional[bool]:
+        """Аварийный грибок нажат; ``None`` - неизвестно: платы питания не видно."""
+        return bool(self.flags & FLAG_ESTOP) if self.flags & FLAG_POWER_BOARD else None
+
+    @property
+    def power_off_pending(self) -> bool:
+        """Питание скоро снимут: идёт отсчёт или сигнал плате питания."""
+        return bool(self.flags & FLAG_POWER_OFF)
+
+    @property
+    def water(self) -> bool:
+        """Мокрый хотя бы один датчик воды; который - в ``Hazard``."""
+        return bool(self.flags & FLAG_WATER)
 
 
 @dataclass(frozen=True)
@@ -238,6 +269,19 @@ class Tof:
 
 
 @dataclass(frozen=True)
+class Hazard:
+    """Вода на дне корпуса и газ у батареи.
+
+    ``water`` - мокрый ли каждый датчик; оборванный выглядит сухим. ``gas_raw`` - сырой отсчёт SGP40, газ его
+    снижает; ``None`` - датчика нет. ``gas_heated_s`` - сколько секунд датчик отвечает без перерыва.
+    """
+
+    water: Tuple[bool, ...]
+    gas_raw: Optional[int]
+    gas_heated_s: int
+
+
+@dataclass(frozen=True)
 class Log:
     level: int
     text: str
@@ -254,7 +298,7 @@ class Ack:
         return self.status == AckStatus.OK
 
 
-Message = Union[Info, Status, Temps, Fans, Power, Load, Tof, Log, Ack]
+Message = Union[Info, Status, Temps, Fans, Power, Load, Tof, Hazard, Log, Ack]
 
 _INFO = struct.Struct('<BBBBBBH8sI')
 _STATUS = struct.Struct('<IHHhHHHBB')
@@ -263,6 +307,7 @@ _FAN = struct.Struct('<HBB')
 _POWER = struct.Struct('<HHHhBB')
 _LOAD = struct.Struct('<iiB')
 _TOF_HEADER = struct.Struct('<BBBB')
+_HAZARD = struct.Struct('<BHH')
 _ACK = struct.Struct('<BBB')
 
 
@@ -357,6 +402,12 @@ def _parse_tof(payload: bytes) -> Tof:
     return Tof(sensor, cols, rows, bool(flags & 1), tuple(distances))
 
 
+def _parse_hazard(payload: bytes) -> Hazard:
+    water, gas_raw, gas_heated_s = _exact(_HAZARD, payload, 'Hazard')
+    wet = tuple(bool(water & (1 << sensor)) for sensor in range(WATER_SENSORS))
+    return Hazard(wet, None if gas_raw == GAS_NONE else gas_raw, gas_heated_s)
+
+
 def _parse_log(payload: bytes) -> Log:
     if not payload:
         raise ProtocolError('Log: пустое сообщение')
@@ -375,6 +426,7 @@ _PARSERS = {
     Msg.POWER: _parse_power,
     Msg.LOAD: _parse_load,
     Msg.TOF: _parse_tof,
+    Msg.HAZARD: _parse_hazard,
     Msg.LOG: _parse_log,
     Msg.ACK: _parse_ack,
 }
@@ -446,3 +498,18 @@ def cmd_set_led(red: int, green: int, blue: int, manual: bool = True) -> Tuple[i
 
 def cmd_reboot(to_bootloader: bool = False) -> Tuple[int, bytes]:
     return Cmd.REBOOT, struct.pack('<BH', 1 if to_bootloader else 0, REBOOT_KEY)
+
+
+def cmd_power_off(seconds: int) -> Tuple[int, bytes]:
+    """Снять питание со всего робота через ``seconds`` (1..255).
+
+    Плата досчитает и без хоста: за это время платы робота должны успеть выключиться сами. ``Ack``
+    ``UNAVAILABLE`` - платы питания не видно.
+    """
+    if not 1 <= seconds <= 255:
+        raise ValueError(f'секунд от 1 до 255, а не {seconds}')
+    return Cmd.POWER_OFF, struct.pack('<BH', seconds, POWER_OFF_KEY)
+
+
+def cmd_cancel_power_off() -> Tuple[int, bytes]:
+    return Cmd.POWER_OFF, struct.pack('<BH', 0, POWER_OFF_KEY)

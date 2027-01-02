@@ -8,7 +8,7 @@ AgentCore/harness pipeline (in ``dialog_node``) can decide what to
 do with it. There is no LLM call here.
 
 Features:
-- 👀 reaction on message receive (processing indicator)
+- reaction on message receive: 👀 — the robot takes it, 👨‍💻 — a coordinator session does (``session_talk``)
 - Message debouncing: split messages are merged before forwarding
 """
 
@@ -19,9 +19,22 @@ from telegram import Update
 from telegram.error import TimedOut, NetworkError
 from telegram.ext import ContextTypes
 
+from rob_box_dialog.address import is_coordinator_call
+
+from .. import big_files
 from ..auth import authorized, is_authorized
-from ..inbox import SAVE_ATTACHMENTS_FOR, log_incoming, quote_of, save_attachment, stash_attachment
+from ..inbox import (
+    SAVE_ATTACHMENTS_FOR,
+    attachment_error,
+    download_file,
+    log_incoming,
+    quote_of,
+    save_attachment,
+    stash_attachment,
+    stash_secret,
+)
 from ..radio import get_radio_mode
+from ..session_talk import SessionTalk
 from ..voice_processor import transcribe_voice
 
 logger = logging.getLogger(__name__)
@@ -35,12 +48,28 @@ def _node(context: ContextTypes.DEFAULT_TYPE):
     return context.bot_data["node"]
 
 
-async def _react_eyes(update: Update) -> None:
-    """Add 👀 reaction to message (best-effort, ignore failures)."""
+def _talk(context: ContextTypes.DEFAULT_TYPE) -> SessionTalk:
+    """С кем владелец говорит: с сессиями координатора или с роботом. Один на бота: текст, голосовые, вложения и правки."""
+    return context.bot_data.setdefault("session_talk", SessionTalk())
+
+
+def _not_for_dialog(session: bool, text: str) -> bool:
+    """Сообщение ждёт сессию координатора, а имени «Клод» в нём нет (ответ на её сообщение, поручение на её доску,
+    продолжение разговора с ней): диалог ответил бы сам. «Клод …» уходит диалогу как раньше — его он узнаёт и пропускает
+    (``rob_box_dialog.address``)."""
+    return session and not is_coordinator_call(text)
+
+
+#: Чем бот отмечает сообщение: кто его возьмёт — робот или сессия координатора. Робот промолчит, и по знаку видно почему.
+ROBOT_REACTION, SESSION_REACTION = "👀", "👨‍💻"
+
+
+async def _react(update: Update, session: bool = False) -> None:
+    """Reaction to the message: who takes it (best-effort, ignore failures)."""
     try:
-        await update.message.set_reaction("👀")
+        await update.message.set_reaction(SESSION_REACTION if session else ROBOT_REACTION)
     except Exception as e:
-        logger.debug("set_reaction(👀) not available or failed: %s", e)
+        logger.debug("set_reaction not available or failed: %s", type(e).__name__)
 
 
 # ─── Каждое обновление: номер входящего сообщения и «стоп» на черновике (#4243) ─
@@ -91,20 +120,58 @@ async def edited_message_handler(update: Update, context: ContextTypes.DEFAULT_T
     body = (getattr(message, "text", None) or getattr(message, "caption", None) or "").strip()
     if not body:
         return
-    log_incoming(_node(context), chat.id, body, reply_to=quote_of(message), edited=True)
+    file = stash_secret(body, message.message_id, chat.id)
+    log_incoming(_node(context), chat.id, body, reply_to=quote_of(message), file=file, edited=True,
+                 session=_talk(context).takes(chat.id, body, message))
 
 
-# ─── Photos / documents → строка [tg-in] с файлом для координатора ─────────────
+# ─── Photos / videos / documents → строка [tg-in] с файлом для координатора ─────
 
 
 @authorized
 async def attachment_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Фото и документы: файл владельца сохраняется в контейнере, в лог идёт строка ``[tg-in]`` с ``file=`` и цитатой
-    реплая. Диалогу робота вложение не уходит (картинок он не читает): это канал координатора."""
+    """Фото, видео и документы: файл владельца сохраняется в контейнере, в лог идёт строка ``[tg-in]`` с ``file=`` и
+    цитатой реплая. Видео больше 20 МБ Bot API боту не отдаёт: строка идёт без файла, с подписью, а если владелец дал числа
+    приложения (``big_files``) — файл докачивается в фоне и приходит второй строкой. Диалогу робота вложение не уходит
+    (картинок он не читает): это канал координатора. Поэтому и слова владельца следом за снимком — сессиям: «что тут не так?»."""
     chat_id = update.effective_chat.id
-    file = await stash_attachment(context.bot, update.message, chat_id)
+    big = big_files.wanted(update.message, chat_id)
+    file = "" if big else await stash_attachment(context.bot, update.message, chat_id)
     caption = (update.message.caption or "").strip()
-    log_incoming(_node(context), chat_id, caption or "[вложение]", reply_to=quote_of(update.message), file=file)
+    talk = _talk(context)
+    session = talk.takes(chat_id, caption, update.message) or chat_id in SAVE_ATTACHMENTS_FOR and talk.begin(chat_id)
+    size = f"[вложение, {big_files.size_mb(update.message)} МБ, качаю]" if big else "[вложение]"
+    log_incoming(_node(context), chat_id, caption or size, reply_to=quote_of(update.message), file=file,
+                 session=session)
+    if big:  # минуты, а не секунды: остальные сообщения идут своим чередом
+        context.application.create_task(_big_attachment(update, context, caption, session))
+        return
+    # Подтверждаем именно сохранение: если дошла лишь подпись, у владельца не должно быть ложной квитанции.
+    if file:
+        await _react(update, session)
+        return
+    reason = attachment_error(update.message, chat_id)
+    if reason:
+        await _say(update, reason)
+
+
+async def _big_attachment(update: Update, context: ContextTypes.DEFAULT_TYPE, caption: str, session: bool) -> None:
+    """Докачать большое вложение и дать ту же строку ``[tg-in]`` ещё раз — уже с файлом."""
+    await _say(update, f"Качаю, {big_files.size_mb(update.message)} МБ. Будет на месте — отмечу сообщение.")
+    file = await big_files.stash(context.bot.token, update.message)
+    if not file:
+        await _say(update, "Не докачал: связь подвела. Пришлите его ещё раз, пожалуйста.")
+        return
+    log_incoming(_node(context), update.effective_chat.id, caption or "[вложение]", reply_to=quote_of(update.message),
+                 file=file, session=session)
+    await _react(update, session)
+
+
+async def _say(update: Update, words: str) -> None:
+    try:
+        await update.message.reply_text(words)
+    except Exception as exc:  # noqa: BLE001 - подпись уже в журнале, текст ошибки может содержать токен
+        logger.warning("не удалось ответить о вложении: %s", type(exc).__name__)
 
 
 # ─── Text messages → forward to /voice/stt/utterance ─────────────────────────
@@ -135,15 +202,21 @@ async def text_message_handler(update: Update, context: ContextTypes.DEFAULT_TYP
         return
 
     # PR-12a (#3706): каждое сообщение — строкой [tg-in] в лог (канал координатора «Клод …»).
-    log_incoming(_node(context), chat_id, user_text, reply_to=quote_of(update.message))
+    file = stash_secret(user_text, update.message.message_id, chat_id)
+    operator = context.user_data.get("operator_mode") is True
+    session = _talk(context).takes(chat_id, user_text, update.message, operator=operator)
+    log_incoming(_node(context), chat_id, user_text, reply_to=quote_of(update.message), file=file, session=session)
 
-    # React with 👀 to indicate we received the message
-    await _react_eyes(update)
+    # Сообщение получено; по знаку видно, кто его возьмёт
+    await _react(update, session)
+
+    if _not_for_dialog(session, user_text):
+        return
 
     # ── AV-22: гейт «режим оператора» ──────────────────────────────────
     # По умолчанию off (worker-brief §4 — все новые гейты по умолчанию
     # выключены, чтобы не сломать существующий UX бота).
-    if context.user_data.get("operator_mode") is True:
+    if operator:
         node = _node(context)
         # Прямая публикация в /avatar/command, минуя forward_to_stt,
         # чтобы личность НЕ получила этот текст. Гейт «личность молчит»
@@ -226,7 +299,8 @@ async def unknown_command_handler(update: Update, context: ContextTypes.DEFAULT_
     владельца не видно нигде.
     """
     message = update.message
-    log_incoming(_node(context), update.effective_chat.id, message.text, reply_to=quote_of(message))
+    file = stash_secret(message.text, message.message_id, update.effective_chat.id)
+    log_incoming(_node(context), update.effective_chat.id, message.text, reply_to=quote_of(message), file=file)
     name = message.text[: message.entities[0].length]
     await message.reply_text(f"Команды {name} нет. Список — /help")
 
@@ -263,7 +337,7 @@ async def voice_message_handler(update: Update, context: ContextTypes.DEFAULT_TY
         record_telegram_message("in", message_type="voice")
 
     # React with 👀 to indicate we received the message
-    await _react_eyes(update)
+    await _react(update)
 
     # Show typing indicator (best-effort — ignore network errors)
     try:
@@ -273,14 +347,11 @@ async def voice_message_handler(update: Update, context: ContextTypes.DEFAULT_TY
 
     # Download voice file
     try:
-        voice_file = await context.bot.get_file(voice.file_id)
-        ogg_bytes = await voice_file.download_as_bytearray()
+        ogg_bytes = await download_file(context.bot, voice.file_id)
     except Exception as e:
         logger.error("Failed to download voice message: %s", e)
         await update.message.reply_text("⚠️ Не удалось загрузить голосовое сообщение.")
         return
-
-    ogg_bytes = bytes(ogg_bytes)
 
     # ─── Mode 1: /radio on — рация (AV-23) ────────────────────────────────
     # Per-chat sticky state; не ломаем playvoice/STT-пути.
@@ -317,8 +388,12 @@ async def voice_message_handler(update: Update, context: ContextTypes.DEFAULT_TY
         # LLM reply is routed back into this chat.
         await update.message.reply_text(f"🎤 Распознано: _{text}_", parse_mode="Markdown")
         saved = save_attachment(ogg_bytes, update.message.message_id, "ogg") if chat_id in SAVE_ATTACHMENTS_FOR else ""
-        log_incoming(node, chat_id, text, reply_to=quote_of(update.message), file=saved or "")
-        node.forward_to_stt(text, chat_id=chat_id, message_id=update.message.message_id)
+        session = _talk(context).takes(chat_id, text, update.message)
+        log_incoming(node, chat_id, text, reply_to=quote_of(update.message), file=saved or "", session=session)
+        if session:
+            await _react(update, session)  # чьё оно, стало ясно только из слов
+        if not _not_for_dialog(session, text):
+            node.forward_to_stt(text, chat_id=chat_id, message_id=update.message.message_id)
 
 
 async def _reply_radio_result(update: Update, chat_id: int, result) -> None:

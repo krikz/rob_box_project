@@ -54,3 +54,4 @@ services:
       - ../../src/rob_box_mcp_tools/rob_box_mcp_tools:/lap/rob_box_mcp_tools:ro
       - ${SIM_CORE_DIR:?SIM_CORE_DIR — чекаут rob_box_dialog_core}/src/rob_box_core/rob_box_core:/lap/rob_box_core:ro
       - ${SIM_CORE_DIR:?SIM_CORE_DIR — чекаут rob_box_dialog_core}/src/rob_box_dialog/rob_box_dialog:/lap/rob_box_dialog:ro
+      - ${SIM_CORE_DIR:?SIM_CORE_DIR — чекаут rob_box_dialog_core}/src/rob_box_dialog_host/rob_box_dialog_host:/lap/rob_box_dialog_host:ro

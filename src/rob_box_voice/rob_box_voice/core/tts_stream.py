@@ -19,6 +19,7 @@
   сказать человеку (#5800). Первый звук ждёт свой короткий срок, а не весь облачный (:func:`first_audio_wait`, #5749).
 * :func:`play_local` - воспроизведение из ``TTSNode._sap_local_playback``: ``started`` перед первым
   кадром, огибающая рта по каждому куску, длительность реплики - когда поток кончился.
+* :func:`collect` - реплика целиком, собранная из потока: для пред-синтеза, где длительность нужна до звука.
 
 Обрыв потока ПОСЛЕ начала звука честно закрывает реплику ошибкой ``minimax_stream_broken`` (не ``finished``):
 хвост фразы не прозвучал, и молча делать вид, что прозвучал, нельзя (capability-honest, tts-extension-points).
@@ -40,7 +41,7 @@ from typing import Any, Callable, List, Optional, Tuple
 
 import numpy as np
 
-from rob_box_llm.errors import TTSTimeoutError
+from rob_box_llm.errors import TTSConnectionError, TTSError, TTSTimeoutError
 
 #: Сколько речи (после срезки начальной тишины) накопить до старта: второй кусок приходит через 0.1-0.6 с
 #: после первого, а первый - 0.35 с (почти вся - тишина). С 0.5 с запас до опустошения буфера по спайку
@@ -192,6 +193,11 @@ class PcmStream:
                 self._cond.wait(left)
             return True
 
+    def wait_end(self, timeout_s: float) -> bool:
+        """Ждать конца потока или отмены; ``False`` - за ``timeout_s`` поток не кончился."""
+        with self._cond:
+            return self._cond.wait_for(lambda: self.done or self.cancelled, max(0.0, timeout_s))
+
     def read(self, frames: int) -> np.ndarray:
         """До ``frames`` следующих кадров (меньше - больше пока нет), не блокирует."""
         out: List[np.ndarray] = []
@@ -235,14 +241,15 @@ class PcmStream:
         return self._frames
 
 
-def open_for_playback(node: Any, text: str, settings: Any, deadline: Optional[float]) -> dict:
+def open_for_playback(node: Any, text: str, settings: Any, deadline: Optional[float], patient: bool = False) -> dict:
     """Запустить поток MiniMax на вечном TTS-loop и дождаться предбуфера.
 
     Возвращает результат синтеза для ``ctx`` (``audio_np`` - сам :class:`PcmStream`). Ни одного кадра к
     сроку первого звука (:func:`first_audio_wait`: не дольше остатка ``deadline`` облачного бюджета, без него -
     ``minimax_timeout``) или отказ до первого звука - исключение: цепочка провайдеров идёт дальше, как при отказе HTTP.
+    ``patient`` - ждать первый звук весь остаток: начало сказки чужим голосом хуже паузы перед ней.
     """
-    stream = _start(node, text, settings, deadline, node._publish_audio)
+    stream = _start(node, text, settings, deadline, node._publish_audio, patient)
     return {"audio_np": stream, "sample_rate": stream.sample_rate, "already_published": True, "stream": stream}
 
 
@@ -258,15 +265,15 @@ def open_for_headset(node: Any, text: str, settings: Any, deadline: Optional[flo
 
 
 def open_for_sink(node: Any, sink: str, text: str, settings: Any, deadline: Optional[float],
-                  speech_id: Optional[str] = None) -> dict:
+                  speech_id: Optional[str] = None, patient: bool = False) -> dict:
     """Поток MiniMax туда, куда идёт реплика: в шлем - куски оператору, иначе - в динамик."""
     if sink == "headset":
         return open_for_headset(node, text, settings, deadline, speech_id)
-    return open_for_playback(node, text, settings, deadline)
+    return open_for_playback(node, text, settings, deadline, patient)
 
 
 def _start(node: Any, text: str, settings: Any, deadline: Optional[float],
-           publish: Optional[Callable[[np.ndarray], None]]) -> PcmStream:
+           publish: Optional[Callable[[np.ndarray], None]], patient: bool = False) -> PcmStream:
     """Запустить поток на вечном TTS-loop и дождаться предбуфера; ни одного кадра к сроку - исключение.
 
     Срок первого звука короче облачного (:func:`first_audio_wait`, #5749): зависший поток не съедает время запасного
@@ -282,7 +289,7 @@ def _start(node: Any, text: str, settings: Any, deadline: Optional[float],
     stream.future = asyncio.run_coroutine_threadsafe(
         _produce(node, provider, text, settings, stream, publish, failure), _ensure_tts_loop())
     left_s = (deadline - time.monotonic()) if deadline is not None else float(node.minimax_timeout)
-    timeout_s = first_audio_wait(node, left_s)
+    timeout_s = left_s if patient else first_audio_wait(node, left_s)
     stream.wait_ready(timeout_s)
     if len(stream):
         return stream
@@ -317,6 +324,39 @@ async def _produce(node: Any, provider: Any, text: str, settings: Any, stream: P
         stream.finish(f"{type(exc).__name__}: {exc}")
     finally:
         await chunks.aclose()
+
+
+async def collect(node: Any, provider: Any, text: str, settings: Any, timeout_s: float) -> dict:
+    """Реплика MiniMax целиком, но из потока: готова втрое раньше, чем обычным запросом. Замер на плате робота 28.12.2026,
+    абзац в 155 знаков, 12 с речи: запрос на 32 кГц - 4,7 с, поток на 16 кГц - 1,35 с. Ответ одним куском ждёт, пока готово
+    всё, и едет по туннелю площадки вдвое тяжелее, а динамик всё равно играет 16 кГц.
+
+    Звук тот же (склейка кусков бит-в-бит равна целому), тишина в начале не срезается: по ней стоят паузы между абзацами и
+    первый слог куплета на такте. Оборвался, кончился без звука или не уложился в ``timeout_s`` - исключение провайдера:
+    повтор и запасной провайдер - как у обычного запроса."""
+    pieces: List[np.ndarray] = []
+    rates: List[int] = []
+
+    async def read() -> None:
+        chunks = provider.stream(text, settings=settings)
+        try:
+            async for chunk in chunks:
+                if chunk.finish_reason == "error":
+                    raise TTSConnectionError("поток MiniMax оборвался посреди реплики", provider="minimax")
+                if chunk.samples:
+                    audio, rate = node._decode_minimax_audio(chunk.samples, chunk.format, chunk.sample_rate)
+                    pieces.append(audio)
+                    rates.append(rate)
+        finally:
+            await chunks.aclose()
+
+    try:
+        await asyncio.wait_for(read(), timeout_s)
+    except asyncio.TimeoutError as exc:
+        raise TTSTimeoutError(f"поток MiniMax не кончился за {timeout_s:.0f} с", provider="minimax") from exc
+    if not pieces:
+        raise TTSError("поток MiniMax кончился без звука", provider="minimax")
+    return {"audio_np": np.concatenate(pieces), "sample_rate": rates[0]}
 
 
 def play_local(node: Any, stream: PcmStream, speech_id: Optional[str], gain: float,

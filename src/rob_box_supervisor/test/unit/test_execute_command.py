@@ -5,17 +5,17 @@
 * Сервис ``/supervisor/execute`` зарегистрирован в ``__init__`` AvatarSupervisor
   через srv-тип с nested ``.Request``/``.Response`` (issue #1904).
 * ``AvatarSupervisor.execute(Command)`` корректно маршрутизирует по ``kind``:
-  ACQUIRE/RELEASE_FLOOR/SET_AVATAR_MODE → facade_only/monitor_mode;
+  ACQUIRE/RELEASE_FLOOR → arbiter/monitor_mode;
   SET_VOICE_MODE → локально через ``_apply_voice_mode``;
   EMERGENCY_STOP → not_implemented/emergency_off;
   HEARTBEAT → noop (с client_id);
-  UNKNOWN (включая 0 и 99) → unknown_kind.
+  UNKNOWN (0, 99 и снятый номер 3 — режим аватара) → unknown_kind.
 * ``_on_execute_command`` корректно заполняет ``response.response``.
 
-Матрица: 6 команд × {accepted, applied, reason, held_by, actual_mode}
+Матрица: 5 команд × {accepted, applied, reason, held_by, actual_mode}
 + 1 unknown + 3 edge-кейса (empty client_id, magicmock kind, empty payload).
 Цель по DoD карточки #2002: ``Bridge.execute(Command)`` обрабатывает все
-команды, покрытые прежними 25 методами (Phase 1: facade-only для floor/mode).
+команды, покрытые прежними 25 методами.
 """
 
 from __future__ import annotations
@@ -45,7 +45,6 @@ from rob_box_supervisor.supervisor_node import (
     KIND_EMERGENCY_STOP,
     KIND_HEARTBEAT,
     KIND_RELEASE_FLOOR,
-    KIND_SET_AVATAR_MODE,
     KIND_SET_VOICE_MODE,
     KIND_UNKNOWN,
     AvatarSupervisor,
@@ -58,7 +57,6 @@ def _make_command(**kwargs: object) -> SimpleNamespace:
         "kind": 0,
         "client_id": "",
         "floor": "",
-        "avatar_event": "",
         "voice_mode": "",
         "emergency": False,
     }
@@ -101,9 +99,9 @@ class TestExecuteServiceRegistered(unittest.TestCase):
 
 
 class TestExecuteAcquisitionCommands(unittest.TestCase):
-    """ACQUIRE/RELEASE_FLOOR и SET_AVATAR_MODE → arbiter proxy (Phase 2, issue #2002).
+    """ACQUIRE/RELEASE_FLOOR → arbiter proxy (Phase 2, issue #2002).
 
-    В Phase 2 (issue #2002) supervisor.execute(Command) для floor/mode
+    В Phase 2 (issue #2002) supervisor.execute(Command) для floor
     реально проксирует в avatar_arbiter через client.call_async(). На
     mock-rclpy (CI) arbiter-клиенты — MagicMock-и с дефолтным .result()
     → response.applied=True. Тесты, которые хотят детальный контроль,
@@ -145,20 +143,6 @@ class TestExecuteAcquisitionCommands(unittest.TestCase):
         self.assertTrue(resp.applied)
         self.assertEqual(resp.contacted_service, "/avatar_arbiter/release_floor")
 
-    def test_set_avatar_mode_active_proxies_to_arbiter(self) -> None:
-        self.node._mode = "active"
-        cmd = _make_command(
-            kind=KIND_SET_AVATAR_MODE,
-            client_id="quest",
-            avatar_event="avatar_present",
-        )
-        resp = self.node.execute(cmd)
-        self.assertTrue(resp.accepted)
-        self.assertTrue(resp.applied)
-        self.assertEqual(
-            resp.contacted_service, "/avatar_arbiter/set_avatar_mode"
-        )
-
     def test_acquire_floor_monitor_returns_monitor_mode(self) -> None:
         """В monitor supervisor принимает, но не делает (S12)."""
         cmd = _make_command(kind=KIND_ACQUIRE_FLOOR, client_id="quest")
@@ -172,11 +156,6 @@ class TestExecuteAcquisitionCommands(unittest.TestCase):
         resp = self.node.execute(cmd)
         self.assertEqual(resp.reason, EXEC_REASON_MONITOR_MODE)
 
-    def test_set_avatar_mode_monitor_returns_monitor_mode(self) -> None:
-        cmd = _make_command(kind=KIND_SET_AVATAR_MODE, client_id="quest")
-        resp = self.node.execute(cmd)
-        self.assertEqual(resp.reason, EXEC_REASON_MONITOR_MODE)
-
     def test_acquire_floor_empty_client_id_rejected(self) -> None:
         """Пустой client_id — bad_request, даже в active."""
         self.node._mode = "active"
@@ -184,13 +163,6 @@ class TestExecuteAcquisitionCommands(unittest.TestCase):
         resp = self.node.execute(cmd)
         self.assertFalse(resp.accepted)
         self.assertFalse(resp.applied)
-        self.assertEqual(resp.reason, EXEC_REASON_BAD_REQUEST)
-
-    def test_set_avatar_mode_empty_client_id_rejected(self) -> None:
-        self.node._mode = "active"
-        cmd = _make_command(kind=KIND_SET_AVATAR_MODE, client_id="")
-        resp = self.node.execute(cmd)
-        self.assertFalse(resp.accepted)
         self.assertEqual(resp.reason, EXEC_REASON_BAD_REQUEST)
 
     def test_acquire_floor_invalid_floor_rejected(self) -> None:
@@ -204,51 +176,6 @@ class TestExecuteAcquisitionCommands(unittest.TestCase):
         resp = self.node.execute(cmd)
         self.assertFalse(resp.accepted)
         self.assertEqual(resp.reason, EXEC_REASON_BAD_REQUEST)
-
-    def test_arbiter_proxy_does_not_leak_avatar_event_for_set_mode(self) -> None:
-        """applied=False → actual_mode="" (честный FAIL, ADR-0018).
-
-        Тест-проверка: в случае arbiter_failure (ниже настроим клиент
-        на возврат applied=False), actual_mode пустой даже если
-        avatar_event был передан.
-        """
-        from types import SimpleNamespace
-
-        self.node._mode = "active"
-        # Симулируем, что arbiter-клиенты уже созданы и отдают нужный ответ.
-        # Устанавливаем все три, потому что ``_ensure_arbiter_clients``
-        # проверяет ВСЕ поля сразу (acquire/release/set_mode) и считает
-        # себя инициализированным только если все три не-None.
-        arbiter_response = SimpleNamespace(
-            applied=False,
-            mode="",
-            reason="conflict",
-            granted=False,
-            held_by="",
-        )
-        for attr in (
-            "_arbiter_acquire_client",
-            "_arbiter_release_client",
-            "_arbiter_set_mode_client",
-        ):
-            client = MagicMock()
-            client.srv_type.Request.return_value = SimpleNamespace()
-            # MagicMock.call_async() возвращает chained mock; нам нужно
-            # настроить .result() ДЛЯ ЭТОГО chained mock-а (не для
-            # ``client.result``).
-            client.call_async.return_value.result.return_value = arbiter_response
-            setattr(self.node, attr, client)
-        cmd = _make_command(
-            kind=KIND_SET_AVATAR_MODE,
-            client_id="quest",
-            avatar_event="avatar_present",
-        )
-        resp = self.node.execute(cmd)
-        self.assertFalse(resp.accepted)
-        self.assertFalse(resp.applied)
-        self.assertEqual(resp.reason, "conflict")
-        self.assertEqual(resp.actual_mode, "")  # applied=False → actual_mode=""
-
 
 class TestExecuteVoiceMode(unittest.TestCase):
     """SET_VOICE_MODE → локально через :py:meth:`_apply_voice_mode`.
@@ -409,10 +336,16 @@ class TestExecuteUnknownKind(unittest.TestCase):
         self.assertEqual(resp.reason, EXEC_REASON_UNKNOWN_KIND)
 
     def test_kind_out_of_range_is_unknown(self) -> None:
-        """kind=99 (за пределами [1..6]) → unknown_kind."""
+        """kind=99 → unknown_kind."""
         cmd = _make_command(kind=99)
         resp = self.node.execute(cmd)
         self.assertEqual(resp.reason, EXEC_REASON_UNKNOWN_KIND)
+
+    def test_retired_avatar_mode_kind_is_unknown(self) -> None:
+        """3 — снятая команда «режим аватара» (ADR-0028 §4.1): отказ, а не чужая команда на её номере."""
+        self.node._mode = "active"
+        resp = self.node.execute(_make_command(kind=3, client_id="quest"))
+        self.assertEqual((resp.accepted, resp.applied, resp.reason), (False, False, EXEC_REASON_UNKNOWN_KIND))
 
     def test_kind_negative_is_unknown(self) -> None:
         cmd = _make_command(kind=-1)
@@ -607,7 +540,7 @@ class TestFacadeWaitsForArbiter(unittest.TestCase):
         client = MagicMock()
         client.srv_type.Request.return_value = SimpleNamespace()
         client.call_async.side_effect = call_async
-        for attr in ("_arbiter_acquire_client", "_arbiter_release_client", "_arbiter_set_mode_client"):
+        for attr in ("_arbiter_acquire_client", "_arbiter_release_client"):
             setattr(self.node, attr, client)
         return client
 
@@ -662,7 +595,7 @@ class TestFacadeWaitsForArbiter(unittest.TestCase):
         with patch.dict(sys.modules, {"rclpy.callback_groups": fake_module}):
             self.assertTrue(self.node._ensure_arbiter_clients())
         groups = [call.kwargs.get("callback_group") for call in self.node.create_client.call_args_list]
-        self.assertEqual(len(groups), 3)
+        self.assertEqual(len(groups), 2)
         for group in groups:
             self.assertIsInstance(group, ReentrantCallbackGroup)
 
@@ -679,7 +612,6 @@ class TestFacadeWaitsForArbiter(unittest.TestCase):
             self.assertEqual(node._mode, "active")
             self.assertIsNotNone(node._arbiter_acquire_client)
             self.assertIsNotNone(node._arbiter_release_client)
-            self.assertIsNotNone(node._arbiter_set_mode_client)
         finally:
             node.destroy_node()
 

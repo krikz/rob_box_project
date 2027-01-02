@@ -66,7 +66,8 @@ def test_4509_phrase_with_greeted_face_out_of_frame_is_a_turn_too():
     """#4509 (Шифу 06.11): лицо в кадре не условие — ответ без лица приветствованного («faces=0») тоже ход."""
     clock = _Clock()
     node = _greeted(clock)
-    assert _decide(clock, node, FOREIGN, 5.0, faces=("ольга",)) == Addressed(FOREIGN, address.GREETING_REPLY)
+    # лица за время фразы едут с ходом (``Addressed.phrase_faces``, ядро 0.7.363): по ним манера ищет собеседника
+    assert _decide(clock, node, FOREIGN, 5.0, faces=("ольга",)) == Addressed(FOREIGN, address.GREETING_REPLY, phrase_faces=("ольга",))
     clock.t -= 5.0
     node = _greeted(clock)
     said = "Я не забыл про тебя, говорю."
@@ -76,7 +77,7 @@ def test_4509_phrase_with_greeted_face_out_of_frame_is_a_turn_too():
 def test_same_phrase_with_greeted_face_in_frame_is_a_turn():
     clock = _Clock()
     node = _greeted(clock)
-    assert _decide(clock, node, FOREIGN, 5.0, faces=("денис",)) == Addressed(FOREIGN, address.GREETING_REPLY)
+    assert _decide(clock, node, FOREIGN, 5.0, faces=("денис",)) == Addressed(FOREIGN, address.GREETING_REPLY, phrase_faces=("денис",))
 
 
 def test_after_20s_it_is_backlog_even_for_hello():

@@ -26,7 +26,7 @@ Backward-compatibility policy (v1):
     predate ``last_event`` produce ``last_event=None``).
 
 Typical payload budget:
-    The off-mode idle frame (mode='off', all floors None, no event) must
+    The idle frame (all floors None, no event) must
     serialize to <=200 bytes (1 Hz publication leaves headroom under the
     ROS2 default 1 KB/s introspection budget). See ``test_state.py::5``.
 
@@ -99,7 +99,6 @@ class AvatarState:
     ``test_state.py::6`` for the external-decoder contract test.
     """
 
-    mode: str
     teleop_floor: Optional[FloorState]
     voice_floor: Optional[FloorState]
     last_event: Optional[AvatarEvent]
@@ -128,7 +127,6 @@ def pack(state: AvatarState) -> bytes:
     future fields.
     """
     payload: Dict[str, Any] = {
-        "mode": state.mode,
         "teleop_floor": _floor_to_dict(state.teleop_floor),
         "voice_floor": _floor_to_dict(state.voice_floor),
         "last_event": _event_to_dict(state.last_event),
@@ -179,7 +177,6 @@ def unpack(data: bytes) -> AvatarState:
         )
 
     return AvatarState(
-        mode=str(raw.get("mode", "off")),
         teleop_floor=_dict_to_floor(raw.get("teleop_floor")),
         voice_floor=_dict_to_floor(raw.get("voice_floor")),
         last_event=_dict_to_event(raw.get("last_event")),

@@ -42,7 +42,7 @@ class _SlowSupervisorBridge(NoOpBridge):
         return {"granted": True, "applied": True, "reason": "released"}
 
     def supervisor_state(self):
-        return {"mode": "off"}
+        return {"version": 1}
 
 
 @pytest.fixture
@@ -166,7 +166,7 @@ async def test_granted_request_is_acknowledged_when_the_bridge_keeps_state_as_ms
 
     До #5594 байты клались в JSON как есть, ``json.dumps`` падал, и клиент не получал ни ответа, ни ошибки.
     """
-    state = {"mode": "off", "teleop_floor": {"client_id": "quest:abc", "since_ms": 1}, "version": 1}
+    state = {"teleop_floor": {"client_id": "quest:abc", "since_ms": 1}, "version": 1}
 
     class _MsgpackStateBridge(NoOpBridge):
         def supervisor_acquire_floor(self, client_id, floor):

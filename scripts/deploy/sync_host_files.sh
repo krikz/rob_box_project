@@ -92,6 +92,17 @@
 #      заменяется целиком (#5400). Ставит host/common/ssh/install_authorized_keys.sh: он проверяет список до замены,
 #      негодный не ставит, прежний оставляет рядом (authorized_keys.prev). sudo не нужен: файл принадлежит ros2.
 #      sshd не перезапускается, открытые сеансы не рвутся. Как добавить или снять ключ — docs/runbooks/ssh-keys.md.
+#  15. sudo без пароля. host/common/sudo/robbox-ros2 → /etc/sudoers.d/ (#5400): выкатка получает на плате права root
+#      без пароля. До замены файл читает visudo: с ошибкой в /etc/sudoers.d sudo на плате может перестать работать,
+#      а поправить её без sudo нечем. Правило видит только root, поэтому и сравнение идёт через sudo.
+#  16. Чистое выключение робота. host/common/power/robbox-power-off.path и .service → /etc/systemd/system/; затем
+#      `systemctl daemon-reload`. Юнит .path ждёт файл-просьбу /run/robbox/power-off от агента здоровья, .service
+#      гасит плату (`systemctl poweroff`): робот выключается словами и сам, когда батарея на исходе (#5396). При
+#      первой установке .path включается и сразу запускается. Позже скрипт его не включает и не выключает;
+#      изменённый перезапускается, только если он работает.
+#  17. Вход только по ключу. host/common/ssh/05-keys-only.conf → /etc/ssh/sshd_config.d/ (#5400): по паролю на плату
+#      не зайти. Идёт после шага 14 и только когда список ключей на плате равен чекауту: без ключей на плату было бы
+#      не зайти совсем. Проверки, reload и возврат прежнего — как в шаге 7. Пароль с монитора работает как прежде.
 #
 # Юнит и агента, которых на плате нет, скрипт не ставит: первая установка —
 # дело scripts/setup/setup_node.sh. Файл needrestart ставится и тогда, когда его
@@ -106,14 +117,14 @@
 # обновляется, только если оно на плате уже стоит: первый раз его ставит setup_node.sh. Юнит ровной
 # отправки ставится и тогда, когда его на плате ещё нет (признак — программа /usr/sbin/tc). Файл ARP
 # ставится, если на плате есть каталог /etc/sysctl.d. Запись загрузки — если ядро платы считает давление
-# (/proc/pressure/io). Ключи ssh — если на плате есть каталог /home/ros2.
+# (/proc/pressure/io). Юниты выключения — всегда. Ключи ssh — если на плате есть каталог /home/ros2. Правило sudo — если есть /etc/sudoers.d;
+# первый раз его ставит setup_node.sh или человек с паролем: docs/runbooks/ssh-keys.md, раздел 8.
 #
 # Параметры:
 #   --role <роль>    main | vision | sound
 #   --apply          записать (нужен sudo); без него — только показать
 #   --root <каталог> корень, под которым лежат /etc и /opt (для тестов)
 # Переменные:
-#   SUDO_PASSWORD    пароль sudo, если нет TTY (так зовёт деплой)
 #   SYNC_HOST_SUDO   команда повышения прав (по умолчанию sudo)
 #
 # Коды возврата: 0 — совпадает или приведено; 1 — привести не удалось;
@@ -178,7 +189,7 @@ DOCKER_LOG_SCRIPT_DST="$root/usr/local/sbin/robbox-docker-log-repair"
 DOCKER_LOG_UNIT="robbox-docker-log-repair.service"
 SSHD_CONFIG="$root/etc/ssh/sshd_config"
 SSHD_DROPIN_DIR="$root/etc/ssh/sshd_config.d"
-SSHD_IPQOS_SRC="$REPO/host/common/ssh/10-ipqos-none.conf"
+SSHD_SRC="$REPO/host/common/ssh"
 CHRONY_CONF_DST="$root/etc/chrony/chrony.conf"
 CHRONY_SETUP="$REPO/scripts/maintenance/setup_chrony.sh"
 CHRONY_MARKER="# managed-by: scripts/maintenance/setup_chrony.sh (ADR-0137)"
@@ -198,22 +209,19 @@ AUTHORIZED_KEYS_SRC="$REPO/host/common/ssh/authorized_keys"
 AUTHORIZED_KEYS_INSTALLER="$REPO/host/common/ssh/install_authorized_keys.sh"
 AUTHORIZED_KEYS_HOME="$root/home/ros2"
 AUTHORIZED_KEYS_DST="$AUTHORIZED_KEYS_HOME/.ssh/authorized_keys"
+SUDO_RULE_SRC="$REPO/host/common/sudo/robbox-ros2"
+SUDO_RULE_DIR="$root/etc/sudoers.d"
+SUDO_RULE_DST="$SUDO_RULE_DIR/robbox-ros2"
+POWER_OFF_SRC="$REPO/host/common/power"
+POWER_OFF_UNITS=(robbox-power-off.path robbox-power-off.service)
 
 pending=0
 synced=0
 failed=0
 
-# Пароль sudo без TTY подаётся на stdin каждой команде (`sudo -S`), а не кладётся в кэш один раз.
-# Без TTY кэш sudo привязан к pid родителя: команда из подоболочки или конвейера его не видит и
-# просит пароль снова (замер 09.12.2026 на трёх платах, sudo 1.9.15 и 1.9.16). С паролем на stdin
-# вызов не зависит от того, откуда его сделали. Команды под sudo здесь stdin не читают.
+# Пароля у выкатки нет: на плате стоит правило sudo из шага 15 (#5400).
 as_root() {
-    if [ -n "$sudo_cmd" ] && [ -n "${SUDO_PASSWORD:-}" ]; then
-        # shellcheck disable=SC2086  # команда повышения прав может быть из двух слов
-        printf '%s\n' "$SUDO_PASSWORD" | $sudo_cmd -S -p '' "$@"
-        return
-    fi
-    # shellcheck disable=SC2086  # пустая команда повышения прав — запуск как есть (тесты)
+    # shellcheck disable=SC2086  # команда повышения прав из двух слов или пустая (тесты)
     $sudo_cmd "$@"
 }
 
@@ -557,17 +565,17 @@ sshd_reads_dropins() {
         && grep -Eq '^[[:space:]]*[Ii]nclude[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' "$SSHD_CONFIG" 2> /dev/null
 }
 
-# Действующее значение IPQoS: что sshd берёт из всех своих файлов. Для IPQoS sshd слушает последнее
-# значение (замер 12.12.2026 на OpenSSH 8.9, 9.2, 9.6 и 10.2; для большинства настроек — первое).
-# Файл с более поздним именем или строка в sshd_config после Include перебивает наш файл: файл на
-# месте ещё не значит, что действует он.
-sshd_effective_ipqos() { as_root sshd -T -f "$SSHD_CONFIG" 2> /dev/null | sed -n 's/^ipqos //p' | head -n 1; }
+# Действующее значение настройки: что sshd берёт из всех своих файлов. Для IPQoS sshd слушает последнее
+# значение (замер 12.12.2026 на OpenSSH 8.9, 9.2, 9.6 и 10.2), для большинства настроек, и для
+# PasswordAuthentication тоже, — первое. Соседний файл или строка в sshd_config перебивает наш файл:
+# файл на месте ещё не значит, что действует он.
+sshd_effective() { as_root sshd -T -f "$SSHD_CONFIG" 2> /dev/null | sed -n "s/^${1,,} //p" | head -n 1; }
 
 # Отказ после установки файла: каталог sshd_config.d возвращается к состоянию до установки (прежний
 # файл или его отсутствие). Файл из чекаута лежит на плате, только если sshd его принял, значение
 # действует и работающая служба перечитала настройки. Иначе следующий деплой повторит попытку и
 # предупреждение, а не покажет «совпадает».
-sshd_ipqos_undo() {
+sshd_undo() {
     local name="$1" dst="$2" previous="$3" reason="$4" restored=0
     if [ -n "$previous" ]; then
         as_root install -m 0644 "$previous" "$dst" && restored=1
@@ -583,26 +591,28 @@ sshd_ipqos_undo() {
     return 1
 }
 
-sync_sshd_ipqos() {
-    local name="sshd 10-ipqos-none.conf" dst="$SSHD_DROPIN_DIR/10-ipqos-none.conf"
+# Одна настройка sshd одним файлом: sync_sshd_file <файл> <настройка> <нужное значение> <чем плохо без файла>.
+sync_sshd_file() {
+    local file="$1" option="$2" wanted="$3" missing="$4"
+    local name="sshd $file" src="$SSHD_SRC/$file" dst="$SSHD_DROPIN_DIR/$file"
     local previous="" effective reloaded=0
-    if [ ! -f "$SSHD_IPQOS_SRC" ]; then
-        echo "= $name: в чекауте нет host/common/ssh/10-ipqos-none.conf — пропуск"
+    if [ ! -f "$src" ]; then
+        echo "= $name: в чекауте нет host/common/ssh/$file — пропуск"
         return 0
     fi
     if ! sshd_reads_dropins; then
         echo "— $name: sshd на плате не читает /etc/ssh/sshd_config.d (нет каталога или строки Include) — пропуск"
         return 0
     fi
-    if cmp -s "$SSHD_IPQOS_SRC" "$dst"; then
+    if cmp -s "$src" "$dst"; then
         echo "= $name: совпадает с чекаутом"
         return 0
     fi
     if [ -f "$dst" ]; then
         echo "~ $name: отличается от чекаута"
-        diff -u "$dst" "$SSHD_IPQOS_SRC" | sed -e '1,2d' -e 's/^/    /'
+        diff -u "$dst" "$src" | sed -e '1,2d' -e 's/^/    /'
     else
-        echo "~ $name: на плате нет — sshd метит ответы классом обслуживания; если точка доступа Wi-Fi такие кадры не доставляет, ssh на плату висит"
+        echo "~ $name: на плате нет — $missing"
     fi
     if [ "$apply" -ne 1 ]; then
         pending=$((pending + 1))
@@ -616,7 +626,7 @@ sync_sshd_ipqos() {
             return 1
         fi
     fi
-    if ! as_root install -m 0644 "$SSHD_IPQOS_SRC" "$dst"; then
+    if ! as_root install -m 0644 "$src" "$dst"; then
         echo "✗ $name: установка не удалась" >&2
         if [ -n "$previous" ]; then
             rm -f "$previous"
@@ -624,20 +634,20 @@ sync_sshd_ipqos() {
         return 1
     fi
     if ! as_root sshd -t -f "$SSHD_CONFIG"; then
-        sshd_ipqos_undo "$name" "$dst" "$previous" "sshd -t не принял настройки с новым файлом"
+        sshd_undo "$name" "$dst" "$previous" "sshd -t не принял настройки с новым файлом"
         return 1
     fi
-    effective="$(sshd_effective_ipqos)"
-    if [ "$effective" != "none none" ]; then
-        sshd_ipqos_undo "$name" "$dst" "$previous" \
-            "действующее значение IPQoS — «${effective:-не прочитано}», а не «none none»: его задаёт более поздняя строка настроек sshd"
+    effective="$(sshd_effective "$option")"
+    if [ "$effective" != "$wanted" ]; then
+        sshd_undo "$name" "$dst" "$previous" \
+            "действующее значение $option — «${effective:-не прочитано}», а не «$wanted»: его задаёт другая строка настроек sshd"
         return 1
     fi
     # Работающий sshd берёт файл после reload; открытые сеансы, и сеанс деплоя тоже, reload не рвёт.
     # Неактивная служба прочитает файл при старте.
     if [ "$(systemctl is-active ssh 2> /dev/null)" = active ]; then
         if ! as_root systemctl reload ssh; then
-            sshd_ipqos_undo "$name" "$dst" "$previous" "systemctl reload ssh не удался: работающий sshd читает прежние настройки"
+            sshd_undo "$name" "$dst" "$previous" "systemctl reload ssh не удался: работающий sshd читает прежние настройки"
             return 1
         fi
         reloaded=1
@@ -647,10 +657,25 @@ sync_sshd_ipqos() {
     fi
     synced=$((synced + 1))
     if [ "$reloaded" -eq 1 ]; then
-        echo "  установлен $dst; sshd -t принял настройки, действует ipqos none none, reload сделан; открытые сеансы не рвались"
+        echo "  установлен $dst; sshd -t принял настройки, действует ${option,,} $wanted, reload сделан; открытые сеансы не рвались"
     else
-        echo "  установлен $dst; sshd -t принял настройки, действует ipqos none none; служба ssh не активна — файл подействует с её старта"
+        echo "  установлен $dst; sshd -t принял настройки, действует ${option,,} $wanted; служба ssh не активна — файл подействует с её старта"
     fi
+}
+
+sync_sshd_ipqos() {
+    sync_sshd_file 10-ipqos-none.conf IPQoS "none none" \
+        "sshd метит ответы классом обслуживания; если точка доступа Wi-Fi такие кадры не доставляет, ssh на плату висит"
+}
+
+# Без списка ключей вход по паролю не выключаем: на плату было бы не зайти. Поэтому шаг идёт после списка.
+sync_sshd_keys_only() {
+    if ! cmp -s "$AUTHORIZED_KEYS_SRC" "$AUTHORIZED_KEYS_DST"; then
+        echo "— sshd 05-keys-only.conf: список ключей на плате не равен чекауту — вход по паролю пока остаётся"
+        return 0
+    fi
+    sync_sshd_file 05-keys-only.conf PasswordAuthentication no \
+        "плата пускает по паролю, а он есть в истории открытого репозитория"
 }
 
 # Настройки chrony, какими setup_chrony.sh пишет их для роли платы. Адрес сервера времени (клиент)
@@ -1118,6 +1143,94 @@ sync_authorized_keys() {
     synced=$((synced + 1))
 }
 
+sync_sudo_rule() {
+    local name="правило sudo robbox-ros2"
+    if [ ! -f "$SUDO_RULE_SRC" ]; then
+        echo "= $name: в чекауте нет host/common/sudo/robbox-ros2 — пропуск"
+        return 0
+    fi
+    if [ ! -d "$SUDO_RULE_DIR" ]; then
+        echo "— $name: на плате нет /etc/sudoers.d — пропуск"
+        return 0
+    fi
+    if as_root cmp -s "$SUDO_RULE_SRC" "$SUDO_RULE_DST"; then
+        echo "= $name: совпадает с чекаутом"
+        return 0
+    fi
+    echo "~ $name: на плате не установлено или отличается от чекаута"
+    if [ "$apply" -ne 1 ]; then
+        pending=$((pending + 1))
+        return 0
+    fi
+    if ! as_root visudo -cf "$SUDO_RULE_SRC" > /dev/null; then
+        echo "✗ $name: visudo не принял файл из чекаута — на плате прежнее" >&2
+        return 1
+    fi
+    if ! as_root install -m 0440 "$SUDO_RULE_SRC" "$SUDO_RULE_DST"; then
+        echo "✗ $name: установка не удалась" >&2
+        return 1
+    fi
+    synced=$((synced + 1))
+    echo "  установлено $SUDO_RULE_DST: sudo у ros2 не спрашивает пароль"
+}
+
+# Какие юниты выключения не совпадают с чекаутом.
+power_off_differs() {
+    local differs="" unit
+    for unit in "${POWER_OFF_UNITS[@]}"; do
+        if ! cmp -s "$POWER_OFF_SRC/$unit" "$SYSTEMD_DIR/$unit"; then
+            differs="${differs:+$differs, }$unit"
+        fi
+    done
+    printf '%s' "$differs"
+}
+
+sync_power_off() {
+    local name="чистое выключение robbox-power-off" differs first_install=0 unit
+    if [ ! -f "$POWER_OFF_SRC/robbox-power-off.path" ]; then
+        echo "= $name: в чекауте нет host/common/power/robbox-power-off.path — пропуск"
+        return 0
+    fi
+    differs="$(power_off_differs)"
+    if [ -z "$differs" ]; then
+        echo "= $name: совпадает с чекаутом"
+        return 0
+    fi
+    if [ ! -f "$SYSTEMD_DIR/robbox-power-off.path" ]; then
+        first_install=1
+        echo "~ $name: на плате нет — по просьбе робота она не погаснет, только от пропажи питания"
+    else
+        echo "~ $name: отличается от чекаута ($differs)"
+    fi
+    if [ "$apply" -ne 1 ]; then
+        pending=$((pending + 1))
+        return 0
+    fi
+    for unit in "${POWER_OFF_UNITS[@]}"; do
+        if ! as_root install -m 0644 "$POWER_OFF_SRC/$unit" "$SYSTEMD_DIR/$unit"; then
+            echo "✗ $name: установка $unit не удалась" >&2
+            return 1
+        fi
+    done
+    if ! as_root systemctl daemon-reload; then
+        echo "✗ $name: файлы установлены, но systemctl daemon-reload не удался" >&2
+        return 1
+    fi
+    if [ "$first_install" -eq 1 ]; then
+        if ! as_root systemctl enable --now robbox-power-off.path; then
+            echo "✗ $name: файлы установлены, но robbox-power-off.path не запустился" >&2
+            return 1
+        fi
+        echo "  установлены ${POWER_OFF_UNITS[*]}; robbox-power-off.path включён и ждёт просьбы робота"
+    elif ! as_root systemctl try-restart robbox-power-off.path; then
+        echo "✗ $name: файлы обновлены, но systemctl try-restart не удался" >&2
+        return 1
+    else
+        echo "  обновлены ${POWER_OFF_UNITS[*]}; robbox-power-off.path не включался и не выключался"
+    fi
+    synced=$((synced + 1))
+}
+
 sync_unit || failed=$((failed + 1))
 sync_agent || failed=$((failed + 1))
 sync_needrestart || failed=$((failed + 1))
@@ -1132,9 +1245,12 @@ sync_arp_sysctl || failed=$((failed + 1))
 sync_boot_trace || failed=$((failed + 1))
 sync_masked_units || failed=$((failed + 1))
 sync_authorized_keys || failed=$((failed + 1))
+sync_sshd_keys_only || failed=$((failed + 1))
+sync_sudo_rule || failed=$((failed + 1))
+sync_power_off || failed=$((failed + 1))
 
 if [ "$failed" -ne 0 ]; then
-    echo "sync_host_files: не удалось привести к чекауту: $failed из 14. Плата работает на прежних файлах" >&2
+    echo "sync_host_files: не удалось привести к чекауту: $failed из 17. Плата работает на прежних файлах" >&2
     exit 1
 fi
 if [ "$pending" -ne 0 ]; then

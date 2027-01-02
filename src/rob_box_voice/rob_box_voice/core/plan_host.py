@@ -69,6 +69,7 @@ def make_tool_executor(node: Any, provider_adapter: Any, on_tool: Any) -> PlanTo
     _arm_chimera_abort(node)
     executor.performer = PerformHost(node, executor.execute_owned, lambda: getattr(node, "_loop", None),
                                      perform_event, kn.SPEECH_OUTPUT_LATENCY_MS, clock=lambda: _now(node),
+                                     steady=lambda: _steady(node),
                                      playing=lambda: _foreign_music(node),
                                      on_ask=lambda title: perform_ask.open_window(node, title),
                                      speaking=lambda: "speech" in planner.state.busy(),
@@ -176,6 +177,12 @@ def on_tts_provider_state(node: Any, msg: Any) -> None:
 def _now(node: Any) -> float:
     """Время выступления — ROS-часы ноды (стенные, как ``SpeechRequest.at`` и ``beat_at`` плеера)."""
     return node.get_clock().now().nanoseconds / 1e9
+
+
+def _steady(node: Any) -> float:
+    """Часы, что не прыгают: по ним выступление видит, что стенные переставили. В симуляторе временем правит ``/clock`` — идёт
+    в своём темпе и встаёт на паузу, с монотонными его не сверяют: это часы самой ноды."""
+    return _now(node) if getattr(node.get_clock(), "ros_time_is_active", False) else time.monotonic()
 
 
 def _planner(node: Any) -> Any:

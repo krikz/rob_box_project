@@ -2,7 +2,6 @@ import { PerspectiveCamera, Scene } from "three";
 import type { CaptainBridgeOptions } from "../scene/captain_bridge";
 import type { RobotStatus, StatusHud } from "../scene/status_hud";
 import { readXrSnapshot } from "../diag/xr_snapshot";
-import { modeTitle } from "../state/bridge_words";
 import type { DockView } from "../state/dock";
 import { bindHold, mayDrive, type DeskInput } from "./controls";
 import { get, icon, put, sections, type Section } from "./ui";
@@ -111,7 +110,7 @@ function mount(opts: CaptainBridgeOptions) {
   const telemetry = document.createElement("div");
   telemetry.className = "d-telemetry";
   telemetry.innerHTML = `<span>${icon("wifi")}<span id="d-rtt">—</span></span>
-    <span>${icon("battery")}<span id="d-battery">—</span></span><span id="d-mode"></span>`;
+    <span>${icon("battery")}<span id="d-battery">—</span></span>`;
   hud.prepend(brand, room);
   get("status").after(telemetry);
   const removeTheme = mountTheme(telemetry);
@@ -214,9 +213,8 @@ export function createDesk(opts: CaptainBridgeOptions, input: DeskInput) {
       get("d-alert").classList.toggle("danger", alert?.level === "error");
     },
     setRtt(value) { put("d-rtt", value === null ? "—" : Math.round(value) + " мс"); },
-    setSupervisor(state, _client, options) {
+    setSupervisor(_state, _client, options) {
       put("d-degraded", options?.degraded ? "Связь с диспетчером нестабильна" : "");
-      put("d-mode", state ? modeTitle(state.mode) : "");
     },
     setPageStale(stale) { put("d-stale", stale ? "Доступно обновление страницы" : ""); },
     // ADR-0178 §4: робот на стенде HIL — пояснение строкой в шапке, пока стенд включён.

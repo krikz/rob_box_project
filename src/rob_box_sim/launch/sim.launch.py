@@ -217,8 +217,9 @@ def generate_launch_description():
     )
 
     # Дальномеры у пола (#6972): сами датчики ставит rob_box.xacro по тому же SIM_TOF. Не аргумент launch: съёмка
-    # (compose.video.yaml) зовёт launch своей командой, и датчики остались бы без облаков. Высота, наклон и предел
-    # дальности — из тех же переменных, что у датчиков: по ним вычитается пол, и до предела чистит луч без цели.
+    # (compose.video.yaml) зовёт launch своей командой, и датчики остались бы без облаков. Наклон, предел дальности
+    # и общая высота, если она задана, — из тех же переменных, что у датчиков: по ним вычитается пол, и до предела
+    # чистит луч без цели. Без SIM_TOF_HEIGHT у каждого датчика своя высота, из tof_zones.PLACES.
     tof = IfCondition(PythonExpression([
         "'", os.environ.get("SIM_TOF", ""), "' in ('2', '4', '8') and '", hil, "' != 'true'",
     ]))
@@ -234,8 +235,8 @@ def generate_launch_description():
         cmd=[
             "python3", "-m", "rob_box_sim.tof_cloud",
             "--range", os.environ.get("SIM_TOF_RANGE", "1.3"),
-            "--height", os.environ.get("SIM_TOF_HEIGHT", "0.15"),
             "--pitch-deg", os.environ.get("SIM_TOF_PITCH_DEG", "8"),
+            *(["--height", os.environ["SIM_TOF_HEIGHT"]] if os.environ.get("SIM_TOF_HEIGHT") else []),
         ],
         output="screen",
         condition=tof,

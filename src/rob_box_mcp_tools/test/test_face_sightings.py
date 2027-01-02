@@ -188,6 +188,31 @@ def test_store_writes_reads_by_prefix_and_keeps_limit(tmp_path):
     assert store.visits("map-a", []) == []
 
 
+def test_store_closes_the_file_after_every_call(tmp_path, monkeypatch):
+    """30.12.2026: журнал не закрывал базу, за 15 часов узел упёрся в 1024 открытых файла и упал."""
+    db = tmp_path / "registry.db"
+    make_registry(db)
+    opened = []
+    real_connect = sqlite3.connect
+
+    def connect(*args, **kwargs):
+        opened.append(real_connect(*args, **kwargs))
+        return opened[-1]
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    store = SightingsStore(str(db))
+    store.active_map_id()
+    store.add("map-a", {"person_id": PETR, "t_start": 0, "t_end": 1.0, "samples": 2})
+    store.visits("map-a", [PETR])
+    store.count()
+    store.forget([PETR])
+    assert len(opened) == 6
+    for connection in opened:
+        with pytest.raises(sqlite3.ProgrammingError):
+            connection.execute("SELECT 1")
+    assert store.count("map-a") == 0, "записи закреплены, хотя файл каждый раз закрывали"
+
+
 def test_store_without_registry_has_no_active_map(tmp_path):
     store = SightingsStore(str(tmp_path / "empty.db"))
     assert store.active_map_id() is None
@@ -256,6 +281,21 @@ def test_runner_ignores_other_cameras_and_unknown_faces():
     run.tick()
     run.flush()
     assert run.store.rows == [] and run.tracker.open == {}
+
+
+def test_runner_survives_a_busy_database():
+    class BusyStore(FakeStore):
+        def add(self, map_id, row):
+            raise sqlite3.OperationalError("database is locked")
+
+    run, clock, logs = runner(BusyStore())
+    for _ in range(2):
+        run.on_face("oak_d", PETR, 0.9, 640.0, 80.0, 1280, (1.0, 1.0))
+        clock.t += 1.0
+    clock.t += 30.0
+    run.tick()
+    assert run.written == 0
+    assert any(level == "warning" and "database is locked" in line for level, line in logs)
 
 
 def test_runner_without_active_map_warns_once_and_skips():

@@ -15,7 +15,7 @@
 | Студия канала: как устроена и как чинить | [runbooks/channel-studio.md](runbooks/channel-studio.md) — раз в сутки собирает материал, черновики Шифу на кнопку (#4492) |
 | Что за робот, быстрый старт | [README.md](../README.md), [guides/QUICK_START.md](guides/QUICK_START.md) |
 | Как устроена система целиком: платы, службы, топики, потоки данных | [architecture/SYSTEM_OVERVIEW.md](architecture/SYSTEM_OVERVIEW.md) |
-| Железо, батарея, сеть, три узла (Main / Vision / Sound Pi) | [architecture/HARDWARE.md](architecture/HARDWARE.md), [architecture/NETWORK_TOPOLOGY.md](architecture/NETWORK_TOPOLOGY.md) |
+| Железо, батарея, схема проводки, модель корпуса, смета, сеть, три узла (Main / Vision / Sound Pi) | [architecture/HARDWARE.md](architecture/HARDWARE.md), [architecture/wiring/](architecture/wiring/README.md), [architecture/cad/](architecture/cad/README.md), [заказ плат](architecture/boards-order/README.md), [architecture/HARDWARE_COST.md](architecture/HARDWARE_COST.md), [architecture/NETWORK_TOPOLOGY.md](architecture/NETWORK_TOPOLOGY.md) |
 | Как устроен диалог v2 целиком: микрофон → адресация → ход → речь → динамик | [architecture/dialog-v2-overview.md](architecture/dialog-v2-overview.md) |
 | Голос и слух робота: кто распознаёт, кто говорит, как добавить голос | [src/rob_box_voice/README.md](../src/rob_box_voice/README.md) |
 | Почему сделано так | [adr/](adr/) — решения |
@@ -28,7 +28,7 @@
 | [architecture/](architecture/) | как система устроена **сейчас**: железо, сеть, контракты, топики. `meta-quest-api.md` читает тест | правка существующего файла; новый — только если темы нет |
 | [research/](research/) | исследования и замеры, `YYYY-MM-DD-<тема>.md`; `jev/scenarios/acceptance.yaml` читают тест и скрипт | новое исследование; сырые выводы — в корневой `evidence/` |
 | [plans/](plans/) | планы эпиков; `2026-09-15-service-manifest.md` — опора CI-гарда | план активного эпика; закрыт эпик — в архив |
-| [runbooks/](runbooks/) | как действовать: восстановление, cold-start, дежурство; [плата не отвечает](runbooks/board-not-responding.md), [ролик из HIL](runbooks/hil-video.md), [HIL-проверки группы А](runbooks/hil-checks.md), [прогон здания в HIL](runbooks/hil-building.md), [зрение робота в HIL](runbooks/hil-vision.md), [живые проверки](runbooks/live-verification.md), [приёмка доставки релизов](runbooks/delivery-acceptance.md), [смена адреса katana на платах](runbooks/katana-address-move.md), [робот вне площадки](runbooks/robot-off-site.md), [профиль питоновского узла на плате](runbooks/python-node-profiling.md), [переустановка Main Pi на новой карте](runbooks/main-pi-reinstall.md), [доступ студии на чтение](runbooks/studio-ro-access.md), [ключи ssh плат](runbooks/ssh-keys.md), [рут Станции](runbooks/yandex-station-root.md), [Игорёк на колонке](runbooks/station-igor-install.md), [смотритель логов](runbooks/log-watch.md) | пошаговая инструкция «как сделать / починить» |
+| [runbooks/](runbooks/) | как действовать: восстановление, cold-start, дежурство; [плата не отвечает](runbooks/board-not-responding.md), [выключить робота](runbooks/power-off.md), [роутер мастерской и туннель](runbooks/site-router-tunnel.md), [ролик из HIL](runbooks/hil-video.md), [HIL-проверки группы А](runbooks/hil-checks.md), [прогон здания в HIL](runbooks/hil-building.md), [зрение робота в HIL](runbooks/hil-vision.md), [живые проверки](runbooks/live-verification.md), [приёмка доставки релизов](runbooks/delivery-acceptance.md), [смена адреса katana на платах](runbooks/katana-address-move.md), [робот вне площадки](runbooks/robot-off-site.md), [профиль питоновского узла на плате](runbooks/python-node-profiling.md), [переустановка Main Pi на новой карте](runbooks/main-pi-reinstall.md), [доступ студии на чтение](runbooks/studio-ro-access.md), [ключи ssh плат](runbooks/ssh-keys.md), [рут Станции](runbooks/yandex-station-root.md), [Игорёк на колонке](runbooks/station-igor-install.md), [смотритель логов](runbooks/log-watch.md) | пошаговая инструкция «как сделать / починить» |
 | [guides/](guides/) | руководства: настройка, запуск, провайдеры | руководство для человека |
 | [process/](process/) | как работаем (владелец — ADR-0162) | — |
 | [e2e/](e2e/) | марафон, сценарии e2e | (переедет в runbooks) |
@@ -36,7 +36,7 @@
 Тематические каталоги, остаются:
 - [dialog/](dialog/) — диалог v2;
 - [music/](music/) — музыка;
-- [design/](design/) — дизайн-доки;
+- [design/](design/) — дизайн-доки; [насадки для робота](design/2026-12-30-payloads.md): ящик, рука, антенны, голограмма и другие — наброски, расчёты, цены;
 - [diagrams/](diagrams/) — схемы;
 - [schemas/](schemas/) — схемы данных;
 - [packages/](packages/) — обзор пакетов;

@@ -6,7 +6,7 @@ CI-окружение (Debian без ROS) не имеет rclpy. Этот confte
 
 - создание ``AvatarSupervisor`` (Node-инициализация),
 - публикацию ``/avatar/state`` (latched, transient_local),
-- сервисы ``AcquireFloor`` / ``ReleaseFloor`` / ``SetAvatarMode``
+- сервисы ``AcquireFloor`` / ``ReleaseFloor``
   (должны отвечать ``success=true / applied=false / reason=…``),
 - heartbeat трип → ``/avatar/state`` обновляется.
 
@@ -300,10 +300,9 @@ def _install_ros_mocks() -> None:  # noqa: C901 — test infra helpers grow with
     # Типы выровнены с src/rob_box_supervisor_msgs/{srv,msg}/*.{srv,msg}:
     #   srv.AcquireFloor.{Request, Response}
     #   srv.ReleaseFloor.{Request, Response}
-    #   srv.SetAvatarMode.{Request, Response}
-    #   msg.{TeleopHeartbeat, FloorState, AvatarStateMsg}
+    #   msg.{TeleopHeartbeat, Command, Response}
     # Объект Request — пустой конструктор + атрибуты после .set_fields()-стиля
-    # (в коде нода читает request.client_id / request.floor / request.mode).
+    # (в коде нода читает request.client_id / request.floor).
     # Объект Response — конструктор без args, поля как bool/string с дефолтами.
 
     class _SrvRequest:  # noqa: WPS431 — базовый класс
@@ -376,7 +375,7 @@ def _install_ros_mocks() -> None:  # noqa: C901 — test infra helpers grow with
 
     def _default_for_field(name: str) -> Any:
         """Дефолт по типичному IDL-имени: bool → False, uint → 0, string → ""."""
-        if name in ("client_id", "floor", "mode", "held_by", "reason", "message", "last_event", "avatar_event", "voice_mode", "contacted_service", "actual_mode"):
+        if name in ("client_id", "floor", "held_by", "reason", "message", "voice_mode", "contacted_service", "actual_mode"):
             return ""
         if name in ("granted", "success", "applied", "accepted", "emergency"):
             return False
@@ -390,8 +389,7 @@ def _install_ros_mocks() -> None:  # noqa: C901 — test infra helpers grow with
     _DEFAULT_FOR_FIELD = _default_for_field
 
     # srv-types
-    # NB: AcquireFloor / ReleaseFloor / SetAvatarMode — ПОЛНЫЕ srv-классы
-    # с nested .Request / .Response, как их генерирует rosidl и как их
+    # NB: AcquireFloor / ReleaseFloor — ПОЛНЫЕ srv-классы с nested .Request / .Response, как их генерирует rosidl и как их
     # требует rclpy.Node.create_service(). До фикса карточки t_979f0cb2
     # (issue #1904) supervisor_node регистрировал сервисы через
     # ``self._msgs_types["AcqReq"]`` (= AcquireFloor.Request), и нода
@@ -412,27 +410,9 @@ def _install_ros_mocks() -> None:  # noqa: C901 — test infra helpers grow with
         request_fields=("client_id", "floor"),
         response_fields=("success", "reason", "applied"),
     )
-    SetAvatarMode = _make_srv_type(
-        "SetAvatarMode",
-        request_fields=("client_id", "mode"),
-        response_fields=("success", "mode", "reason", "applied"),
-    )
 
-    mock_rob_box_supervisor_msgs_srv = types.SimpleNamespace(
-        AcquireFloor=AcquireFloor,
-        ReleaseFloor=ReleaseFloor,
-        SetAvatarMode=SetAvatarMode,
-    )
-
-    # msg-types (для Phase 2 / teleop heartbeat / floor state — нужны только
-    # для импорта, в Phase 1 не используются, но mock на месте для полноты
-    # и под future-тестов AV-13/AV-14).
+    # msg-types
     TeleopHeartbeat = _make_msg_type("TeleopHeartbeat", ("client_id", "ts_ms", "seq"))
-    FloorState = _make_msg_type("FloorState", ("client_id", "since_ms", "last_heartbeat_ms"))
-    AvatarStateMsg = _make_msg_type(
-        "AvatarStateMsg",
-        ("mode", "teleop_floor", "voice_floor", "last_event", "since_ms", "version"),
-    )
 
     # msg-types Phase 1 / issue #2002: Command.msg (union-команда) + Response.msg.
     # Поля и типы выровнены с src/rob_box_supervisor_msgs/{msg,srv}/*.{msg,srv}.
@@ -443,7 +423,6 @@ def _install_ros_mocks() -> None:  # noqa: C901 — test infra helpers grow with
             "kind",
             "client_id",
             "floor",
-            "avatar_event",
             "voice_mode",
             "emergency",
         ),
@@ -474,14 +453,11 @@ def _install_ros_mocks() -> None:  # noqa: C901 — test infra helpers grow with
     mock_rob_box_supervisor_msgs_srv = types.SimpleNamespace(
         AcquireFloor=AcquireFloor,
         ReleaseFloor=ReleaseFloor,
-        SetAvatarMode=SetAvatarMode,
         ExecuteCommand=ExecuteCommand,
     )
 
     mock_rob_box_supervisor_msgs_msg = types.SimpleNamespace(
         TeleopHeartbeat=TeleopHeartbeat,
-        FloorState=FloorState,
-        AvatarStateMsg=AvatarStateMsg,
         Command=Command,
         Response=Response,
     )

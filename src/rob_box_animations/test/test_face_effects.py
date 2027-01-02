@@ -153,6 +153,19 @@ def test_plasma_washes_slowly_and_rain_is_rare_blue_drops():
     assert blue.max() <= E.BG_LV + 1e-9
 
 
+def test_no_background_makes_a_box_of_the_mouth_panel():
+    """Снято камерой 29.12.2026: сплошной красный рот за улыбкой на каждый удар сердца — плашка, а не лицо."""
+    beat = E.BACKGROUNDS['heartbeat'](0.1 / 1.2)                 # верх удара
+    mouth = level(beat.mouth)
+    assert level(beat.eye_l).min() > 0.9 * E.BG_LV and level(beat.rear_r).min() > 0.9 * E.BG_LV
+    assert mouth[2, :4].min() > 0.9 * E.BG_LV and mouth[2, -4:].min() > 0.9 * E.BG_LV    # щёки горят
+    assert np.array_equal(mouth, mouth[:, ::-1]) and mouth[:, 6:19].max() == 0.0         # за губами темно
+    for t in np.arange(0.0, 2 * E.PLASMA_PERIOD_S, 0.4):
+        mouth = level(E.bg_plasma(t).mouth)
+        assert mouth.max() > 0.8 * E.BG_LV and mouth.min() < 0.1 * E.BG_LV, t            # пятна и темнота между ними
+        assert (mouth >= 0.5 * E.BG_LV).mean() < 0.6, t
+
+
 def test_rainbow_is_a_wave_not_one_colour_for_the_whole_face():
     f = E.bg_rainbow(1.0)
     hues = {tuple(np.round(px / max(px.max(), 1e-6), 1)) for arr in f.panels().values() for px in arr.reshape(-1, 3)}

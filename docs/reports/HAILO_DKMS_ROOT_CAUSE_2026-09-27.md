@@ -21,8 +21,8 @@
 | `36337117989` | Start Containers | `error gathering device information while adding custom device "/dev/hailo0": no such file or directory` | recovery через `ensure_hailo_driver.sh` (#3092) |
 
 Изменения (develop):
-- `781d5f824` — `reinstall_vision_pi_systemd.sh`: кэширование sudo-креденшелов через `sudo -v` (`SUDO_PASSWORD=open`); экранированы backticks в heredoc `setup_autostart`; workflow передаёт `SUDO_PASSWORD` + `echo "open" | sudo -S systemctl daemon-reload`; регресс-тест `test_setup_autostart_heredoc_has_no_command_substitution`.
-- `cc551ef79` — `Ensure Hailo PCIe driver`: `sudo bash` → `echo 'open' | sudo -S bash`.
+- `781d5f824` — `reinstall_vision_pi_systemd.sh`: кэширование sudo-креденшелов через `sudo -v` (`SUDO_PASSWORD=<пароль>`); экранированы backticks в heredoc `setup_autostart`; workflow передаёт `SUDO_PASSWORD` + `echo "<пароль>" | sudo -S systemctl daemon-reload`; регресс-тест `test_setup_autostart_heredoc_has_no_command_substitution`.
+- `cc551ef79` — `Ensure Hailo PCIe driver`: `sudo bash` → `echo '<пароль>' | sudo -S bash`.
 
 Верификация: [run 36338971222](https://github.com/krikz/rob_box_project/actions/runs/36338971222) — все шаги ✔.
 

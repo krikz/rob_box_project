@@ -118,6 +118,105 @@ def test_scenes_are_well_formed():
     assert re.search(asked, "Поехать: столовая? Скажи «да» — поеду.") and not re.search(asked, "Еду в столовую.")
 
 
+def test_the_scene_starts_after_the_last_words_of_the_previous_one(monkeypatch):
+    """Стенд 27.12, набор №35: «Готово. Доехал: столовая…» прошлой сцены сошло за знак сказать «не надо туда ехать»."""
+    scene = next(scene for scene in talk.SCENES if scene.name == "не надо туда")
+    told = []
+
+    class _Board:
+        track = path(*[talk.HALL] * 40)
+        busy_for = 3
+
+        def busy(self, seconds):
+            told.append("busy")
+            self.busy_for -= 1
+            return self.busy_for > 0
+
+        def say(self, phrase):
+            told.append(phrase)
+            raise RuntimeError("дальше не нужно")
+
+    monkeypatch.setattr(talk.time, "sleep", lambda seconds: None)
+    with pytest.raises(RuntimeError):
+        talk.play(_Board(), scene)
+    assert told == ["busy", "busy", "busy", scene.steps[0].say]
+
+
+def test_silence_is_counted_by_the_clock_of_the_board(monkeypatch):
+    asked = []
+    stand = talk.Stand("sound", "sandbox", "gazebo")
+    monkeypatch.setattr(stand, "_ssh", lambda host, script, timeout_s: asked.append((host, script)) or "0\n")
+    assert not stand.busy(6) and asked[0][0] == "sound" and "--since 6s" in asked[0][1]
+    monkeypatch.setattr(stand, "_ssh", lambda host, script, timeout_s: "2\n")
+    assert stand.busy(6)
+
+
+def test_a_broken_run_does_not_look_like_a_success():
+    """28.12.2026: связь оборвалась до первой проверки, а в verdict.txt стояло «Итог: FAIL — 0»."""
+    lost = talk.total([], 0, "ros2@10.1.1.22 не отвечает по ssh")
+    assert "Итог" not in lost and "вердикта нет" in lost and "не отвечает по ssh" in lost
+    assert "вердикта нет" in talk.total([], 0, ""), "ни одной проверки - тоже не успех"
+    assert "PASS 1, FAIL 1" in talk.total(["PASS", "FAIL"], 1, "связь")
+    assert talk.total(["PASS", "FAIL"], 1, "") == "Итог: FAIL — 1, PASS — 1"
+
+
+def test_a_run_cut_by_the_link_ends_with_code_two(monkeypatch, tmp_path):
+    class Cut:
+        track = [talk.Place(AT, 0.0, 0.0)]
+        owner_mode = staticmethod(lambda: "")
+        follow = close = staticmethod(lambda: None)
+        give_back = staticmethod(lambda mode: None)
+
+    def cut(stand, scene):
+        raise RuntimeError("ros2@10.1.1.22 не отвечает по ssh")
+
+    for name in ("HIL_SOUND_HOST", "HIL_SANDBOX_HOST", "HIL_SIM_PREFIX"):
+        monkeypatch.setenv(name, "x")
+    monkeypatch.setattr(talk, "Stand", lambda *_: Cut)
+    monkeypatch.setattr(talk, "play", cut)
+    monkeypatch.setattr(talk.time, "sleep", lambda _: None)
+    assert talk.main(["--out", str(tmp_path), "--scene", "стоп"]) == 2
+    assert "вердикта нет" in (tmp_path / "verdict.txt").read_text(encoding="utf-8")
+
+
+def _board(monkeypatch, *answers):
+    """Плата, которая отвечает по списку: (код ssh, вывод) или исключение; возвращает число заходов."""
+    calls, left = [], list(answers)
+
+    def run(command, **_):
+        calls.append(command)
+        answer = left.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return talk.subprocess.CompletedProcess(command, answer[0], answer[1], b"")
+
+    monkeypatch.setattr(talk.subprocess, "run", run)
+    monkeypatch.setattr(talk.time, "sleep", lambda _: None)
+    return calls
+
+
+def test_a_dropped_link_does_not_end_the_run(monkeypatch):
+    """28.12.2026: «ros2@10.1.1.22 не отвечает по ssh» посреди поездки, а через две секунды плата отвечала."""
+    late = talk.subprocess.TimeoutExpired("ssh", 40.0)
+    calls = _board(monkeypatch, (255, b""), late, (0, b"100.5\nok\n"))
+    assert talk.Stand("sound", "sandbox", "gz").say("Робот, стоп")[0] == 100.5
+    assert len(calls) == 3
+
+
+def test_a_phrase_that_may_have_reached_the_robot_is_not_said_twice(monkeypatch):
+    calls = _board(monkeypatch, (255, b"100.5\n"))
+    with pytest.raises(RuntimeError, match="не отвечает по ssh"):
+        talk.Stand("sound", "sandbox", "gz").say("Робот, поезжай в столовую")
+    assert len(calls) == 1
+
+
+def test_a_silent_board_still_stops_the_run(monkeypatch):
+    calls = _board(monkeypatch, *[(255, b"")] * talk.SSH_TRIES)
+    with pytest.raises(RuntimeError, match="не отвечает по ssh"):
+        talk.Stand("sound", "sandbox", "gz").busy(6)
+    assert len(calls) == talk.SSH_TRIES
+
+
 def test_the_mode_of_the_owner_is_given_back(monkeypatch):
     """Утром 27.12 проверка оставила роботу чужой голос: что сцена поменяла, она и возвращает."""
     sent = []

@@ -27,9 +27,8 @@ class FrameType(IntEnum):
     VOICE_AUDIO = 0x13
     GOODBYE = 0x20
     # === Supervisor API (subprotocol `robbox-quest-v2`, docs §3/§5.1/§11) ===
-    # Все payload — msgpack, не JSON. v1-клиент шлёт 0x30..0x32 → ERROR{PROTOCOL_VERSION};
-    # STATE_UPDATE сервер шлёт ТОЛЬКО v2-сессиям.
-    SET_MODE = 0x30  # client → server(supervisor): {client_id, mode}
+    # Все payload — msgpack, не JSON. v1-клиент шлёт 0x31..0x32 → ERROR{PROTOCOL_VERSION};
+    # STATE_UPDATE сервер шлёт ТОЛЬКО v2-сессиям. 0x30 — смена режима аватара, снята (ADR-0028 §4.1): номер не занимать.
     ACQUIRE_FLOOR = 0x31  # client → server(supervisor): {client_id, floor}
     RELEASE_FLOOR = 0x32  # client → server(supervisor): {client_id, floor}
     STATE_UPDATE = 0x33  # server → client: {state: <msgpack AvatarState>}

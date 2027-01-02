@@ -8,7 +8,7 @@ State machine::
                                                          │
                                "начни картировать"       │
                   ◄──────────────────────────────────────┘
-              mapping  (blocks nav, waypoints, music)
+              mapping  (blocks nav and music; комнаты по дороге называть можно)
                   │
                   │ "завершить картографирование"
                   ▼
@@ -44,6 +44,8 @@ MAPPING_WHITELIST: frozenset = frozenset({
     "get_current_time",
     "get_battery_level",
     "get_perception_context",
+    "camera_photo",
+    "later",             # таймер и напоминание карте не мешают; поездку в срок остановит этот же гард
     "speak_text",
     "listen_for_response",
     "play_animation",
@@ -53,6 +55,9 @@ MAPPING_WHITELIST: frozenset = frozenset({
     "set_speed",
     "set_voice",
     "move_direction",   # allow manual driving while mapping
+    "save_waypoint",     # «это кухня» по дороге: точка держится за узел графа и встаёт на место с ним (map_hold)
+    "list_waypoints",
+    "delete_waypoint",
 })
 
 

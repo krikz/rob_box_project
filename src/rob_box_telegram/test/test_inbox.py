@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import logging
 import os
 import tempfile
 import unittest
-from unittest.mock import MagicMock
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
-from rob_box_telegram.inbox import (KEEP_FILES, TG_IN_MARK, log_incoming, quote_of, save_attachment, stash_attachment,
-                                    tg_in_line)
+from rob_box_telegram.inbox import (KEEP_FILES, MAX_FILE_BYTES, RETRY_PAUSES_S, TG_IN_MARK, attachment_of, hide_secrets,
+                                    log_incoming, quote_of, save_attachment, stash_attachment, stash_secret, tg_in_line)
 
 
 class TestTgInLine(unittest.TestCase):
@@ -76,6 +79,64 @@ class TestTgInLine(unittest.TestCase):
         self.assertEqual(quote_of(msg), "")
 
 
+#: Ключи на вид; собраны из частей, чтобы в репозитории не лежало ничего похожего на настоящие.
+_BODY = "x7Q2" * 9
+KEYS = {
+    "tskey-auth-***": "tskey-" + "auth-" + _BODY,
+    "github_pat_***": "github" + "_pat_" + _BODY,
+    "ghp_***": "gh" + "p_" + _BODY,
+    "xoxb-***": "xo" + "xb-" + _BODY,
+    "AQVN***": "AQ" + "VN" + _BODY,
+    "AIza***": "AI" + "za" + _BODY,
+    "sk-***": "s" + "k-" + _BODY,
+    "***": "123456789" + ":" + _BODY,
+}
+
+
+class TestSecrets(unittest.TestCase):
+    """27.12.2026: ключ Tailscale из чата лёг открытым текстом в журналы трёх контейнеров."""
+
+    def test_key_leaves_only_its_beginning(self):
+        for shown, key in KEYS.items():
+            self.assertEqual(hide_secrets(f"поставь --auth-key={key} и проверь"), f"поставь --auth-key={shown} и проверь")
+        jwt = ".".join(["eyJ" + _BODY] * 3)
+        self.assertEqual(hide_secrets(f"токен {jwt}"), "токен ***")
+
+    def test_ordinary_words_and_links_stay(self):
+        for text in ("Клод, напомни в 18:30 про лампу 12345678", "https://example.com/news/sk-hynix-chips",
+                     "chat_id=495039871 coordinator=true", "ssh -p 2222 root@100.85.211.116", ""):
+            self.assertEqual(hide_secrets(text), text)
+
+    def test_tg_in_line_hides_the_key_in_text_and_in_quote(self):
+        key = KEYS["tskey-auth-***"]
+        line = tg_in_line(495039871, f"Клод Вектор tailscale up --auth-key={key}", reply_to=f"вот {key}")
+        self.assertNotIn(_BODY, line)
+        self.assertTrue(line.endswith("reply_to=вот tskey-auth-*** text=Клод Вектор tailscale up --auth-key=tskey-auth-***"))
+
+    def test_owner_message_with_a_key_is_kept_whole_in_a_file(self):
+        text = f"Клод, ключ {KEYS['ghp_***']}"
+        with tempfile.TemporaryDirectory() as root:
+            path = stash_secret(text, 9, 495039871, root)
+            self.assertTrue(path.endswith("_9.txt"))
+            self.assertEqual(Path(path).read_text(encoding="utf-8"), text)
+
+    def test_no_file_without_a_key_or_from_another_chat(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assertEqual(stash_secret("который час", 9, 495039871, root), "")
+            self.assertEqual(stash_secret(KEYS["ghp_***"], 9, 123, root), "")
+            self.assertEqual(os.listdir(root), [])
+
+    def test_log_reader_of_the_supervisor_hides_the_same_keys(self):
+        """``read_logs`` отдаёт журнал модели и в чат: ключ, осевший там раньше, прячет ``redact_log_text``."""
+        source = Path(__file__).resolve().parents[2] / "rob_box_voice" / "rob_box_voice" / "utils" / "redact.py"
+        spec = importlib.util.spec_from_file_location("redact_of_voice", source)
+        redact = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(redact)
+        for key in KEYS.values():
+            self.assertNotIn(_BODY, redact.redact_log_text(f"text=вот {key} поставь"))
+            self.assertNotIn(_BODY, redact.redact_log_text(f"up --auth-key={key}"))
+
+
 class TestAttachments(unittest.TestCase):
     def test_saved_under_code_built_name_and_pruned(self):
         with tempfile.TemporaryDirectory() as root:
@@ -103,7 +164,7 @@ class TestAttachments(unittest.TestCase):
                 self.assertEqual(file_id, "big")
                 tg_file = MagicMock()
 
-                async def download():
+                async def download(read_timeout):
                     return bytearray(b"jpegbytes")
 
                 tg_file.download_as_bytearray = download
@@ -113,6 +174,44 @@ class TestAttachments(unittest.TestCase):
             path = asyncio.run(stash_attachment(bot, message, 495039871, root))
             self.assertTrue(path.startswith(root) and path.endswith("_9.jpg"))
             self.assertEqual(open(path, "rb").read(), b"jpegbytes")
+
+    def download_after(self, *failures):
+        """Путь вложения, если скачивание сперва кончается этими отказами; паузы между попытками."""
+        answers = [*failures, bytearray(b"jpegbytes")]
+        bot = MagicMock()
+        bot.get_file = AsyncMock(return_value=SimpleNamespace(download_as_bytearray=AsyncMock(side_effect=answers)))
+        message = SimpleNamespace(photo=[SimpleNamespace(file_id="big")], message_id=9)
+        with tempfile.TemporaryDirectory() as root, patch("asyncio.sleep", new_callable=AsyncMock) as sleep, \
+                self.assertLogs("rob_box_telegram.inbox", level=logging.WARNING):
+            path = asyncio.run(stash_attachment(bot, message, 495039871, root))
+        return path, [call.args[0] for call in sleep.call_args_list]
+
+    def test_blink_of_the_network_does_not_lose_the_photo(self):
+        """29.12.2026 так пропали два снимка владельца: TimedOut и NetworkError."""
+        timed_out, network = type("TimedOut", (Exception,), {}), type("NetworkError", (Exception,), {})
+        path, pauses = self.download_after(timed_out(), network())
+        self.assertTrue(path.endswith("_9.jpg"))
+        self.assertEqual(pauses, list(RETRY_PAUSES_S))
+        self.assertEqual(self.download_after(timed_out(), timed_out(), timed_out())[0], "")
+
+    def test_refusal_is_not_repeated(self):
+        path, pauses = self.download_after(type("BadRequest", (Exception,), {})())
+        self.assertEqual((path, pauses), ("", []))
+
+    def test_video_and_gif_are_mp4_and_a_gif_is_not_taken_twice(self):
+        video, gif = SimpleNamespace(file_id="v"), SimpleNamespace(file_id="g")
+        self.assertEqual(attachment_of(SimpleNamespace(video=video)), (video, "mp4"))
+        both = SimpleNamespace(animation=gif, document=SimpleNamespace(file_name="x.mp4"))
+        self.assertEqual(attachment_of(both), (gif, "mp4"))
+
+    def test_too_big_video_is_told_without_a_download(self):
+        bot = MagicMock()
+        bot.get_file = AsyncMock()
+        clip = SimpleNamespace(file_id="v", file_size=MAX_FILE_BYTES + 1)
+        with self.assertLogs("rob_box_telegram.inbox", level=logging.WARNING) as logs:
+            self.assertEqual(asyncio.run(stash_attachment(bot, SimpleNamespace(video=clip), 495039871)), "")
+        self.assertIn("до 20 МБ", logs.output[0])
+        bot.get_file.assert_not_called()
 
 
 if __name__ == "__main__":

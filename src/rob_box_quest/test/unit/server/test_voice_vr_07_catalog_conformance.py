@@ -449,11 +449,6 @@ class TestVoiceConfigForwardCompat:
             f"ws_server={WS_LANGS!r}, catalog={VOICE_LANGUAGES!r}"
         )
 
-    def test_ws_server_valid_modes_v2(self):
-        from rob_box_quest.server.ws_server import VALID_MODES_V2
-        from rob_box_core.bridge_protocol import MODES
-        assert set(VALID_MODES_V2) == set(MODES)
-
     def test_ws_server_valid_floors_v2(self):
         from rob_box_quest.server.ws_server import VALID_FLOORS_V2
         from rob_box_core.bridge_protocol import FLOORS

@@ -1,7 +1,7 @@
 """Unit-тесты для AvatarSupervisor ROS 2 ноды (голос + супервизор-агент).
 
 После #1987 (ADR-0051 §2.2) AvatarSupervisor отвечает ТОЛЬКО за голос и
-агент оператора: арбитраж floor/FSM + /avatar/state вынесены в отдельную
+агент оператора: арбитраж руля + /avatar/state вынесены в отдельную
 ноду ``avatar_arbiter`` (см. test_arbiter_node.py). Здесь мы тестируем то,
 что осталось в этой ноде:
 
@@ -100,11 +100,9 @@ class TestAvatarSupervisorDoesNotMutateExternalState(unittest.TestCase):
         names = [s.name for s in self.node._services]
         self.assertNotIn("/avatar_arbiter/acquire_floor", names)
         self.assertNotIn("/avatar_arbiter/release_floor", names)
-        self.assertNotIn("/avatar_arbiter/set_avatar_mode", names)
         # относительные имена (корень) тоже не должны появляться
         self.assertNotIn("acquire_floor", names)
         self.assertNotIn("release_floor", names)
-        self.assertNotIn("set_avatar_mode", names)
 
     def test_no_avatar_state_publisher(self) -> None:
         """/avatar/state публикует avatar_arbiter, а не супервизор."""

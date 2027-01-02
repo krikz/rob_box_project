@@ -530,12 +530,12 @@ queue: {
 
 ```bash
 # Vision Pi
-sshpass -p 'open' ssh ros2@10.1.1.21 'cd ~/rob_box_project && git pull'
-sshpass -p 'open' ssh ros2@10.1.1.21 'cd ~/rob_box_project/docker/vision && docker compose restart zenoh-router'
+sshpass -p '<пароль>' ssh ros2@10.1.1.21 'cd ~/rob_box_project && git pull'
+sshpass -p '<пароль>' ssh ros2@10.1.1.21 'cd ~/rob_box_project/docker/vision && docker compose restart zenoh-router'
 
 # Main Pi  
-sshpass -p 'open' ssh ros2@10.1.1.20 'cd ~/rob_box_project && git pull'
-sshpass -p 'open' ssh ros2@10.1.1.20 'cd ~/rob_box_project/docker/main && docker compose restart zenoh-router'
+sshpass -p '<пароль>' ssh ros2@10.1.1.20 'cd ~/rob_box_project && git pull'
+sshpass -p '<пароль>' ssh ros2@10.1.1.20 'cd ~/rob_box_project/docker/main && docker compose restart zenoh-router'
 ```
 
 ### Ожидаемый результат

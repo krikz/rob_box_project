@@ -6,6 +6,9 @@ already called`` - тот же разбег, что у узлов голоса (
 
 Журнал 17-18.12.2026 (последний раз 04:42:39Z): тот же отказ, а поверх него ``KeyboardInterrupt`` и «exit code -2» -
 второй SIGINT (tini шлёт всей группе процессов, ``ros2 launch`` - ещё раз узлам) приходит, пока узел закрывается.
+
+Журнал 26-29.12.2026: на Lyrical ``rclpy.spin`` закрытый контекст встречает ``ExternalShutdownException``, а не выходом -
+опять трасса и «process has died, exit code 1» на каждой остановке.
 """
 
 from __future__ import annotations
@@ -110,3 +113,18 @@ def test_main_closes_rclpy_only_through_the_helper(name):
     assert direct == []
     assert _named_calls(main, "stop_node") == 1
     assert _named_calls(main, "shutdown_rclpy") == 0, "контекст закрывает stop_node - вместе с узлом"
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_spin_ended_by_the_signal_handler_is_a_normal_stop(name):
+    tree = ast.parse((SCRIPTS / f"{name}.py").read_text(encoding="utf-8"))
+    main = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "main")
+    caught = {
+        caught.id
+        for block in ast.walk(main)
+        if isinstance(block, ast.Try) and "rclpy.spin(node)" in map(ast.unparse, block.body)
+        for handler in block.handlers
+        for caught in ast.walk(handler.type)
+        if isinstance(caught, ast.Name)
+    }
+    assert caught == {"KeyboardInterrupt", "ExternalShutdownException"}

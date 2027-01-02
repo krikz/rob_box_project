@@ -27,7 +27,7 @@ class SessionState(str, Enum):
 # Error-коды из meta-quest-api.md §8.
 # [voice-vr 07] / issue #2192: ``ErrorCode`` — read-only façade над
 # :data:`rob_box_core.bridge_protocol.ERRORS`. Раньше жил в этом модуле
-# обычным классом с дублями ``FLOOR_HELD``/``MODE_CONFLICT`` (см. issue
+# обычным классом с дублями ``FLOOR_HELD`` (см. issue
 # #2192, ADR-0080 §2.2 инвариант 3). Теперь — единый источник истины
 # в rob_box_core.bridge_protocol; legacy-импортеры
 # (``from rob_box_quest.server.session import ErrorCode``) получают

@@ -2387,11 +2387,19 @@ emit_step_fail_or_vad() {
 
 # eq_command_wav IN OUT [VOICE] — фильтр реплики перед колонкой: highpass + громкость + лимитер (клиппинг-фикс 514e7e87) и
 # 1.5 с тишины спереди (adelay; модель окна VAD -- test_e2e_scenario_playable.sh). Одно место на все реплики шага.
+#
+# E2E_VOICE_DB — на сколько дБ иначе обычного марафона говорит команда; 0 или пусто — как всегда. Как всегда — это во весь голос в упор: в
+# микрофонах робота на 48 дБ громче его собственного шума. Люди так не говорят, и марафон был зелёным, пока обычного голоса робот не
+# слышал вовсе (#7419, docs/dialog/far_speech.md). -44 — обычный голос в двух шагах. Ставится после лимитера.
 eq_command_wav() {  # $1=синтезированный wav $2=wav для колонки $3=голос сценария (необязательный)
     local filter="highpass=f=100,volume=3.0,alimiter=limit=0.98,adelay=1500|all=1"
     case "${3:-}" in
         # #4693: живой A/B/C — только шёпот Валеры получает измеренные +12 dB перед limiter; другие голоса не меняются.
         filipp|kostya) filter="highpass=f=100,volume=3.0,volume=12dB,alimiter=limit=0.98,adelay=1500|all=1" ;;
+    esac
+    case "${E2E_VOICE_DB:-0}" in
+        0) ;;
+        *) filter="$filter,volume=${E2E_VOICE_DB}dB" ;;
     esac
     ffmpeg -nostdin -y -i "$1" -af "$filter" -ac 1 -ar 16000 "$2" 2>/dev/null
 }

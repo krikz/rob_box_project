@@ -52,9 +52,9 @@ def eyeball(top: float, slant: float, bot: float, bot_arc: float, gx: float, gy:
     return light
 
 
-def eye_arc(up: float):
-    """A closed eye: ``up`` 1 is a smile «^», -1 is sleep «︶»."""
-    curve = up * (0.32 - 0.62 * EX ** 2) - 0.12
+def eye_arc(up: float, lift: float = 0.0):
+    """A closed eye: ``up`` 1 is a smile «^», -1 is sleep «︶»; ``lift`` — how many LEDs higher it is drawn."""
+    curve = up * (0.32 - 0.62 * EX ** 2) - 0.12 + 0.25 * lift
     return ramp(0.30, 0.10, np.abs(EY - curve)) * ramp(1.02, 0.86, np.abs(EX))
 
 
@@ -85,15 +85,18 @@ def flowing_tears(t: float):
 
 
 # ---------------------------------------------------------------- mouth
-def lips(opened: float, wide: float, smile: float, tilt: float = 0.0,
-         smirk: float = 0.0) -> Tuple[np.ndarray, np.ndarray]:
+def lips(opened: float, wide: float, smile: float, tilt: float = 0.0, smirk: float = 0.0,
+         jaw: float = 0.0) -> Tuple[np.ndarray, np.ndarray]:
     """(light, share of the tongue in the colour). ``opened`` 0 is a line one LED high, 1 is all five rows; ``wide``
     0 is «у», 1 is a stretched «и»; ``smile`` moves the corners up or down (on a closed line a whole LED is about 1);
-    ``smirk`` lifts one of them (+ is the right)."""
+    ``smirk`` lifts one of them (+ is the right). ``jaw`` 1: the mouth opens downwards first, as a jaw drops, so that
+    rows light one by one and not in pairs; five rows are five steps of a voice instead of three."""
     w, h = 0.26 + 0.66 * wide, 0.20 + 0.82 * opened
     lift = smile * (1.1 * MX ** 2 - 0.12) + 0.9 * tilt * MX
     if smirk:
         lift = lift + 1.2 * abs(smirk) * np.maximum(0.0, MX if smirk > 0 else -MX) ** 1.5
+    if jaw:
+        lift = lift - 0.2 * jaw * float(ramp(0.0, 0.25, opened) * ramp(1.0, 0.7, opened))
     d = (np.abs(MX) / w) ** 2.4 + (np.abs(MY - lift) / h) ** 2.2
     inside = ramp(0.62, 0.30, d) * float(ramp(0.18, 0.50, opened))
     return ramp(1.22, 0.86, d) * (1.0 - 0.25 * inside), 0.85 * inside

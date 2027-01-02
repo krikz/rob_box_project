@@ -1,0 +1,4 @@
+(sym_lib_table
+  (version 7)
+  (lib (name "robbox-blocks")(type "KiCad")(uri "${KIPRJMOD}/robbox-blocks.kicad_sym")(options "")(descr "Блоки схемы проводки РОББОКСа"))
+)

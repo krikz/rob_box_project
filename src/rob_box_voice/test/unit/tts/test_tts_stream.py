@@ -229,7 +229,8 @@ def fake_sd(monkeypatch):
 
 
 def _manager():
-    m = apm.AudioPlaybackManager.__new__(apm.AudioPlaybackManager)
+    # Не общий на процесс: таймер из чужого теста отпускал бы замок посреди этого («release unlocked lock» в CI, 01.01.2027)
+    m = object.__new__(apm.AudioPlaybackManager)
     m._playback_lock, m._current_stream, m._abort_stream = threading.Lock(), None, threading.Event()
     return m
 

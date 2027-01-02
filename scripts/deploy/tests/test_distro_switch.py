@@ -75,7 +75,7 @@ case "$1" in
         left="$(cat "$FAKE_BOARD/ids" "$FAKE_BOARD/profile_ids" 2>/dev/null | wc -w)"
         dirs="$(echo $DATA_SNAPSHOT_DIRS)"
         board="${FAKE_BOARD##*/}"
-        echo "data_snapshot[$board] take $2 $3 dirs=[$dirs] sudo=$SUDO_PASSWORD работает=$left" >> "$FAKE_LOG"
+        echo "data_snapshot[$board] take $2 $3 dirs=[$dirs] работает=$left" >> "$FAKE_LOG"
         [ ! -e "$FAKE_BOARD/snapshot_fails" ] || exit 1
         ;;
 esac
@@ -402,20 +402,20 @@ def test_snapshot_is_taken_after_the_stack_is_down_from_directories_named_before
     robot.writes("sound", "cache/tts", "data/voice")
     robot.writes("vision", "data/faces", "data/observations")
 
-    done = robot.run("stop", "--snapshot", "switch-humble-to-lyrical-777", *ORDER, DISTRO_SWITCH_SUDO_PASSWORD="open")
+    done = robot.run("stop", "--snapshot", "switch-humble-to-lyrical-777", *ORDER)
 
     assert done.returncode == 0, done.stdout + done.stderr
     main = [call for call in robot.calls() if f"[{BOARDS['main']}]" in call and not call.startswith("docker[")]
     assert main == [
         f"data_snapshot[{BOARDS['main']}] dirs main",
         f"stop_report[{BOARDS['main']}] --label Main Pi run docker compose down --remove-orphans --timeout 20",
-        f"data_snapshot[{BOARDS['main']}] take switch-humble-to-lyrical-777 main dirs=[maps] sudo=open работает=0",
+        f"data_snapshot[{BOARDS['main']}] take switch-humble-to-lyrical-777 main dirs=[maps] работает=0",
     ]
     takes = [call for call in robot.calls() if " take " in call]
     assert [call.split(" dirs=")[1] for call in takes] == [
-        "[maps] sudo=open работает=0",
-        "[cache/tts data/voice] sudo=open работает=0",
-        "[data/faces data/observations] sudo=open работает=0",
+        "[maps] работает=0",
+        "[cache/tts data/voice] работает=0",
+        "[data/faces data/observations] работает=0",
     ]
     assert done.stdout.count("снят при остановленном стеке") == 3
 
@@ -464,7 +464,7 @@ def test_snapshot_name_is_made_safe_for_the_board(robot):
 
     assert done.returncode == 0, done.stdout + done.stderr
     assert [call for call in robot.calls() if " take " in call] == [
-        f"data_snapshot[{BOARDS['main']}] take switch-humble-lyrical-to-humble-777 main dirs=[maps] sudo= работает=0"
+        f"data_snapshot[{BOARDS['main']}] take switch-humble-lyrical-to-humble-777 main dirs=[maps] работает=0"
     ]
 
 

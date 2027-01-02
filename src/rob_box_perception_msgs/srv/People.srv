@@ -10,6 +10,9 @@ uint8 OP_MERGE=4
 uint8 OP_COLLAGE=5
 # Карточка одного лица (issue #3655): коллаж его снимков, не «похожие». person_id - 8 hex или точное имя.
 uint8 OP_CARD=6
+# «Забудь меня» (ADR-0123 §11): стереть лица, связанные с голосом. person_id - voice:<speaker_id>; data_json - ids,
+# полные id стёртых (пусто - связанных лиц не было).
+uint8 OP_FORGET=7
 # Что сделать.
 uint8 op
 # OP_LIST: all | unnamed | today. OP_MERGE: id склеиваемых записей через запятую, до 12 (поле переиспользовано,

@@ -37,6 +37,12 @@ x-container-logs: &container-logs
 # Сторож: tests/unit/docker/test_container_stop.py.
 x-stop-process-group: &stop-process-group "TINI_KILL_PROCESS_GROUP=1"
 
+# Через кого робот зовёт DeepSeek - свой основной мозг (llm_providers в dialog_node.yaml). minimax: та же DeepSeek
+# V4.1 Flash внутри подписки MiniMax, ключ MINIMAX_API_KEY, тратит недельную норму плана (решение Шифу 28.12.2026:
+# счёт DeepSeek опустел посреди дня). Назад на свой счёт DeepSeek - DEEPSEEK_VIA=deepseek в docker/sound/.env.
+# Читает ядро при старте узла (rob_box_llm.providers.deepseek), в health-alert - сторож денег (money_watch.py).
+x-deepseek-via: &deepseek-via "DEEPSEEK_VIA=${DEEPSEEK_VIA:-minimax}"
+
 services:
   # Zenoh Router Sound Pi. Вариант Б (ADR-0159 §2.2, решение Шифу В3): прямой
   # линк на Vision Pi плюс линк на Main Pi — голосовой трафик (/voice/*, TTS,
@@ -226,11 +232,12 @@ services:
       - ROBOT_TIMEZONE=${ROBOT_TIMEZONE:-Europe/Moscow}
       # Город, о котором «какая завтра погода» без места (rob_box_core.web_search); другой - в .env площадки.
       - HOME_PLACE=${HOME_PLACE:-Москва}
-      # OpenAI SDK logging (set to debug for HTTP traffic dump, info for request-level, off for silent)
-      - OPENAI_LOG=info
+      - *deepseek-via  # мозг: DeepSeek через подписку MiniMax
       # Executor spin diagnostics (mcp_server): logs wakeups + ready-entity distribution every ~10s.
       # 1 = on (diagnosing idle CPU spin); 0 = off.
       - MCP_SPIN_DIAG=${MCP_SPIN_DIAG:-0}
+      # Ухо (#7608): true - узел ear_node говорит, откуда и насколько громко звучит вокруг; включать - в .env рядом.
+      - EAR_ENABLED=${EAR_ENABLED:-false}
       # /mcp/execute sender authentication (see rob_box_mcp_tools/mcp_auth.py).
       # dialogue_node and mcp_server run in THIS container, so they share the
       # secret through a file on the /data volume — created automatically on
@@ -409,6 +416,7 @@ services:
       # (PR #1618) → включаем active, чтобы супервизор применял voice_input_mode
       # (SetVoiceMode). Teleop-FSM/floors остаются Phase 2 (NOT_IMPLEMENTED).
       - AVATAR_SUPERVISOR_MODE=active
+      - *deepseek-via  # мозг ТАРС - тот же, что у голоса
       # Каталог пресетов стиля - профиль робота рядом с assistant.yaml (ADR-0167 Ш1а-2): белый список моста и промпты
       # пайплайна грипа (grip_pipeline). Без env стилей нет: грип говорит дословно.
       - ROB_BOX_VOICE_PRESETS_YAML=/config/voice_presets.yaml
@@ -459,9 +467,9 @@ services:
       logging: "promtail"
 
   # ============ Avatar Arbiter (ADR-0051 §2.2, issue #1987) — Sound Pi с волны 2 (ADR-0159 В9) ============
-  # Отдельная нода без LLM: арбитр floor/FSM (LockManager, ModeManager,
-  # агрегатор), сервисы /avatar_arbiter/{acquire_floor,release_floor,
-  # set_avatar_mode}, публикация /avatar/state. Арбитраж вынесен из
+  # Отдельная нода без LLM: арбитр руля (LockManager, агрегатор),
+  # сервисы /avatar_arbiter/{acquire_floor,release_floor},
+  # публикация /avatar/state. Арбитраж вынесен из
   # supervisor (там остались голос + супервизор-агент оператора).
   #
   # Переиспользует supervisor-образ: тот собирает ВЕСЬ пакет
@@ -547,7 +555,8 @@ services:
       - PYTHONUNBUFFERED=1
       # Каталог тулов продукта (#4932 шаг 3): пишет tools/gen_tool_catalog.py, ядро читает на импорте (rob_box_core.tool_catalog).
       - ROB_BOX_TOOL_CATALOG=/config/tool_catalog.json
-      # Чат хозяина: туда робот сам пишет, что садится батарея (/battery/notice). Тот же, что у health-alert ниже.
+      # Чат хозяина: туда робот сам пишет, что садится батарея (/battery/notice) и что внутри беда (/hub/notice).
+      # Тот же, что у health-alert ниже.
       - HEALTH_ALERT_CHAT_ID=${HEALTH_ALERT_CHAT_ID:-495039871}
       - *stop-process-group  # SIGINT всей группе: обёртке `ros2 run` и узлу
     env_file:
@@ -573,8 +582,10 @@ services:
       # issue #3655: ``/faces`` берёт список у владельца ``/perception/people``
       # (vision-face на Vision Pi). Том ``./data/faces`` боту не монтируем —
       # копия-снимок отставала от живой галереи и врала «лиц нет».
-    mem_limit: 512m
-    memswap_limit: 640m
+    # mem_limit ADR-0111: 215 MB RSS замер 31.12.2026; ещё 330 MB берёт отдельный процесс Vosk, пока разбирает голосовое,
+    # которое не взял Яндекс (voice_processor.py).
+    mem_limit: 640m
+    memswap_limit: 768m
     command: ["/ros_scripts/ros_with_namespace.sh", "/scripts/start_telegram_bot.sh"]
     depends_on:
       - zenoh-router
@@ -638,6 +649,8 @@ services:
       # Дальномеры у пола (#6972): 2 | 4 | 8 - мост включает их на плате и отдаёт их облака, 0 - плату не трогает.
       # Число - в .env, то же, что в docker/main/.env: там по нему стоят звенья датчиков и читают облака карты.
       - TOF_SENSORS=${TOF_SENSORS:-0}
+      # Просьба снять питание со всего робота, только 127.0.0.1: её шлёт health-agent (power_cut.py).
+      - POWER_CUT_PORT=9109
       - *stop-process-group  # SIGINT всей группе: обёртке `ros2 run` и узлу
     volumes:
       - /dev:/dev:ro
@@ -721,9 +734,14 @@ services:
     environment:
       - HEALTH_AGENT_HOST=sound
       - HEALTH_AGENT_PROJECT=sound  # имя compose-проекта этой Pi: чужие контейнеры в снимок не попадают
+      # Чистое выключение робота (board_power.py): файл-просьба погасить плату, её исполняет хост.
+      - HEALTH_AGENT_POWER_FILE=/run/robbox/power-off
+      # Когда платы погасли, питание снимает плата питания: просьбу ей передаёт sensor-bridge.
+      - HEALTH_AGENT_POWER_CUT_URL=http://127.0.0.1:9109/power_cut
     volumes:
       - ../common/scripts:/ros_scripts:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /run/robbox:/run/robbox  # здесь файл-просьба, на хосте его ждёт robbox-power-off.path
     entrypoint: ["python3", "/ros_scripts/health/container_agent.py"]
     restart: unless-stopped
     healthcheck:
@@ -737,7 +755,8 @@ services:
 
   # Сторож контейнеров (#5261): раз в 30 с опрашивает агентов здоровья трёх Pi и площадки, пишет владельцу в Telegram,
   # когда контейнер красный дольше пяти минут, и когда он вернулся. Пороги и правила «без спама» —
-  # docker/common/scripts/health/alert_rules.py. Пишет напрямую в Bot API, не через telegram-bot:
+  # docker/common/scripts/health/alert_rules.py. Заодно раз в полчаса спрашивает остатки у DeepSeek, KIE и MiniMax и
+  # предупреждает, пока они не кончились (money_watch.py). Пишет напрямую в Bot API, не через telegram-bot:
   # сообщение о красном telegram-bot должно уйти и тогда, когда красный он сам.
   # non-ROS service: ROS и Zenoh не использует, depends_on: zenoh-router не требуется.
   health-alert:
@@ -759,8 +778,9 @@ services:
       # Чат владельца. Пусто — сторож красный: сообщать некому.
       - HEALTH_ALERT_CHAT_ID=${HEALTH_ALERT_CHAT_ID:-495039871}
       - HEALTH_ALERT_STATE=/state/alert_state.json
+      - *deepseek-via  # чей счёт кормит мозг: счёт DeepSeek не нужен - сторож о нём молчит
     env_file:
-      - .env.secrets  # TELEGRAM_BOT_TOKEN
+      - .env.secrets  # TELEGRAM_BOT_TOKEN и ключи сервисов, у которых сторож спрашивает остаток
     volumes:
       - ../common/scripts:/ros_scripts:ro
       # Состояние сторожа: перезапуск посреди случая не должен давать второе сообщение.

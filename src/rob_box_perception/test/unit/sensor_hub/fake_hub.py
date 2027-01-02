@@ -60,9 +60,13 @@ class FakeHub:
         humidity = [80 if value is not None else m.HUMIDITY_INVALID for value in values]
         return self.frame(m.Msg.TEMPS, struct.pack('<B8h8B', mask, *raw, *humidity))
 
-    def fans(self, rpm: Sequence[int] = (1200, 0), duty: Sequence[int] = (128, 64)) -> bytes:
+    def fans(
+        self, rpm: Sequence[int] = (1200, 0), duty: Sequence[int] = (128, 64), stalled: Sequence[bool] = (False, False)
+    ) -> bytes:
         """Сообщение Fans: оба кулера в автомате."""
-        payload = b''.join(struct.pack('<HBB', rpm[fan], duty[fan], 1) for fan in range(2))
+        payload = b''.join(
+            struct.pack('<HBB', rpm[fan], duty[fan], 1 | (2 if stalled[fan] else 0)) for fan in range(2)
+        )
         return self.frame(m.Msg.FANS, payload)
 
     def power(
@@ -106,6 +110,11 @@ class FakeHub:
             f'<BBBB{len(distances)}H', sensor, side, side, int(simulated), *distances
         )
         return self.frame(m.Msg.TOF, payload)
+
+    def hazard(self, water: Sequence[bool] = (False, False), gas: Optional[int] = 30000, heated_s: int = 600) -> bytes:
+        """Сообщение Hazard: вода на дне и газ у батареи; ``None`` - датчика газа нет."""
+        mask = sum(1 << index for index, wet in enumerate(water) if wet)
+        return self.frame(m.Msg.HAZARD, struct.pack('<BHH', mask, m.GAS_NONE if gas is None else gas, heated_s))
 
     def log(self, level: int, text: str) -> bytes:
         """Сообщение Log."""

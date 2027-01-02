@@ -28,13 +28,18 @@
 - /battery/notice (std_msgs/String): «батарея садится» хозяину в чат, шлёт бот
   (telegram_node). То же самое - вслух, просьбой владельцу речи (#5396).
 
+Батарея кончилась - узел просит агента здоровья своей платы погасить все три платы чисто
+(``POST /power_off``, ``docker/common/scripts/health/board_power.py``).
+
 Раз в ``log_period`` секунд (60) пишет в журнал строку «батарея ... В»: последнее, сглаженное,
 процент, мин/макс за период - ряд разряда в Loki.
 
 Вся логика разбора и шкалы - в ``battery_state.py`` (чистые функции).
 """
 
+import json
 import time
+import urllib.request
 
 import rclpy
 from rclpy.callback_groups import CallbackGroup
@@ -58,6 +63,13 @@ from rob_box_perception.battery_state import (
 
 from sensor_msgs.msg import BatteryState
 from std_msgs.msg import String
+
+
+#: Агент здоровья этой платы: он гасит робота целиком (сеть у контейнера и агента - хоста).
+POWER_OFF_URL = 'http://127.0.0.1:9108/power_off'
+#: Слова уже сказаны, ждать нечего. Молчащую плату агент ждёт секунды - отсюда срок ответа.
+POWER_OFF_AFTER_S = 1.0
+POWER_OFF_TIMEOUT_S = 10.0
 
 
 class BatteryStateNode(Node):
@@ -116,9 +128,11 @@ class BatteryStateNode(Node):
         if line is not None:
             self.get_logger().info(line)
         if fields.present:
-            words = self._drain.step(self._voltage, self._smoother.value)
-            if words is not None:
-                self._tell(words)
+            advice = self._drain.step(self._voltage, self._smoother.value, time.monotonic())
+            if advice.words is not None:
+                self._tell(advice.words)
+            if advice.power_off:
+                self._power_off()
         else:
             self._smoother.reset()  # данные устарели: следующая выборка - без задержки
         msg = BatteryState()
@@ -148,6 +162,16 @@ class BatteryStateNode(Node):
         self.get_logger().info(f'о батарее вслух и в чат: {words} ({volts} В)')
         self._notice_pub.publish(String(data=f'🔋 {words} Сейчас {volts} В.'))
         speech_client.say(self, Utterance(text=words), agent=speech_client.SYSTEM_AGENT)
+
+    def _power_off(self):
+        """Попросить погасить платы. Отказ - только в журнал: через минуту питание пропадёт само."""
+        ask = {'reason': f'батарея кончилась, {self._voltage:.1f} В', 'after_s': POWER_OFF_AFTER_S}
+        try:
+            with urllib.request.urlopen(
+                    POWER_OFF_URL, data=json.dumps(ask).encode('utf-8'), timeout=POWER_OFF_TIMEOUT_S) as reply:
+                self.get_logger().info(f"батарея кончилась, платы гаснут: {reply.read().decode('utf-8')}")
+        except OSError as error:
+            self.get_logger().error(f'батарея кончилась, а платы чисто не погаснут: {error}')
 
 
 def main(args=None):

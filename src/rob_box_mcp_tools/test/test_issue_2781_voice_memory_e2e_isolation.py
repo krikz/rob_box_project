@@ -230,6 +230,7 @@ def node(monkeypatch, tmp_path):
     instance._voice_memory_ollama_url = None
     instance._voice_memory_lock = threading.Lock()
     instance.voice_memory = VoiceMemory(migrations=(), db_path=prod_path)
+    instance._later = MagicMock()
     instance.get_logger = MagicMock(return_value=MagicMock())
 
     yield instance, module
@@ -298,6 +299,17 @@ def test_disable_returns_to_prod_db(node):
     assert instance._voice_memory_e2e_mode_active is False
     assert instance.voice_memory.db_path == instance._voice_memory_prod_db_path
     assert instance.voice_memory.get_facts() == []
+
+
+def test_deeds_for_later_change_the_list_with_the_mode(node):
+    """ADR-0182: «каждые десять минут объезжай этаж» из проверок настоящий робот не исполняет. Режим не
+    применился - и список прежний."""
+    instance, _module = node
+    for enabled in (True, True, False):
+        _owner_says(instance, enabled)
+    assert [call.args for call in instance._later.trial.call_args_list] == [(True,), (False,)]
+    instance._voice_memory_e2e_db_path = instance._voice_memory_prod_db_path
+    assert _owner_says(instance, True).successful is False and instance._later.trial.call_count == 2
 
 
 def test_enable_wipes_leftover_e2e_file_from_previous_marathon(node):

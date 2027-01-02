@@ -497,6 +497,22 @@ class TestTelegramBridge(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(published.source, Utterance.SOURCE_TELEGRAM)
         self.assertEqual(published.chat_id, -5269346516)
 
+    def test_a_key_from_the_chat_reaches_neither_the_dialog_nor_the_operator_agent(self) -> None:
+        """27.12.2026: ключ Tailscale из чата прошёл в реплику и лёг в журналы голоса и восприятия."""
+        body = "x7Q2" * 9
+        text = "Клод, поставь: tailscale up --auth-key=" + "tskey-" + "auth-" + body
+
+        self.node.forward_to_stt(text, chat_id=42)
+        self.node.publish_avatar_command(text, chat_id=42)
+
+        said = self._publisher_for("/voice/stt/utterance").publish.call_args.args[0].text
+        self.assertEqual(said, "Клод, поставь: tailscale up --auth-key=tskey-auth-***")
+        command = self._publisher_for("/avatar/command").publish.call_args.args[0].data
+        self.assertIn("tskey-auth-***", command)
+        self.assertNotIn(body, command)
+        logged = " ".join(str(call) for call in self.node.get_logger.return_value.mock_calls)
+        self.assertNotIn(body, logged)
+
     def test_publish_tts_goes_through_speech_client_as_telegram(self) -> None:
         """ADR-0150 PR-3: реплика из Telegram - один SpeechRequest (агент telegram),
         а не JSON в старые голосовые топики (``/voice/tts/*``, ``/voice/dialogue/*``)."""
@@ -541,17 +557,21 @@ class TestTelegramBridge(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(args[1][0], 7)
         self.assertIn("Не озвучил", args[1][1])
 
-    def test_the_robot_writes_about_its_battery_to_the_owner(self) -> None:
+    def test_the_robot_writes_about_its_troubles_to_the_owner(self) -> None:
         """#5396: разговора при этом нет - адрес чата из окружения, того же, что у сторожа здоровья."""
-        loop, queue = MagicMock(), MagicMock()
-        self.node._telegram_loop, self.node._response_queue = loop, queue
-        notice = MagicMock(data="🔋 Батарея садится. Сейчас 37,8 В.")
-        with patch.dict(os.environ, {"HEALTH_ALERT_CHAT_ID": "495"}):
-            self._subscription_for("/battery/notice").callback(notice)
-        loop.call_soon_threadsafe.assert_called_once_with(queue.put_nowait, (495, notice.data))
-        with patch.dict(os.environ, {"HEALTH_ALERT_CHAT_ID": ""}):  # некому: строка в журнал, а не сбой
-            self._subscription_for("/battery/notice").callback(notice)
-        loop.call_soon_threadsafe.assert_called_once()
+        troubles = {"/battery/notice": "🔋 Батарея садится.", "/hub/notice": "💧 Внутри робота вода.",
+                    "/audio/notice": "🔔 Кажется, разбилось стекло."}
+        for topic, words in troubles.items():
+            with self.subTest(topic):
+                loop, queue = MagicMock(), MagicMock()
+                self.node._telegram_loop, self.node._response_queue = loop, queue
+                notice = MagicMock(data=words)
+                with patch.dict(os.environ, {"HEALTH_ALERT_CHAT_ID": "495"}):
+                    self._subscription_for(topic).callback(notice)
+                loop.call_soon_threadsafe.assert_called_once_with(queue.put_nowait, (495, words, "", "notice"))
+                with patch.dict(os.environ, {"HEALTH_ALERT_CHAT_ID": ""}):  # некому: строка в журнал, а не сбой
+                    self._subscription_for(topic).callback(notice)
+                loop.call_soon_threadsafe.assert_called_once()
 
     def test_replies_come_from_dialog_output_only(self) -> None:
         """Эха v1 ``/voice/dialogue/response`` нет (#4354 A3), ответ в чат — ``/dialog/output``."""
@@ -725,6 +745,21 @@ class TestTelegramBridge(unittest.IsolatedAsyncioTestCase):
         callback(grid)
 
         self.assertIs(self.node.latest_map_grid, grid)
+
+    def test_waypoints_subscription_keeps_the_last_list(self) -> None:
+        """Точки маршрута для номеров на карте («покажи карту»): последнее сообщение темы как есть."""
+
+        callback = self._subscription_for("/navigation/waypoints").callback
+        self.assertIsNone(self.node.latest_waypoints)
+        callback(types.SimpleNamespace(data='{"map": "дом", "waypoints": []}'))
+        self.assertEqual(self.node.latest_waypoints, '{"map": "дом", "waypoints": []}')
+
+    def test_map_layer_is_kept_for_the_map(self) -> None:
+        """Мебель и надписи для той же картинки: последнее сообщение слоя карты как есть."""
+        callback = self._subscription_for("/map_layer/items").callback
+        self.assertIsNone(self.node.latest_map_layer)
+        callback(types.SimpleNamespace(data='{"v": 1, "items": []}'))
+        self.assertEqual(self.node.latest_map_layer, '{"v": 1, "items": []}')
 
     # ── Test 4: Telegram bot starts (mock Application) ────────────────
 
@@ -984,7 +1019,7 @@ class TestChatStopAndQuote(TestTelegramBridge):
 
     async def _photo_of(self, body: dict):
         """``DialogOutput(kind=photo)`` из топика в очередь чата, её работник - боту; вернуть, у кого взят снимок."""
-        from rob_box_telegram import item_photo, person_photo
+        from rob_box_telegram import camera_photo, item_photo, person_photo
 
         async def inline(call, *args):
             return call(*args)
@@ -1000,6 +1035,7 @@ class TestChatStopAndQuote(TestTelegramBridge):
             patch.object(asyncio, "to_thread", inline),
             patch.object(person_photo, "ros_fetch", owner("faces", True, "", b"face")),
             patch.object(item_photo, "ros_fetch", owner("map", b"item", "")),
+            patch.object(camera_photo, "ros_fetch", owner("camera", b"live", "")),
         ):
             bot = await self._spoken(*items)
         return asked, bot.send_photo.await_args.kwargs["photo"]
@@ -1010,6 +1046,11 @@ class TestChatStopAndQuote(TestTelegramBridge):
         face = await self._photo_of({"id": "fff371fe", "caption": "знакомый"})
         self.assertEqual(item, ([("map", "couch-1")], b"item"))
         self.assertEqual(face, ([("faces", "fff371fe")], b"face"))
+
+    async def test_live_photo_comes_from_the_camera_of_the_bot_itself(self) -> None:
+        """«Пришли фото»: какую камеру снять, назвал тул ``camera_photo``."""
+        live = await self._photo_of({"id": "front", "caption": "📸 Фронтальная камера", "kind": "camera"})
+        self.assertEqual(live, ([("camera", "front")], b"live"))
 
     # ── #3868: вопрос «Маршрут: … Поехали?» и его кнопки ─────────────────
 

@@ -38,7 +38,7 @@ class _Deck:
 
     def start(self, program, on_started):
         on_started({"track_id": program.track_id, "deck": "A", "form_beats": 64.0, "start_beat": 0.0,
-                    "phase_in_form": 0, "players_aligned": True, "bpm": program.bpm})
+                    "start_at": 1000.0, "phase_in_form": 0, "players_aligned": True, "bpm": program.bpm})
 
     def at(self, beat, fn):
         pass

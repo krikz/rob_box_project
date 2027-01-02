@@ -4,6 +4,12 @@
 #     docker compose -f docker/sim/compose.yaml -f docker/sim/compose.dock.yaml --profile tags up -d --no-build
 # Серия стыковок (5 стартов, промах по правде Gazebo, CSV в SIM_RESULTS_DIR):
 #   docker compose -f docker/sim/compose.yaml -f docker/sim/compose.dock.yaml --profile dockbench run --rm dock-bench
+# Станция по меткам на потолке (слово владельца 29.12.2026) - профиль ceiling вместо tags, камера OAK-D не нужна:
+#   SIM_WORLD=polygon_dock_ceiling SIM_CEILING_CAMERA=true SIM_RTABMAP_MODE=mapping SIM_DOCK_PARAMS=docking_sim_ceiling \
+#     docker compose -f docker/sim/compose.yaml -f docker/sim/compose.dock.yaml --profile ceiling up -d --no-build
+#   SIM_DOCK_PARAMS   файл параметров сервера из src/rob_box_sim/config/docking без .yaml (docking_sim)
+#   SIM_BENCH_ROUNDS  сколько раз стенд проходит все пять стартов (1)
+# Разбор потолочных меток и цифры: docs/research/2026-12-29-docking-ceiling-tags.md.
 # Поза метки — узел робота dock_tag_pose (rob_box_perception, #6597/#6610) из исходников, стенд — файлом: пересобирать
 # образ сима не нужно. Разбор: docs/research/2026-12-20-docking-sim.md.
 
@@ -30,14 +36,14 @@ services:
     volumes:
       - ../common/scripts:/ros_scripts:ro
       - ../common/config:/common_config:ro
-      - ../../src/rob_box_sim/config/docking/docking_sim.yaml:/dock_config/docking_sim.yaml:ro
+      - ../../src/rob_box_sim/config/docking:/dock_config:ro
     command:
       - /ros_scripts/ros_with_namespace.sh
       - bash
       - -c
       - >-
         ros2 run opennav_docking opennav_docking --ros-args -r __node:=docking_server
-        --params-file /dock_config/docking_sim.yaml &
+        --params-file /dock_config/${SIM_DOCK_PARAMS:-docking_sim}.yaml &
         sleep 3;
         exec ros2 run nav2_lifecycle_manager lifecycle_manager --ros-args -r __node:=lifecycle_manager_docking
         -p "node_names:=['docking_server']" -p autostart:=true -p use_sim_time:=true -p bond_timeout:=0.0
@@ -73,6 +79,69 @@ services:
     depends_on:
       - apriltag
 
+  # Метки на потолке: тот же детектор и тот же ceiling_apriltag.yaml, что в контейнере потолочной камеры робота
+  # (docker/vision/config/ceiling-camera/launch/ceiling_apriltag.launch.py). Кормушки ceiling_tag_feed нет: кадр сима уже
+  # mono8 5 Гц и без дисторсии.
+  ceiling-apriltag:
+    <<: *dock_service
+    container_name: ${SIM_PREFIX:-rob-box-sim}-ceiling-apriltag
+    profiles: ["ceiling"]
+    environment: *dock_env
+    volumes:
+      - ../common/scripts:/ros_scripts:ro
+      - ../common/config:/common_config:ro
+      - ../vision/config/apriltag:/vision_config/apriltag:ro
+    command:
+      - /ros_scripts/ros_with_namespace.sh
+      - ros2
+      - run
+      - apriltag_ros
+      - apriltag_node
+      - --ros-args
+      - -r
+      - __node:=ceiling_apriltag
+      - --params-file
+      - /vision_config/apriltag/ceiling_apriltag.yaml
+      - -p
+      - use_sim_time:=true
+      - -r
+      - image_rect:=/ceiling_camera/image_raw
+      - -r
+      - camera_info:=/ceiling_camera/camera_info
+      - -r
+      - detections:=/ceiling_camera/apriltag/detections
+      - -r
+      - /tf:=/ceiling_camera/apriltag/tf
+    depends_on:
+      - gazebo
+
+  # Метки на потолке → /detected_dock_pose: узел робота из исходников, раскладка меток - из того же генератора, что мир.
+  dock-ceiling-pose:
+    <<: *dock_service
+    container_name: ${SIM_PREFIX:-rob-box-sim}-dock-ceiling-pose
+    profiles: ["ceiling"]
+    environment:
+      <<: *dock_env
+      PYTHONPATH: /perception_src
+    volumes:
+      - ../common/scripts:/ros_scripts:ro
+      - ../common/config:/common_config:ro
+      - ../../src/rob_box_perception:/perception_src:ro
+      - ../../src/rob_box_sim/worlds/polygon_dock_ceiling.dock_tags.json:/dock/dock_tags.json:ro
+    command:
+      - /ros_scripts/ros_with_namespace.sh
+      - python3
+      - -u
+      - -m
+      - rob_box_perception.dock_ceiling_pose_node
+      - --ros-args
+      - -p
+      - layout_file:=/dock/dock_tags.json
+      - -p
+      - use_sim_time:=true
+    depends_on:
+      - ceiling-apriltag
+
   dock-bench:
     <<: *dock_service
     container_name: ${SIM_PREFIX:-rob-box-sim}-dock-bench
@@ -86,6 +155,14 @@ services:
       - ../common/config:/common_config:ro
       - ../../src/rob_box_sim/rob_box_sim/dock_bench.py:/dock/dock_bench.py:ro
       - ${SIM_RESULTS_DIR:-./results}:/results
-    command: [/ros_scripts/ros_with_namespace.sh, python3, -u, /dock/dock_bench.py, --label, "${SIM_BENCH_LABEL:-dock}"]
+    command:
+      - /ros_scripts/ros_with_namespace.sh
+      - python3
+      - -u
+      - /dock/dock_bench.py
+      - --label
+      - ${SIM_BENCH_LABEL:-dock}
+      - --rounds
+      - ${SIM_BENCH_ROUNDS:-1}
     depends_on:
       - docking

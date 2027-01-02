@@ -20,7 +20,7 @@
 4. Голос берётся из аргумента preview-запроса, активный голос НЕ меняется
    (preview не должно переключать personality voice — это уже валится
    в chain minimax).
-5. Параметр preview_format объявлен в __init__ (mp3 по умолчанию, см. ADR-0055
+5. Параметр preview_format объявлен в __init__ (mp3 по умолчанию, см. ADR-0078
    §tts_node sibling-headset).
 
 Запуск:

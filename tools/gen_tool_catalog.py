@@ -586,6 +586,10 @@ SKILL_TOOLS: dict[str, tuple[str, ...]] = {
         "get_current_time",
         "get_perception_context",
         "listen_for_response",
+        # дела на потом (ADR-0182): отложить можно любую просьбу, и поездку, и музыку
+        "later",
+        # «сфотографируй нас»: снимок хозяину в Telegram
+        "camera_photo",
     ),
     "composer": (
         "request_music",
@@ -624,6 +628,18 @@ SKILL_TOOLS: dict[str, tuple[str, ...]] = {
         "observe",
         # #7302 «что тут написано?»: доехать до двери и прочитать табличку - там же.
         "read_text",
+        # #7608 «что ты слышишь?», «откуда звук?»: доехать и прислушаться - там же.
+        "hear_around",
+        # «найди, где пищит»: отъезжает и прислушивается, пока не найдёт.
+        "find_sound",
+        # #7602 «поезжай туда»: смотрит на руку человека и едет.
+        "go_where_pointed",
+        # ...и «посмотри туда»: поворачивается на месте.
+        "look_where_pointed",
+        # #7602 «посчитай приседания»: смотрит на того, кто перед камерой, как и observe.
+        "count_squats",
+        # «обойди дом»: точки карты по кругу, окна, свет и вода на полу.
+        "patrol",
         "follow_person",
         "follow_object",
         # #6270 гид: повернуться к людям рядом (к группе гостей) - на встрече и на каждой остановке экскурсии.
@@ -639,6 +655,8 @@ SKILL_TOOLS: dict[str, tuple[str, ...]] = {
         "clear_waypoints",
         "get_current_pose",
     ),
+    # #5396 «робот, выключайся»: погасить платы по просьбе человека рядом.
+    "power": ("power_off",),
     "mapping": (
         "start_mapping",
         "continue_mapping",
@@ -663,6 +681,7 @@ SKILL_TOOLS: dict[str, tuple[str, ...]] = {
     ),
     "memory": (
         "memory_save",
+        "memory_forget",
         "memory_search",
         "memory_context",
         "register_speaker",

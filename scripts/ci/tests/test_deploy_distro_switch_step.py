@@ -55,7 +55,7 @@ shift
 FAKE_DATA_SNAPSHOT = r"""#!/usr/bin/env bash
 case "$1" in
     dirs) echo data ;;
-    take) echo "data_snapshot[${FAKE_BOARD##*/}] take $2 $3 sudo=$SUDO_PASSWORD" >> "$FAKE_LOG" ;;
+    take) echo "data_snapshot[${FAKE_BOARD##*/}] take $2 $3" >> "$FAKE_LOG" ;;
 esac
 """
 
@@ -242,5 +242,5 @@ def test_stop_step_takes_a_data_snapshot_on_every_board(tmp_path):
     assert rc == 0, output
     name = f"switch-{_other_distro()}-to-{_checkout_distro()}-50562635287"
     assert [call for call in calls if call.startswith("data_snapshot[")] == [
-        f"data_snapshot[{BOARDS[role]}] take {name} {role} sudo=open" for role in ("main", "sound", "vision")
+        f"data_snapshot[{BOARDS[role]}] take {name} {role}" for role in ("main", "sound", "vision")
     ]

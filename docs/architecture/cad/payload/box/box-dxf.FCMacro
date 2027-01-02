@@ -1,0 +1,166 @@
+# Чертежи ящика на раскрой — из модели robbox-box.FCStd.
+#
+# Открыть модель и запустить этот макрос: он перепишет cut/ рядом с собой. Начало координат — левый нижний угол детали,
+# миллиметры, 1:1. Слои: CUT — насквозь, BEND — где гнуть, BEND_R53 — где у кожуха начинается и кончается дуга,
+# COUNTERSINK_<диаметр>_OTHER_SIDE — зенковка с изнанки листа.
+import importlib.machinery
+import importlib.util
+import math
+from pathlib import Path
+
+import FreeCAD as App
+
+HERE = Path(__file__).parent
+COMMON = HERE.parent.parent / "next" / "fabrication" / "next-dxf.FCMacro"  # писать DXF умеет макрос корпуса
+BIG_BEND_K = 0.5  # дуга R53 листа 2 мм: нейтральный слой посередине
+
+
+def common(path=COMMON):
+    loader = importlib.machinery.SourceFileLoader("next_dxf", str(path))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("next_dxf", loader))
+    loader.exec_module(module)
+    return module
+
+
+def outline(drawing, points):
+    for start, finish in zip(points, points[1:] + points[:1]):
+        if math.dist(start, finish) > 1e-6:
+            drawing.line("CUT", start, finish)
+
+
+def tabs_of(size):
+    """Язычки торца: (сторона, начало, конец) вдоль своей стороны."""
+    half = size("tab_w") / 2
+    middle = size("box_w") / 2
+    tops = [("top", middle + shift * size("tab_y") - half, middle + shift * size("tab_y") + half) for shift in (-1, 0, 1)]
+    return tops + [(side, size("tab_z") - half, size("tab_z") + half) for side in ("right", "left")]
+
+
+def end_plate(dxf, size, cable):
+    """Развёртка торца: контур по кожуху, пять язычков, у каждого по краям прорези 2 мм."""
+    gap = size("pod_t") + size("plate_gap")
+    y0, y1 = gap, size("box_w") - gap
+    z0, z1 = size("pod_gap"), size("pod_h") - gap
+    bend, thick = size("pod_r") - gap, size("pod_plate")
+    setback = size("tab_r") + thick
+    arc = math.pi / 2 * (size("tab_r") + dxf.K_FACTOR * thick)
+    out = arc + size("tab_l") - setback  # насколько язычок длиннее начала гиба
+    deep = setback + 1
+    places = {side: [(begin, end) for name, begin, end in tabs_of(size) if name == side] for side in ("top", "right", "left")}
+    drawing = dxf.Drawing()
+
+    def side_points(edge, inward, spans):
+        """Сторона с язычками: edge - где она идёт, inward - куда деталь; точки (вдоль, поперёк)."""
+        points = []
+        for begin, end in spans:
+            low, high = edge + inward * deep, edge + inward * setback - inward * out
+            points += [(begin - 2, edge), (begin - 2, low), (begin, low), (begin, high), (end, high), (end, low), (end + 2, low), (end + 2, edge)]
+        return points
+
+    top = side_points(z1, -1, places["top"])
+    right = [(y, z) for z, y in side_points(y0, 1, places["right"])]
+    left = [(y, z) for z, y in side_points(y1, -1, places["left"])]
+    bottom = [(y0, z0), (y1, z0)]
+    if cable:
+        middle, half = size("clamp_y"), size("cable_w") / 2
+        high = z0 + size("cable_h")
+        bottom = [(y0, z0), (middle - half, z0), (middle - half, high), (middle + half, high), (middle + half, z0), (y1, z0)]
+    walk = bottom + left + [(y1, z1 - bend)]
+    for start, finish in zip(walk, walk[1:]):
+        drawing.line("CUT", start, finish)
+    drawing.edges.append(("CUT", "ARC", (y1 - bend, z1 - bend, bend, 0.0, 90.0)))
+    walk = [(y1 - bend, z1)] + top[::-1] + [(y0 + bend, z1)]
+    for start, finish in zip(walk, walk[1:]):
+        drawing.line("CUT", start, finish)
+    drawing.edges.append(("CUT", "ARC", (y0 + bend, z1 - bend, bend, 90.0, 180.0)))
+    walk = [(y0, z1 - bend)] + right[::-1] + [(y0, z0)]
+    for start, finish in zip(walk, walk[1:]):
+        drawing.line("CUT", start, finish)
+    at = setback - arc / 2  # середина гиба от наружной грани
+    for begin, end in places["top"]:
+        drawing.line("BEND", (begin, z1 - at), (end, z1 - at))
+    for begin, end in places["right"]:
+        drawing.line("BEND", (y0 + at, begin), (y0 + at, end))
+    for begin, end in places["left"]:
+        drawing.line("BEND", (y1 - at, begin), (y1 - at, end))
+    return drawing
+
+
+def cover(dxf, size):
+    """Развёртка кожуха, вид снаружи: левый борт слева, правый справа, перед вверху. Гнуть от себя."""
+    thick, bend = size("pod_t"), size("pod_r")
+    wall = size("pod_h") - size("pod_gap") - bend
+    flat = size("box_w") - 2 * bend
+    arc = math.pi / 2 * (bend - thick + BIG_BEND_K * thick)
+    length, wide, corner = 2 * wall + 2 * arc + flat, size("pod_l"), size("pod_corner")
+    drawing = dxf.Drawing()
+
+    def at_right(z):  # борт с замком: высота над крышкой робота -> место на листе
+        return length - (z - size("pod_gap"))
+
+    def at_left(z):
+        return z - size("pod_gap")
+
+    def at_top(y):
+        return length - wall - arc - (y - bend)
+
+    notch0, notch1, high, turn = size("notch_x"), size("notch_x") + size("notch_l"), size("notch_h"), 8.0
+    line, edges = drawing.line, drawing.edges
+    line("CUT", (corner, 0), (length - corner, 0))
+    edges.append(("CUT", "ARC", (length - corner, corner, corner, 270.0, 360.0)))
+    line("CUT", (length, corner), (length, notch0))
+    line("CUT", (length, notch0), (length - high + turn, notch0))
+    edges.append(("CUT", "ARC", (length - high + turn, notch0 + turn, turn, 180.0, 270.0)))
+    line("CUT", (length - high, notch0 + turn), (length - high, notch1 - turn))
+    edges.append(("CUT", "ARC", (length - high + turn, notch1 - turn, turn, 90.0, 180.0)))
+    line("CUT", (length - high + turn, notch1), (length, notch1))
+    line("CUT", (length, notch1), (length, wide - corner))
+    edges.append(("CUT", "ARC", (length - corner, wide - corner, corner, 0.0, 90.0)))
+    line("CUT", (length - corner, wide), (corner, wide))
+    edges.append(("CUT", "ARC", (corner, wide - corner, corner, 90.0, 180.0)))
+    line("CUT", (0, wide - corner), (0, corner))
+    edges.append(("CUT", "ARC", (corner, corner, corner, 180.0, 270.0)))
+    for place in (wall, wall + arc, length - wall - arc, length - wall):
+        line("BEND_R53", (place, 0), (place, wide))
+    front = wide - size("pod_inset") - size("tab_l") + size("rivet_x")
+    rear = size("pod_inset") + size("tab_l") - size("rivet_x")
+    half, rivet = size("rivet_y") / 2, size("rivet") / 2
+    for x in (front, rear):
+        for shift in (-1, 0, 1):
+            for sign in (-1, 1):
+                drawing.circle("CUT", (at_top(size("box_w") / 2 + shift * size("tab_y") + sign * half), x), rivet)
+        for sign in (-1, 1):
+            drawing.circle("CUT", (at_right(size("tab_z") + sign * half), x), rivet)
+            drawing.circle("CUT", (at_left(size("tab_z") + sign * half), x), rivet)
+    middle = size("lock_x") + size("lock_l") / 2
+    for sign in (-1, 1):
+        drawing.circle("CUT", (at_right(size("shelf_z") + 12), middle + sign * 16), size("bolt4") / 2)
+    return drawing
+
+
+def main(document, folder):
+    dxf = common()
+    sheet = document.getObject("Params")
+
+    def size(name):
+        return float(getattr(sheet, name).Value)
+
+    def shape(name):
+        """Деталь в координатах ящика: место ящика на роботе чертежу не нужно."""
+        return document.getObject(name).Shape
+
+    made = {
+        "01-base-6mm": dxf.flat_part(shape("PodBase"), "сверху", size("pod_base") - 0.5),
+        "02-tray-floor-6mm": dxf.flat_part(shape("Tub"), "сверху"),
+        "03-cover-2mm": cover(dxf, size),
+        "04-end-front-2mm": end_plate(dxf, size, cable=False),
+        "05-end-rear-2mm": end_plate(dxf, size, cable=True),
+    }
+    for name, drawing in made.items():
+        drawing.write(folder / "cut" / f"{name}.dxf")
+        App.Console.PrintMessage(f"{name}.dxf: кромок {len(drawing.edges)}\n")
+    return made
+
+
+if __name__ == "__main__":
+    main(App.ActiveDocument, HERE)

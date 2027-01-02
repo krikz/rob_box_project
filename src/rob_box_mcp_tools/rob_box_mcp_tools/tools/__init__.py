@@ -15,6 +15,7 @@ tools - Коллекция MCP инструментов для Rob Box
 
 from .animation import *
 from .approach import ApproachPersonTool  # #6035: подъехать к человеку в кадре
+from .camera_photo import CameraPhotoTool  # «пришли фото»: живой снимок с камеры - в чат
 from .find_person import FindPersonTool  # найти человека по журналу встреч (#6146)
 from .observe import ObserveTool  # #6158: «понаблюдай» - вопрос по серии кадров
 from .follow import FollowPersonTool  # #6036: ехать за человеком
@@ -23,6 +24,11 @@ from .face_group import FaceGroupTool  # #6270: повернуться к люд
 from .map_item_name import RenameMapItemTool  # #4369: назвать предмет карты словом человека
 from .map_item_photo import MapItemPhotoTool  # #4369: снимок предмета карты - в чат
 from .map_item_trip import GoToMapItemTool  # #4369: подъехать к предмету карты
+from .find_sound import FindSoundTool  # «найди, где пищит»
+from .go_where_pointed import GoWherePointedTool  # «поезжай туда» - и рука
+from .look_where_pointed import LookWherePointedTool  # «посмотри туда» - и она же
+from .hear_around import HearAroundTool  # «что ты слышишь?»
+from .count_squats import CountSquatsTool  # «посчитай приседания»
 from .map_items import MapItemsTool  # #4369: что стоит на карте и где
 from .chimera import ChimeraPerformTool  # ADR-0175 §2.1: mcp_server импортирует из .tools
 from .dialogue import *
@@ -31,9 +37,12 @@ from .memory import *
 from .navigation import *
 from .people import *  # #4469: пульт Telegram по лицам (people_list, person_photo, name_person)
 from .perception import *
+from .power import PowerOffTool  # «робот, выключайся»: погасить платы чисто
+from .patrol import PatrolTool  # «обойди дом, проверь окна и свет»
 from .read_text import ReadTextTool  # «что тут написано?» - надписи перед роботом
 from .ros_admin import *  # #4516: чтение ROS-графа и VESC для пульта TG и ТАРС (operator.admin)
 from .say import *  # AV-21: operator-agent minimal TTS (no emotion/animation)
+from .later import LaterTool  # ADR-0182: дела на потом - таймер, напоминание, отложенная просьба
 from .personality_task import PersonalityTaskTool  # #5917: задание личности от ТАРС
 from .sound import *
 from .system import *  # includes GetCurrentTimeTool, SetVolumeTool, etc.
@@ -64,6 +73,12 @@ __all__ = [
     "FindPersonTool",  # журнал встреч (#6146)
     "ObserveTool",  # #6158
     "ReadTextTool",  # «что тут написано?»
+    "HearAroundTool",  # «что ты слышишь?»
+    "FindSoundTool",  # «найди, где пищит»
+    "GoWherePointedTool",  # «поезжай туда» - и рука
+    "LookWherePointedTool",  # «посмотри туда» - и она же
+    "CountSquatsTool",  # «посчитай приседания»
+    "PatrolTool",  # «обойди дом»
     "FollowPersonTool",  # #6036
     "FollowObjectTool",  # #6074
     "FaceGroupTool",  # #6270
@@ -77,7 +92,9 @@ __all__ = [
     "SetSpeedTool",
     "GetRobotStatusTool",
     "GetCurrentTimeTool",
+    "PowerOffTool",  # «робот, выключайся»
     # Perception tools
+    "CameraPhotoTool",  # «пришли фото»
     "GetPerceptionContextTool",
     "GetBatteryLevelTool",
     # Mapping tools
@@ -102,6 +119,7 @@ __all__ = [
     "SayTool",
     "SayAloudTool",  # PR-12b: озвучка из чата Telegram с итогом по SpeechEvent
     "PersonalityTaskTool",  # #5917: задание личности от ТАРС (вопрос-подтверждение кодом)
+    "LaterTool",  # ADR-0182
     # #4469: пульт Telegram по лицам (срез telegram)
     "PeopleListTool",
     "PersonPhotoTool",
@@ -110,6 +128,7 @@ __all__ = [
     "MergePeopleTool",
     # Memory tools
     "MemorySaveTool",
+    "MemoryForgetTool",
     "MemorySearchTool",
     "MemoryContextTool",
     # Music tools

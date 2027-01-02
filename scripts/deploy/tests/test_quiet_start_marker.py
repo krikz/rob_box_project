@@ -53,16 +53,12 @@ case "$1" in
 esac
 """
 
-# Подставной sudo: понимает только «install -m 0644 <откуда> <куда>». С -S читает пароль из stdin и пишет его в журнал.
+# Подставной sudo: понимает только «install -m 0644 <откуда> <куда>».
 FAKE_SUDO = r"""#!/usr/bin/env bash
 echo "sudo $*" >> "$FAKE_LOG"
 if [ "${FAKE_SUDO_OK:-0}" != "1" ]; then
     echo "sudo: a password is required" >&2
     exit 1
-fi
-if [ "$1" = "-S" ]; then
-    IFS= read -r password
-    echo "sudo-password $password" >> "$FAKE_LOG"
 fi
 while [ "$#" -gt 0 ] && [ "$1" != "install" ]; do shift; done
 [ "$#" -eq 5 ] || exit 64
@@ -233,27 +229,15 @@ def test_direct_write_when_no_container_runs(board: Board) -> None:
     assert not any(call.startswith("sudo") for call in board.calls())
 
 
-def test_sudo_is_the_last_way_and_gets_the_password_on_stdin(board: Board) -> None:
-    board.block_direct_write()
-
-    done = board.run("set", QUIET_START_MINUTES="5", FAKE_RUNNING="", FAKE_SUDO_OK="1", SUDO_PASSWORD="s3cret")
-
-    assert result_of(done) == "set", done.stdout + done.stderr
-    assert result_of(done, "QUIET_START_TEXT").endswith("записано через: sudo")
-    assert board.stored()["boot_id"] == BOOT
-    calls = board.calls()
-    assert "sudo-password s3cret" in calls
-    assert not any("s3cret" in call for call in calls if call.startswith("sudo -")), "пароль не в аргументах sudo"
-    assert "s3cret" not in done.stdout + done.stderr
-
-
-def test_sudo_without_password_is_non_interactive(board: Board) -> None:
+def test_sudo_is_the_last_way_and_never_asks_for_a_password(board: Board) -> None:
     board.block_direct_write()
 
     done = board.run("set", QUIET_START_MINUTES="5", FAKE_RUNNING="", FAKE_SUDO_OK="1")
 
-    assert result_of(done) == "set"
-    assert [call.split()[1] for call in board.calls() if call.startswith("sudo -")] == ["-n"]
+    assert result_of(done) == "set", done.stdout + done.stderr
+    assert result_of(done, "QUIET_START_TEXT").endswith("записано через: sudo")
+    assert board.stored()["boot_id"] == BOOT
+    assert [call.split()[1] for call in board.calls() if call.startswith("sudo ")] == ["-n"]
 
 
 def test_when_every_way_fails_the_deploy_goes_on_and_the_report_says_so(board: Board) -> None:

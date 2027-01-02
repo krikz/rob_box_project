@@ -41,6 +41,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta
@@ -70,6 +71,9 @@ BUILD_MANIFEST = "docker/build-manifest.yaml"
 BASE_BY_INPUTS = "inputs"
 BASE_BUILD = "build"
 BASE_KEEP = "keep"
+# Паузы между попытками собрать службу. 27–28.12 на сети упали две сборки из сорока: GitHub не отдал ядро, Docker Hub
+# ответил 502 — а образа консоли потом хватится выкатка. Готовые слои второй раз не собираются.
+SERVICE_PAUSES_S = (30, 90)
 
 TAG_PATTERN = re.compile(r"^[a-z]+-([0-9a-f]{7,40})$")
 MANIFEST_TYPES = ", ".join(
@@ -456,6 +460,18 @@ def prepare_base(
     return BaseOutcome("built", inputs_tag)
 
 
+def build_service(command: list[str], tree: Path) -> None:
+    """Служба; не собралась — ещё раз после паузы."""
+    for pause in SERVICE_PAUSES_S:
+        try:
+            run(command, cwd=tree)
+            return
+        except SiteImageError as error:
+            print(f"::warning::{error}. Ещё раз через {pause} с", flush=True)
+            time.sleep(pause)
+    run(command, cwd=tree)
+
+
 def build(
     repo_root: Path,
     commit: str,
@@ -484,7 +500,7 @@ def build(
             ]
             base_command = [*builder, "base", BASE_FAMILY, *common]
             outcome = prepare_base(tree, registry, ros_distro, mode, base_command)
-            run([*builder, "service", SERVICE, "--docker-tag", tag, *common], cwd=tree)
+            build_service([*builder, "service", SERVICE, "--docker-tag", tag, *common], tree)
             return outcome
         finally:
             subprocess.run(  # noqa: S603

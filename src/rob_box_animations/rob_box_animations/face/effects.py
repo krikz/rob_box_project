@@ -73,17 +73,18 @@ def _drops(seed, every):
 
 
 class _Plasma:
-    """Slow colour washes under the features. ``led_matrix_effects`` has no Plasma, so this is the binding."""
+    """Slow colour washes under the features: patches of light drift along the strip, dark between them - a mouth panel
+    lit from edge to edge was a teal box around the smile. ``led_matrix_effects`` has no Plasma, this is the binding."""
 
     def __init__(self, level):
         self.level = level
 
     def __call__(self, t):
-        phase = t / PLASMA_PERIOD_S
-        w = (np.sin(CANVAS.X * 0.11 + phase * math.tau) + np.sin(CANVAS.Y * 0.37 - phase * math.tau * 0.6)
-             + np.sin((CANVAS.X + CANVAS.Y) * 0.07 + phase * math.tau * 0.35)) / 3.0
-        bright = (self.level * (0.45 + 0.55 * (0.5 + 0.5 * w)))[..., None]
-        return CANVAS.split(_hue(0.55 + 0.18 * w) * bright)
+        phase = math.tau * t / PLASMA_PERIOD_S
+        w = (np.sin(CANVAS.X * 0.11 + phase) + np.sin(CANVAS.Y * 0.37 - phase * 0.6)
+             + np.sin((CANVAS.X + CANVAS.Y) * 0.07 + phase * 0.35)) / 3.0
+        drift = 0.5 + 0.5 * np.sin(CANVAS.X * 0.42 - phase * 2.0 + 1.2 * np.sin(CANVAS.Y * 0.55 + phase))
+        return CANVAS.split(_hue(0.55 + 0.18 * w) * (self.level * drift ** 1.5)[..., None])
 
 
 class _Rain:
@@ -199,9 +200,9 @@ def features(f: Frame, t: float, slots: Optional[Mapping[str, str]], beats: Opti
 
 def layers(f: Frame, t: float, slots: Optional[Mapping[str, str]], *,
            beats: Optional[float] = None, level: Optional[float] = None, gain: Optional[float] = None,
-           music: bool = False, bands: Optional[Tuple[float, ...]] = None) -> Frame:
+           music: bool = False, bands: Optional[Tuple[float, ...]] = None, clear_mouth: bool = False) -> Frame:
     """Slots ``bg`` and ``fx`` over a finished (tinted) frame: background under (at ``gain`` of its level), then
-    the pulse."""
+    the pulse. ``clear_mouth``: no background around the lips - a speaking mouth is read on black."""
     slots = slots or {}
     name = slots.get('bg')
     bg = None
@@ -212,6 +213,8 @@ def layers(f: Frame, t: float, slots: Optional[Mapping[str, str]], *,
     elif name in BACKGROUNDS:
         bg = BACKGROUNDS[name](t)
     if bg is not None:
+        if clear_mouth:
+            bg.mouth[:] = 0
         if music:
             # На музыке волна красит черты, оставляя зрачки и просветы эквалайзера чёрными.
             for panel in ('eye_l', 'eye_r', 'mouth'):

@@ -90,7 +90,7 @@ from .audio_playback_manager import AudioPlaybackManager
 # Химера (#5492) — такой же адаптер: свой движок на роботе, три тела — три голоса каталога.
 from .tts_providers import ChimeraTTSProvider, SileroTTSProvider, YandexTTSProvider
 from .tts_providers.yandex import sentences as yandex_sentences
-from .tts_providers.beat import minimax_text
+from .tts_providers.beat import minimax_sound, minimax_text
 from .utils.stderr_silence import silence_alsa_errors
 
 # Очистка текста перед синтезом (issue #988, #3598) и отказ на куске системного шаблона (issue #2175) — один модуль
@@ -103,15 +103,17 @@ from rob_box_core.provider_publisher import ProviderStatePublisher
 from rob_box_core.utterance import missing_tts_request_fields
 from rob_box_dialog.knowledge import SPEECH_OUTPUT_LATENCY_MS
 from .core.provider_health import record_tts_death, tts_provider_states
-from .core.voice_owner import attach_voice_owner, operator_voice_state, robot_voice_of, robot_voice_request
+from .core.voice_owner import (
+    attach_voice_owner, minimax_voice, operator_voice_state, robot_voice_of, robot_voice_request,
+)
 from .core.provider_recovery import attach_recovery_watch
 
 # ADR-0150 PR-3 (#3688) — tts_node владелец речи: SpeechRequest/Cancel/Event,
 # огибающая. Старых JSON-входов речи нет (PR-15 часть 15-core, #3711).
-from .core import headset_audio, play_order, tts_cut, tts_pieces, tts_stream
-from .core.minimax_warmup import start_minimax_warmup
+from .core import headset_audio, phrase_store, play_order, tts_cut, tts_pieces, tts_stream
+from .core.minimax_warmup import start_minimax_warmup, stop_minimax_pulse
 from .core.speech_owner import SpeechOwner, owner_of
-from .core.speech_timing import PREFETCH_PROVIDER
+from .core.speech_timing import PREFETCH_PROVIDER, held_audio
 from rob_box_dialog_host.tts_voice_registry import (
     ON_REQUEST_PROVIDERS,
     PROVIDER_VOICES,
@@ -191,6 +193,7 @@ try:
         TTSBadRequestError as MiniMaxTTSBadRequestError,
         TTSRateLimitError as MiniMaxTTSRateLimitError,
     )
+    from rob_box_llm.minimax_limits import is_plan_rate_limit
 
     MINIMAX_AVAILABLE = True
 except ImportError:  # pragma: no cover — only triggered if rob_box_llm not built
@@ -202,6 +205,9 @@ except ImportError:  # pragma: no cover — only triggered if rob_box_llm not bu
     MiniMaxTTSAuthError = Exception  # type: ignore[assignment,misc]
     MiniMaxTTSBadRequestError = Exception  # type: ignore[assignment,misc]
     MiniMaxTTSRateLimitError = Exception  # type: ignore[assignment,misc]
+
+    def is_plan_rate_limit(text: str | None) -> bool:  # без MiniMax его лимитов нет
+        return False
 
 # Issue #2702 — общий health-кэш LLM-провайдеров (rob_box_harness.health).
 # тариф MiniMax общий для чата (LLM) и синтеза речи (T2A): если
@@ -238,6 +244,15 @@ except ImportError:  # pragma: no cover — harness может быть не у�
             or "permission_denied" in text
             or "unauthenticated" in text
         )
+
+
+def _minimax_is_permanent_failure(error: BaseException) -> bool:
+    """Ключ отвергнут или подписка кончилась - долгий срок (#1083).
+
+    «Token Plan rate limit reached» (2062) - только слишком частые вопросы: отпускает за минуту, и говорить из-за
+    этого пять минут чужим голосом незачем.
+    """
+    return isinstance(error, (MiniMaxTTSAuthError, MiniMaxTTSRateLimitError)) and not is_plan_rate_limit(str(error))
 
 
 def _yandex_is_permanent_failure(provider_name: str, error: BaseException) -> bool:
@@ -640,8 +655,15 @@ def _provider_for_state(node, requested, reason: str) -> Optional[str]:
     голосов пустел, и голоса сегментов сказки не сверялись. Метка не из каталога - не провайдер: громкая запись в лог
     и публикация фактического (``node._effective_provider()`` - первый живой в цепочке). Модульная функция, как
     :func:`_text_or_language_notice`: класс ``TTSNode`` в бюджете ADR-0145.
+
+    Реплику прочёл голос «только по просьбе» (Химера), а голос робота другой - ``None``: о голосе робота она ничего не
+    говорит. Живой робот 27.12.2026, 14:41 UTC: после «скажи химерой …» модель и каталог ролей видели голосом робота
+    Химеру, и в следующей сказке енот заговорил ею, а рассказчик - обычным голосом.
     """
     provider = known_provider(requested)
+    chain = getattr(node, "provider_chain", None) or [provider]
+    if reason == "synthesis_ok" and provider in ON_REQUEST_PROVIDERS and chain[0] != provider:
+        return None
     if requested and not provider:
         node.get_logger().warning(
             f"⚠️ [issue 4024] provider_state: {requested!r} не провайдер синтеза (reason={reason}) — "
@@ -720,6 +742,19 @@ def _synthesize_chimera(node, voice, language, text: str, ctx: Dict[str, Any]) -
             record_tts_synthesize("chimera", success=succeeded, duration_s=time.monotonic() - started)
 
 
+async def _minimax_whole(node, provider, text: str, voice: Optional[str], language: Optional[str]) -> dict:
+    """Реплика MiniMax целиком: из потока (:func:`.core.tts_stream.collect` - втрое быстрее), а когда поток выключен
+    (``minimax_streaming``) или просят контейнер (WAV/MP3/OGG, ``minimax_format``) - одним запросом. Контейнер
+    декодируется в mono float32 (``utils/audio_transcode.py``), частота - из него же."""
+    if getattr(node, "minimax_streaming", False) and node.minimax_format == TTSFormat.PCM:
+        settings = TTSNode._minimax_settings(node, voice, language, sample_rate=node.audio_output_sample_rate)
+        return await tts_stream.collect(node, provider, text, settings, float(node.minimax_timeout))
+    # unbound: тестовые заглушки ноды несут только атрибуты minimax_*
+    whole = await provider.synthesize(text, settings=TTSNode._minimax_settings(node, voice, language))
+    audio_np, sample_rate = node._decode_minimax_audio(whole.samples, whole.format, whole.sample_rate)
+    return {"audio_np": audio_np, "sample_rate": sample_rate}
+
+
 def _chimera_audio(node, chimera, prepared: str, used_voice: str, ctx: Dict[str, Any]) -> str:
     """Звук Химеры в ``ctx``; возвращает, что замерено к этому моменту (для строки лога).
 
@@ -729,7 +764,7 @@ def _chimera_audio(node, chimera, prepared: str, used_voice: str, ctx: Dict[str,
     """
     if ctx.get("beat_s", 0.0) > 0:
         ctx["audio_np"] = chimera.verse_np(prepared, ctx["beat_s"], voice=used_voice)
-        ctx["sample_rate"] = chimera.sample_rate
+        ctx["sample_rate"], ctx["result"] = chimera.sample_rate, {"downbeat_s": 0.0}  # начало записи - начало такта
         return "в такт"
     if not ctx.get("stream_ok"):
         ctx["audio_np"] = chimera.synthesize_np(prepared, voice=used_voice)
@@ -1005,8 +1040,8 @@ class TTSNode(Node):
         # #3930 — реплика в динамик синтезируется SSE-потоком и звучит с
         # первых кусков (core.tts_stream); пред-синтез и шлем — HTTP целиком.
         self.declare_parameter("minimax_streaming", True)
-        # ADR-0150 PR-3 (#3688) §5.5.4 — задержка от play_audio до звука в
-        # колонке, мс: t0 огибающей = now + output_latency_ms. Число одно —
+        # ADR-0150 PR-3 (#3688) §5.5.4 — задержка от play_audio до начала записи
+        # в колонке, мс: t0 огибающей = now + output_latency_ms. Число одно —
         # knowledge.SPEECH_OUTPUT_LATENCY_MS (по нему же выступление ставит
         # реплику на такт, PR-7c); параметр — только для переопределения.
         self.declare_parameter("output_latency_ms", SPEECH_OUTPUT_LATENCY_MS)
@@ -1036,7 +1071,7 @@ class TTSNode(Node):
         self.declare_parameter("audio_output_sample_rate", 16000)
         self.declare_parameter("audio_qos_reliability", "best_effort")
         self.declare_parameter("audio_qos_depth", 10)
-        # ADR-0055 / issue #1993 — обратный канал ТАРС в шлем.
+        # ADR-0078 / issue #1993 — обратный канал ТАРС в шлем.
         # Параметризуем имя топика для тестов и чтобы шов с ``audio_topic``
         # остался единственной параметризацией.
         self.declare_parameter("headset_audio_topic", "/avatar/tts/audio")
@@ -1273,6 +1308,7 @@ class TTSNode(Node):
         self._minimax_shutdown_requested = False
         # #5749: провайдер, его клиент и TTS-loop - в фоне сразу, а не внутри срока первого звука первой фразы.
         self._minimax_warmup = start_minimax_warmup(self)
+        self._phrase_store = phrase_store.open_store()  # готовые реплики на диске
         # Typed-проекции для читаемости / unit-тестов:
         self.minimax_pitch = _parse_optional_int(self.minimax_pitch_raw)
         self.minimax_volume = _parse_optional_float(self.minimax_volume_raw)
@@ -1291,7 +1327,7 @@ class TTSNode(Node):
         ).lower()
         self.audio_qos_depth = max(1, int(self.get_parameter("audio_qos_depth").value))
         self.audio_channels = 1
-        # ADR-0055 / issue #1993 — параметры обратного канала ТАРС в шлем.
+        # ADR-0078 / issue #1993 — параметры обратного канала ТАРС в шлем.
         # Те же параметры, что у audio_topic/... — единственный шов в одном
         # месте для forward-compat тестов и override'ов через launch-файлы.
         self.headset_audio_topic = str(self.get_parameter("headset_audio_topic").value)
@@ -1566,7 +1602,7 @@ class TTSNode(Node):
             durability=DurabilityPolicy.VOLATILE,
         )
         self.audio_pub = self.create_publisher(AudioData, self.audio_topic, audio_qos)
-        # ADR-0055 / issue #1993 — обратный канал ТАРС в шлем.
+        # ADR-0078 / issue #1993 — обратный канал ТАРС в шлем.
         # Тот же формат (int16 LE PCM), та же QoS, что у ``audio_topic``
         # (см. meta spec). Подписчик (quest_node) ожидает эти параметры
         # байт-в-байт, иначе не сможет декодировать чанк.
@@ -2151,7 +2187,7 @@ class TTSNode(Node):
         """Чанк реплики от владельца речи (``SpeechOwner.on_request``) — ЕДИНЫЙ вход синтезатора.
 
         Приёмник задаёт поле ``sink``: ``"speaker"`` (по умолчанию) — динамики робота через
-        ``_synthesize_and_play``; ``"headset"`` — шлем оператора, :meth:`_on_headset_chunk` (ADR-0055, #4252);
+        ``_synthesize_and_play``; ``"headset"`` — шлем оператора, :meth:`_on_headset_chunk` (ADR-0078, #4252);
         ``"preview"`` — образец голоса (ADR-0079), :meth:`_on_avatar_tts_request_preview`.
         Любой другой ``sink`` — warning + DROP.
         """
@@ -2374,14 +2410,14 @@ class TTSNode(Node):
         self._publish_avatar_tts_error(request_id=chunk_data.get("request_id", ""), error="invalid_sink")
 
     def _on_headset_chunk(self, chunk_data: dict) -> None:
-        """ADR-0055 / #4252 — реплика ТАРС в шлем оператора (чанк ``sink="headset"`` от владельца речи).
+        """ADR-0078 / #4252 — реплика ТАРС в шлем оператора (чанк ``sink="headset"`` от владельца речи).
 
         Синтез в тот же пул слотов, что и динамики, но звук — в ``/avatar/tts/audio`` (ALSA-skip),
         текст — зеркалом в ``/tars1/text``. Пустой текст и неподдерживаемая письменность — честный
         финал (``rejected`` в SpeechEvent) плюс ``/avatar/tts/error``, чтобы шлем не ждал реплику.
         """
         if "text" not in chunk_data:
-            self.get_logger().warning("⚠️ [ADR-0055] avatar chunk без текста")
+            self.get_logger().warning("⚠️ [ADR-0078] avatar chunk без текста")
             return
 
         import uuid as _uuid
@@ -2391,7 +2427,7 @@ class TTSNode(Node):
         dialogue_id = chunk_data.get("dialogue_id", None)
 
         # Issue #2096 — guard пустого text/ssml для /avatar/tts/request
-        # (ADR-0055, sink="headset"). По образцу dialogue_callback (line 2063-2069):
+        # (ADR-0078, sink="headset"). По образцу dialogue_callback (line 2063-2069):
         # _on_avatar_tts_request НЕ имел защиты, и пустой SSML/text уходил в
         # _synthesize_minimax_with_retry → MiniMax райзил TTSBadRequestError
         # "text is empty" → CRITICAL в deploy-логе. Защищаемся:
@@ -2402,7 +2438,7 @@ class TTSNode(Node):
         avatar_text = speech_text(chunk_data.get("text", ""))
         if not avatar_text.strip():
             self.get_logger().warning(
-                f"⚠️ [ADR-0055] /avatar/tts/request: empty text/ssml, "
+                f"⚠️ [ADR-0078] /avatar/tts/request: empty text/ssml, "
                 f"DROP request_id={chunk_data.get('request_id', '')[:8]}"
             )
             self._publish_avatar_tts_error(
@@ -2424,7 +2460,7 @@ class TTSNode(Node):
         if _tts_guard_should_skip(avatar_text, provider=self._effective_provider()):
             _report = _tts_guard_analyze(avatar_text, self._effective_provider())
             self.get_logger().warning(
-                f"🚫 [ADR-0055] avatar TTS пропущен — неподдерж. письменность: "
+                f"🚫 [ADR-0078] avatar TTS пропущен — неподдерж. письменность: "
                 f"{_tts_guard_describe(_report)}, request_id="
                 f"{chunk_data.get('request_id', '')[:8]}"
             )
@@ -2450,7 +2486,7 @@ class TTSNode(Node):
         language = chunk_data.get("language")
 
         self.get_logger().info(
-            f"🎧 [ADR-0055] avatar TTS request: request_id="
+            f"🎧 [ADR-0078] avatar TTS request: request_id="
             f"{(chunk_data.get('request_id', '') or '')[:8]}, "
             f"speech_id={speech_id[:8]}, voice={voice or 'default'}, "
             f"text={avatar_text!r}"
@@ -2486,7 +2522,7 @@ class TTSNode(Node):
         )
 
     def _publish_avatar_tts_error(self, request_id: str, error: str) -> None:
-        """ADR-0055 / issue #1993 — публикация ошибки в ``/avatar/tts/error``.
+        """ADR-0078 / issue #1993 — публикация ошибки в ``/avatar/tts/error``.
 
         Вызывается из ``_on_avatar_tts_request`` / ``_on_headset_chunk`` при DROP'е (invalid_sink,
         empty_text, unsupported_script). Формат — String JSON ``{request_id, error}``.
@@ -2500,7 +2536,7 @@ class TTSNode(Node):
             self._avatar_tts_error_pub.publish(err_msg)
         except Exception as exc:  # noqa: BLE001 — диагностика не должна падать
             self.get_logger().warning(
-                f"⚠️ [ADR-0055] /avatar/tts/error publish failed: {exc}"
+                f"⚠️ [ADR-0078] /avatar/tts/error publish failed: {exc}"
             )
 
     # ── Preview-канал (ADR-0079 / issue #2138.A.3) ─────────────────────
@@ -2932,7 +2968,7 @@ class TTSNode(Node):
         # AV-28 — язык произношения (тем же путём, что voice: через kwargs,
         # чтобы канонический positional arity остался прежним).
         language = kwargs.get("language", None)
-        # ADR-0055 / issue #1993 — sink маршрут аудио. "speaker" → ALSA-
+        # ADR-0078 / issue #1993 — sink маршрут аудио. "speaker" → ALSA-
         # воспроизведение + /voice/audio/speech (старый путь, по умолчанию).
         # "headset" → без ALSA, без /voice/audio/speech, только
         # /avatar/tts/audio (ТАРС в шлем). Ключевое слово передаётся через
@@ -3203,7 +3239,8 @@ class TTSNode(Node):
         Классификация TTL:
         * quota/auth MiniMax (квота, 401/403,
           ``MiniMaxTTSAuthError``/``MiniMaxTTSRateLimitError``) → длинный TTL
-          (``provider_dead_ttl_s``, default 300 с) — issue #1083;
+          (``provider_dead_ttl_s``, default 300 с) — issue #1083; лимит частоты
+          подписки (2062) — короткий, :func:`_minimax_is_permanent_failure`;
         * Yandex ``PERMISSION_DENIED``/``UNAUTHENTICATED`` → тоже длинный TTL
           (issue #2702 п.2, ADR-0124) — права на папку не «рассосутся» за
           30 секунд, как и протухший ключ;
@@ -3218,7 +3255,7 @@ class TTSNode(Node):
         """
         permanent = False
         if ttl_s is None:
-            if isinstance(error, (MiniMaxTTSAuthError, MiniMaxTTSRateLimitError)):
+            if _minimax_is_permanent_failure(error):
                 ttl_s = getattr(self, "provider_dead_ttl_s", 300.0)
                 permanent = True
             elif _yandex_is_permanent_failure(provider_name, error):
@@ -3476,7 +3513,7 @@ class TTSNode(Node):
         play_seq: int = None,  # FIFO-gate slot, keyword-only at the call site
         voice: str = None,  # Issue #1219 — запрошенный LLM голос (Q6)
         language: str = None,  # AV-28 — язык произношения этой реплики
-        sink: str = "speaker",  # ADR-0055 / issue #1993 — "speaker"|"headset"
+        sink: str = "speaker",  # ADR-0078 / issue #1993 — "speaker"|"headset"
         prebaked_audio: Optional[Dict[str, Any]] = None,  # ADR-0150 PR-3 — пред-синтез commit=false
         beat_s: float = 0.0,  # #4241 — такт рэпа из реплики: паузы строк ставит адаптер провайдера
     ):
@@ -3685,6 +3722,7 @@ class TTSNode(Node):
             )
 
         finally:
+            phrase_store.keep(self, ctx)  # прозвучала целиком — в следующий раз с диска
             # #3930 — поток, не дошедший до динамика (FIFO отверг, ошибка), бросаем;
             # сыгранному/отменённому это no-op.
             tts_stream.drop(ctx["audio_np"])
@@ -3766,20 +3804,14 @@ class TTSNode(Node):
         """
         if not (prebaked_audio and isinstance(prebaked_audio, dict)):
             return False
-        cached_audio = prebaked_audio.get("audio_np")
-        cached_sr = prebaked_audio.get("sample_rate")
-        if not (
-            cached_audio is not None
-            and cached_sr is not None
-            and int(getattr(cached_audio, "size", 0)) > 0
-        ):
+        ready = held_audio(prebaked_audio)
+        if ready is None:
             self.get_logger().warning(
                 "⚠️ [presynth] prebaked_audio invalid shape "
                 "— falling back to canonical synthesis"
             )
             return False
-        ctx["audio_np"] = np.asarray(cached_audio, dtype=np.float32)
-        ctx["sample_rate"] = int(cached_sr)
+        ctx["audio_np"], ctx["sample_rate"], ctx["result"] = ready
         # #4024 — провайдер и голос те, что синтезировали пред-синтез: они уходят в provider_state и журнал речи.
         # Метка «prefetch» (``ctx["prefetch"]``) остаётся для SpeechEvent и метрик, но провайдером не считается.
         # Провайдер не сообщён (чужой вызов без него) - ``""``: provider_state тогда не публикуется, а не врёт.
@@ -3830,6 +3862,8 @@ class TTSNode(Node):
         cloud_deadline = time.monotonic() + cloud_budget_s
         # #3728: фолбек не читает то, что отказался бы читать гард (иероглифы Yandex/Silero бормочут).
         provider_chain = _tts_guard_readable_chain(chain_for_line(voice, provider_chain), text)
+        if phrase_store.take(self, provider_chain, voice, language, text, sink, ctx):
+            return  # эту реплику робот уже говорил: звучит с диска, облака не спрашиваем
         for provider_name in provider_chain:
             # Кэш «мёртвых» (issue #1083): не долбим провайдера, который
             # недавно упал (квота/сеть/таймаут) — пропускаем до TTL.
@@ -3895,38 +3929,10 @@ class TTSNode(Node):
         # Issue #1160 — Prometheus metrics: замер MiniMax-synthesis.
         _minimax_metric_start = time.monotonic()
         _minimax_succeeded = False
-        # Issue #1219 — голос LLM резолвим для РЕАЛЬНОГО провайдера:
-        # если запрошенный голос недоступен у MiniMax — дефолт
-        # MiniMax (voice_used фиксируется для лога/метрик).
-        #
-        # bug(#2183) — приоритет: явный voice в запросе (LLM/DJ-персона,
-        # напр. zahar через set_voice tool) > настроенный параметр ноды
-        # (self.minimax_voice, живой через parameters_callback) > дефолт
-        # реестра (DEFAULT_VOICES). Раньше voice=None шёл в resolve_voice
-        # напрямую и ловил ЖЁСТКУЮ константу реестра, полностью игнорируя
-        # оператора. ``resolve_voice`` намеренно не знает о состоянии
-        # ноды (чистая registry-функция со своими тестами в
-        # test_voice_registry.py) — приоритет между "запрошено явно" и
-        # "настроено на ноде" решаем здесь, на вызывающей стороне.
-        _mm_requested = voice or getattr(self, "minimax_voice", None)
-        try:
-            from rob_box_dialog_host.tts_voice_registry import resolve_voice as _resolve_voice
-
-            _mm_voice, _mm_fell = _resolve_voice("minimax", _mm_requested)
-        except Exception:  # noqa: BLE001 — registry недоступен
-            _mm_voice, _mm_fell = (
-                _mm_requested
-                or getattr(self, "minimax_voice", None)
-                or "male-qn-qingse"
-            ), False
-        if _mm_fell and _mm_requested:
-            # Логируем ВСЕГДА, когда действительно произошла деградация
-            # (запрошенный ЛИБО настроенный голос не найден у провайдера),
-            # а не только для явно переданного в запросе voice — иначе
-            # неправильный/устаревший self.minimax_voice фоллбечится тихо
-            # (issue #2183, причина 3 — "no silent degradation").
+        _mm_voice, _mm_refused = minimax_voice(self, voice)
+        if _mm_refused:
             self.get_logger().warning(
-                f"⚠️ [issue 1219] Голос '{_mm_requested}' недоступен у MiniMax — "
+                f"⚠️ [issue 1219] Голос '{_mm_refused}' недоступен у MiniMax — "
                 f"использую дефолтный '{_mm_voice}'"
             )
         try:
@@ -3946,16 +3952,17 @@ class TTSNode(Node):
                     ),
                     budget_deadline,
                     ctx.get("speech_id"),
+                    patient=ctx.get("patient", False),
                 )
             else:
-                self.get_logger().info("🔊 Синтез через MiniMax T2A v2 (HTTP)...")
+                self.get_logger().info("🔊 Синтез через MiniMax T2A v2 (целиком)...")
                 result = self._synthesize_minimax(
                     text,
                     voice=_mm_voice,
                     language=language,
                     budget_deadline=budget_deadline,
                 )
-            ctx["audio_np"] = result["audio_np"]
+            ctx["audio_np"] = minimax_sound(result, text, ctx.get("beat_s", 0.0), self.get_logger().info)
             ctx["sample_rate"] = result["sample_rate"]
             ctx["used_provider"] = "minimax"
             ctx["used_voice"] = _mm_voice
@@ -4219,7 +4226,7 @@ class TTSNode(Node):
     ) -> None:
         """Публикация аудио в ROS-топик + provider_state.
 
-        ADR-0055 / issue #1993 — sink="headset" → ``/avatar/tts/audio`` (ТАРС
+        ADR-0078 / issue #1993 — sink="headset" → ``/avatar/tts/audio`` (ТАРС
         в шлем), без публикации в ``/voice/audio/speech``: реплика уходит кусками
         по паузам речи и с темпом (``core/headset_audio``, #5688), ``speech_id`` —
         ключ кусков и признак отмены.  Иначе — старый
@@ -4296,13 +4303,13 @@ class TTSNode(Node):
         used_provider: Optional[str],
         play_seq,
     ) -> None:
-        """ADR-0055 / issue #1993 — sink="headset" пропускает локальное
+        """ADR-0078 / issue #1993 — sink="headset" пропускает локальное
         ALSA-воспроизведение: оператор слышит аудио через шлем по
         ``/avatar/tts/audio``.  Финал реплики (SpeechEvent ``finished``) всё равно
         закрываем: тот же speech_id, закрытие батча.
         """
         self.get_logger().info(
-            f"🎧 [ADR-0055] headset: TTS chunk готов "
+            f"🎧 [ADR-0078] headset: TTS chunk готов "
             f"(оператор услышит через шлем), "
             f"speech_id={(speech_id or '')[:8]}, "
             f"duration={raw_duration_sec}s"
@@ -4782,7 +4789,7 @@ class TTSNode(Node):
         voice: str = None,
         language: str = None,
     ) -> dict:
-        """Асинхронный синтез через MiniMax T2A v2 HTTP API.
+        """Асинхронный синтез реплики целиком через MiniMax T2A v2 (:func:`_minimax_whole`).
 
         Поддерживает все 4 контейнера (``PCM``/``WAV``/``MP3``/``OGG``) —
         после получения ответа аудио декодируется в int16 LE PCM через
@@ -4813,12 +4820,8 @@ class TTSNode(Node):
             )
 
         provider = self._ensure_minimax_provider()
-
-        # unbound: тестовые заглушки ноды несут только атрибуты minimax_*
-        settings = TTSNode._minimax_settings(self, voice, language)
-
         try:
-            tts_audio = await provider.synthesize(text, settings=settings)
+            return await _minimax_whole(self, provider, text, voice, language)
         except MiniMaxTTSError:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -4826,25 +4829,6 @@ class TTSNode(Node):
                 f"MiniMax synthesis unexpected error: {exc}",
                 provider="minimax",
             ) from exc
-
-        # Транскодируем в mono float32. Поддерживаются PCM/WAV/MP3/OGG —
-        # см. utils/audio_transcode.py.
-        audio_np, decoded_sample_rate = self._decode_minimax_audio(
-            tts_audio.samples,
-            tts_audio.format,
-            tts_audio.sample_rate,
-        )
-
-        if decoded_sample_rate != tts_audio.sample_rate:
-            # Контейнер (WAV header) дал sample_rate отличный от запрошенного.
-            # Это редкий случай (MiniMax должен вернуть то, что попросили),
-            # но logging помогает при отладке.
-            self.get_logger().debug(
-                f"minimax: контейнер SR ({decoded_sample_rate}) != запрошенный SR "
-                f"({tts_audio.sample_rate}); используем контейнерный"
-            )
-
-        return {"audio_np": audio_np, "sample_rate": decoded_sample_rate}
 
     async def _synthesize_minimax_with_retry(
         self,
@@ -4999,7 +4983,7 @@ class TTSNode(Node):
         *,
         request_id: Optional[str] = None,
     ):
-        """ADR-0055 / issue #1993 — публикация одного куска реплики ТАРС
+        """ADR-0078 / issue #1993 — публикация одного куска реплики ТАРС
         в ``/avatar/tts/audio`` (int16 LE PCM, тот же SR, что ``/voice/audio/speech``).
         Реплику на куски режет ``core/headset_audio.publish_reply`` (#5688).
 
@@ -5071,7 +5055,7 @@ class TTSNode(Node):
     # picker'а оператора. ws_server/клиент preview'а ждут закодированный
     # контейнер (mp3/wav/opus) — см. preview_audio_sink.ts §1: WebAudio
     # ``decodeAudioData`` сам декодирует mp3/wav. Сырой PCM туда НЕ идёт
-    # (это грабли канала ТАРС, см. ADR-0055 §грабли).
+    # (его шлем собирает сам только для канала ТАРС, ADR-0078 §3.2).
 
     def synthesize_preview(  # noqa: C901 — readable linear flow, not complex
         self,
@@ -5258,6 +5242,7 @@ class TTSNode(Node):
 
     def close_minimax_provider(self):
         """Close the lazy MiniMax HTTP client before ROS node shutdown."""
+        stop_minimax_pulse(self)
         lock = getattr(self, "_minimax_provider_lock", None)
         if lock is None:
             lock = threading.Lock()

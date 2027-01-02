@@ -10,12 +10,14 @@ permissions: read-all
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - run: echo "Build skipped (no self-hosted runner)"
 
   create-pr-to-main:
     needs: build-and-test
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       pull-requests: write
     steps:

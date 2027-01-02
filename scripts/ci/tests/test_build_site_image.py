@@ -1194,6 +1194,31 @@ def test_failed_build_is_an_error_and_the_tree_is_still_removed(
     assert _git(root, "worktree", "list").count("\n") == 0
 
 
+def test_service_is_built_again_when_the_network_failed(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, first, log = repo
+    pauses = []
+
+    def network_is_back(seconds: float) -> None:
+        pauses.append(seconds)
+        monkeypatch.setenv("STUB_BUILD_RC", "0")
+
+    monkeypatch.setattr(site.time, "sleep", network_is_back)
+    monkeypatch.setenv("STUB_BUILD_RC", "1")
+    outcome = site.build(root, first, ROBOT_TAG, "127.0.0.1:5000", "lyrical", site.BASE_KEEP)
+    assert outcome == site.BaseOutcome("kept")
+    assert len(_entries(log)) == 2 and pauses == [site.SERVICE_PAUSES_S[0]]
+
+
+def test_service_that_never_builds_is_an_error(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, first, log = repo
+    monkeypatch.setattr(site.time, "sleep", lambda seconds: None)
+    monkeypatch.setenv("STUB_BUILD_RC", "1")
+    with pytest.raises(site.SiteImageError, match="кодом 1"):
+        site.build(root, first, ROBOT_TAG, "127.0.0.1:5000", "lyrical", site.BASE_KEEP)
+    assert len(_entries(log)) == 1 + len(site.SERVICE_PAUSES_S)
+    assert _git(root, "worktree", "list").count("\n") == 0
+
+
 # ── workflow ──────────────────────────────────────────────────────────────────────────────────
 
 

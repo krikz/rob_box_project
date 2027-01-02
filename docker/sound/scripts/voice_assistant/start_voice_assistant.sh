@@ -146,7 +146,10 @@ if command -v sclang > /dev/null 2>&1; then
             --critical-synth marchstrings \
             --critical-synth strangerpulsepad \
             --critical-synth strangerarp \
-            --critical-synth strangerbrass || MUSIC_STACK_RC=$?
+            --critical-synth strangerbrass \
+            --critical-synth balalaika \
+            --critical-synth gusli \
+            --critical-synth bayan || MUSIC_STACK_RC=$?
         if [ "${MUSIC_STACK_RC}" -eq 0 ]; then
             echo "✓ Music stack validation passed"
         else

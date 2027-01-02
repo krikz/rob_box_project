@@ -13,6 +13,7 @@ import ast
 import asyncio
 import inspect
 import unittest
+import unittest.mock
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -24,6 +25,7 @@ if not hasattr(telegram, "__version__"):  # в процессе подделка
 from telegram import Update  # noqa: E402
 
 import rob_box_telegram.auth as auth_module  # noqa: E402
+import rob_box_telegram.inbox as inbox  # noqa: E402
 from rob_box_telegram.handlers import messages  # noqa: E402
 from rob_box_telegram.update_routing import register_handlers  # noqa: E402
 
@@ -68,6 +70,10 @@ UNKNOWN_COMMAND = _command("/repl", " p1 >> pluck([0, 2])")
 GROUP = {"id": -100500, "type": "supergroup", "title": "мастерская"}
 PHOTO = {"photo": [{"file_id": "f", "file_unique_id": "u", "width": 1, "height": 1}], "caption": "Клод, глянь фото"}
 VOICE = {"voice": {"file_id": "v", "file_unique_id": "w", "duration": 1}}
+_CLIP = {"file_id": "c", "file_unique_id": "d", "width": 480, "height": 852, "duration": 89}
+VIDEO = {"video": _CLIP, "caption": "Клод, проверь подпись тестового видео"}
+VIDEO_NOTE = {"video_note": {"file_id": "n", "file_unique_id": "m", "length": 240, "duration": 5}}
+GIF = {"animation": _CLIP, "document": {"file_id": "c", "file_unique_id": "d"}}
 
 
 class _App:
@@ -127,6 +133,12 @@ class TestUpdateRouting(unittest.TestCase):
         self.assertEqual(self.app.routed_to(_update("message", **PHOTO))[0], "attachment")
         self.assertEqual(self.app.routed_to(_update("message", **VOICE))[0], "voice")
 
+    def test_video_is_not_lost(self) -> None:
+        """28.12.2026: ролик владельца с просьбой в подписи не взял ни один обработчик - ни ответа, ни строки."""
+        for media in (VIDEO, VIDEO_NOTE, GIF):
+            self.assertEqual(self.app.routed_to(_update("message", **media))[0], "attachment", media)
+        self.assertEqual(self.app.routed_to(_update("edited_message", **VIDEO))[0], "edited")
+
     def test_edited_text_goes_to_the_edit_handler_not_to_the_text_handler(self) -> None:
         """Робот, 12.12.2026 22:32Z: правка текста пришла в ``text_message_handler`` и уронила его."""
         self.assertEqual(self.app.routed_to(_update("edited_message", text="Клод привет, и ещё"))[0], "edited")
@@ -184,6 +196,83 @@ class _HandlerCase(unittest.TestCase):
 
     def _logged(self) -> list:
         return [call.args[0] for call in self.node.get_logger.return_value.info.call_args_list]
+
+
+class TestAttachmentHandler(_HandlerCase):
+    """Видео владельца: файл в контейнер, строка координатору с подписью, знак владельцу."""
+
+    def test_owner_video_reaches_the_coordinator_and_the_owner_sees_it_arrived(self) -> None:
+        stash = AsyncMock(return_value="/tmp/tg_inbox/1_10.mp4")
+        react = AsyncMock()
+        with unittest.mock.patch.object(messages, "stash_attachment", stash), \
+                unittest.mock.patch.object(messages, "_react", react):
+            asyncio.run(messages.attachment_message_handler(_update("message", **VIDEO), self.context))
+        self.assertEqual(
+            self._logged(),
+            ["📨 [tg-in] chat_id=42 coordinator=true file=/tmp/tg_inbox/1_10.mp4 "
+             "text=Клод, проверь подпись тестового видео"],
+        )
+        react.assert_awaited_once()
+
+    def _big(self, path):
+        """Видео на 299 МБ, когда числа приложения есть; ``path`` - чем кончилось скачивание."""
+        tasks, self.context.application.create_task = [], lambda task: tasks.append(task)
+        update = _update("message", video={**_CLIP, "file_size": 299_381_699}, caption="Клод, видео")
+        with unittest.mock.patch.object(messages.big_files, "wanted", return_value=True), \
+                unittest.mock.patch.object(messages.big_files, "stash", AsyncMock(return_value=path)), \
+                unittest.mock.patch.object(messages, "_react", AsyncMock()) as react:
+            asyncio.run(messages.attachment_message_handler(update, self.context))
+            react.assert_not_awaited()  # пока не сохранено - и знака нет
+            asyncio.run(tasks[0])
+        return react, [call.kwargs["text"] for call in update.get_bot().send_message.await_args_list]
+
+    def test_big_video_comes_in_the_background_and_is_told_twice(self) -> None:
+        react, said = self._big("/tmp/tg_inbox/1_10.mp4")
+        self.assertEqual(self._logged(), [
+            "📨 [tg-in] chat_id=42 coordinator=true text=Клод, видео",
+            "📨 [tg-in] chat_id=42 coordinator=true file=/tmp/tg_inbox/1_10.mp4 text=Клод, видео",
+        ])
+        react.assert_awaited_once()
+        self.assertEqual(len(said), 1)
+        self.assertIn("299 МБ", said[0])
+
+    def test_big_video_that_broke_off_is_asked_for_again(self) -> None:
+        react, said = self._big("")
+        self.assertEqual(len(self._logged()), 1)
+        react.assert_not_awaited()
+        self.assertIn("ещё раз", said[-1])
+        self.assertNotIn("20 МБ", said[-1])
+
+    def _failed(self, owners, **clip):
+        update = _update("message", video={**_CLIP, **clip}, caption="Клод, видео")
+        self.context.bot.get_file = AsyncMock(side_effect=TimeoutError("не для журнала"))
+        with unittest.mock.patch.object(inbox, "SAVE_ATTACHMENTS_FOR", owners), \
+                unittest.mock.patch.object(messages, "_react", AsyncMock()) as react:
+            asyncio.run(messages.attachment_message_handler(update, self.context))
+        self.assertEqual(self._logged(), ["📨 [tg-in] chat_id=42 coordinator=true text=Клод, видео"])
+        react.assert_not_awaited()
+        return update.get_bot().send_message
+
+    def test_too_large_gets_a_size_explanation_but_no_download(self) -> None:
+        reply = self._failed({OWNER_CHAT}, file_size=inbox.MAX_FILE_BYTES + 1)
+        self.context.bot.get_file.assert_not_awaited()
+        reply.assert_awaited_once()
+        self.assertIn("20 МБ", reply.await_args.kwargs["text"])
+
+    def test_unknown_size_and_network_error_do_not_blame_size(self) -> None:
+        with self.assertLogs(inbox.__name__, level="WARNING") as logs:
+            reply = self._failed({OWNER_CHAT})
+        self.context.bot.get_file.assert_awaited_once_with("c")
+        reply.assert_awaited_once()
+        reason = reply.await_args.kwargs["text"]
+        self.assertIn("Не удалось", reason)
+        self.assertNotIn("20 МБ", reason)
+        self.assertNotIn("не для журнала", reason + str(logs.output))
+
+    def test_authorized_non_owner_gets_neither_success_nor_retry(self) -> None:
+        reply = self._failed(set())
+        self.context.bot.get_file.assert_not_awaited()
+        reply.assert_not_awaited()
 
 
 class TestEditedMessageHandler(_HandlerCase):

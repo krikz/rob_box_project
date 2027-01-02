@@ -17,11 +17,13 @@ from __future__ import annotations
 
 import asyncio
 import time
+import types
 
 import pytest
 
 from rob_box_voice.core.utterance_id import compute_utterance_id
-from rob_box_voice.core.utterance_speaker import UtteranceSpeakerRegistry
+from rob_box_dialog.session import Session, SpeakerRef
+from rob_box_voice.core.utterance_speaker import UtteranceSpeakerRegistry, settle_speaker
 
 
 def _run(coro):
@@ -145,3 +147,70 @@ class TestUtteranceSpeakerRegistryHousekeeping:
         # implementation detail, acceptable here since it is the whole
         # point of the eviction test.
         assert len(registry._results) <= 64  # noqa: SLF001
+
+
+BORIS = SpeakerRef(person_ref="p-boris", name="Борис", name_state="confirmed")
+
+
+def _voice_of(name):
+    return {"is_known": True, "speaker_id": f"p-{name}", "name": name, "confidence": 0.92}
+
+
+class TestWhoseTurn:
+    """n758 (марафон 01.01.2027): голос узнал Сашу на 60 мс позже текста, и ход достался Борису с прошлой фразы."""
+
+    @staticmethod
+    def _settled(registry, uid, wait_s=0.6, later=()):
+        """Собеседник сессии после начала хода фразы ``uid``, строки журнала и сколько ждали."""
+        session, lines = Session("personality"), []
+        session.set_speaker(BORIS)
+
+        async def scenario():
+            for delay, *result in later:
+                asyncio.get_running_loop().call_later(delay, registry.submit, *result)
+            began = time.monotonic()
+            await settle_speaker(registry, session, uid, types.SimpleNamespace(info=lines.append), wait_s)
+            return time.monotonic() - began
+
+        waited = _run(scenario())
+        return session.snapshot.speaker, lines, waited
+
+    def test_text_that_came_first_waits_for_its_own_voice(self):
+        registry = UtteranceSpeakerRegistry(poll_interval_sec=0.005)
+        registry.submit("utt-1", _voice_of("Борис"))
+        speaker, lines, waited = self._settled(registry, "utt-2", later=[(0.06, "utt-2", _voice_of("Саша"))])
+        assert (speaker.name, speaker.person_ref) == ("Саша", "p-Саша")
+        assert 0.03 < waited < 0.5 and "обогнал" in lines[0]
+
+    def test_voice_that_came_first_costs_nothing(self):
+        registry = UtteranceSpeakerRegistry()
+        registry.submit("utt-2", _voice_of("Саша"))
+        speaker, lines, waited = self._settled(registry, "utt-2")
+        assert speaker.name == "Саша" and waited < 0.05 and not lines
+
+    def test_who_spoke_later_does_not_take_the_turn(self):
+        """Ход ждал конца прошлого, а тем временем сказал слово другой: собеседник хода - всё равно автор его фразы."""
+        registry = UtteranceSpeakerRegistry()
+        registry.submit("utt-2", _voice_of("Саша"))
+        registry.submit("utt-3", _voice_of("Борис"))
+        assert self._settled(registry, "utt-2")[0].name == "Саша"
+
+    def test_voice_that_never_comes_leaves_the_one_who_was(self):
+        registry = UtteranceSpeakerRegistry(poll_interval_sec=0.005)
+        registry.submit("utt-1", _voice_of("Борис"))
+        speaker, lines, waited = self._settled(registry, "utt-2", wait_s=0.05)
+        assert speaker == BORIS and waited < 0.3 and "собеседник прежний" in lines[0]
+
+    def test_short_phrase_does_not_forget_who_is_speaking(self):
+        registry = UtteranceSpeakerRegistry()
+        registry.submit("utt-2", {"is_known": False, "inconclusive": True})
+        assert self._settled(registry, "utt-2")[0] == BORIS
+
+    @pytest.mark.parametrize("uid, answered", [("", True), ("utt-2", False)])
+    def test_nothing_to_wait_for(self, uid, answered):
+        """Подхват бэклога номера фразы не имеет; биометрии нет вовсе - ход не медлит."""
+        registry = UtteranceSpeakerRegistry()
+        if answered:
+            registry.submit("utt-1", _voice_of("Борис"))
+        speaker, lines, waited = self._settled(registry, uid)
+        assert speaker == BORIS and waited < 0.05 and not lines

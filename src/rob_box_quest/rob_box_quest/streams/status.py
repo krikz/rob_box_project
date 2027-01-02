@@ -68,7 +68,7 @@ class StatusAggregator:
         self.mode = str(mode)
 
     def set_supervisor_service(self, state: str) -> None:
-        """Видимость службы руля и режимов, как её сосчитал ``ServiceWatch`` (#5817)."""
+        """Видимость службы руля, как её сосчитал ``ServiceWatch`` (#5817)."""
         self.supervisor_service = str(state)
 
     def set_dock_service(self, state: str) -> None:

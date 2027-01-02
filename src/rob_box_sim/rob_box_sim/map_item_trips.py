@@ -142,14 +142,18 @@ def travel(ticks: Iterator[Tick], errand: Errand, go: Callable[..., Any], box: B
     )
 
 
-def the_tool(node: Any, folder: Path) -> Any:
-    """``go_to_map_item`` над узлом ``node`` - собран, как в ``mcp_server``; точки кабинетов - в базе в ``folder``."""
+def tools_of_robot() -> None:
+    """Пакет тулов робота без его ``__init__``: тот тянет за собой музыку, голос и сеть, а в образе сима их нет."""
     import rob_box_mcp_tools
 
-    # Пакет тулов тянет за собой музыку, голос и сеть: в образе сима их нет, а поездке они не нужны.
     tools = types.ModuleType("rob_box_mcp_tools.tools")
     tools.__path__ = [str(Path(rob_box_mcp_tools.__file__).parent / "tools")]
     sys.modules.setdefault(tools.__name__, tools)
+
+
+def the_tool(node: Any, folder: Path) -> Any:
+    """``go_to_map_item`` над узлом ``node`` - собран, как в ``mcp_server``; точки кабинетов - в базе в ``folder``."""
+    tools_of_robot()
     from rob_box_mcp_tools.map_layer_source import MapLayerSource
     from rob_box_mcp_tools.map_pose import MapPoseSource, OnDemandTf
     from rob_box_mcp_tools.tools.map_item_trip import GoToMapItemTool

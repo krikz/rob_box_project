@@ -245,12 +245,16 @@ def _bbox_of(det: Dict[str, Any]) -> Tuple[float, float, float, float]:
 
 
 def _in_sight(detections: Optional[List[Dict[str, Any]]], image: Any, margin: float,
-              limits: Limits) -> Tuple[Optional[List[Dict[str, Any]]], int]:
+              limits: Limits, sure: Optional[float] = None) -> Tuple[Optional[List[Dict[str, Any]]], int]:
     """Детекции, где лицо можно разглядеть, и сколько убрано. Снимок чёрный целиком (``face_quality.unlit``) - лица там
-    нет: ни события, ни трека, ни Встречи (#3780)."""
+    нет: ни события, ни трека, ни Встречи (#3780). Кроме тех, в ком детектор уверен не меньше ``sure``."""
     if not detections or image is None:
         return detections, 0
-    seen = [det for det in detections if not unlit(crop_face(image, _bbox_of(det), margin=margin), limits)]
+    seen = [
+        det for det in detections
+        if (sure is not None and float(det.get('confidence', 0.0)) >= sure)
+        or not unlit(crop_face(image, _bbox_of(det), margin=margin), limits)
+    ]
     black = len(detections) - len(seen)
     return (seen if black else detections), black
 
@@ -281,6 +285,8 @@ class FaceRecognizer:
             (см. ``DEFAULT_MIN_SHARPNESS``).
         min_detail: «деталь» входа сети, при которой кроп, отбитый резкостью, всё-таки годный
             (см. ``DEFAULT_MIN_DETAIL``); 0 — второго взгляда нет.
+        sure_face: с какой уверенности детектора лицо на чёрном месте кадра - всё-таки лицо
+            (``night_sight.SURE_FACE``); ``None`` — чёрному месту не верим вовсе.
         voice_merge_window_sec: окно слияния с голосом (ADR-0123 §6).
         voice_merge_min_frames / voice_merge_min_mouth_spread / voice_merge_confirmations: доказательство
             «говорит это лицо» (issue #4357, :mod:`face_voice_binding`).
@@ -308,6 +314,7 @@ class FaceRecognizer:
         max_top_clip_frac: float = DEFAULT_MAX_TOP_CLIP_FRAC,
         min_sharpness: float = DEFAULT_MIN_SHARPNESS,
         min_detail: float = DEFAULT_MIN_DETAIL,
+        sure_face: Optional[float] = None,
         voice_merge_window_sec: float = DEFAULT_VOICE_MERGE_WINDOW_SEC,
         voice_merge_min_frames: int = fvb.DEFAULT_MIN_FRAMES,
         voice_merge_min_mouth_spread: float = fvb.DEFAULT_MIN_MOUTH_SPREAD,
@@ -329,6 +336,7 @@ class FaceRecognizer:
             sharpness=float(min_sharpness),
             detail=float(min_detail),
         )
+        self._sure_face = sure_face
         self._min_crop_coverage = float(min_crop_coverage)
         self._max_top_clip_frac = float(max_top_clip_frac)
         self._voice_merge_window_sec = float(voice_merge_window_sec)
@@ -436,7 +444,7 @@ class FaceRecognizer:
             заполнены там, где узнавание получилось.
         """
         ts = time.monotonic() if now is None else float(now)
-        detections, black = _in_sight(detections, image, self._crop_margin, self._limits)
+        detections, black = _in_sight(detections, image, self._crop_margin, self._limits, self._sure_face)
         self._reject_crop('unlit', black)
         remarks, self._last_camera = remark_events(self._namer, detections, self._last_camera)
 

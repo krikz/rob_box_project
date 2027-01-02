@@ -54,7 +54,15 @@ LEFT_M = 1.0
 CUE_S = 150.0
 CUE_PAUSE_S = 4.0
 HOME_S = 150.0
+#: Сцена начинается, когда робот молчит столько, с, - но не дольше QUIET_LIMIT_S. 27.12 «Доехал: столовая…», итог
+#: прошлой сцены, пришёлся на начало следующей, и стенд принял его за знак к своей реплике.
+QUIET_S = 6
+QUIET_LIMIT_S = 40.0
 POLL_S = 1.0
+#: Сколько раз заходить на плату, если связь оборвалась, и пауза между заходами, с. 28.12.2026 через площадку зависал
+#: примерно один заход из двенадцати, а сцена заходит десятки раз: два прогона из трёх кончились на этом.
+SSH_TRIES = 4
+SSH_PAUSE_S = 3.0
 #: Номер процесса, который читает позу модели в контейнере Gazebo.
 FOLLOWER_PID = "/tmp/hil_talk.pid"
 #: Настройка хозяина, которую меняет сцена «с подтверждением»: стенд работает на памяти робота, а не на своей.
@@ -275,16 +283,27 @@ class Stand:
         self._follower: Optional[subprocess.Popen] = None
 
     def _ssh(self, host: str, script: str, timeout_s: float) -> str:
-        done = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, "bash -s"],
-            input=script.encode("utf-8"),
-            capture_output=True,
-            timeout=timeout_s,
-            check=False,
-        )
-        if done.returncode == 255:
-            raise RuntimeError(f"{host} не отвечает по ssh")
-        return done.stdout.decode("utf-8", "replace")
+        """Сценарий на плате. Связь оборвалась раньше первой строки ответа - сценарий не начинался, заходим ещё раз.
+        Поэтому :meth:`say` первым делом печатает время: дошедшую фразу второй раз не скажем."""
+        for left in reversed(range(SSH_TRIES)):
+            try:
+                done = subprocess.run(
+                    ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, "bash -s"],
+                    input=script.encode("utf-8"),
+                    capture_output=True,
+                    timeout=timeout_s,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired as late:
+                broken, answer = True, late.stdout or b""
+            else:
+                broken, answer = done.returncode == 255, done.stdout
+            if not broken:
+                return answer.decode("utf-8", "replace")
+            if answer or not left:
+                break
+            time.sleep(SSH_PAUSE_S)
+        raise RuntimeError(f"{host} не отвечает по ssh")
 
     def follow(self) -> None:
         """Поза модели - в ``track``, раз в полсекунды, пока идёт прогон."""
@@ -344,6 +363,11 @@ ros2 topic pub --once /voice/stt/utterance rob_box_dialog_msgs/msg/Utterance \\
             raise RuntimeError("фраза до робота не дошла: у /voice/stt/utterance нет подписчика")
         return float(answer[0]), time.time()
 
+    def busy(self, seconds: int) -> bool:
+        """Говорил ли робот или кончал тул за последние секунды - по часам платы."""
+        script = f"docker logs voice-assistant --since {seconds}s 2>&1 | grep -acE '{JOURNAL_GREP}'\n"
+        return self._ssh(self._sound, script, 40.0).strip() not in ("", "0")
+
     def events(self, since: float) -> List[Event]:
         moment = datetime.fromtimestamp(since, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         script = f"docker logs voice-assistant --timestamps --since {moment} 2>&1 | grep -aE '{JOURNAL_GREP}'\n"
@@ -373,6 +397,7 @@ def play(stand: Stand, scene: Scene) -> List[Check]:
         stand.say("Робот, поезжай в холл")
         if not wait_for(lambda: at_rest(stand.track, HALL, ARRIVED_M), HOME_S):
             return [Check("начало сцены в холле", False, "робот в холл не вернулся")]
+    wait_for(lambda: not stand.busy(QUIET_S), QUIET_LIMIT_S)
     began, checks, board_at = time.time(), [], 0.0
     for step in scene.steps:
         if isinstance(step.after, str):
@@ -398,6 +423,15 @@ def play(stand: Stand, scene: Scene) -> List[Check]:
     return checks + judge_end(scene, [place for place in stand.track if place.at >= began])
 
 
+def total(rows: Sequence[str], failed: int, broken: str) -> str:
+    """Последняя строка вердикта. Оборванный прогон на успех не похож: 28.12.2026 связь пропала до первой проверки, а в
+    ``verdict.txt`` стояло «Итог: FAIL — 0»."""
+    passed = len(rows) - failed
+    if broken or not rows:
+        return f"Прогон оборван, вердикта нет: {broken or 'ни одной проверки'} (до обрыва PASS {passed}, FAIL {failed})"
+    return f"Итог: FAIL — {failed}, PASS — {passed}"
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--scene", action="append", choices=[scene.name for scene in SCENES], help="только эти сцены")
@@ -413,7 +447,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     arguments.out.mkdir(parents=True, exist_ok=True)
     rows: List[str] = []
-    failed, mode = 0, stand.owner_mode()
+    failed, broken, mode = 0, "", stand.owner_mode()
     stand.follow()
     try:
         if not wait_for(lambda: bool(stand.track), 30.0):
@@ -429,8 +463,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     )
                     print(rows[-1], flush=True)
     except (RuntimeError, subprocess.TimeoutExpired) as error:
-        print(f"стенд: {error}", file=sys.stderr)
-        return 2
+        broken = str(error)
     finally:
         stand.give_back(mode)
         stand.close()
@@ -438,8 +471,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "t,x,y\n" + "".join(f"{place.at:.1f},{place.x:.3f},{place.y:.3f}\n" for place in stand.track),
             encoding="utf-8",
         )
-        (arguments.out / "verdict.txt").write_text("\n".join([*rows, f"Итог: FAIL — {failed}", ""]), encoding="utf-8")
-    print(f"Итог: FAIL — {failed}")
+        verdict = "\n".join([*rows, total(rows, failed, broken), ""])
+        (arguments.out / "verdict.txt").write_text(verdict, encoding="utf-8")
+    print(total(rows, failed, broken), file=sys.stderr if broken else sys.stdout)
+    if broken or not rows:
+        return 2
     return 1 if failed else 0
 
 

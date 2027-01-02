@@ -23,7 +23,7 @@ from rob_box_dialog.speaker_adapter import FaceSightings
 from rob_box_dialog.startup import NodeReport, Readiness, ReadinessWatch, assess, llm_usable, pick_startup_phrase
 from rob_box_dialog.status_feed import StatusFeed, describe_chain, describe_wake
 
-from . import quiet_start
+from . import meet_feed, quiet_start
 from .greeting_window import open_window
 
 _AGENT = kn.AGENTS[0]
@@ -99,11 +99,12 @@ def on_vision_event(node: Any, msg: Any) -> Optional[str]:
     кличку не скажет (ADR-0164 §4.1). ``person_id`` — чтобы назвавшийся потом не стал в журнале вторым человеком.
     Колбэк горячий (~5 событий в секунду на человека): приветствие только по маркеру. Ошибка не роняет колбэк."""
     camera = str(getattr(msg, "source_camera", "") or "")
-    if camera not in ("stub", "unknown"):
-        node._faces.note_event(msg, time.time())
     marker = parse_meeting_marker(event_type=getattr(msg, "event_type", "") or "",
                                   attributes_json=getattr(msg, "attributes_json", "") or "",
                                   source_camera=camera)
+    if camera not in ("stub", "unknown"):
+        node._faces.note_event(msg, time.time())
+        meet_feed.on_event(node._meets, msg, marker)  # «когда придёт Маша, передай ей…» (ADR-0182)
     if marker is None:
         remark = parse_look_remark(getattr(msg, "event_type", "") or "", getattr(msg, "attributes_json", "") or "",
                                    source_camera=camera)

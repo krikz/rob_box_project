@@ -32,6 +32,7 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy, DurabilityPolicy
 from std_msgs.msg import String
 from rob_box_dialog import knowledge as _dialog_kn
+from rob_box_core.battery import on_charger
 from rob_box_core.e2e_mode import E2EModeFollower
 from rob_box_core.tools_db import TOOLS_E2E_DB_DEFAULT, tools_db_path, waypoint_db_path
 import json
@@ -43,6 +44,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from rob_box_music import knowledge as music_kn
 from rob_box_music.diversity import MusicHistory
+from rob_box_nav_common import heard_status
 
 from rob_box_dialog_host.music_player_state import (
     MUSIC_CODE_TOPIC,
@@ -71,9 +73,16 @@ from .registry import MCPToolRegistry
 from .topic_publish import execute_as
 from .tools import (
     ApproachPersonTool,
+    CameraPhotoTool,
     FindPersonTool,
     ObserveTool,
+    PatrolTool,
     ReadTextTool,
+    FindSoundTool,
+    GoWherePointedTool,
+    LookWherePointedTool,
+    HearAroundTool,
+    CountSquatsTool,
     FollowObjectTool,
     FaceGroupTool,
     GoToMapItemTool,
@@ -95,6 +104,7 @@ from .tools import (
     SetSpeedTool,
     GetRobotStatusTool,
     GetCurrentTimeTool,
+    PowerOffTool,
     GetPerceptionContextTool,
     GetBatteryLevelTool,
     StartMappingTool,
@@ -104,6 +114,7 @@ from .tools import (
     LoadMapTool,
     ListMapsTool,
     DeleteMapTool,
+    MapGraph,
     PlayAnimationTool,
     PlaySoundTool,
     GetSoundInfoTool,
@@ -117,6 +128,7 @@ from .tools import (
     SetTtsProviderTool,
     ListTtsVoicesTool,
     MemorySaveTool,
+    MemoryForgetTool,
     MemorySearchTool,
     MemoryContextTool,
     RtttlLibrary,
@@ -134,6 +146,7 @@ from .tools import (
     ContainerStatusTool,
     ReadLogsTool,
     Ros2NodeStatusTool,
+    LaterTool,
     PersonalityTaskTool,
     SayAloudTool,
     SayTool,
@@ -165,6 +178,10 @@ except ImportError as _exc:  # noqa: BLE001
     _GEN_LIBRARY_IMPORT_ERROR = str(_exc)
 from .mcp_auth import RequestAuthenticator
 from .slice_authority import ToolSliceAuthority, load_default_authority
+from .ear_feed import EarFeed
+from .voice_turn import VoiceTurn
+from .thing_memory import ThingMemory
+from .things_store import ThingsStore
 from .waypoint_store import WaypointStore
 from .waypoint_adapter import WaypointAdapter
 from . import hil_pace, motion_calls, telemetry_feed, waypoints_topic
@@ -395,6 +412,30 @@ def _stage_backing(request: RequestMusicTool, mood: str) -> Dict[str, Any]:
     return request._stage_club("", mood)  # noqa: SLF001
 
 
+def _attach_later(node: Any) -> Any:
+    """ADR-0182 - ``later``: таймер, напоминание, «через пять минут поезжай в столовую», «когда придёт Маша, передай ей…». Раз в
+    секунду тул смотрит, чей срок подошёл, и отдаёт дело диалогу; кто пришёл и что прозвучало, говорит ему диалог. На проводе ли робот -
+    по напряжению тула батареи, играет ли музыка - по деке плеера; батарея молчит или деки нет - ``None``, не известно."""
+
+    def charging() -> Optional[bool]:
+        volts = node.battery_tool.volts
+        return None if volts is None else on_charger(volts)
+
+    def playing() -> Optional[bool]:
+        owner = getattr(node, "_player_owner", None)
+        return None if owner is None else owner.is_playing()
+
+    def hears() -> bool:
+        return node.count_publishers(heard_status.TOPIC) > 0  # ухо включено (EAR_ENABLED) - у темы есть издатель
+
+    path = str(node.get_parameter("later_file").value or "")
+    later = LaterTool(node, path, charging=charging, playing=playing, hears=hears)
+    node.registry.register(later)
+    node.create_timer(later.tick_s, later.tick)
+    later.listen()
+    return later
+
+
 def _attach_player_owner(node: Any, runtime: Any) -> Optional[PlayerOwner]:
     """ADR-0149 §9, PR-4b — владелец плеера v2 (с PR-13b — единственный музыкальный путь).
 
@@ -592,6 +633,8 @@ class MCPServer(Node):
         # кастом марафона ("Саша"/"Борис"). Режим — не свой параметр, а
         # владельца /speaker_id_node (#3904, см. E2EModeFollower ниже).
         self.declare_parameter("e2e_db_path", TOOLS_E2E_DB_DEFAULT)
+        # ADR-0182: список дел на потом - файл, чтобы пережить перезапуск; "" - только в памяти.
+        self.declare_parameter("later_file", "")
 
         # Реестр инструментов
         self.registry = MCPToolRegistry()
@@ -646,6 +689,7 @@ class MCPServer(Node):
 
         # Регистрация инструментов
         self._register_tools()
+        self._later = _attach_later(self)
 
         # QoS RELIABLE для гарантированной доставки результатов через Zenoh
         # BEST_EFFORT терял сообщения в сетевом окружении!
@@ -699,8 +743,10 @@ class MCPServer(Node):
         # проверки любой пир исполняет инструменты в обход LLM и
         # confirmation gate. См. mcp_auth.py.
         self.authenticator = RequestAuthenticator.from_env(logger=self.get_logger())
-        # Скрипт (harness) не снимает чужую поездку: разбор записи шлема 18.12.2026, motion_owner.py.
-        self.motion_owner = motion_owner.MotionOwner(motion_owner.nav_goal_tools(self.registry))
+        # Скрипт (harness) не снимает чужую поездку: разбор записи шлема 18.12.2026, motion_owner.py. Из чата с провода зарядки не едем.
+        self.motion_owner = motion_owner.MotionOwner(
+            motion_owner.nav_goal_tools(self.registry), on_cable=lambda: on_charger(self.battery_tool.volts)
+        )
 
         # Issue #1998 §6.2 — sender → slice → tool allowlist (ADR-0052).
         # Стоит после auth (HMAC подпись) и до FSM-гарда картографирования:
@@ -860,31 +906,56 @@ class MCPServer(Node):
         self.registry.register(NavigateToWaypointTool(self, self.waypoint_store))
         self.registry.register(NavigateToCoordinatesTool(self))
         self.registry.register(MoveDirectionTool(self, self.map_pose_source))
-        self.registry.register(StopNavigationTool(self))
+        stop_navigation = StopNavigationTool(self)
+        self.registry.register(stop_navigation)
         self.registry.register(ListWaypointsTool(self, self.waypoint_store, self.map_pose_source))
-        self.registry.register(
-            SaveWaypointTool(self, self.waypoint_store, self.map_pose_source, self.mapping_state)
-        )
+        map_graph = MapGraph(self)  # узлы карты rtabmap: точка, названная посреди съёмки, встаёт на место вместе с ними
+        self.registry.register(SaveWaypointTool(self, self.waypoint_store, self.map_pose_source, map_graph))
         self.registry.register(DeleteWaypointTool(self, self.waypoint_store))
         self.registry.register(ClearWaypointsTool(self, self.waypoint_store))
         self.registry.register(GetCurrentPoseTool(self, self.map_pose_source))
         # #6035: подъехать к человеку в кадре; поза - тот же сеанс TF, что у «где ты». Ядро знает тул с 0.7.102
-        self.registry.register(ApproachPersonTool(self, self.map_pose_source, waypoint_store=self.waypoint_store))
+        ear = EarFeed(self)
+        self.registry.register(ApproachPersonTool(self, self.map_pose_source, waypoint_store=self.waypoint_store,
+                                                  raised=lambda: self._later.look.place(),  # кто звал рукой (#7602)
+                                                  to_voice=VoiceTurn(self, ear.caller)))  # ...и голосом, из-за спины (#7608)
         # «найди Максима»: кадр, затем места из журнала встреч (#6146) и подъезд; ядро знает тул с 0.7.130
         self.registry.register(FindPersonTool(self, self.map_pose_source, waypoint_store=self.waypoint_store))
         # #6158: «понаблюдай» - вопрос по серии кадров (узел observe_node на Vision); ядро знает тул с 0.7.133
         self.registry.register(ObserveTool(self))
         # «что тут написано?» - надписи перед роботом, тот же узел на Vision (#7302); ядро знает тул с 0.7.295
         self.registry.register(ReadTextTool(self))
+        # «что ты слышишь?», «откуда звук?» - ухо робота (#7608); ядро знает тул с 0.7.394
+        self.registry.register(HearAroundTool(self, ear))
+        # «найди, где пищит»: прислушался, отъехал, прислушался ещё, подъехал; ядро знает тул с 0.7.395
+        self.registry.register(
+            FindSoundTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source, ear)
+        )
+        # «посчитай приседания»: тренер по позе из камеры (#7602); ядро знает тул с 0.7.396
+        self.registry.register(CountSquatsTool(self, _speech_teller(self)))
+        # «обойди дом, проверь окна и свет»: точки карты по кругу, глазами того же узла; ядро знает тул с 0.7.380
+        things = ThingsStore()  # что где лежит: пишет обход, отвечает map_items (#7610)
+        self.registry.register(PatrolTool(self, self.waypoint_store, self.map_pose_source, _chat_post(self), things))
         # #6036: ехать за человеком, пока не скажут «стой» или он не пропадёт; ядро знает тул с 0.7.105
         self.registry.register(FollowPersonTool(self, self.map_pose_source))
         # #6074: ехать за предметом (мяч, мишка, собака…); ядро знает тул с 0.7.114
         self.registry.register(FollowObjectTool(self, self.map_pose_source))
         # #6270: повернуться к людям рядом (гид); ядро знает тул с 0.7.169
         self.registry.register(FaceGroupTool(self, self.map_pose_source))
+        # «поезжай туда» - и рука (#7602): предмет, точка или место на полу, на которые показали; ядро знает тул с 0.7.401
+        self.registry.register(
+            GoWherePointedTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source, _speech_teller(self))
+        )
+        # «посмотри туда», «что это вон там?»: та же рука, но поворот на месте; ядро знает тул с 0.7.405
+        self.registry.register(
+            LookWherePointedTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source, _speech_teller(self))
+        )
         # #4369: предметы карты - что где стоит, подъехать, назвать словом человека, прислать снимок в чат;
         # ядро знает эти тулы с 0.7.244, снимок - с 0.7.255
-        self.registry.register(MapItemsTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source))
+        remembered = ThingMemory(things, _chat_post(self), self.get_logger().warning)  # и где вещь попалась на обходе
+        self.registry.register(
+            MapItemsTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source, remembered)
+        )
         self.registry.register(
             GoToMapItemTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source)
         )
@@ -892,17 +963,24 @@ class MCPServer(Node):
             RenameMapItemTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source)
         )
         self.registry.register(
-            MapItemPhotoTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source)
+            MapItemPhotoTool(self, self.waypoint_store, self.map_pose_source, self.map_layer_source, remembered)
         )
 
         # System tools
         self.registry.register(SetVolumeTool(self))
         self.registry.register(SetPitchTool(self))
         self.registry.register(SetSpeedTool(self))
-        self.registry.register(GetRobotStatusTool(self))
+        self.robot_status_tool = GetRobotStatusTool(self)
+        self.registry.register(self.robot_status_tool)
         self.registry.register(GetCurrentTimeTool(self))
+        # «робот, выключайся»: встать, попрощаться, погасить платы (агент здоровья); ядро знает тул с 0.7.336
+        self.registry.register(PowerOffTool(self, stop=lambda: stop_navigation.execute()))
 
         # Perception tools
+        # «пришли фото», «сфотографируй нас»: живой снимок с камеры - в чат или хозяину; ядро знает тул с 0.7.345
+        self.registry.register(
+            CameraPhotoTool(self, say=_speech_teller(self), post=_chat_post(self), pose=self.map_pose_source)
+        )
         self.perception_context_tool = GetPerceptionContextTool(self)
         self.battery_tool = GetBatteryLevelTool(self)
         self.registry.register(self.perception_context_tool)
@@ -911,8 +989,8 @@ class MCPServer(Node):
         # Mapping tools
         self.registry.register(StartMappingTool(self, self.waypoint_store, self.mapping_state))
         self.registry.register(ContinueMappingTool(self))
-        self.registry.register(FinishMappingTool(self, self.waypoint_store, self.mapping_state))
-        self.registry.register(OptimizeMapTool(self))
+        self.registry.register(FinishMappingTool(self, self.waypoint_store, self.mapping_state, map_graph))
+        self.registry.register(OptimizeMapTool(self, self.waypoint_store, map_graph))
         self.registry.register(LoadMapTool(self, self.waypoint_store, self.mapping_state))
         self.registry.register(ListMapsTool(self, self.waypoint_store))
         self.registry.register(DeleteMapTool(self, self.waypoint_store))
@@ -979,6 +1057,7 @@ class MCPServer(Node):
 
         # Memory tools (долгосрочная память + семантический поиск)
         self.registry.register(MemorySaveTool(self))
+        self.registry.register(MemoryForgetTool(self))
         self.registry.register(MemorySearchTool(self))
         self.registry.register(MemoryContextTool(self))
 
@@ -1232,6 +1311,7 @@ class MCPServer(Node):
             )
             return False
 
+        self._later.trial(enabled)  # «каждые десять минут объезжай этаж» из проверок в бою не поедет (ADR-0182)
         # WARNING, не info: смена активной БД памяти обязана быть видна в
         # `docker logs voice-assistant` без фильтров (issue #2750 — то же
         # решение у speaker_id_node._apply_e2e_mode).
@@ -1381,7 +1461,7 @@ class MCPServer(Node):
 
             # Выполнить инструмент
             # автор журнала записи в топики (#4516) - подписанный sender, не слова модели; тул движения от скрипта
-            # при чужой поездке - отказ motion_busy вместо исполнения (motion_owner.py, запись шлема 18.12)
+            # при чужой поездке - отказ motion_busy вместо исполнения (motion_owner.py, запись шлема 18.12), из чата на проводе - on_cable
             result = self.motion_owner.run(
                 sender, tool_name, request_id, request.get(motion_owner.TAKEOVER_FIELD) is True,
                 lambda: execute_as(self.registry, sender, tool_name, parameters), _motion_refusal,
@@ -1431,6 +1511,7 @@ class MCPServer(Node):
             context = project_perception_event(msg)
 
             self.battery_tool.update_battery(context["battery_voltage"])
+            self.robot_status_tool.update_systems(context)
             self.perception_context_tool.update_context(context)
 
         except Exception as e:
@@ -1614,6 +1695,7 @@ def main(args=None):
 
     rclpy.init(args=args)
     node = MCPServer()
+    node._search_web_tool.keep_home_forecast()
 
     # Используем MultiThreadedExecutor для параллельной обработки callbacks
     # Это позволяет получать события владельцев (SpeechEvent /voice/speech/event и др.), пока execute() блокируется

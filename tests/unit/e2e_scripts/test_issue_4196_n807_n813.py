@@ -113,8 +113,9 @@ def test_n813_command_ack_is_not_an_answer_about_music():
     ack = log(tts("a", "Молчу, Саша. Тишина так тишина."))
     verdict = etm.step_verdict(acc, ack)
     assert not verdict["pass"] and verdict["forbidden_said"] == [gen.SILENCE_COMMAND_ACK]
-    honest = log(tts("b", "Сейчас ничего не играет, Саша."))
-    assert etm.step_verdict(acc, honest)["pass"]
+    for answer in ("Сейчас ничего не играет, Саша.", "Нет, сейчас тихо: музыку я выключил."):  # вторая - 31.12, насухо
+        assert etm.step_verdict(acc, log(tts("b", answer)))["pass"], answer
+    assert not etm.step_verdict(acc, log(tts("d", "Выключил музыку.")))["pass"]  # команда вместо ответа
     command_tikho = log(tts("c", "Тихо, Саша. Молчу."))
     assert not etm.step_verdict(acc, command_tikho)["pass"]
 

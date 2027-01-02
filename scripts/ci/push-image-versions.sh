@@ -145,7 +145,8 @@ quit_stale_rebase() {
 }
 
 pull_and_rebase() {
-  local rc=0
+  local rc=0 own
+  own="$(git rev-parse HEAD)"
   remote_branch_exists || rc=$?
   if [[ "$rc" -eq 2 ]]; then
     echo "ℹ️  ${COMPONENT}: ${REMOTE}/${BRANCH} not found on remote — skipping rebase (first push)"
@@ -162,7 +163,7 @@ pull_and_rebase() {
   capture_own_tags
   quit_stale_rebase
 
-  # Сетевой потолок — только на fetch, rebase идёт локально и без него. Раньше потолок стоял на
+  # Сетевой потолок — только на fetch, у rebase его нет. Раньше потолок стоял на
   # `git pull --rebase` целиком. Run 49479951454 (15.12.2026, попытка 1): на занятой сборочной машине fetch шёл
   # около 20 с, rebase в остаток не уложился, и timeout убил git посреди rebase. Каталог rebase-merge остался без
   # REBASE_HEAD, скрипт принял это за конфликт строк и упал в разрешении конфликта.
@@ -189,6 +190,14 @@ pull_and_rebase() {
       return 0
     fi
     echo "❌ ${COMPONENT}: конфликт .image-versions не разрешён, rebase прерван" >&2
+  elif ! git rev-parse -q --verify REBASE_HEAD >/dev/null 2>&1; then
+    # Ни на одном коммите не встал - это не конфликт. Чекаут раннера неполный (partial clone): недостающие файлы rebase
+    # докачивает сам и, если сеть пропала, умирает (прогон 53097542395, 01.01.2027: образы собраны, теги не записаны).
+    # Умереть он может уже на чужом коммите, поэтому свой возвращаем явно: иначе следующая попытка отправила бы пустоту.
+    echo "⚠️  ${COMPONENT}: rebase не начался (сеть?) — возвращаю свой коммит и пробую ещё раз" >&2
+    git rebase --abort >/dev/null 2>&1 || git rebase --quit >/dev/null 2>&1 || true
+    git reset --hard --quiet "$own"
+    return 3
   else
     echo "❌ ${COMPONENT}: git rebase ${REMOTE}/${BRANCH} failed" >&2
   fi

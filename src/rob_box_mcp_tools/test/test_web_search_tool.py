@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import json
+import queue
+import sys
+import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -46,6 +50,23 @@ def test_a_refusal_travels_as_a_rejected_status_for_the_dialog():
     tool, _ = _tool(SearchAnswer(False, refused, "это сбой, а не «ничего не найдено»", "search_unavailable: ddgs: сеть"))
     result = tool.execute("рецепт борща")
     assert not result.success and result.data == refused and result.error == "search_unavailable: ddgs: сеть"
+
+
+def test_the_home_forecast_is_kept_by_a_thread_that_does_not_hold_the_node():
+    """Поток — демон: метод ядра не кончается, а узел останавливать не должен."""
+    seen = queue.Queue()
+    search = SimpleNamespace(keep_home_forecast=lambda: seen.put(threading.current_thread()))
+    SearchWebTool(None, search=search).keep_home_forecast()
+    worker = seen.get(timeout=5)
+    assert worker.daemon and worker is not threading.current_thread()
+
+
+def test_the_core_keeps_the_home_forecast_and_the_server_starts_it():
+    """Поток запускает ``main``, а не узел: тесты узла в сеть не ходят."""
+    assert callable(WebSearch.keep_home_forecast)
+    source = Path(sys.modules[SearchWebTool.__module__].__file__).parents[1] / "mcp_server.py"
+    main = source.read_text(encoding="utf-8").split("\ndef main(", 1)[1]
+    assert main.index("node = MCPServer()") < main.index("node._search_web_tool.keep_home_forecast()")
 
 
 def test_one_search_for_the_node_writes_to_its_log():

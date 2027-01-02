@@ -47,6 +47,14 @@ def robot_voice_of(node: Any, provider: str, default: str, reason: str = "", voi
     return str(chosen or default)
 
 
+def minimax_voice(node: Any, requested: Optional[str]) -> Tuple[str, str]:
+    """Голос реплики у MiniMax: названный в запросе важнее выбранного на узле (#2183), незнакомый - голос по умолчанию
+    (#1219). Второе значение - имя, которого у MiniMax нет, или пусто: молча подменять голос нельзя."""
+    asked = requested or getattr(node, "minimax_voice", None)
+    voice, fell_back = resolve_voice("minimax", asked)
+    return voice, (asked or "") if fell_back else ""
+
+
 def operator_voice_of(node: Any, provider: str) -> str:
     """Голос ТАРС у провайдера ``provider``; не выбран или выбран у другого провайдера - пусто: ТАРС говорит голосом
     робота. Читатели - ``provider_state`` (меню голоса шлема, ``operator_voice``) и реплики ТАРС (:func:`agent_voice`)."""

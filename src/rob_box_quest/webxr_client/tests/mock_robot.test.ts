@@ -51,7 +51,6 @@ describe("MockRobot over the real Connection", () => {
     const errors: string[] = [];
     const supervisorErrors: Array<{ code: string; message: string }> = [];
     const states: string[] = [];
-    let supervisorMode: string | null = null;
     let teleopHolder: string | null | undefined;
     let stateUpdates = 0;
     let welcomeHeldBy: string | null | undefined;
@@ -71,7 +70,6 @@ describe("MockRobot over the real Connection", () => {
         onError: (code) => errors.push(code),
         onSupervisorError: (code, message) => supervisorErrors.push({ code, message }),
         onSupervisorState: (st) => {
-          supervisorMode = st.mode;
           teleopHolder = st.teleopFloor.clientId;
           stateUpdates += 1;
         },
@@ -88,9 +86,6 @@ describe("MockRobot over the real Connection", () => {
       errors,
       supervisorErrors,
       states,
-      get supervisorMode() {
-        return supervisorMode;
-      },
       /** Держатель руля из последнего STATE_UPDATE: `undefined` — состояния ещё не было, `null` — руль свободен. */
       get teleopHolder() {
         return teleopHolder;
@@ -117,8 +112,6 @@ describe("MockRobot over the real Connection", () => {
     expect(sameFloorClient(h.welcome.heldBy ?? null, mine)).toBe(true);
     await until(() => h.teleopHolder !== undefined);
     expect(sameFloorClient(h.teleopHolder ?? null, mine)).toBe(true);
-    await until(() => h.supervisorMode !== null);
-    expect(h.supervisorMode).toBe("avatar_present");
   });
 
   it("desk: release frees the wheel and rejects motion until a fresh acquire", async () => {
@@ -197,17 +190,14 @@ describe("MockRobot over the real Connection", () => {
     expect(h.welcome.heldBy).toBeNull();
     expect(h.teleopHolder).toBeNull();
 
-    // Заявка на руль, отдача руля и смена режима идут службой — узел отказывает сразу, своей причиной.
+    // Заявка на руль и отдача руля идут службой — узел отказывает сразу, своей причиной.
     conn!.send({ cmd: "avatar_acquire_floor", ts_ms: Date.now(), kind: "teleop" });
     conn!.send({ cmd: "avatar_release_floor", ts_ms: Date.now(), kind: "teleop" });
-    conn!.send({ cmd: "avatar_set_mode", ts_ms: Date.now(), mode: "mixed" });
-    await until(() => h.supervisorErrors.length >= 3);
+    await until(() => h.supervisorErrors.length >= 2);
     expect(h.supervisorErrors).toEqual([
       { code: "FLOOR_HELD", message: "supervisor_service_unavailable:acquire_floor" },
-      { code: "FLOOR_HELD", message: "supervisor_service_unavailable:release_floor" },
-      { code: "MODE_CONFLICT", message: "supervisor_service_unavailable:set_avatar_mode" }
+      { code: "FLOOR_HELD", message: "supervisor_service_unavailable:release_floor" }
     ]);
-    expect(h.supervisorMode).toBe("avatar_present");
     expect(h.teleopHolder).toBeNull();
 
     // Цель без руля не принимается — как у настоящего сервера.
@@ -220,7 +210,7 @@ describe("MockRobot over the real Connection", () => {
     const before = h.stateUpdates;
     conn!.send({ cmd: "supervisor_get_state", ts_ms: Date.now() });
     await until(() => h.stateUpdates > before);
-    expect(h.supervisorErrors).toHaveLength(3);
+    expect(h.supervisorErrors).toHaveLength(2);
     expect(h.errors).toEqual([]);
   });
 
@@ -247,12 +237,11 @@ describe("MockRobot over the real Connection", () => {
 
     robot!.supervisorService = "missing";
     conn!.send({ cmd: "supervisor_get_state", ts_ms: Date.now() });
-    conn!.send({ cmd: "avatar_set_mode", ts_ms: Date.now(), mode: "mixed" });
+    conn!.send({ cmd: "avatar_release_floor", ts_ms: Date.now(), kind: "teleop" });
     await until(() => h.supervisorErrors.length >= 1);
     // Руль держится темами: служба для этого не нужна.
     expect(h.teleopHolder).toBe(questServerClientId(h.welcome.sessionId));
-    expect(h.supervisorErrors).toEqual([{ code: "MODE_CONFLICT", message: "supervisor_service_unavailable:set_avatar_mode" }]);
-    expect(h.supervisorMode).toBe("avatar_present");
+    expect(h.supervisorErrors).toEqual([{ code: "FLOOR_HELD", message: "supervisor_service_unavailable:release_floor" }]);
   });
 
   it("by default the mock console sees the service", async () => {

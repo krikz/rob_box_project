@@ -44,7 +44,7 @@ def _picture(blur=0):
     return cv2.blur(rgb, (blur, 1)) if blur else rgb
 
 
-def _reader(answer, pictures, budget=None, model=True):
+def _reader(answer, pictures, budget=None, model=True, own=None):
     """Чтение на заготовленных кадрах: каждый опрос камеры - следующий кадр, последний повторяется.
 
     ``answer`` - ответ модели на любой кадр; список - по ответу на вызов.
@@ -70,6 +70,7 @@ def _reader(answer, pictures, budget=None, model=True):
         view=view,
         describe=describe if model else None,
         budget=budget or _Budget(),
+        own=own,
         clock=clock.now,
         sleep=clock.sleep,
         wall=lambda: 1_000.0,
@@ -170,6 +171,56 @@ def test_refusals_before_the_model():
     assert spent.run({}, None)["reason"] == REASON_BUDGET and asked == []
     keyless, _asked = _reader({"texts": [SIGN]}, [_picture()], model=False)
     assert keyless.run({}, None)["reason"] == REASON_NO_MODEL
+
+
+OWN = {"text": "Осторожно, ступенька", "place": "", "box": [0.313, 0.093, 0.499, 0.24]}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "trouble",
+    [
+        {"answer": TimeoutError("20 s")},
+        {"answer": {"texts": []}, "budget": _Budget(calls=0)},
+        {"answer": {"texts": []}, "model": False},
+    ],
+)
+def test_without_the_cloud_it_reads_by_itself(trouble):
+    """Нет сети, потолок вызовов, режим приватности: два резких кадра читает своя читалка, надпись - с местом."""
+    seen = []
+    pictures = [_picture(blur=25), _picture(blur=3), _picture()]
+    reader, _asked = _reader(pictures=pictures, own=lambda rgb: seen.append(rgb) or [dict(OWN)], **trouble)
+    result = reader.run({}, None)
+    assert result["ok"] is True and result["own"] is True and result["stamp"] == 2.0
+    assert [(row["text"], row["spot"]) for row in result["texts"]] == [
+        ("Осторожно, ступенька", {"trouble": "как стоит камера, неизвестно"})
+    ]
+    assert {id(rgb) for rgb in seen} == {id(pictures[1]), id(pictures[2])}
+
+
+@pytest.mark.unit
+def test_its_own_readings_are_compared_too():
+    said = [[dict(OWN), {**OWN, "text": "Склад", "box": [0.7, 0.7, 0.8, 0.8]}], [dict(OWN)]]
+    reader, _asked = _reader(TimeoutError("20 s"), [_picture(), _picture(blur=3)], own=lambda rgb: said.pop())
+    assert [row["text"] for row in reader.run({}, None)["texts"]] == ["Осторожно, ступенька"]
+
+
+@pytest.mark.unit
+def test_the_answer_of_the_cloud_comes_first():
+    reader, _asked = _reader({"texts": []}, [_picture()], own=lambda rgb: pytest.fail("облако ответило"))
+    assert reader.run({}, None)["texts"] == []
+
+
+def _broken(rgb):
+    raise RuntimeError("модель не открылась")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("own", [lambda rgb: None, _broken])
+def test_a_broken_reader_leaves_the_refusal_of_the_cloud(own):
+    reader, _asked = _reader(TimeoutError("20 s"), [_picture()], own=own)
+    result = reader.run({}, None)
+    assert result["ok"] is False and result["reason"] == read_text.REASON_MODEL_FAILED
 
 
 @pytest.mark.unit

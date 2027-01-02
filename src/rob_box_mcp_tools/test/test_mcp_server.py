@@ -70,6 +70,14 @@ class _FakeServer:
     def get_logger(self):
         return self._logger
 
+    def create_publisher(self, *_args, **_kwargs):
+        """Снимок с камеры уходит в чат сам (``_chat_post``); куда именно - дело его теста."""
+        return object()
+
+    def create_subscription(self, *_args, **_kwargs):
+        """Ухо робота слушают два тула одной подпиской (``ear_feed``)."""
+        return object()
+
     def _register_gen_library_tools(self):
         self.gen_library_registered = True
 
@@ -175,6 +183,7 @@ def _install_fake_mcp_server_dependencies(monkeypatch):
         "RegisterSpeakerTool": "register_speaker",
         "SetVoiceTool": "set_voice",
         "MemorySaveTool": "memory_save",
+        "MemoryForgetTool": "memory_forget",
         "MemorySearchTool": "memory_search",
         "MemoryContextTool": "memory_context",
         "StopMusicTool": "stop_music",
@@ -265,6 +274,48 @@ class _FakeRuntime:
     def boot_in_background(self):
         self.background_boots += 1
         self.logger_at_boot = self.logger
+
+
+@pytest.mark.unit
+def test_deeds_for_later_live_in_a_file_and_the_clock_of_the_node_checks_them(monkeypatch):
+    """ADR-0182: без таймера узла «напомни через час» осталось бы обещанием, без файла - до первого перезапуска."""
+    module, paths, timers = _load_mcp_server_module(monkeypatch), [], []
+
+    class _Later:
+        name, tick_s = "later", 1.0
+
+        def __init__(self, _node, path, charging, playing, hears):
+            paths.append(path)
+            self.charging, self.playing, self.hears = charging, playing, hears
+
+        def tick(self):
+            """Чей срок подошёл."""
+
+        def listen(self):
+            """Кто пришёл: без подписки «когда придёт Маша…» ждало бы вечно."""
+            self.listens = True
+
+    module.LaterTool = _Later
+    ears = []
+    node = types.SimpleNamespace(
+        count_publishers=ears.count,
+        registry=_FakeRegistry(),
+        get_parameter=lambda name: _FakeParameter({"later_file": "/data/later.json"}[name]),
+        create_timer=lambda period, tick: timers.append((period, tick)),
+        battery_tool=types.SimpleNamespace(volts=None),
+    )
+    later = module._attach_later(node)
+    assert (node.registry.tools, paths, timers) == (["later"], ["/data/later.json"], [(1.0, later.tick)]) and later.listens
+    told = []
+    for node.battery_tool.volts in (None, 38.4, 41.1):
+        told.append(later.charging())
+    assert told == [None, False, True], "батарея ещё молчит - не «провод отключили»"
+    assert later.playing() is None, "деки ещё нет"
+    node._player_owner = types.SimpleNamespace(is_playing=lambda: True)
+    assert later.playing() is True
+    assert later.hears() is False, "ухо выключено: темы звуков нет - «когда залает собака» обещать нельзя"
+    ears.append("/audio/heard")
+    assert later.hears() is True
 
 
 @pytest.mark.unit

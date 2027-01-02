@@ -1,15 +1,16 @@
 """web_search.py — тул ``search_web``: поиск в интернете для свежих данных (issues #1101, #4026).
 
 Кого спросить и что считается ответом, решает ядро (``rob_box_core.web_search.WebSearch``), общее с колонкой: погоду — у
-Open-Meteo, новости — у лент, курсы — у Банка России, остальное — у DuckDuckGo, а промолчал он — у DeepSeek. Здесь — только
-имя, описание и форма ответа. Своего поиска у робота больше нет: 27.12.2026 он отдавал прогнозы двухмесячной давности, а
-живые источники получила одна колонка.
+Open-Meteo, новости — у лент, курсы — у Банка России, остальное — у MiniMax, DeepSeek и DuckDuckGo по очереди. Здесь —
+только имя, описание и форма ответа. Своего поиска у робота больше нет: 27.12.2026 он отдавал прогнозы двухмесячной
+давности, а живые источники получила одна колонка.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import threading
 from typing import List, Optional
 
 from rob_box_core.web_search import WebSearch
@@ -31,7 +32,7 @@ class SearchWebTool(MCPTool):
     @property
     def description(self) -> str:
         return (
-            "Поиск в интернете через DuckDuckGo. Возвращает до N сниппетов "
+            "Поиск в интернете. Возвращает до N сниппетов "
             "(title, text, url). Используй ОБЯЗАТЕЛЬНО для любых вопросов, "
             "требующих свежих данных, которых нет в твоей тренировочной "
             "выборке: "
@@ -78,6 +79,10 @@ class SearchWebTool(MCPTool):
     @property
     def destructive(self) -> bool:
         return False
+
+    def keep_home_forecast(self) -> None:
+        """Прогноз дома (``HOME_PLACE``) — заранее, своим потоком: «какая погода» не ждёт сети, даже медленной (#7011)."""
+        threading.Thread(target=self._search.keep_home_forecast, name="rbx-home-forecast", daemon=True).start()
 
     def execute(self, query: str, max_results: int = 5) -> MCPToolResult:
         found = self._search.find(query, max_results)

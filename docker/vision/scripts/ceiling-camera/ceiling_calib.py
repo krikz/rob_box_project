@@ -24,11 +24,17 @@
 ``--release-object`` — доска жёсткая, но не идеально плоская (лист на плите): её форма
 уточняется вместе с камерой. Без него лист, ушедший из плоскости на 1–2 мм, даёт RMS
 больше 1 px (съёмка 11.12.2026: 1,03 px против 0,21 px).
+
+``--lens fisheye`` — широкая линза (1,8 мм от FPV-камеры, #7492). Модель plumb_bob на краю
+такого кадра расходится, поэтому здесь другая: ``cv2.fisheye`` (в ROS — ``equidistant``), четыре
+коэффициента. В ``projection_matrix`` тогда лежит камера уже выпрямленного кадра: её фокус
+короче, чтобы кадр после выпрямления сохранил угол обзора (:func:`straight_matrix`).
 """
 
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 import time
 from pathlib import Path
@@ -53,6 +59,12 @@ DISTORTION_MODELS = {
 #: OUTLIER_VIEW_FLOOR: так уходит кадр с промахом детектора (смаз, дефект печати).
 OUTLIER_VIEW_FACTOR = 3.0
 OUTLIER_VIEW_FLOOR = 0.5
+#: Широкая линза: имя модели дисторсии в ``camera_info`` (REP 104 / image_geometry) и сколько в ней чисел.
+FISHEYE_MODEL = "equidistant"
+FISHEYE_COEFFICIENTS = 4
+#: Дальше этого угла от оси выпрямленный кадр не тянем, градусы: масштаб прямого кадра растёт как квадрат
+#: 1/cos, на 50° край уже растянут в 2,4 раза против центра, а метке в центре достаётся всё меньше пикселей.
+STRAIGHT_MAX_ANGLE_DEG = 50.0
 
 
 # --------------------------------------------------------------------- YAML
@@ -71,18 +83,22 @@ def camera_info_yaml(
     views: Optional[int] = None,
     camera_name: str = CAMERA_NAME,
     note: Optional[str] = None,
+    model: str = "plumb_bob",
+    straight: Optional[Sequence[Sequence[float]]] = None,
 ) -> str:
     """YAML для camera_info_manager (usb_cam ``camera_info_url``).
 
-    Кадр не ректифицируется (apriltag_node берёт сырой mono8), поэтому
-    ``R = I`` и ``P = [K | 0]``: apriltag_node считает позу по fx, fy, cx, cy из P.
+    ``P`` — камера кадра, который увидит apriltag_node: кадр ему выпрямляет кормушка
+    ``ceiling_tag_feed.py``. У обычной линзы это та же K, ``P = [K | 0]``. У широкой — ``straight``,
+    матрица с более коротким фокусом (:func:`straight_matrix`). ``R = I`` всегда.
     """
     k = np.asarray(k, dtype=float).reshape(3, 3)
+    count = FISHEYE_COEFFICIENTS if model == FISHEYE_MODEL else 5
     d = list(np.asarray(d, dtype=float).ravel())
-    if len(d) < 5:
-        d += [0.0] * (5 - len(d))
-    d = d[:5]
-    p = np.hstack([k, np.zeros((3, 1))])
+    if len(d) < count:
+        d += [0.0] * (count - len(d))
+    d = d[:count]
+    p = np.hstack([k if straight is None else np.asarray(straight, dtype=float).reshape(3, 3), np.zeros((3, 1))])
     head = [f"# Калибровка {camera_name}: ceiling_calib.py calibrate, {time.strftime('%Y-%m-%d')}"]
     if rms is not None:
         head.append(f"# RMS ошибка репроекции: {rms:.3f} px, кадров с доской: {views}")
@@ -96,10 +112,10 @@ def camera_info_yaml(
         "  rows: 3",
         "  cols: 3",
         f"  data: {_fmt(k.ravel())}",
-        "distortion_model: plumb_bob",
+        f"distortion_model: {model}",
         "distortion_coefficients:",
         "  rows: 1",
-        "  cols: 5",
+        f"  cols: {count}",
         f"  data: {_fmt(d)}",
         "rectification_matrix:",
         "  rows: 3",
@@ -218,6 +234,51 @@ def solve(obj: np.ndarray, img_pts: Sequence[np.ndarray], size, cols: int, relea
     return float(res[0]), res[1], res[2].ravel(), res[-1].ravel()
 
 
+def solve_fisheye(obj: np.ndarray, img_pts: Sequence[np.ndarray], size):
+    """Широкая линза → (rms, K, D из четырёх чисел, ошибка по кадрам). Доска считается плоской.
+
+    Свободны k1 и k2, а k3 = k4 = 0. Проба на расчётных кадрах (линза 1,8 мм, угол 92°, лист ушёл из плоскости на
+    3 мм): со всеми четырьмя луч у края кадра ошибается до 1,9°, с двумя - до 0,6°. Лишние коэффициенты подгоняют
+    не линзу, а изгиб листа. На плоском листе разницы нет: 0,1–0,4°.
+    """
+    import cv2
+
+    board = np.asarray(obj, dtype=np.float64).reshape(1, -1, 3)
+    points = [np.asarray(p, dtype=np.float64).reshape(1, -1, 2) for p in img_pts]
+    flags = cv2.fisheye.CALIB_RECOMPUTE_EXTRINSIC | cv2.fisheye.CALIB_FIX_SKEW
+    flags |= cv2.fisheye.CALIB_FIX_K3 | cv2.fisheye.CALIB_FIX_K4
+    criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 100, 1e-7)
+    rms, k, d, rvecs, tvecs = cv2.fisheye.calibrate(
+        [board] * len(points), points, size, None, None, flags=flags, criteria=criteria
+    )
+    per_view = []
+    for seen, rvec, tvec in zip(points, rvecs, tvecs):
+        again, _ = cv2.fisheye.projectPoints(board, rvec, tvec, k, d)
+        per_view.append(float(np.sqrt(np.mean(np.sum((again.reshape(-1, 2) - seen[0]) ** 2, axis=1)))))
+    return float(rms), k, np.asarray(d).ravel(), np.array(per_view)
+
+
+def straight_matrix(k, d, size, max_angle_deg: float = STRAIGHT_MAX_ANGLE_DEG) -> np.ndarray:
+    """Матрица камеры для выпрямленного кадра широкой линзы: тот же размер, фокус короче.
+
+    Фокус берётся такой, чтобы середины всех четырёх сторон кадра остались в кадре, но длинная сторона не
+    уходила дальше ``max_angle_deg`` от оси. Центр - в середине кадра. С прежней K от широкой линзы осталась
+    бы середина: прямой кадр с тем же фокусом видит угол меньше.
+    """
+    import cv2
+
+    width, height = size
+    k = np.asarray(k, dtype=np.float64).reshape(3, 3)
+    sides = np.array(
+        [[[0.0, k[1, 2]], [width - 1.0, k[1, 2]], [k[0, 2], 0.0], [k[0, 2], height - 1.0]]], dtype=np.float64
+    )
+    rays = cv2.fisheye.undistortPoints(sides, k, np.asarray(d, dtype=np.float64).reshape(-1, 1)).reshape(-1, 2)
+    across, down = float(np.abs(rays[:2, 0]).max()), float(np.abs(rays[2:, 1]).max())
+    whole = min(width / 2.0 / across, height / 2.0 / down)
+    focal = max(whole, max(width, height) / 2.0 / math.tan(math.radians(max_angle_deg)))
+    return np.array([[focal, 0.0, (width - 1) / 2.0], [0.0, focal, (height - 1) / 2.0], [0.0, 0.0, 1.0]])
+
+
 def calibrate(
     images: Sequence[Path],
     cols: int,
@@ -225,18 +286,30 @@ def calibrate(
     square: float,
     release_object: bool = False,
     distortion: str = "full",
+    lens: str = "normal",
 ):
     """→ (width, height, K, D, rms, число кадров в расчёте). Нужен OpenCV."""
+    if lens == "fisheye" and release_object:
+        raise SystemExit(
+            "--lens fisheye форму доски не уточняет: уберите --release-object. Лист, ушедший на 1–2 мм, даёт "
+            "у широкой линзы ошибку луча 0,1–0,4° - для меток над станцией это доли сантиметра"
+        )
     if release_object and (cols + rows) % 2 == 0:
         raise SystemExit(
             f"--release-object: доска {cols}×{rows} совпадает с собой при повороте на 180°, углы на кадрах "
             "не сопоставить. Нужна доска с числом внутренних углов разной чётности, например 9×6"
         )
     obj = board_points(cols, rows, square)
-    names, img_pts, size = load_corners(images, cols, rows, sector=release_object)
+    names, img_pts, size = load_corners(images, cols, rows, sector=release_object or lens == "fisheye")
     if len(img_pts) < MIN_VIEWS:
         raise SystemExit(f"доска найдена на {len(img_pts)} кадрах, нужно ≥ {MIN_VIEWS}")
-    rms, k, d, per_view = solve(obj, img_pts, size, cols, release_object, distortion)
+
+    def solved():
+        if lens == "fisheye":
+            return solve_fisheye(obj, img_pts, size)
+        return solve(obj, img_pts, size, cols, release_object, distortion)
+
+    rms, k, d, per_view = solved()
     median = float(np.median(per_view))
     limit = max(OUTLIER_VIEW_FACTOR * median, OUTLIER_VIEW_FLOOR)
     keep = [i for i, err in enumerate(per_view) if err <= limit]
@@ -244,7 +317,7 @@ def calibrate(
         for i in sorted(set(range(len(img_pts))) - set(keep)):
             print(f"  выброшен: {names[i]} — ошибка {per_view[i]:.2f} px при медиане по кадрам {median:.2f} px")
         img_pts = [img_pts[i] for i in keep]
-        rms, k, d, per_view = solve(obj, img_pts, size, cols, release_object, distortion)
+        rms, k, d, per_view = solved()
     return size[0], size[1], k, d, rms, len(img_pts)
 
 
@@ -314,21 +387,35 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         default="full",
         help="свободные коэффициенты: full — k1 k2 p1 p2 k3, k1k2, k1 (для узкого угла обзора)",
     )
+    k.add_argument(
+        "--lens",
+        choices=("normal", "fisheye"),
+        default="normal",
+        help="fisheye - широкая линза (1,8 мм): модель equidistant вместо plumb_bob, --distortion не нужен",
+    )
     a = ap.parse_args(argv)
     if a.cmd == "capture":
         return capture(a.out, a.count, a.every, a.topic)
     files = sorted(p for p in a.images.iterdir() if p.suffix.lower() in (".pgm", ".png", ".jpg", ".jpeg"))
-    w, h, kmat, d, rms, views = calibrate(files, a.cols, a.rows, a.square, a.release_object, a.distortion)
-    note = (
-        f"Форма доски: {'уточнена (calibrateCameraRO)' if a.release_object else 'плоскость'}; дисторсия: {a.distortion}"
+    w, h, kmat, d, rms, views = calibrate(files, a.cols, a.rows, a.square, a.release_object, a.distortion, a.lens)
+    shape = 'уточнена (calibrateCameraRO)' if a.release_object else 'плоскость'
+    note = f"Форма доски: {shape}; дисторсия: {a.distortion}"
+    model, straight = "plumb_bob", None
+    if a.lens == "fisheye":
+        model, straight = FISHEYE_MODEL, straight_matrix(kmat, d, (w, h))
+        note = f"Широкая линза: модель {model}; в projection_matrix - камера выпрямленного кадра"
+    a.out.write_text(
+        camera_info_yaml(w, h, kmat, d, rms, views, note=note, model=model, straight=straight), encoding="utf-8"
     )
-    a.out.write_text(camera_info_yaml(w, h, kmat, d, rms, views, note=note), encoding="utf-8")
     print(f"\n{w}×{h}: fx={kmat[0][0]:.1f} fy={kmat[1][1]:.1f} cx={kmat[0][2]:.1f} cy={kmat[1][2]:.1f}")
     print(f"D={np.round(d, 4).tolist()}  RMS={rms:.3f} px  кадров в расчёте: {views}")
+    if straight is not None:
+        angle = 2 * math.degrees(math.atan(w / 2 / straight[0][0]))
+        print(f"Выпрямленный кадр: f={straight[0][0]:.1f} px, по длинной стороне {angle:.0f}°")
     print(f"Записано: {a.out}")
     if rms > 1.0:
         print("ВНИМАНИЕ: RMS > 1 px — переснимите (смаз, доска не плоская, мало наклонов)")
-        if not a.release_object:
+        if not a.release_object and a.lens == "normal":
             print("          Если лист закреплён на плите — пересчитайте те же кадры с --release-object")
     return 0
 

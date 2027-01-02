@@ -94,9 +94,16 @@ def test_a_refusal_is_the_tool_and_the_code(tail, code):
 
 
 @pytest.mark.parametrize(
-    "tail", ["approach_person 0123456789ab/0 done", "follow_person 0123456789ab/0 rejected canceled"]
+    "tail",
+    [
+        "approach_person 0123456789ab/0 done",
+        "follow_person 0123456789ab/0 rejected canceled",
+        "music_library 0123456789ab/0 rejected needs_confirmation",
+        "memory_forget 0123456789ab/0 rejected needs_forget_me_confirmation ход_ждёт=True запрос=True",
+    ],
 )
-def test_done_and_stopped_by_a_person_are_not_refusals(tail):
+def test_done_stopped_and_asked_first_are_not_refusals(tail):
+    """«Стереть всё? Скажи «да, забудь»» - вопрос: 28.12.2026 смотритель счёл его отказом."""
     assert lr.refusal(_event(tail)) is None
 
 

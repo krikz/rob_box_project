@@ -1,0 +1,7 @@
+"Обозначение","Номинал","Посадка","Производитель","Артикул","LCSC","Штук","Не ставить"
+"H1,H2,H3,H4","M3","MountingHole:MountingHole_3.2mm_M3","","","","4",""
+"J1,J2,J3","гнездо 2х12","Connector_PinSocket_2.54mm:PinSocket_2x12_P2.54mm_Vertical","HCTL","PM254-2-12-Z-8.5","C2897413","3",""
+"J4","ATX 20","Connector_Molex:Molex_Mini-Fit_Jr_5569-20A2_2x10_P4.20mm_Horizontal","DLL","DLL-5569-20AW","C22365663","1",""
+"J5","Micro-Fit 4","Connector_Molex:Molex_Micro-Fit_3.0_43045-0400_2x02_P3.00mm_Horizontal","Molex","43045-0400","C122413","1",""
+"J6","Micro-Fit 10","Connector_Molex:Molex_Micro-Fit_3.0_43045-1000_2x05_P3.00mm_Horizontal","Molex","43045-1000","C122421","1",""
+"R1","100","Resistor_SMD:R_1206_3216Metric","","","C2907369","1",""

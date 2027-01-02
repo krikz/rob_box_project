@@ -35,6 +35,16 @@ NOTHING_WRITTEN = "Надписей перед роботом не видно"
 #: Знак узла вместо буквы, которую он не разобрал.
 UNREAD = "?"
 PARTLY_READ = f"«{UNREAD}» — неразобранные буквы: скажи, что прочёл не всё"
+#: Облако не ответило, и робот прочёл сам (``local_read``): крупное - так же верно, мелкого он не видит.
+READ_ITSELF = "Прочёл сам, без облака: мелкие буквы так не видны"
+
+
+def told(texts: List[Dict[str, str]], itself: bool) -> str:
+    """Надписи словами для модели хода; ``itself`` - робот прочёл их без облака."""
+    read = "; ".join(f"«{row['text']}»" + (f" ({row['place']})" if row["place"] else "") for row in texts)
+    notes = [PARTLY_READ] if any(UNREAD in row["text"] for row in texts) else []
+    notes += [READ_ITSELF] if itself else []
+    return ". ".join([f"Написано: {read}" if read else NOTHING_WRITTEN, *notes])
 
 
 class ReadTextTool(MCPTool):
@@ -123,10 +133,8 @@ class ReadTextTool(MCPTool):
             if isinstance(row, dict) and row.get("text")
         ]
         self.log_info(f"👁 прочитано надписей: {len(texts)}")
-        read = "; ".join(f"«{row['text']}»" + (f" ({row['place']})" if row["place"] else "") for row in texts)
-        note = f". {PARTLY_READ}" if any(UNREAD in row["text"] for row in texts) else ""
         return MCPToolResult(
             success=True,
-            message=f"Написано: {read}{note}" if read else NOTHING_WRITTEN,
+            message=told(texts, bool(payload.get("own"))),
             data={"what": wanted, "texts": texts, "id": payload.get("id")},
         )

@@ -296,8 +296,7 @@ export function createPanels() {
       if (key === lastInfo) return;
       lastInfo = key;
       const { service, context } = buildInfoRows(info);
-      get("d-service").replaceChildren(line("Связь", info.link || "—"), line("Режим", info.mode || "—"),
-        line("Микрофон", info.ptt || "—"));
+      get("d-service").replaceChildren(line("Связь", info.link || "—"), line("Микрофон", info.ptt || "—"));
       get("d-info").replaceChildren(...service.concat(context).map(r => line(r.label, r.value)));
       put("d-nearby", [info.topic, info.nearby].filter(Boolean).join(" · "));
     }

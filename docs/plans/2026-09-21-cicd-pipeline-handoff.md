@@ -190,6 +190,5 @@ gh run view <run_id> --log --job <job_id> | grep "Cache:"
 ```
 
 **Доступ:** katana — `ros2@100.71.58.103` (Tailscale) или
-`ros2@ros2-katana-gf66-11ud`, пароль `open`, с Windows через
-`plink`/`pscp`. Vision Pi — `10.1.1.21` через katana.
+`ros2@ros2-katana-gf66-11ud`, с Windows через `plink`/`pscp`. Vision Pi — `10.1.1.21` через katana.
 Подробности — `docs/deployment/` и заметки в ADR-0125 §7.

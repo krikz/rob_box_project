@@ -25,8 +25,8 @@ Vision Pi использует **dual-interface** конфигурацию с а
    - **Storage**: Ваша SD карта
    - **Settings** (⚙️):
      - **Hostname**: `VISION`
-     - **Username**: `ros2`, **Password**: `open`
-     - **WiFi SSID**: `ROS2`, **Password**: `1234567890`
+     - **Username**: `ros2`, **Password**: свой; в репозиторий его не записывайте
+     - **WiFi SSID**: `ROS2`, **Password**: пароль этой сети
      - **Wireless LAN country**: `RU`
      - **Enable SSH**: ✅ Use password authentication
 
