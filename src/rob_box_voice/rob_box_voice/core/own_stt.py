@@ -139,6 +139,10 @@ class OwnStt:
                     self._heard.popitem(last=False)
             return self._heard[key]
 
+    def after(self, work: Callable[[], None]) -> None:
+        """Сделать ``work`` в своём потоке, когда разберёт всё, что уже в очереди."""
+        self._pool.submit(work)
+
     def text(self, pcm: bytes) -> str:
         """Слова фразы (PCM16 моно, 16 кГц); рядом с облаком её уже разобрали - сразу."""
         phrase = self.hear(pcm)

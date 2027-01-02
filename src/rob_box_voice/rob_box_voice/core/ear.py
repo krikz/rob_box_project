@@ -1,8 +1,9 @@
 """Ухо робота без ROS: последние секунды сырых микрофонов - в угол, громкость и имена звуков (#7608).
 
 Угол считает :mod:`rob_box_voice.core.sound_direction`, имена даёт :mod:`rob_box_voice.core.sound_tags`, звук приносит
-тема ``/audio/raw`` (``core/raw_microphones.py``), узел - ``ear_node``. Самого звука наружу не уходит: только числа и
-имена (``rob_box_nav_common.heard_status``, ``sound_event``).
+тема ``/audio/raw`` (``core/raw_microphones.py``), узел - ``ear_node``. Наружу уходят числа и имена
+(``rob_box_nav_common.heard_status``, ``sound_event``), а звук - только один: фразы, которых не заметила плата
+(:mod:`rob_box_voice.core.far_speech`), и не дальше распознавания на этой же плате.
 
 Датчик дыма с севшей батарейкой пищит раз в полминуты - его узнаёт :mod:`rob_box_voice.core.chirp`, по ровным промежуткам.
 
@@ -21,15 +22,22 @@ import numpy as np
 
 from rob_box_nav_common.heard_status import HeardStatus
 from rob_box_nav_common.sound_event import SoundEvent
-from rob_box_voice.core import chirp, sound_clean, sound_direction
-from rob_box_voice.core.sound_direction import RATE, OwnNoise
+from rob_box_voice.core import chirp, far_speech, sound_clean, sound_direction
+from rob_box_voice.core.sound_direction import FRAME, RATE, OwnNoise
 
 #: Сколько секунд слушаем за раз: ради угла и ради имени. Отрезки ради угла идут встык: датчик с севшей батарейкой пищит раз в
-#: сорок секунд, и попади писк в просвет между ними - попадал бы туда каждый раз. Спрашивают нас раз в секунду, поэтому помним
-#: чуть больше отрезка.
+#: сорок секунд, и попади писк в просвет между ними - попадал бы туда каждый раз.
 SECONDS = 5.0
-SPARE_S = 1.5
 NAMED_S = 3.0
+#: Отстали от звука на столько - дальше отвечаем про последнее, а не догоняем.
+SPARE_S = 1.5
+#: Фразу режем с запасом, но не глубже конца прошлой: начинается она тише, чем её замечает сторож речи, а имя робота - в начале. Помним
+#: столько, чтобы вошла самая длинная.
+BEFORE_S, AFTER_S = 1.5, 0.5
+MEMORY_S = far_speech.LONGEST_S + 4.0
+#: Последние мгновения отрезка очищены хуже: сторож услышит их в следующий раз. Робот замолчал - комната ещё звенит, и эхо-окно
+#: ``stt_node`` столько же ему не верит (``echo_window.ECHO_TAIL_S``).
+EDGE_S, RINGS_S = 0.05, 0.6
 #: Короче этого - не фраза, а стук или кашель, с.
 VOICE_S = 0.5
 MICROPHONES = 4
@@ -55,11 +63,12 @@ BELOW_OWN_DB = 6.0
 
 
 class Quiet(NamedTuple):
-    """Один тихий отрезок."""
+    """Один тихий отрезок. ``long`` - тот же шум, снятый длинным кадром: его вычитаем из речи."""
 
     level_dba: float
     at: float
     noise: OwnNoise
+    long: OwnNoise
 
 
 class QuietBook:
@@ -73,11 +82,18 @@ class QuietBook:
 
     def own(self) -> Optional[OwnNoise]:
         """Шум робота; ещё не узнан - ``None``."""
-        if len(self._quiet) < NEED_QUIET:
+        return self._mean([quiet.noise for quiet in self._quiet])
+
+    def own_long(self) -> Optional[OwnNoise]:
+        """Он же, снятый длинным кадром (``sound_clean.SPEECH_FRAME``)."""
+        return self._mean([quiet.long for quiet in self._quiet])
+
+    @staticmethod
+    def _mean(noises: List[OwnNoise]) -> Optional[OwnNoise]:
+        if len(noises) < NEED_QUIET:
             return None
         return OwnNoise(
-            each=np.mean([quiet.noise.each for quiet in self._quiet], axis=0),
-            pairs=np.mean([quiet.noise.pairs for quiet in self._quiet], axis=0),
+            each=np.mean([noise.each for noise in noises], axis=0), pairs=np.mean([noise.pairs for noise in noises], axis=0)
         )
 
     def own_dba(self) -> Optional[float]:
@@ -100,7 +116,8 @@ class QuietBook:
         fresh = [quiet for quiet in self._quiet if now - quiet.at < QUIET_LASTS_S]
         if len(fresh) >= KEEP_QUIET and level_dba >= max(quiet.level_dba for quiet in fresh):
             return
-        fresh.append(Quiet(level_dba, now, sound_direction.own_noise(clip)))
+        noises = (sound_direction.own_noise(clip), sound_direction.own_noise(clip, sound_clean.SPEECH_FRAME))
+        fresh.append(Quiet(level_dba, now, *noises))
         known = len(self._quiet) >= NEED_QUIET
         self._quiet = sorted(fresh, key=lambda quiet: quiet.level_dba)[:KEEP_QUIET]
         learned = not known and len(self._quiet) >= NEED_QUIET
@@ -122,6 +139,8 @@ class QuietBook:
                 at=[quiet.at for quiet in self._quiet],
                 each=[quiet.noise.each for quiet in self._quiet],
                 pairs=[quiet.noise.pairs for quiet in self._quiet],
+                long_each=[quiet.long.each for quiet in self._quiet],
+                long_pairs=[quiet.long.pairs for quiet in self._quiet],
             )
             fresh.replace(self._path)
         except OSError as error:
@@ -132,25 +151,45 @@ class QuietBook:
             return []
         try:
             with np.load(self._path) as book:
-                rows = zip(book["level"], book["at"], book["each"], book["pairs"])
-                return [Quiet(float(level), float(at), OwnNoise(each, pairs)) for level, at, each, pairs in rows]
+                rows = zip(*(book[name] for name in ("level", "at", "each", "pairs", "long_each", "long_pairs")))
+                return [
+                    Quiet(float(level), float(at), OwnNoise(each, pairs), OwnNoise(long_each, long_pairs))
+                    for level, at, each, pairs, long_each, long_pairs in rows
+                ]
         except (OSError, KeyError, ValueError) as error:
             self._log(f"👂 свой шум не прочитан, узнаю заново: {error}")
             return []
 
 
-class Ear:
-    """Последние секунды микрофонов: откуда и насколько громко (:meth:`listen`), что именно (:meth:`name`) и кто говорил (:meth:`voice`).
+class Phrase(NamedTuple):
+    """Фраза, сказанная рядом: звук без шума самого робота (PCM16 моно, 16 кГц), когда пришёлся его первый отсчёт, когда началась и когда
+    кончилась речь."""
 
-    ``tags`` - имена звуков по отрезку одного микрофона (``SoundTags``); модели на плате нет - ``None``. Куски приносит
-    одна нить, спрашивает другая.
+    sound: bytes
+    first: float
+    began: float
+    ended: float
+
+
+class Ear:
+    """Последние секунды микрофонов: откуда и насколько громко (:meth:`listen`), что именно (:meth:`name`), что и откуда сказали рядом
+    (:meth:`phrases`, :meth:`voice`).
+
+    ``tags`` - имена звуков по отрезку одного микрофона (``SoundTags``), ``watch`` - сторож речи (``SpeechWatch``); модели на плате нет -
+    ``None``. Куски приносит одна нить, спрашивает другая.
     """
 
-    def __init__(self, book: QuietBook, tags: Optional[Callable[[np.ndarray], List[Any]]] = None) -> None:
+    def __init__(
+        self,
+        book: QuietBook,
+        tags: Optional[Callable[[np.ndarray], List[Any]]] = None,
+        watch: Optional[far_speech.SpeechWatch] = None,
+    ) -> None:
         self._book = book
         self._tags = tags
+        self._watch = watch
         self._lock = threading.Lock()
-        self._ring = np.zeros((int((SECONDS + SPARE_S) * RATE), CHANNELS), np.int16)
+        self._ring = np.zeros((int(MEMORY_S * RATE), CHANNELS), np.int16)
         self._filled = 0
         self._ended = 0.0
         #: До какого мига отрезок уже отвечен.
@@ -159,6 +198,8 @@ class Ear:
         self._named: Set[str] = set()
         self._told: Dict[str, float] = {}
         self._metronome = chirp.Metronome()
+        #: Докуда прошлая фраза уже отдана.
+        self._spoken = 0.0
 
     def take(self, began: float, data: bytes) -> None:
         """Кусок темы ``/audio/raw``, первый отсчёт которого пришёлся на ``began``."""
@@ -181,10 +222,41 @@ class Ear:
         self._told.update((one.name, ended) for one in news)
         return [SoundEvent(ended, one.name, one.sure) for one in news]
 
+    def phrases(self) -> List[Phrase]:
+        """Дважды в секунду: что рядом договорили. Пока робот не знает своего шума или говорит сам - ничего."""
+        own, (clip, ended) = self._book.own(), self._cut(NAMED_S)
+        if self._watch is None or own is None or clip is None:
+            return []
+        clip = _after_own_voice(clip)
+        fresh_from = max(self._watch.until, ended - len(clip) / RATE)
+        fresh = int((ended - EDGE_S - fresh_from) * RATE)
+        if fresh <= 0 or len(clip) < RATE:
+            return []
+        if fresh_from - self._watch.until > 1.0 / RATE:  # пропустили: говорил сам робот или не было звука
+            self._watch.forget(fresh_from)
+        edge = len(clip) - int(EDGE_S * RATE)
+        sound = sound_clean.hushed(clip[:, :MICROPHONES], own)[edge - fresh : edge]
+        spoken = self._watch.hear(sound * (far_speech.OWN_LOUD / sound_clean.own_loudness(own)))
+        return [phrase for began, ended in spoken for phrase in self._phrase(began, ended)]
+
+    def _phrase(self, began: float, ended: float) -> List[Phrase]:
+        """Вырезать сказанное и очистить целиком: по всей фразе видно лучше, чем по трём секундам, где в ней голос."""
+        cut_from, self._spoken = max(began - BEFORE_S, self._spoken), ended + AFTER_S
+        own, (clip, until) = self._book.own_long(), self._cut(self._spoken - cut_from, self._spoken)
+        if own is None or clip is None:
+            return []
+        sound = sound_clean.speech(_after_own_voice(clip)[:, :MICROPHONES], own)
+        return [Phrase((sound * 32767.0).astype("<i2").tobytes(), until - len(sound) / RATE, began, ended)]
+
+    def speaking(self) -> bool:
+        """Говорят ли рядом прямо сейчас."""
+        return self._watch is not None and self._watch.speaking and self._ended - self._watch.until < NAMED_S
+
     def listen(self) -> Optional[HeardStatus]:
         """Что слышно в следующем отрезке: он начинается там, где кончился прошлый, а отстали - берём последний. Его ещё нет
         целиком или в нём звучал сам робот - ``None``."""
-        clip, ended = self._clip(SECONDS, self._answered + SECONDS)
+        until = self._answered + SECONDS
+        clip, ended = self._clip(SECONDS, until if self._ended - until <= SPARE_S else -math.inf)
         if clip is None:
             return None
         self._answered = ended
@@ -214,16 +286,27 @@ class Ear:
         )
 
     def _clip(self, seconds: float, until: float = -math.inf) -> Tuple[Optional[np.ndarray], float]:
-        """Отрезок, который кончается в ``until``, и его конец; такого уже не помним - последний. Отрезка ещё нет или в нём звучал сам
-        робот - ``None``."""
+        """Как :meth:`_cut`, но отрезок, в котором звучал сам робот, - ``None``."""
+        clip, ended = self._cut(seconds, until)
+        return (None if clip is None or _loud(clip[:, MICROPHONES]) > PLAYING else clip), ended
+
+    def _cut(self, seconds: float, until: float = -math.inf) -> Tuple[Optional[np.ndarray], float]:
+        """Отрезок, который кончается в ``until``, и его конец; такого уже не помним - последний. Отрезка ещё нет - ``None``."""
         size = int(seconds * RATE)
         with self._lock:
             late = (self._ended - until) * RATE
             back = round(late) if late <= self._filled - size else 0
             end = len(self._ring) - back
-            clip, ended = (
-                self._ring[end - size : end] if back >= 0 and self._filled >= size else None
-            ), self._ended - back / RATE
-        if clip is None or np.sqrt(np.square(clip[:, MICROPHONES].astype(np.float32)).mean()) > PLAYING:
-            return None, ended
-        return clip, ended
+            clip = self._ring[end - size : end] if back >= 0 and self._filled >= size else None
+            return clip, self._ended - back / RATE
+
+
+def _loud(sound: np.ndarray) -> Any:
+    return np.sqrt(np.square(sound.astype(np.float32)).mean(axis=-1))
+
+
+def _after_own_voice(clip: np.ndarray) -> np.ndarray:
+    """Что слышно с тех пор, как замолчал сам робот и комната перестала звенеть его голосом; он молчал - всё."""
+    blocks = len(clip) // FRAME
+    playing = np.flatnonzero(_loud(clip[: blocks * FRAME, MICROPHONES].reshape(blocks, FRAME)) > PLAYING)
+    return clip[(int(playing[-1]) + 1) * FRAME + int(RINGS_S * RATE) :] if len(playing) else clip

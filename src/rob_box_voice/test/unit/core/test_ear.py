@@ -9,6 +9,7 @@ import pytest
 
 from rob_box_nav_common.sound_words import WORDS
 
+from rob_box_voice.core import ear as ear_module
 from rob_box_voice.core import sound_clean
 from rob_box_voice.core import sound_direction as sd
 from rob_box_voice.core.ear import CHANNELS, NEED_QUIET, REPEAT_S, SECONDS, URGENT, Ear, QuietBook
@@ -250,9 +251,91 @@ def test_a_loud_day_does_not_become_the_robots_own_noise():
     assert book.own().power.sum() == pytest.approx(quiet)
 
 
+class Watch:
+    """Вместо сторожа речи: помнит, с какого мига что слышал, и отдаёт фразы, которые велели."""
+
+    def __init__(self, *phrases):
+        self.phrases, self.until, self.speaking, self.gaps, self.loud = list(phrases), 0.0, False, [], []
+
+    def forget(self, began):
+        self.until = began
+        self.gaps.append(began)
+
+    def hear(self, sound):
+        self.until += len(sound) / RATE
+        self.loud.append(float(np.sqrt(np.square(sound).mean())))
+        ready = [phrase for phrase in self.phrases if phrase[1] <= self.until]
+        self.phrases = self.phrases[len(ready) :]
+        return ready
+
+
+def acquainted(watch):
+    """Ухо, которое уже знает свой шум, и миг, до которого оно слышало."""
+    ear, at, samples = Ear(QuietBook(), None, watch), START, int(SECONDS * RATE)
+    for night in range(NEED_QUIET):
+        at = pour(ear, from_side(0.0, samples, 0.01, night), at)
+        assert ear.listen() is not None
+    return ear, at
+
+
+def half_seconds(ear, sound, at, playing=0.0):
+    """Звук приходит, а фразы спрашивают дважды в секунду; что сказано и когда узнали."""
+    said = []
+    for begin in range(0, len(sound), RATE // 2):
+        at = pour(ear, sound[begin : begin + RATE // 2], at, playing)
+        said += [(phrase, at) for phrase in ear.phrases()]
+    return said, at
+
+
+def test_a_quiet_phrase_is_cut_out_with_its_beginning_and_without_the_lidar():
+    """Голос вровень с лидаром: фраза - целиком, с запасом перед ней: начинается она тише, чем её замечают."""
+    watch = Watch()
+    ear, at = acquainted(watch)
+    voice = np.zeros((6 * RATE, 4))
+    voice[2 * RATE : 4 * RATE] = from_side(math.radians(120.0), 2 * RATE, 0.01, 50)
+    watch.phrases = [(at + 2.2, at + 4.0)]
+    said, _ = half_seconds(ear, from_side(0.0, 6 * RATE, 0.01, 99) + voice, at)
+    (phrase, told), = said
+    assert told == pytest.approx(at + 4.5) and phrase.first == pytest.approx(at + 2.2 - ear_module.BEFORE_S, abs=1e-3)
+    sound = np.frombuffer(phrase.sound, "<i2") / 32768.0
+    assert len(sound) == pytest.approx((4.0 + ear_module.AFTER_S - 2.2 + ear_module.BEFORE_S) * RATE, abs=2)
+    before, spoken = sound[: int(1.0 * RATE)], sound[int(1.5 * RATE) : int(3.2 * RATE)]
+    assert np.sqrt(np.square(spoken).mean()) > 2.5 * np.sqrt(np.square(before).mean())
+    assert np.sqrt(np.square(sound).mean()) == pytest.approx(sound_clean.LOUD, rel=0.05)
+
+
+def test_the_next_phrase_does_not_begin_with_the_previous_one():
+    watch = Watch()
+    ear, at = acquainted(watch)
+    watch.phrases = [(at + 1.0, at + 2.0), (at + 2.9, at + 4.0)]
+    said, _ = half_seconds(ear, from_side(0.0, 6 * RATE, 0.01, 99), at)
+    assert said[1][0].first == pytest.approx(at + 2.0 + ear_module.AFTER_S, abs=1e-3)
+
+
+def test_the_watch_hears_everything_once_and_the_robot_not_at_all():
+    """Кусок за куском без дыр и повторов; говорит сам робот - не слушает, а потом слушает с того мига, как стихла комната."""
+    watch = Watch()
+    ear, at = acquainted(watch)
+    _, at = half_seconds(ear, from_side(0.0, 4 * RATE, 0.01, 60), at)
+    assert len(watch.gaps) == 1 and watch.until == pytest.approx(at - ear_module.EDGE_S, abs=1e-3)
+    _, silent = half_seconds(ear, hiss(2.0, 0.1, 61), at, playing=0.2)
+    heard = len(watch.loud)
+    _, now = half_seconds(ear, from_side(0.0, RATE, 0.01, 62), silent)
+    assert len(watch.loud) == heard, "комната ещё звенит, и секунды тишины нет"
+    half_seconds(ear, from_side(0.0, RATE, 0.01, 63), now)
+    assert watch.gaps[1:] == [pytest.approx(silent + ear_module.RINGS_S, abs=0.02)]
+
+
+def test_a_robot_that_does_not_know_itself_says_nothing_about_phrases():
+    watch = Watch((START + 1.0, START + 2.0))
+    ear = Ear(QuietBook(), None, watch)
+    assert half_seconds(ear, hiss(5.0, 0.01, 1), START)[0] == [] and watch.loud == []
+    assert Ear(QuietBook()).phrases() == [] and not Ear(QuietBook()).speaking()
+
+
 def _old_book(path):
-    """Книга до 02.01.2027: мощность одна на всех, у каждого микрофона своей не было."""
-    np.savez(path, level=[-60.0] * 8, at=[START] * 8, power=np.ones((8, 129)), pairs=np.ones((8, 6, 129)))
+    """Книга до 02.01.2027: шума, снятого длинным кадром, в ней нет."""
+    np.savez(path, level=[-60.0] * 8, at=[START] * 8, each=np.ones((8, 4, 129)), pairs=np.ones((8, 6, 129)))
 
 
 @pytest.mark.parametrize("spoil", [lambda path: path.write_bytes(b"not a book"), _old_book])

@@ -351,6 +351,23 @@ resources:
     consumers:
       - "stt_node (own_stt, src/rob_box_voice/rob_box_voice/core/own_stt.py)"
 
+  # Сторож речи: говорят ли рядом (#7419). silero-vad v4 (MIT), файл из выпуска k2-fsa/sherpa-onnx. Чем проверено -
+  # docs/dialog/far_speech.md. Пятая версия того же сторожа в шуме лидара речи не слышит.
+  - name: speech-watch-silero
+    type: open
+    kind: model-file
+    url: https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx
+    # Снято 02.01.2027 с файла, на котором сделан замер.
+    sha256: "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"
+    size_bytes: 643854
+    unpack: none
+    target: /opt/rob_box/models/silero-vad/silero_vad.onnx
+    required: soft
+    on_missing: degrade
+    degrade_note: "Робот слышит только громкий голос, который замечает сама плата микрофонов, и не знает, с какой стороны говорят."
+    consumers:
+      - "ear_node (src/rob_box_voice/rob_box_voice/core/far_speech.py)"
+
   # Что звучит вокруг: стекло, плач, лай, писк датчика дыма (#7610). CED-tiny, int8 (Xiaomi, Apache-2.0; перевод в ONNX -
   # k2-fsa/sherpa-onnx). Чем проверено - docs/dialog/sound_tags.md. Адрес закреплён за коммитом.
   - name: sound-tags-ced-tiny

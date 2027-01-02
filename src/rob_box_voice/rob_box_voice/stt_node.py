@@ -281,6 +281,7 @@ _SRC_WAKE = "wake"  # /audio/quest_wake → /avatar/stt/result (агент оп�
 # Вейк-слова — одна таблица rob_box_dialog (ADR-0150 PR-1/PR-5): адресация решает address, своих копий нет.
 from rob_box_dialog import address  # noqa: E402 — как соседние импорты после констант
 from rob_box_dialog import knowledge as kn  # noqa: E402
+from rob_box_voice.core import far_calls  # noqa: E402 — #7419, обычный голос, которого не заметила плата
 from rob_box_voice.core import operator_wake  # noqa: E402 — #5891, фраза шлема → ТАРС
 from rob_box_voice.core import own_stt  # noqa: E402 — #7419, своё распознавание на плате
 from rob_box_voice.core import password_stt  # noqa: E402 — #6706, «emerge» ещё раз по-английски
@@ -719,6 +720,7 @@ class STTNode(Node):
         # #6125: куски одной длинной речи (метки audio_node) уходят в диалог одной репликой после последнего
         speech_chunks.watch(self, String)
         self._own_stt = own_stt.start(self, String)  # распознавание на плате: рядом с облаком и вместо него (#7419)
+        far_calls.watch(self, AudioData, String, audio_qos)  # и обычный голос, которого не заметила плата
         self.state_pub = self.create_publisher(String, "/voice/stt/state", 10)
         # Issue #1077 — speaker_tag Yandex едет полем Utterance.speaker_tag; отдельный топик
         # /voice/stt/speaker читал только dialog_node v1 — снят (#4354 A2).

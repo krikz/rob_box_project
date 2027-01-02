@@ -75,17 +75,14 @@ class Clock:
         return self.now
 
 
-def talk(talks, clock, person, sound, faces=8, spoken=2.0, moves=0.0, sure=0.8):
-    """Четыре секунды: лицо в кадре, из них ``spoken`` человек говорит; потом приходит услышанное."""
+def talk(talks, clock, person, sound, faces=8, spoken=4.0, moves=0.0, sure=0.8):
+    """Четыре секунды лицо в кадре, ``spoken`` из них человек говорит; потом приходит услышанное."""
     began = clock.now
-    talks.on_vad(True)
     for number in range(faces):
         clock.now = began + 4.0 * number / faces
         talks.on_face(person + moves * number / faces)
-    clock.now = began + spoken
-    talks.on_vad(False)
     clock.now = began + 5.0
-    talks.on_heard(HeardStatus(began + 4.0, 4.0, -40.0, True, beam(sound, sure)))
+    talks.on_heard(HeardStatus(began + spoken, spoken, -40.0, True, beam(sound, sure)))
 
 
 def test_talks_teach_and_the_lesson_outlives_a_restart(tmp_path):
