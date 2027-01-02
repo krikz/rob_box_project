@@ -13,7 +13,7 @@ START = 1000.0
 
 
 class Silero:
-    """Вместо сторожа: громко - речь; тихо дольше :data:`SILENT_S` - фраза кончилась и отдаётся вместе с этой тишиной."""
+    """Вместо сторожа: громко - речь; тихо - ждёт два раза по :data:`SILENT_S` и отдаёт фразу с первым из них."""
 
     def __init__(self):
         self.heard, self.began, self.loud, self.ready = 0, None, 0, []
@@ -27,8 +27,8 @@ class Silero:
         if np.abs(window).max() > 0.1:
             self.began = self.heard - WINDOW if self.began is None else self.began
             self.loud = self.heard
-        elif self.began is not None and self.heard - self.loud >= SILENT_S * RATE:
-            self.ready.append(SimpleNamespace(start=self.began, samples=[0.0] * (self.heard - self.began)))
+        elif self.began is not None and self.heard - self.loud >= 2 * SILENT_S * RATE:
+            self.ready.append(SimpleNamespace(start=self.began, samples=[0.0] * (self.loud + int(SILENT_S * RATE) - self.began)))
             self.began = None
 
     def is_speech_detected(self):
