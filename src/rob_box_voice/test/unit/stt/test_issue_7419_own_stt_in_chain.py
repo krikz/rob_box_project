@@ -202,9 +202,8 @@ def test_a_request_said_quietly_and_in_two_breaths_is_one_request(module, robot,
     from rob_box_voice.core.speech_chunks import SpeechChunks, _on_mark
 
     said = {AUDIO * size: text for size, text in ((3, "а мы вчера"), (2, "робот"), (1, "который час"))}
-    node = robot(lambda: "", Model(""))
+    node = robot(lambda: pytest.fail("облаку обычный голос не отдаём"), Model(""))
     node._own_stt._decode = said.__getitem__
-    node._recognize_yandex = said.__getitem__
     node.wake_words, node._speech_chunks, node.publish_state, node.publish_result = ["робот"], SpeechChunks(), MagicMock(), MagicMock()
     admission = MagicMock(note=None, dropped=False)
     admission.echo.return_value = None
@@ -220,8 +219,11 @@ def test_a_request_said_quietly_and_in_two_breaths_is_one_request(module, robot,
         else:
             _on_mark(node, mark)
 
-    calls = FarCalls(node._own_stt, lambda text: is_called(text, node.wake_words), lambda: False, send, MagicMock())
+    calls = node._far_calls = FarCalls(
+        node._own_stt, lambda text: is_called(text, node.wake_words), lambda: False, send, MagicMock()
+    )
     for pcm in (*said, b""):
         calls.on_speech(pcm, 0.0)
         node._own_stt._pool.submit(lambda: None).result(10)
-    assert [call.args[0] for call in node.publish_result.call_args_list] == ["робот который час"]
+    (said_to_robot,) = node.publish_result.call_args_list
+    assert said_to_robot.args == ("робот который час",) and said_to_robot.kwargs["provider"] == "gigaam"

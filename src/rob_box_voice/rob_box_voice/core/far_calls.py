@@ -1,9 +1,11 @@
 """Роботу ли сказано то, чего не заметила плата (#7419).
 
-Фразы приносит ухо (:data:`far_speech.TOPIC`): обычный голос в двух-трёх шагах. Рядом говорят и не с роботом, поэтому облаку их не отдаём
-и в журнал не пишем. Слова разбирает своё распознавание на этой же плате (``core/own_stt.py``), и если в них зовут робота или разговор с
-ним уже идёт, речь с этого куска становится обычной: уходит в ``/audio/speech_audio`` с метками (``core/speech_split.py``). Дальше всё как
-всегда: голос узнают, облако спросят, просьбу отдадут диалогу, как только она сказана целиком (``core/speech_chunks.py``).
+Фразы приносит ухо (:data:`far_speech.TOPIC`): обычный голос в двух-трёх шагах. Слова разбирает своё распознавание на этой же плате
+(``core/own_stt.py``), и если в них зовут робота или разговор с ним уже идёт, речь с этого куска становится обычной: уходит в
+``/audio/speech_audio`` с метками (``core/speech_split.py``), её голос узнают, просьбу отдадут диалогу, как только она сказана целиком
+(``core/speech_chunks.py``). Не зовут - рядом говорят не с роботом: забываем, и в журнале ни слова.
+
+Облаку такую речь не отдаём и тогда, когда она роботу (:func:`settled`): Яндекс разбирает её не лучше, а ждать его - лишняя треть секунды.
 
 Что сказано до имени, роботу не отдаём: «а мы вчера… робот, который час» - не просьба про вчера.
 """
@@ -12,13 +14,14 @@ from __future__ import annotations
 
 import array
 from concurrent.futures import Future
-from typing import Any, Callable, NamedTuple, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
-from rob_box_voice.core import far_speech
+from rob_box_voice.core import far_speech, own_stt
 from rob_box_voice.core.phrase_end import is_called
 from rob_box_voice.core.speech_split import CHUNK_MARK_TOPIC, mark_payload
 from rob_box_voice.core.utterance_id import compute_utterance_id
 from rob_box_voice.core.yandex_phases import TALK_S
+from rob_box_voice.stt_fallback import STTAttempt
 
 SPEECH_TOPIC = "/audio/speech_audio"
 
@@ -49,6 +52,8 @@ class FarCalls:
         self._log = log
         #: Речь, которую пропустили: её id и номер следующего куска. Пусто - робота ещё не звали.
         self._speech, self._index = "", 0
+        #: Слова пропущенных кусков, пока за ними не пришёл узел.
+        self._passed: Dict[str, str] = {}
 
     def on_speech(self, pcm: bytes, first: float) -> None:
         """Кусок речи от уха; пустой звук - речь кончилась."""
@@ -67,8 +72,13 @@ class FarCalls:
         if not self._speech:
             self._speech = piece_id
             self._log("👂 [far] плата не заметила, а ухо слышит: говорят с роботом")
+        self._passed[piece_id] = text
         self._send(piece, mark_payload(piece_id, self._speech, self._index, False, pause=True))
         self._index += 1
+
+    def words_of(self, pcm: bytes) -> Optional[str]:
+        """Слова куска, который пропустили мы; куски платы - ``None``."""
+        return self._passed.pop(compute_utterance_id(pcm), None)
 
     def _over(self) -> None:
         if self._speech:
@@ -98,7 +108,7 @@ def watch(node: Any, audio_type: Any, string_type: Any, qos: Any) -> None:
     def talking() -> bool:
         return node._echo.reply_open() or node._echo.quiet_s() <= TALK_S
 
-    calls = FarCalls(own, lambda text: is_called(text, node.wake_words), talking, send, node.get_logger().info)
+    calls = node._far_calls = FarCalls(own, lambda text: is_called(text, node.wake_words), talking, send, node.get_logger().info)
     node.create_subscription(
         AudioDataStamped,
         far_speech.TOPIC,
@@ -109,9 +119,16 @@ def watch(node: Any, audio_type: Any, string_type: Any, qos: Any) -> None:
     )
 
 
+def settled(node: Any, pcm: bytes) -> Optional[Tuple[str, List[Any]]]:
+    """Ответ распознавания на кусок, который пропустили мы: слова и попытка, как у цепочки провайдеров. Кусок платы - ``None``."""
+    calls = getattr(node, "_far_calls", None)
+    words = None if calls is None else calls.words_of(pcm)
+    return None if words is None else (words, [STTAttempt(provider=own_stt.NAME, reason="ok", latency_ms=0, text=words)])
+
+
 def _sounded(piece: Piece) -> Tuple[float, float]:
     """Когда звучал кусок, часы платы."""
     return piece.first, piece.first + len(piece.pcm) / 2 / far_speech.RATE
 
 
-__all__ = ["FarCalls", "Piece", "watch"]
+__all__ = ["FarCalls", "Piece", "settled", "watch"]
