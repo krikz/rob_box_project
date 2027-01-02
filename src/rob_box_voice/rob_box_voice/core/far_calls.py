@@ -2,17 +2,17 @@
 
 Фразы приносит ухо (:data:`far_speech.TOPIC`): обычный голос в двух-трёх шагах. Рядом говорят и не с роботом, поэтому облаку их не отдаём
 и в журнал не пишем. Слова разбирает своё распознавание на этой же плате (``core/own_stt.py``), и если в них зовут робота или разговор с
-ним уже идёт, речь становится обычной: её куски уходят в ``/audio/speech_audio`` с метками (``core/speech_split.py``). Дальше всё как
+ним уже идёт, речь с этого куска становится обычной: уходит в ``/audio/speech_audio`` с метками (``core/speech_split.py``). Дальше всё как
 всегда: голос узнают, облако спросят, просьбу отдадут диалогу, как только она сказана целиком (``core/speech_chunks.py``).
 
-Имя бывает и в конце - «включи музыку… робот»: последние куски речи помним, пока она не кончилась.
+Что сказано до имени, роботу не отдаём: «а мы вчера… робот, который час» - не просьба про вчера.
 """
 
 from __future__ import annotations
 
 import array
 from concurrent.futures import Future
-from typing import Any, Callable, List, NamedTuple, Tuple
+from typing import Any, Callable, NamedTuple, Tuple
 
 from rob_box_voice.core import far_speech
 from rob_box_voice.core.phrase_end import is_called
@@ -21,8 +21,6 @@ from rob_box_voice.core.utterance_id import compute_utterance_id
 from rob_box_voice.core.yandex_phases import TALK_S
 
 SPEECH_TOPIC = "/audio/speech_audio"
-#: Сколько последних кусков речи без имени помним: столько же диалог складывает в одну просьбу.
-REMEMBER = 3
 
 
 class Piece(NamedTuple):
@@ -49,8 +47,7 @@ class FarCalls:
         #: Отдать кусок с его меткой; пустой звук - одну метку конца.
         self._send = send
         self._log = log
-        self._waiting: List[Piece] = []
-        #: Речь, которую пропустили: её id и номер следующего куска. Пусто - ещё не решили.
+        #: Речь, которую пропустили: её id и номер следующего куска. Пусто - робота ещё не звали.
         self._speech, self._index = "", 0
 
     def on_speech(self, pcm: bytes, first: float) -> None:
@@ -64,23 +61,19 @@ class FarCalls:
 
     def _judge(self, piece: Piece, words: Future) -> None:
         text = "" if words.cancelled() or words.exception() is not None else words.result()[0]
-        if not text:
+        if not text or not (self._speech or self._called(text) or self._talking()):
             return
-        self._waiting = [*self._waiting, piece][-REMEMBER:]
+        piece_id = compute_utterance_id(piece.pcm)
         if not self._speech:
-            if not (self._called(text) or self._talking()):
-                return
-            self._speech = compute_utterance_id(self._waiting[0].pcm)
+            self._speech = piece_id
             self._log("👂 [far] плата не заметила, а ухо слышит: говорят с роботом")
-        for waiting in self._waiting:
-            self._send(waiting, mark_payload(compute_utterance_id(waiting.pcm), self._speech, self._index, False, pause=True))
-            self._index += 1
-        self._waiting = []
+        self._send(piece, mark_payload(piece_id, self._speech, self._index, False, pause=True))
+        self._index += 1
 
     def _over(self) -> None:
         if self._speech:
             self._send(Piece(b"", 0.0), mark_payload("", self._speech, self._index, True))
-        self._waiting, self._speech, self._index = [], "", 0
+        self._speech, self._index = "", 0
 
 
 def watch(node: Any, audio_type: Any, string_type: Any, qos: Any) -> None:
@@ -95,10 +88,12 @@ def watch(node: Any, audio_type: Any, string_type: Any, qos: Any) -> None:
     marks = node.create_publisher(string_type, CHUNK_MARK_TOPIC, 50)
 
     def send(piece: Piece, mark: str) -> None:
-        marks.publish(string_type(data=mark))
-        if piece.pcm:
-            node._echo.on_far(*_sounded(piece))
-            speech.publish(audio_type(data=array.array("B", piece.pcm)))
+        if not piece.pcm:
+            marks.publish(string_type(data=mark))
+            return
+        node._speech_chunks.on_mark(mark)  # сразу, а не темой: звук обогнал бы метку, и кусок ушёл бы в диалог сам по себе
+        node._echo.on_far(*_sounded(piece))
+        speech.publish(audio_type(data=array.array("B", piece.pcm)))
 
     def talking() -> bool:
         return node._echo.reply_open() or node._echo.quiet_s() <= TALK_S
@@ -119,4 +114,4 @@ def _sounded(piece: Piece) -> Tuple[float, float]:
     return piece.first, piece.first + len(piece.pcm) / 2 / far_speech.RATE
 
 
-__all__ = ["FarCalls", "Piece", "REMEMBER", "watch"]
+__all__ = ["FarCalls", "Piece", "watch"]

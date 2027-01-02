@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from rob_box_voice.core import far_calls
-from rob_box_voice.core.far_calls import REMEMBER, FarCalls
+from rob_box_voice.core.far_calls import FarCalls
 from rob_box_voice.core.own_stt import OwnStt
 from rob_box_voice.core.phrase_end import is_called
 from rob_box_voice.core.utterance_id import compute_utterance_id
@@ -68,12 +68,14 @@ def test_a_call_goes_the_usual_way_with_marks_and_an_end(room):
     assert len(log) == 1 and "погода" not in log[0]
 
 
+def test_what_is_said_before_the_name_is_not_for_the_robot(room):
+    sent, _log = room("а мы вчера", "робот", "который час", None)
+    assert [words for words, _mark in sent] == ["робот", "который час", ""]
+    assert [mark["index"] for _words, mark in sent] == [0, 1, 2]
+
+
 def test_the_name_may_come_last(room):
-    """Что сказано до имени, уходит вместе с ним; вся болтовня перед этим - нет."""
-    talk = [f"слово {number}" for number in range(5)]
-    sent, _log = room(*talk, "робот", None)
-    assert [words for words, _mark in sent] == [*talk[-(REMEMBER - 1) :], "робот", ""]
-    assert [mark["index"] for _words, mark in sent] == [0, 1, 2, 3]
+    assert [words for words, _mark in room("включи музыку робот", None)[0]] == ["включи музыку робот", ""]
 
 
 def test_the_next_speech_needs_the_name_again(room):
@@ -99,13 +101,13 @@ def test_without_its_own_recognition_or_switched_off_it_is_as_before(monkeypatch
 
 
 def test_the_node_gives_the_piece_to_everyone_who_hears_phrases(monkeypatch):
-    """Метка, эхо-окно, звук: в этом порядке - метка опоздает, и кусок уйдёт в диалог сам по себе."""
+    """Сначала метка и эхо-окно, потом звук: опоздай они, и кусок ушёл бы в диалог сам по себе. Конец речи - темой, за звуком."""
     monkeypatch.setitem(sys.modules, "audio_common_msgs.msg", MagicMock())
     order, own = MagicMock(), OwnStt(MagicMock(), Model)
     node = MagicMock(_own_stt=own, wake_words=NAMES)
     node.get_parameter.return_value.value = True
     node._echo.quiet_s.return_value, node._echo.reply_open.return_value = 1000.0, False
-    node._echo.on_far = order.on_far
+    node._echo.on_far, node._speech_chunks.on_mark = order.on_far, order.on_mark
     node.create_publisher.side_effect = lambda kind, topic, qos: SimpleNamespace(
         publish=lambda message: getattr(order, topic.rsplit("/", 1)[1])(message.data)
     )
@@ -113,8 +115,9 @@ def test_the_node_gives_the_piece_to_everyone_who_hears_phrases(monkeypatch):
     far_calls.watch(node, message_type, message_type, 10)
     heard = node.create_subscription.call_args.args[2]
     stamp = SimpleNamespace(sec=100, nanosec=500_000_000)
-    heard(SimpleNamespace(header=SimpleNamespace(stamp=stamp), audio=SimpleNamespace(data=spoken("робот".ljust(16000)))))
+    for words in ("робот".ljust(16000), ""):
+        heard(SimpleNamespace(header=SimpleNamespace(stamp=stamp), audio=SimpleNamespace(data=spoken(words))))
     own._pool.submit(lambda: None).result(5)
     own._pool.shutdown(wait=True)
-    assert [call[0] for call in order.mock_calls] == ["speech_chunk", "on_far", "speech_audio"]
+    assert [call[0] for call in order.mock_calls] == ["on_mark", "on_far", "speech_audio", "speech_chunk"]
     assert order.on_far.call_args.args == (100.5, 101.5)
