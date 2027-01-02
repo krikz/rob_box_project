@@ -28,11 +28,16 @@ STRANGERS = 0.3
 #: Во сколько раз поворот должен объяснять услышанное лучше отговорок и со скольких отрезков судим.
 SURE = 100.0
 NEED, KEEP = 12, 200
+#: Лицо и звук с того же места (оба ближе) - всё тот же довод: держим столько последних, иначе портрет под радио всех перекричит.
+SAME_RAD, SAME_MOST = math.radians(5.0), 3
 #: Фраза годится: говорили хотя бы столько секунд, лицо стояло на месте, а звук - из одной стороны. Речь длиннее
 #: :data:`LONGEST_S` - не речь, а потерянное «замолчал».
 SPOKEN_S, LONGEST_S = 1.0, 30.0
 FACES, STILL_RAD = 3, math.radians(10.0)
 ONE_SIDE, SIDE_RAD = 0.5, math.radians(10.0)
+
+#: Где человек и где звук на плате, рад.
+Pair = Tuple[float, float]
 
 
 class Turn(NamedTuple):
@@ -47,7 +52,7 @@ class Turn(NamedTuple):
         return math.remainder(self.yaw + (-angle if self.mirrored else angle), math.tau)
 
 
-def solve(pairs: Sequence[Tuple[float, float]]) -> Optional[Turn]:
+def solve(pairs: Sequence[Pair]) -> Optional[Turn]:
     """Поворот по парам «где человек, где звук на плате», рад. Не убедили - ``None``."""
     if len(pairs) < NEED:
         return None
@@ -82,6 +87,15 @@ def side(angles: Sequence[float]) -> Optional[float]:
     return math.remainder((top + float((part * around).sum() / part.sum())) * math.tau / len(chance), math.tau)
 
 
+def _with(pairs: Sequence[Pair], fresh: Pair) -> List[Pair]:
+    """Пары и ещё одна; с одного места остаются :data:`SAME_MOST` последних."""
+    kept = list(pairs)
+    same = [pair for pair in kept if all(abs(math.remainder(old - new, math.tau)) < SAME_RAD for old, new in zip(pair, fresh))]
+    if len(same) >= SAME_MOST:
+        kept.remove(same[0])
+    return [*kept, fresh][-KEEP:]
+
+
 class Talks:
     """Разговоры перед камерой: копит пары, решает и помнит решённое. ``path`` - где переждать перезапуск."""
 
@@ -114,7 +128,7 @@ class Talks:
         sound = side(status.angles)
         if len(faces) < FACES or max(faces) - min(faces) > STILL_RAD or spoken < SPOKEN_S or sound is None:
             return
-        self._pairs = [*self._pairs, (sum(faces) / len(faces), sound)][-KEEP:]
+        self._pairs = _with(self._pairs, (sum(faces) / len(faces), sound))
         found = solve(self._pairs)
         if found is not None and (self.turn is None or abs(math.remainder(found.yaw - self.turn.yaw, math.tau)) > SPREAD_RAD):
             way = ", и лежит лицом вниз" if found.mirrored else ""
@@ -136,12 +150,15 @@ class Talks:
             self._log("warning", f"👂 поворот платы не записан: {error}")
 
 
-def _read(path: Optional[Path]) -> Tuple[Optional[Turn], List[Tuple[float, float]]]:
+def _read(path: Optional[Path]) -> Tuple[Optional[Turn], List[Pair]]:
     """Решённое и накопленное; файла нет или он битый - с нуля."""
     try:
         data = json.loads(path.read_text(encoding="utf-8")) if path is not None else {}
         turn = Turn(float(data["turn"]["yaw"]), bool(data["turn"]["mirrored"])) if data.get("turn") else None
-        return turn, [(float(person), float(sound)) for person, sound in data.get("pairs", ())]
+        pairs: List[Pair] = []
+        for person, sound in data.get("pairs", ()):
+            pairs = _with(pairs, (float(person), float(sound)))
+        return turn, pairs
     except (OSError, ValueError, KeyError, TypeError):
         return None, []
 

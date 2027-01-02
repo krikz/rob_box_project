@@ -1,5 +1,6 @@
 """Поворот платы микрофонов по разговорам: верим, когда звук ходит за человеком, и не верим вентилятору."""
 
+import json
 import math
 
 import numpy as np
@@ -95,6 +96,22 @@ def test_talks_teach_and_the_lesson_outlives_a_restart(tmp_path):
     assert off(talks.turn) < 5.0 and len(said) == 1 and "повёрнута на -14" in said[0]
     assert off(Talks(path, print, clock).turn) < 5.0
     assert off(board_turn.known(str(path))) < 5.0
+
+
+def test_a_portrait_under_a_radio_does_not_outvote_the_living(tmp_path):
+    """Робот записал подряд 159 таких пар; держи он их все, ждал бы сотню разговоров, а до того не раз ошибся бы стороной."""
+    luck = np.random.default_rng(2)
+    radio = [(math.radians(-23.0), math.radians(-81.0 + luck.normal(0.0, 1.5))) for _ in range(160)]
+    path, clock = tmp_path / "board_turn.json", Clock()
+    path.write_text(json.dumps({"turn": None, "pairs": radio}), encoding="utf-8")
+    told, written = Talks(None, lambda level, line: None, clock), Talks(path, lambda level, line: None, clock)
+    for person, sound in radio:
+        talk(told, clock, person, sound)
+    for talks in (told, written):
+        assert talks.turn is None
+        for person, sound in talks_of(20):
+            talk(talks, clock, person, sound)
+        assert off(talks.turn) < 10.0
 
 
 @pytest.mark.parametrize("trouble", [{"faces": 1}, {"spoken": 0.5}, {"moves": 0.5}, {"sure": 0.2}])
