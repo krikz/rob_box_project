@@ -106,14 +106,15 @@ class EarNode(Node):
             voice = self._ear.voice(phrase.began, phrase.ended)
             if voice is not None:
                 self._voices.publish(String(data=heard_status.payload(voice)))
-            self._speech.said(phrase.ended)
+            self._speech.said(phrase.ended, phrase.loud)
         for phrase in reversed(phrases):  # громкая - последняя, и разобрать её надо первой: роботу говорят громче, чем друг другу
             self._send(phrase.first, phrase.sound)
-        speaking = self._ear.speaking()
+        loud = self._ear.speaking()
+        speaking = loud is not None
         if speaking or self._speaking:  # говорят - каждый раз, замолчали - однажды
             self._talk.publish(Bool(data=speaking))
         self._speaking = speaking
-        if self._speech.over(self._now(), speaking):
+        if self._speech.over(self._now(), loud):
             self._send(self._now(), b"")
 
     def _send(self, first: float, sound: bytes) -> None:

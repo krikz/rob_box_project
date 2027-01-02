@@ -7,7 +7,9 @@
 
 Облаку такую речь не отдаём и тогда, когда она роботу (:func:`settled`): Яндекс разбирает её не лучше, а ждать его - лишняя треть секунды.
 
-Что сказано до имени, роботу не отдаём: «а мы вчера… робот, который час» - не просьба про вчера.
+Что сказано до имени, роботу не отдаём: «а мы вчера… робот, который час» - не просьба про вчера. И в одном куске тоже: рядом говорят
+другие, и ухо приносит «салют включи робот кто сегодня приходил». Чьи там слова, видно по громкости каждого (``core/far_words.py``);
+звук отдаём тот же, что и слова, - по нему узнают голос.
 
 **Одну речь слышат двое.** Громкий голос плата замечает ровно, и фраза её, как всегда. Полугромкий - урывками, по десятой доле секунды, и отдаёт
 обрывок: полторы секунды до первого такого мига и три после, без имени в начале или без конца. Ухо слышит его целиком, и такая фраза - уха
@@ -15,7 +17,7 @@
 
 **Рядом говорят другие** - телевизор, разговор поодаль (:meth:`FarCalls._others`). Плата режет тогда как попало, вместе с чужими словами, а ухо отличает
 голоса по громкости (``core/far_speech.py``): фраза - уха, даже громкая. Громкую отдаём и без имени, как отдала бы плата: робота позовут - и он
-помнит, о чём говорили рядом. А договаривает за звавшим только тот, кто говорит не намного тише его.
+помнит, о чём говорили рядом. А договаривает за звавшим только тот, чья громкость ближе к его, чем к чужой.
 """
 
 from __future__ import annotations
@@ -29,9 +31,9 @@ from typing import Any, Callable, Deque, Dict, List, NamedTuple, Optional, Seque
 
 import numpy as np
 
-from rob_box_voice.core import far_speech, own_stt, sound_clean
-from rob_box_voice.core.phrase_end import is_called
-from rob_box_voice.core.speech_split import CHUNK_MARK_TOPIC, mark_payload, spoken_loudness
+from rob_box_voice.core import far_speech, far_words, own_stt, sound_clean
+from rob_box_voice.core.far_words import Word
+from rob_box_voice.core.speech_split import CHUNK_MARK_TOPIC, mark_payload
 from rob_box_voice.core.utterance_id import compute_utterance_id
 from rob_box_voice.core.yandex_phases import TALK_S
 from rob_box_voice.stt_fallback import STTAttempt
@@ -41,8 +43,13 @@ SPEECH_TOPIC = "/audio/speech_audio"
 LIT_S, PART = 0.5, 0.6
 #: Рядом говорят другие: за столько секунд до фразы ухо слышало речь хотя бы столько.
 OTHERS_S, OTHERS_TALK_S = 12.0, 3.0
-#: Одно имя («Робот!», «эй, робот») выкрикивают громче просьбы: договаривать можно ещё на столько дБ тише, чем обычно.
+#: Насколько громко они говорят, знаем по словам не для робота: за столько секунд хотя бы по стольким. Пока говорит сам робот, ухо молчит, и
+#: мерить время их речи тут нельзя: после каждого ответа телевизор казался бы новым.
+OTHERS_WORDS_S, OTHERS_WORDS = 30.0, 6
+#: Одно имя («Робот!», «эй, робот») выкрикивают громче просьбы на столько дБ.
 NAME_WORDS, SHOUTED_DB = 2, 6.0
+#: Чужие слова из куска вырезали - звука с каждой стороны от своих оставляем столько, с.
+AROUND_S = 0.2
 #: О речи уха узнаём раз в полсекунды: столько ждём и до всплеска платы, и после.
 NEAR_S = 0.8
 #: Ничего не пришло столько секунд - слышать некому, узел упал. Ухо напоминает о себе, пока говорят, плата - нет: её слушаем дольше.
@@ -54,16 +61,21 @@ Span = Tuple[float, float]
 
 
 class Piece(NamedTuple):
-    """Кусок речи: звук, когда пришёлся его первый отсчёт и насколько громко говорили, дБ."""
+    """Кусок речи: звук и когда пришёлся его первый отсчёт."""
 
     pcm: bytes
     first: float
-    loud: float = 0.0
 
     @property
     def last(self) -> float:
         """Когда пришёлся последний."""
         return self.first + len(self.pcm) / 2 / far_speech.RATE
+
+    def of(self, his: Sequence[Word], words: Sequence[Word]) -> "Piece":
+        """Тот же кусок без чужих слов по краям: ``his`` - свои из всех ``words``."""
+        begin = 0 if his[0] is words[0] else max(int((his[0].began - AROUND_S) * far_speech.RATE), 0)
+        end = len(self.pcm) // 2 if his[-1] is words[-1] else int((his[-1].ended + AROUND_S) * far_speech.RATE)
+        return Piece(self.pcm[2 * begin : 2 * end], self.first + begin / far_speech.RATE)
 
 
 class Talk:
@@ -109,14 +121,15 @@ class FarCalls:
     def __init__(
         self,
         own: Any,
-        called: Callable[[str], bool],
+        names: Callable[[], Sequence[str]],
         talking: Callable[[], bool],
         send: Callable[[Piece, str], None],
         log: Callable[[str], None],
         clock: Callable[[], float] = time.time,
     ) -> None:
         self._own = own
-        self._called = called
+        #: Как зовут робота (``node.wake_words``).
+        self._names = names
         self._talking = talking
         #: Отдать кусок с его меткой; пустой звук - одну метку конца.
         self._send = send
@@ -126,8 +139,10 @@ class FarCalls:
         self.by_ear, self.by_board = Talk(clock, EAR_ALIVE_S), Talk(clock, BOARD_ALIVE_S)
         #: Речь, которую пропустили: её id, номер следующего куска и когда кончился прошлый. Пусто - робота ещё не звали.
         self._speech, self._index, self._until = "", 0, 0.0
-        #: Тише этого, дБ, говорит не тот, кто звал робота в последний раз; и когда это было.
-        self._aside, self._called_at = -float("inf"), -float("inf")
+        #: Насколько громко, дБ, говорил тот, кто звал робота в последний раз, и когда это было.
+        self._caller, self._called_at = -float("inf"), -float("inf")
+        #: Слова не для робота: когда сказаны и насколько громко, дБ.
+        self._aside: Deque[Tuple[float, float]] = deque(maxlen=100)
         #: Слова пропущенных кусков, пока за ними не пришёл узел.
         self._passed: Dict[str, str] = {}
         #: Чьи фразы уха и чьи куски платы: от какого до какого мига и отдаёт ли их плата.
@@ -140,24 +155,28 @@ class FarCalls:
         if not pcm:
             self._own.after(self._over)
             return
-        loud = spoken_loudness(pcm, far_speech.RATE)
-        piece = Piece(_louder(pcm), first, -float("inf") if loud is None else loud)
-        words = self._own.hear(piece.pcm, patient=False)
-        if words is not None:  # очередь длинная - рядом говорят без умолку, и не с роботом
-            words.add_done_callback(lambda done: self._judge(piece, done))
+        piece, loud = Piece(_louder(pcm), first), far_words.levels(pcm)
+        # место в очереди есть всегда: телевизор приходит пачкой, и просьба в ней - не первая, а разбирается она в семь раз быстрее, чем говорят
+        self._own.hear(piece.pcm).add_done_callback(lambda done: self._judge(piece, loud, done))
 
-    def _judge(self, piece: Piece, words: Future) -> None:
-        text = "" if words.cancelled() or words.exception() is not None else words.result()[0]
+    def _judge(self, piece: Piece, loud: np.ndarray, heard: Future) -> None:
+        """Кусок разобран: наш ли он, роботу ли и какие слова."""
         if self._speech and piece.first - self._until > far_speech.PAUSE_S - sum(far_speech.ROOM_S):
             self._over()  # рядом говорят без пауз, и ухо о конце не сказало
-        if not text:
+        broken = heard.cancelled() or heard.exception() is not None
+        words = [] if broken else far_words.spoken(heard.result().letters, loud)
+        if not words:
             return
         spans = self.by_board.within(piece.first, piece.last)
-        ours, to_robot = self._ours(piece, spans), self._to_robot(piece, text)
-        if not ours or not (to_robot or _steady(spans)):
-            return
+        ours, his = self._ours(piece, spans), self._to_robot(piece.first, words)
+        self._aside.extend((piece.first, word.loud) for word in words if word not in his)
+        if ours and (his or _steady(spans)):
+            self._give(piece.of(his or words, words), his or words, bool(his))
+
+    def _give(self, piece: Piece, words: Sequence[Word], to_robot: bool) -> None:
+        """Пропустить кусок: просьбу - частью речи к роботу, громкий разговор рядом - сам по себе."""
         piece_id = compute_utterance_id(piece.pcm)
-        self._passed[piece_id] = text
+        self._passed[piece_id] = " ".join(word.text for word in words)
         if not to_robot:
             self._send(piece, mark_payload(piece_id, piece_id, 0, True))
             return
@@ -168,21 +187,28 @@ class FarCalls:
         self._send(piece, mark_payload(piece_id, self._speech, self._index, False, pause=True))
         self._index += 1
 
-    def _to_robot(self, piece: Piece, text: str) -> bool:
-        """Роботу ли: зовут по имени или договаривает тот, кто звал."""
-        if self._called(text):
-            quieter = far_speech.ASIDE_DB + (SHOUTED_DB if len(text.split()) <= NAME_WORDS else 0.0)
-            self._aside = piece.loud - quieter if self._others(piece.first) else -float("inf")
-            self._called_at = piece.first
-            return True
-        if piece.first < self._called_at:  # сказано до зова, хоть и пришло после
-            return False
-        aside = piece.loud < self._aside and piece.first - self._called_at < 2 * TALK_S
-        return not aside and (bool(self._speech) or self._talking())
+    def _to_robot(self, began: float, words: Sequence[Word]) -> Sequence[Word]:
+        """Какие слова куска, который начался в ``began``, - роботу: зовут по имени или договаривает тот, кто звал. Никакие - пусто."""
+        others = self._others_loud(began)
+        call = far_words.call(words, self._names(), others)
+        if call is not None:
+            self._caller = call.loud - (SHOUTED_DB if len(call.words) <= NAME_WORDS else 0.0)
+            self._called_at = began
+            return call.words
+        if began < self._called_at:  # сказано до зова, хоть и пришло после
+            return []
+        if not (self._speech or self._talking()):
+            return []
+        return words if began - self._called_at > 2 * TALK_S else far_words.goes_on(words, self._caller, others)
 
     def _others(self, began: float) -> bool:
         """Говорили ли рядом и до фразы, которая началась в ``began``."""
         return _long(self.by_ear.within(began - OTHERS_S, began)) >= OTHERS_TALK_S
+
+    def _others_loud(self, began: float) -> Optional[float]:
+        """Насколько громко, дБ, говорят другие; не говорят - ``None``."""
+        loud = [loud for at, loud in self._aside if abs(began - at) <= OTHERS_WORDS_S]
+        return float(np.median(loud)) if len(loud) >= OTHERS_WORDS else None
 
     def _ours(self, piece: Piece, spans: Sequence[Span]) -> bool:
         """Наша ли фраза; ``spans`` - когда её слышала плата."""
@@ -215,8 +241,8 @@ class FarCalls:
         heard = self.by_ear.within(span[0] - NEAR_S, span[1] + NEAR_S)
         with self._lock:
             decided = [board for other, board in self._phrases if _same(span, other)]
-            if not heard or decided:
-                board = not heard or decided[-1]
+            if not heard or decided:  # хоть одну фразу этого куска ухо оставило плате - отдать его больше некому
+                board = not heard or any(decided)
             elif self._speech or self._others(span[0]):
                 board = False
             else:  # начало этой речи плата уже отдала - отдаст и конец
@@ -260,7 +286,7 @@ def watch(node: Any, audio_type: Any, string_type: Any, flag_type: Any, qos: Any
     def talking() -> bool:
         return node._echo.reply_open() or node._echo.quiet_s() <= TALK_S
 
-    calls = node._far_calls = FarCalls(own, lambda text: is_called(text, node.wake_words), talking, send, node.get_logger().info)
+    calls = node._far_calls = FarCalls(own, lambda: node.wake_words, talking, send, node.get_logger().info)
     node.create_subscription(
         AudioDataStamped,
         far_speech.TOPIC,

@@ -161,12 +161,13 @@ class QuietBook:
 
 class Phrase(NamedTuple):
     """Фраза, сказанная рядом: звук без шума самого робота (PCM16 моно, 16 кГц), когда пришёлся его первый отсчёт, когда началась и когда
-    кончилась речь."""
+    кончилась речь и насколько громко говорили, дБ."""
 
     sound: bytes
     first: float
     began: float
     ended: float
+    loud: float
 
 
 class Ear:
@@ -247,11 +248,11 @@ class Ear:
             return []
         sound = sound_clean.speech(clip[:, :MICROPHONES], own) * (far_speech.OWN_PCM / sound_clean.own_loudness(own))
         pcm = np.clip(np.round(sound * 32767.0), -32767, 32767).astype("<i2").tobytes()
-        return [Phrase(pcm, until - len(sound) / RATE, said.began, said.ended)]
+        return [Phrase(pcm, until - len(sound) / RATE, said.began, said.ended, said.loud)]
 
-    def speaking(self) -> bool:
-        """Говорят ли рядом прямо сейчас."""
-        return self._watch is not None and self._watch.speaking and self._ended - self._watch.until < NAMED_S
+    def speaking(self) -> Optional[float]:
+        """Насколько громко говорят рядом прямо сейчас, дБ; молчат - ``None``."""
+        return self._watch.loud if self._watch is not None and self._ended - self._watch.until < NAMED_S else None
 
     def listen(self) -> Optional[HeardStatus]:
         """Что слышно в следующем отрезке: он начинается там, где кончился прошлый, а отстали - берём последний. Его ещё нет

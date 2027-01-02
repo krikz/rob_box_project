@@ -285,6 +285,7 @@ from rob_box_voice.core import far_calls  # noqa: E402 — #7419, обычный
 from rob_box_voice.core import operator_wake  # noqa: E402 — #5891, фраза шлема → ТАРС
 from rob_box_voice.core import own_stt  # noqa: E402 — #7419, своё распознавание на плате
 from rob_box_voice.core import password_stt  # noqa: E402 — #6706, «emerge» ещё раз по-английски
+from rob_box_voice.core import phrase_end  # noqa: E402 — #7419, имя робота посреди чужой речи
 from rob_box_voice.core import speech_chunks  # noqa: E402 — #6125, длинная речь — одной репликой
 from rob_box_voice.core import yandex_phases  # noqa: E402 — #6702, порядок проходов Yandex
 
@@ -1889,6 +1890,7 @@ class STTNode(Node):
         PR-5): перед репликой уходит ``/dialog/interrupt_request`` по финальному тексту, решает диалог.
         """
         pub = self.utterance_pub
+        text = phrase_end.for_dialog(text, self.wake_words)
         self._offer_interrupt(text)
 
         reading = self._doa.during(*self._phrase_window)

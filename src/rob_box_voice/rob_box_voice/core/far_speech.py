@@ -41,7 +41,8 @@ SILENT_S = 0.35
 #: Пауза длиннее - кончилась и речь: столько же ждёт и плата (``speech_continuation`` у ``audio_node``).
 PAUSE_S = 3.0
 #: Тише говорящего на столько дБ - говорит другой, поодаль. Столько секунд слышно только его - фраза кончилась: в тишине её раньше кончит сторож.
-ASIDE_DB, ASIDE_S = 8.0, 0.8
+#: Громкость для этого - средняя за :data:`EVEN_S`: отдельные звуки телевизора не тише человека, и каждый откладывал бы конец его фразы.
+ASIDE_DB, ASIDE_S, EVEN_S = 7.0, 0.8, 0.3
 #: Говорившего тише перед фразой меньше этого - это её же тихое начало, с. Столько тихого с каждой стороны - её.
 BEFORE_S, EDGE_S = 1.0, 0.35
 #: И ещё её начало - всё, что на столько дБ громче других: имя робота говорят и вполголоса.
@@ -49,8 +50,11 @@ ABOVE_DB = 3.0
 #: Говорит тише этого, дБ, - по громкости от других не отличить: в этой мерке шум самого робота - :data:`OWN_LOUD`, -40 дБ. И тише этого - не
 #: голос, а остаток того же шума.
 CLEAR_DB, VOICE_DB = -37.0, -47.0
-#: Громкость голоса - та, громче которой звучало столько, с: стук чашки о стол короче.
-LOUD_S = 0.5
+#: После фразы громче этого, дБ, сторож слушает заново (:meth:`SpeechWatch._anew`): тихие фразы сразу после громкой - 76 → 98 из ста. После
+#: каждой - нельзя: тихую речь он с нуля замечает хуже, 90 → 40 из ста на -2 дБ. Стенд - ``docs/dialog/far_speech.md``.
+LOUD_DB = -27.0
+#: Громкость голоса - та, громче которой звучало столько, с: стук чашки о стол короче. И за сколько последних секунд смотреть, чей он сейчас.
+LOUD_S, NOW_S = 0.5, 1.0
 #: Сколько звука вырезать до и после фразы, сказанной в тишине, с: начинается она тише, чем её замечает сторож, а имя робота - в начале.
 ROOM_S = (1.5, 0.5)
 
@@ -74,12 +78,14 @@ def _open(path: Path) -> Any:
 
 
 class Said(NamedTuple):
-    """Сказана фраза: когда началась и когда кончилась речь, и от какого до какого мига вырезать звук."""
+    """Сказана фраза: когда началась и когда кончилась речь, от какого до какого мига вырезать звук."""
 
     began: float
     ended: float
     first: float
     last: float
+    #: Насколько громко, дБ.
+    loud: float = 0.0
 
     @property
     def others_go_on(self) -> bool:
@@ -91,9 +97,16 @@ def _loud(levels: np.ndarray) -> float:
     return float(np.sort(levels)[-min(_windows(LOUD_S), len(levels))])
 
 
+def _even(levels: np.ndarray) -> np.ndarray:
+    """Громкость, ровная на протяжении слога."""
+    size = min(_windows(EVEN_S), len(levels))
+    return 10.0 * np.log10(np.convolve(10.0 ** (levels / 10.0), np.full(size, 1.0 / size), mode="same"))
+
+
 def _loudest(levels: np.ndarray) -> Tuple[int, int]:
     """Где говорит самый громкий: с какого окна, по какое. Замолкал надолго - где говорил в последний раз."""
-    his = np.flatnonzero(levels >= _loud(levels) - ASIDE_DB)
+    even = _even(levels)
+    his = np.flatnonzero(even >= _loud(even) - ASIDE_DB)
     pauses = np.flatnonzero(np.diff(his) >= _windows(ASIDE_S))
     return int(his[pauses[-1] + 1] if len(pauses) else his[0]), int(his[-1]) + 1
 
@@ -124,37 +137,49 @@ class SpeechWatch:
 
     def forget(self, began: float) -> None:
         """Слушать с мига ``began``, как впервые."""
-        self._model.reset()
         self._rest = np.zeros(0, np.float32)
+        self.until = began
+        self._anew(began)
+
+    def _anew(self, began: float) -> None:
+        """Следующее окно началось в ``began``, а что было раньше - не в счёт. У сторожа есть память, и тишина её не стирает: после громкой фразы
+        (:data:`LOUD_DB`) он секунд пятнадцать не замечал бы голоса потише - ни другого человека, ни того же самого."""
+        self._model.reset()
         self._levels.clear()
-        self._count, self._since = 0, None
-        self._zero = self.until = began
+        self._count, self._since, self._zero = 0, None, began
 
     def hear(self, sound: np.ndarray) -> List[Said]:
         """Следующий кусок, моно, от -1 до 1. Фразы, которые в нём договорили."""
         self.until += len(sound) / RATE
         sound = np.concatenate([self._rest, sound])
         whole = len(sound) // WINDOW * WINDOW
-        for begin in range(0, whole, WINDOW):
-            window = sound[begin : begin + WINDOW]
-            self._model.accept_waveform(window)
-            self._levels.append(10.0 * math.log10(float(np.square(window).mean()) + 1e-12))
-            self._count += 1
-            if not self._model.is_speech_detected():
-                self._since = None
-            elif self._since is None:
-                self._since = max(self._count - _windows(SPOKEN_S) - 2, 0)
         self._rest = sound[whole:]
+        phrases = []
+        for window in sound[:whole].reshape(-1, WINDOW):
+            phrases += self._window(window)
+        now = [] if self._since is None else self._by_voice(self._since, self._count)
+        if now and now[-1].others_go_on:
+            phrases += now
+            self.forget(now[-1].last)
+        return phrases
+
+    def _window(self, window: np.ndarray) -> List[Said]:
+        """Одно окно звука; фразы, которые в нём кончились."""
+        self._model.accept_waveform(window)
+        self._levels.append(10.0 * math.log10(float(np.square(window).mean()) + 1e-12))
+        self._count += 1
+        if not self._model.is_speech_detected():
+            self._since = None
+        elif self._since is None:
+            self._since = max(self._count - _windows(SPOKEN_S) - 2, 0)
         phrases = []
         while not self._model.empty():
             phrase = self._model.front
             last = (phrase.start + len(phrase.samples)) // WINDOW - _windows(SILENT_S)  # слова сторож отдаёт с тишиной после них
             phrases += self._by_voice(phrase.start // WINDOW, last)
             self._model.pop()
-        now = [] if self._since is None else self._by_voice(self._since, self._count)
-        if now and now[-1].others_go_on:
-            phrases += now
-            self.forget(now[-1].last)
+        if any(said.loud >= LOUD_DB for said in phrases):
+            self._anew(self._zero + self._count * WINDOW / RATE)
         return phrases
 
     def _by_voice(self, first: int, last: int) -> List[Said]:
@@ -172,30 +197,36 @@ class SpeechWatch:
         began = self._zero + (first + begin - edge if others_before else first) * WINDOW / RATE
         ended = self._zero + (first + end + edge if others_after else last) * WINDOW / RATE
         room = ROOM_S[0] * (not others_before), ROOM_S[1] * (not others_after)
-        return [*quieter, Said(began, ended, began - room[0], ended + room[1])]
+        return [*quieter, Said(began, ended, began - room[0], ended + room[1], _loud(levels))]
 
     @property
-    def speaking(self) -> bool:
-        """Говорят ли прямо сейчас."""
-        return bool(self._model.is_speech_detected())
+    def loud(self) -> Optional[float]:
+        """Насколько громко говорят прямо сейчас, дБ; молчат - ``None``."""
+        return _loud(np.array(self._levels)[-_windows(NOW_S) :]) if self._model.is_speech_detected() and self._levels else None
 
 
 class Speech:
-    """Речь из фраз: паузы короче :data:`PAUSE_S` её не рвут."""
+    """Речь из фраз: паузы короче :data:`PAUSE_S` её не рвут. Кто говорит намного тише - поодаль, и речь эта не его: телевизор в углу не
+    умолкает, а человек рядом договорил."""
 
     def __init__(self) -> None:
         self._ended: Optional[float] = None
+        self._loud = 0.0
 
-    def said(self, ended: float) -> None:
-        """Договорили фразу."""
-        self._ended = ended
+    def said(self, ended: float, loud: float) -> None:
+        """Договорили фразу, и говорили её с громкостью ``loud``, дБ."""
+        if self._ended is None or self._his(loud):
+            self._ended, self._loud = ended, loud
 
-    def over(self, now: float, speaking: bool) -> bool:
-        """Кончилась ли речь; говорит об этом один раз."""
-        if self._ended is None or speaking or now - self._ended < PAUSE_S:
+    def over(self, now: float, loud: Optional[float]) -> bool:
+        """Кончилась ли речь; говорит об этом один раз. ``loud`` - насколько громко говорят сейчас, дБ; молчат - ``None``."""
+        if self._ended is None or now - self._ended < PAUSE_S or (loud is not None and self._his(loud)):
             return False
         self._ended = None
         return True
+
+    def _his(self, loud: float) -> bool:
+        return loud > self._loud - ASIDE_DB
 
 
 __all__ = ["LONGEST_S", "MODEL", "OWN_LOUD", "OWN_PCM", "PAUSE_S", "RATE", "ROOM_S", "SPEAKING_TOPIC", "TOPIC", "Said", "Speech", "SpeechWatch"]

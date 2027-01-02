@@ -13,21 +13,28 @@ import pytest
 
 from rob_box_voice.core import far_calls, far_speech
 from rob_box_voice.core.far_calls import FarCalls
-from rob_box_voice.core.phrase_end import is_called
+from rob_box_voice.core.own_stt import Heard
 from rob_box_voice.core.utterance_id import compute_utterance_id
 
 NAMES, RATE, START = ("робот",), 16000, 1000.0
+#: Что говорит телевизор, пока робота не зовут.
+NEWS = "новости к этому часу в нашей студии"
+
+
+def spelled(words, began, ended):
+    """Фраза по буквам: сказана от ``began`` до ``ended``, ровно."""
+    return list(zip(words, np.linspace(began, ended, len(words)).tolist()))
 
 
 class Own:
-    """Своё распознавание: слова - по очереди и сразу."""
+    """Своё распознавание: фразы (:func:`spelled`) - по очереди и сразу."""
 
-    def __init__(self, *words):
-        self.words = list(words)
+    def __init__(self, *phrases):
+        self.phrases = list(phrases)
 
     def hear(self, pcm, patient=True):
-        done = Future()
-        done.set_result((self.words.pop(0), 500))
+        letters, done = self.phrases.pop(0), Future()
+        done.set_result(Heard("".join(letter for letter, _ in letters), 500, tuple(letters)))
         return done
 
     def after(self, work):
@@ -44,21 +51,30 @@ class Room:
     """Робот, ухо и плата: :meth:`say` - фраза от уха, :meth:`board` - всплески голоса у платы и её кусок. ``sent`` - что ушло дальше."""
 
     def __init__(self, talking=False):
-        self.now, self.sent, self.log, self.own, self.said = START, [], [], Own(), 0
-        self.calls = FarCalls(
-            self.own, lambda text: is_called(text, NAMES), lambda: bool(talking), self.send, self.log.append, lambda: self.now
-        )
+        self.now, self.sent, self.pieces, self.log, self.own, self.said = START, [], [], [], Own(), 0
+        self.calls = FarCalls(self.own, lambda: NAMES, lambda: bool(talking), self.send, self.log.append, lambda: self.now)
 
     def send(self, piece, mark):
         self.sent.append((self.calls.words_of(piece.pcm) if piece.pcm else "", json.loads(mark)))
+        self.pieces.append((piece.first - START, piece.last - START))
 
     def say(self, words, began, ended, quieter_db=0.0):
         """Ухо принесло фразу, речь в которой - от ``began`` до ``ended``."""
+        self.mixed((words, began, ended, quieter_db))
+
+    def mixed(self, *parts):
+        """Одна фраза от уха, а говорят в ней по очереди разные: что, от какого мига, до какого и на сколько тише."""
         before, after = far_speech.ROOM_S
-        self.hears(self.calls.by_ear, (began + 0.3, ended + 0.5))
-        self.now, self.said = START + ended + 1.2, self.said + 1
-        self.own.words.append(words)
-        self.calls.on_speech(voice(ended - began + before + after, quieter_db, self.said), START + began - before)
+        first, last = parts[0][1] - before, parts[-1][2] + after
+        self.hears(self.calls.by_ear, (parts[0][1] + 0.3, parts[-1][2] + 0.5))
+        self.now, self.said = START + last + 0.7, self.said + 1
+        letters, sound, done = [], b"", first
+        for (words, began, ended, quieter_db), until in zip(parts, [*(part[1] for part in parts[1:]), last]):
+            letters += [*([(" ", began - first)] if letters else []), *spelled(words, began - first, ended - first)]
+            sound += voice(until - done, quieter_db, 100 * self.said + len(sound))
+            done = until
+        self.own.phrases.append(letters)
+        self.calls.on_speech(sound, START + first)
 
     def hush(self):
         """Ухо сказало, что речь кончилась."""
@@ -148,7 +164,7 @@ def test_a_noise_without_words_is_nothing():
 def test_who_was_talking_before_the_call_and_is_quieter_speaks_not_to_the_robot(seconds_ago, heard):
     """Человек зовёт с двух шагов, а в углу говорит телевизор. В тишине звавший один: продолжил тише - всё равно он."""
     room = Room()
-    room.say("новости к этому часу", -seconds_ago - 5.0, -seconds_ago, quieter_db=10.0)
+    room.say(NEWS, -seconds_ago - 5.0, -seconds_ago, quieter_db=10.0)
     room.say("робот который час", 0.0, 1.5)
     room.say("о погоде на завтра", 2.0, 3.5, quieter_db=10.0)
     room.say("и какой сегодня день", 4.0, 5.5, quieter_db=3.0)
@@ -159,24 +175,57 @@ def test_what_was_said_before_the_call_may_come_after_it():
     """Ухо отдаёт громкую фразу первой, а то, что говорили до неё тише, - следом."""
     room = Room()
     room.say("робот который час", 3.0, 4.5)
-    room.say("новости к этому часу", 0.0, 2.8, quieter_db=3.0)
+    room.say(NEWS, 0.0, 2.8, quieter_db=3.0)
     room.say("и какой сегодня день", 5.0, 6.0)
     assert room.words == ["робот который час", "и какой сегодня день"]
 
 
 def test_a_name_is_shouted_and_the_rest_is_just_said():
     room = Room()
-    room.say("новости к этому часу", -6.0, -1.0, quieter_db=14.0)
+    room.say(NEWS, -6.0, -1.0, quieter_db=14.0)
     room.say("робот", 0.0, 0.5)
-    room.say("который час", 1.0, 2.0, quieter_db=10.0)
+    room.say("который час", 1.0, 2.0, quieter_db=8.0)
     assert room.words == ["робот", "который час"]
+
+
+@pytest.mark.parametrize(
+    "parts, heard, where",
+    [
+        # перед именем - конец чужой фразы; звук - тоже с имени
+        ([("о погоде", -1.0, -0.1, 12.0), ("робот кто сегодня приходил", 0.0, 2.0, 0.0)], "робот кто сегодня приходил", (-0.2, 2.5)),
+        # распознавание слило имя с чужим словом
+        ([("о погодробот который час", 0.0, 2.0, 0.0)], "робот который час", None),
+        # телевизор заговорил, как только человек замолчал
+        ([("робот который час", 0.0, 1.5, 0.0), ("и о погоде на завтра", 2.0, 4.0, 12.0)], "робот который час", (-1.5, 1.7)),
+        # конец просьбы сказан тихо, но вплотную: это всё ещё человек
+        ([("робот сколько будет семь", 0.0, 1.8, 0.0), ("на три", 1.9, 2.3, 14.0)], "робот сколько будет семь на три", (-1.5, 2.8)),
+    ],
+)
+def test_the_words_of_others_in_the_same_piece_are_cut_off(parts, heard, where):
+    """Телевизор пауз не ждёт, и ухо приносит просьбу вместе с его словами."""
+    room = Room()
+    room.say(NEWS, -9.0, -5.0, quieter_db=12.0)
+    room.mixed(*parts)
+    assert room.words == [heard]
+    assert where is None or room.pieces[-1] == pytest.approx(where, abs=0.05)
+
+
+def test_one_loud_word_of_the_television_is_not_the_one_who_called():
+    """Робот ответил и ждёт, не спросят ли ещё, а телевизор говорит своё. Пока отвечал, ухо молчало: тридцать секунд телевизор всё тот же."""
+    talking = []
+    room = Room(talking=talking)
+    room.say(NEWS, -6.0, -1.0, quieter_db=14.0)
+    room.say("робот который час", 0.0, 1.5)
+    talking.append("робот отвечает")
+    room.mixed(("о", 20.0, 20.1, 14.0), ("погоде", 20.2, 20.6, 6.0), ("на завтра и на неделю", 20.7, 22.5, 14.0))
+    assert room.words == ["робот который час"]
 
 
 def test_who_called_yesterday_is_not_a_measure():
     """Вчера робота звали криком, а сегодня он поздоровался сам, и ему отвечают вполголоса."""
     talking = []
     room = Room(talking=talking)
-    room.say("новости к этому часу", -6.0, -1.0, quieter_db=20.0)
+    room.say(NEWS, -6.0, -1.0, quieter_db=20.0)
     room.say("робот стой", 0.0, 1.0)
     room.hush()
     talking.append("робот сказал: привет!")
@@ -187,7 +236,7 @@ def test_who_called_yesterday_is_not_a_measure():
 def test_others_talk_on_and_the_speech_is_over_all_the_same():
     """Телевизор говорит без пауз, и конца речи ухо не слышит: три секунды никто не говорил с роботом - кончилась."""
     room = Room()
-    room.say("новости к этому часу", -6.0, -0.5, quieter_db=10.0)
+    room.say(NEWS, -6.0, -0.5, quieter_db=10.0)
     room.say("робот который час", 0.0, 1.5)
     room.say("и о погоде на завтра", 2.0, 4.0, quieter_db=10.0)
     room.say("пойдём обедать", 6.0, 7.0)
@@ -223,7 +272,7 @@ def test_one_speech_is_given_once_whoever_comes_first(ear_first, words, noticed,
 def test_when_others_talk_even_a_loud_call_is_the_ears(ear_first):
     """Плата режет его вместе со словами телевизора: «и о погоде робот который час на завтра»."""
     room = Room()
-    room.say("новости к этому часу", -8.0, -1.0, quieter_db=15.0)
+    room.say(NEWS, -8.0, -1.0, quieter_db=15.0)
     room.hears(room.calls.by_board, *STEADY)
     if ear_first:
         room.say("робот который час", 0.0, 2.0)
@@ -233,6 +282,15 @@ def test_when_others_talk_even_a_loud_call_is_the_ears(ear_first):
         assert not room.board(-1.4, 2.9)
         room.say("робот который час", 0.0, 2.0)
     assert room.words == ["робот который час"]
+
+
+def test_what_is_left_to_the_board_is_not_lost():
+    """Громкую просьбу ухо оставило плате, а в её кусок попали ещё и слова телевизора: их ухо взяло себе. Просьбу отдаёт плата."""
+    room = Room()
+    room.hears(room.calls.by_board, (0.1, 1.5), (2.4, 2.5), (3.6, 3.7))
+    room.say("робот который час", 0.0, 1.6)
+    room.say("и о погоде", 2.3, 3.8, quieter_db=14.0)
+    assert room.words == [] and room.board(-1.4, 6.8)
 
 
 def test_who_took_the_beginning_takes_the_end():
@@ -250,7 +308,7 @@ def test_who_took_the_beginning_takes_the_end():
 def test_a_loud_talk_nearby_is_heard_as_before():
     """Двое громко говорят у робота, потом спрашивают: «робот, а ты что думаешь?» Громкое доходит до диалога и без имени, каждое - отдельно."""
     room = Room()
-    room.say("новости к этому часу", -8.0, -1.0, quieter_db=15.0)
+    room.say(NEWS, -8.0, -1.0, quieter_db=15.0)
     room.hears(room.calls.by_board, *STEADY)
     room.say("поехали на море", 0.0, 2.0)
     assert not room.board(-1.4, 3.9)
@@ -297,7 +355,7 @@ def node(monkeypatch):
     """Узел с ухом: что и в каком порядке он получил и отправил - ``node.order``."""
     monkeypatch.setitem(sys.modules, "audio_common_msgs.msg", MagicMock())
     order = MagicMock()
-    node = MagicMock(_own_stt=Own("робот привет"), wake_words=NAMES, order=order, topics={})
+    node = MagicMock(_own_stt=Own(spelled("робот привет", 0.1, 0.9)), wake_words=NAMES, order=order, topics={})
     node.get_parameter.return_value.value = True
     node._echo.quiet_s.return_value, node._echo.reply_open.return_value = 1000.0, False
     node._echo.on_far, node._speech_chunks.on_mark = order.on_far, order.on_mark

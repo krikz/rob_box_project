@@ -59,11 +59,12 @@ class Model:
         self.words, self.counted = words, 0
 
     def create_stream(self):
-        return SimpleNamespace(result=SimpleNamespace(text=""), accept_waveform=lambda rate, wave: None)
+        return SimpleNamespace(result=SimpleNamespace(text="", tokens=[], timestamps=[]), accept_waveform=lambda rate, wave: None)
 
     def decode_stream(self, stream):
         self.counted += 1
         stream.result.text = self.words
+        stream.result.tokens, stream.result.timestamps = list(self.words), [number / 10 for number in range(len(self.words))]
 
 
 @pytest.fixture
@@ -198,12 +199,11 @@ def test_the_dialog_gets_the_phrase_in_which_the_robot_is_called(module, robot, 
 def test_a_request_said_quietly_and_in_two_breaths_is_one_request(module, robot, monkeypatch):
     """Обычный голос приносит ухо, кусок за куском: «робот» ждёт продолжения, а болтовня до него в просьбу не попадает."""
     from rob_box_voice.core.far_calls import FarCalls
-    from rob_box_voice.core.phrase_end import is_called
     from rob_box_voice.core.speech_chunks import SpeechChunks, _on_mark
 
     said = {len(AUDIO) * seconds: text for seconds, text in ((3, "а мы вчера"), (2, "робот"), (1, "который час"))}
     node = robot(lambda: pytest.fail("облаку обычный голос не отдаём"), Model(""))
-    node._own_stt._decode = lambda pcm: said[len(pcm)]
+    node._own_stt._decode = lambda pcm: (said[len(pcm)], [(letter, 0.05 * at) for at, letter in enumerate(said[len(pcm)])])
     node.wake_words, node._speech_chunks, node.publish_state, node.publish_result = ["робот"], SpeechChunks(), MagicMock(), MagicMock()
     admission = MagicMock(note=None, dropped=False)
     admission.echo.return_value = None
@@ -219,9 +219,7 @@ def test_a_request_said_quietly_and_in_two_breaths_is_one_request(module, robot,
         else:
             _on_mark(node, mark)
 
-    calls = node._far_calls = FarCalls(
-        node._own_stt, lambda text: is_called(text, node.wake_words), lambda: False, send, MagicMock()
-    )
+    calls = node._far_calls = FarCalls(node._own_stt, lambda: node.wake_words, lambda: False, send, MagicMock())
     for first, size in ((0.0, 3), (3.0, 2), (5.0, 1), (6.0, 0)):
         calls.on_speech(AUDIO * size, first)
         node._own_stt._pool.submit(lambda: None).result(10)
