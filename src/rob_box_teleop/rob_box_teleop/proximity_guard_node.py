@@ -11,6 +11,8 @@
   решением; свежесть «вслепую» — по штампу приёма этого сообщения (нагрузка Main в покое, 22.12.2026);
 * ``/tof/points`` (``PointCloud2``) -> точки у пола, ниже луча лидара (``floor_points``); подписка есть, только
   когда в ``TOF_SENSORS`` сказано, сколько дальномеров стоит (#6972);
+* ``/dock_robot/_action/feedback`` и ``/dock_pose`` (сервер стыковки Nav2) -> пока он ведёт робота на станцию, стена
+  за местом стоянки не преграда (``docking_zone``, #6302); ``docking_zone:=false`` — без этого режима;
 * входы twist_mux (список и таймауты — из ``twist_mux.yaml``, кроме ``cmd_vel_emergency``) -> какая команда
   сейчас прошла бы в mux: пока держится стоп и команда толкает корпус в препятствие, стоп не отпускается;
 * стоп: нулевой ``Twist`` в ``cmd_vel_emergency`` — вход twist_mux с priority 255 и timeout 0.1 с,
@@ -66,6 +68,7 @@ else:
     _CORE_MISSING = None
 from rob_box_nav_common.tf_lookup import stop_listening
 
+from rob_box_teleop import docking_zone
 from rob_box_teleop import floor_points
 from rob_box_teleop import proximity as px
 from rob_box_teleop.ros_exit import shutdown_rclpy
@@ -210,6 +213,8 @@ class ProximityGuardNode(Node):
         #: только смена — иначе запуск при идущих скане и одометрии молчит, и по журналу не видно, работает ли сторож.
         self._blind_logged: Optional[bool] = None
         self.floor = floor_points.connect(self, os.environ.get("TOF_SENSORS", ""), self.base_frame, self.body)
+        self.declare_parameter("docking_zone", True)
+        self.dock = docking_zone.connect(self, self.base_frame, self.body) if self._p("docking_zone") else None
 
         # Статический TF издан заново после того, как поза лидара взята (#6715): перечитать её на следующем скане.
         self._mount_reissued = False
@@ -448,13 +453,17 @@ class ProximityGuardNode(Node):
                                         "команда вперёд или разворот — стоп, назад можно (#6456)")
             else:
                 self.get_logger().info("🛡️ скан и одометрия идут — зона под контролем")
-        points = self._points
+        cmd = self.mux.current(now)
+        scan, low, heights = self._points, np.empty((0, 2)), np.empty(0)
         if self.floor is not None:
             vel = (0.0, 0.0) if no_odometry else self._vel  # по старой скорости точки уехали бы от корпуса
-            points = np.vstack((points, self.floor.near(now, vel, self.tracker.stopping, points)))
+            low = self.floor.near(now, vel, self.tracker.stopping, scan)
+            heights = self.floor.heights
         if blind:
-            return px.blind_threat(self.mux.current(now), self.th)
-        return px.assess(self.body, points, self._vel, self.mux.current(now), self.tracker.stopping, self.th)
+            return px.blind_threat(cmd, self.th)
+        if self.dock is not None:
+            scan, low = self.dock.clear(now, self._vel, cmd, scan, low, heights)
+        return px.assess(self.body, np.vstack((scan, low)), self._vel, cmd, self.tracker.stopping, self.th)
 
     def _apply(self, effect: px.Effect) -> None:
         if effect.kind == px.EFFECT_LIGHTS:
