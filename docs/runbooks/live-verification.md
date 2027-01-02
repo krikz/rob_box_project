@@ -165,6 +165,12 @@ REF=develop DRY_RUN=1 bash scripts/e2e/run_night_marathon.sh
 REF=develop bash scripts/e2e/run_night_marathon.sh
 ```
 
+Марафон говорит с роботом во весь голос и в упор. Слышит ли робот людей, проверяйте обычным голосом:
+
+```bash
+REF=develop VOICE_DB=-44 ACTS=1 bash scripts/e2e/run_night_marathon.sh
+```
+
 Запускайте только один марафон на роботе.
 Не запускайте параллельную e2e-проверку на том же роботе.
 

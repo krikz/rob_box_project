@@ -38,6 +38,11 @@ on:
           - silero
           - minimax
           - yandex
+      voice_db:
+        description: 'На сколько дБ иначе обычного марафона говорит команда: 0 — во весь голос в упор, -44 — обычный голос в двух шагах (#7419)'
+        required: false
+        default: '0'
+        type: string
       scenario_file:
         description: 'Path to scenario JSON in repo (.github/e2e/scenarios/*.json). Overrides voice_text.'
         required: false
@@ -357,6 +362,7 @@ jobs:
           E2E_HOLD_FOR_NEXT_ACT: ${{ inputs.e2e_hold_for_next_act }}
           E2E_MARATHON_PHASE: ${{ inputs.e2e_marathon_phase }}
           E2E_PRIOR_STEPS_IN: ${{ inputs.prior_steps }}
+          VOICE_DB: ${{ inputs.voice_db }}
           TRIGGERED_BY_REASON: ${{ inputs.triggered_by_reason }}
         run: |
           RID="${{ github.run_id }}"
@@ -428,7 +434,14 @@ jobs:
             CMD="$CMD --prior-steps $PRIOR_CLEAN"
           fi
 
-          echo "RUN_CMD: $CMD"
+          # #7419 — громкость команды: её читает eq_command_wav (e2e_voice_test.sh).
+          VOICE_DB_CLEAN=$(printf '%s' "${VOICE_DB:-0}" | tr -d '\r\n ')
+          if ! grep -Eq '^-?[0-9]{1,2}$' <<<"$VOICE_DB_CLEAN"; then
+            echo "E2E_FATAL: voice_db='$VOICE_DB_CLEAN' — ожидаются целые децибелы, например -44" >&2
+            exit 2
+          fi
+
+          echo "RUN_CMD: $CMD (громкость команды: $VOICE_DB_CLEAN дБ)"
           # Запускаем через SSH. Ключи TTS и ключ ssh идут через stdin: командную строку видит в `ps` любой процесс
           # машины, и ключи TTS в ней стояли до 26.12.2026.
           # GITHUB_RUN_ID обязателен: харнесс строит OUT_DIR=/tmp/e2e_v2_${RUN_ID}.
@@ -442,7 +455,7 @@ jobs:
           { printf '%s\n' "$YKEY" "$MMKEY"; cat "$E2E_SSH_KEY"; } | ssh $E2E_SSH "ros2@${E2E_HOST}" \
             "IFS= read -r YANDEX_API_KEY; IFS= read -r MINIMAX_API_KEY; export YANDEX_API_KEY MINIMAX_API_KEY; \
              eval \"\$(ssh-agent -s)\" > /dev/null; trap 'ssh-agent -k > /dev/null' EXIT; ssh-add -q - || exit 1; \
-             export ROBOT_HOST='${E2E_ROBOT_HOST}'; export ROBOT_SSH_PORT='${E2E_ROBOT_SSH_PORT}'; export GITHUB_RUN_ID='${RID}'; export E2E_SERIES_ID='${SERIES_CLEAN}'; \
+             export ROBOT_HOST='${E2E_ROBOT_HOST}'; export ROBOT_SSH_PORT='${E2E_ROBOT_SSH_PORT}'; export GITHUB_RUN_ID='${RID}'; export E2E_SERIES_ID='${SERIES_CLEAN}'; export E2E_VOICE_DB='${VOICE_DB_CLEAN}'; \
              ${CMD} 2>&1 | tee /tmp/e2e_atomic_out_${RID}.log"
 
       # Вердикт считает харнесс, один раз (ADR-0015): verdict.txt — PASS или FAIL, summary.json — причина. Здесь его читают
