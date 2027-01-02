@@ -30,7 +30,7 @@ class Model:
         self.gate.set()
 
     def create_stream(self):
-        stream = SimpleNamespace(result=SimpleNamespace(text=""))
+        stream = SimpleNamespace(result=SimpleNamespace(text="", tokens=[], timestamps=[]))
         stream.accept_waveform = lambda rate, wave: setattr(stream, "wave", (rate, wave))
         return stream
 
@@ -39,6 +39,8 @@ class Model:
         rate, wave = stream.wave
         self.counted.append((rate, len(wave), float(np.abs(wave).max())))
         stream.result.text = self.words[len(wave)] + " "
+        stream.result.tokens = list(self.words[len(wave)])
+        stream.result.timestamps = [number / 10 for number in range(len(self.words[len(wave)]))]
 
 
 @pytest.fixture
@@ -66,6 +68,13 @@ def node(own=None, on=True):
     robot._own_stt = own
     robot.wake_words = ["робот", "робокс"]
     return robot
+
+
+def test_every_letter_has_its_time(heard):
+    """По ним ``core/far_words.py`` узнаёт, чьё слово."""
+    spelled = heard(Model({16000: "ой да"})).hear(CLOCK).result(5)
+    assert spelled.text == "ой да" and spelled.ms >= 0
+    assert spelled.letters == (("о", 0.0), ("й", 0.1), (" ", 0.2), ("д", 0.3), ("а", 0.4))
 
 
 def test_a_phrase_is_counted_once_for_the_journal_and_for_the_chain(heard):

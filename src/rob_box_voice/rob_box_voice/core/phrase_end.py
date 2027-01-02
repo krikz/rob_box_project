@@ -12,17 +12,23 @@
 рассказа короток, и правило хода «в короткой фразе имя где угодно» приняло бы «…и робот впервые испытал одиночество»
 за просьбу (#6124); целиком рассказ длинный, и ход отличает его сам.
 
+Имя посреди фразы — зов, если за ним просьба или вопрос (:func:`call_in`): рядом говорили другие, и микрофон склеил их
+слова с просьбой — «…людей и меня робот выключи музыку». За 26–30.12.2026 таких фраз было десять: восемь просьб, которые
+робот пропустил, и два рассказа — «робот сделает игру», «робот игры живут». Своё распознавание (#7419) к тому же
+приклеивает имя к чужому хвосту: «тробот который час».
+
 «Да» и «нет» на вопрос самого робота (:func:`is_reply`) — тоже законченная фраза, хотя имени в ней нет: 28.12.2026 на
 «Выключиться совсем?» ответ «нет, не надо» был распознан через 1,2 с, а в диалог ушёл через 2,8 с.
 """
 
 from __future__ import annotations
 
+import itertools
 import re
 from typing import FrozenSet, Sequence, Tuple
 
-from rob_box_dialog import knowledge as kn
-from rob_box_dialog.words import has_wake_word, strip_wake_word
+from rob_box_dialog import knowledge as kn, sum_ask
+from rob_box_dialog.words import has_wake_word, slipped_wake_rest, strip_wake_word, wake_addresses
 
 _WORD = re.compile(r"[\w-]+")
 
@@ -61,6 +67,33 @@ OPENERS = _words(
 CALL_LEADS = _words("эй ну а так вот да нет ладно окей слушай послушай алло всё все привет здравствуй хорошо")
 #: Сколько первых слов смотреть в поисках имени.
 CALL_WORDS = 3
+#: Имена, которыми зовут и посреди фразы. «Робби» и «рома» — ослышки, и такими словами зовут людей.
+CALL_NAMES = kn.WAKE_SLIP_TARGETS
+#: За именем посреди фразы этих слов мало, чтобы понять, просьба ли это: смотрим следующее.
+CALL_FILLERS = _words("а ну и не так вот пожалуйста быстро срочно теперь робот робокс роббокс")
+#: С этих — и спрашивают («который час»), и рассказывают («робот который…»): вопрос узнаём по словам за ними.
+MAY_ASK = _words("как что когда какой какая какое какие какую какого каком каким который")
+ASKED_ABOUT = _words(
+    "ты тебя тебе тобой твой твоя твое твои меня мне мы нас нам час погода время день число дела сегодня завтра сейчас"
+)
+#: Сколько слов за ними смотреть.
+ASKED_WITHIN = 5
+#: Просьбы, которых нет в :data:`OPEN_VERBS`: дополнения они не ждут. Списком, а не по окончанию: на «и» и «ь» кончаются
+#: и «компании», и «теперь».
+ORDERS = _words(
+    "подойди отойди уйди приди приходи заходи зайди выйди подожди жди погоди помоги беги лови держи неси верни вернись "
+    "повернись развернись крутись проснись улыбнись поклонись представься поздоровайся останься разбуди отмени сотри "
+    "удали запиши пиши подними опусти возьми выбери смени измени замени веди проведи отведи позвони прекрати спи ищи "
+    "крикни прыгни кивни моргни мигни посвети посмотри смотри сними сочини объяви сообщи поздравь приготовь проверь "
+    "ответь поправь исправь убавь прибавь забудь будь встань сядь докажи прости спаси научи потерпи продолжи начни закончи"
+)
+#: А эти окончания - только у просьб: «нарисуй», «сфотографируй», «выключайся». На «ай» бывает и не просьба.
+ORDER_ENDINGS = ("уй", "юй", "ай", "яй", "уйся", "айся", "яйся", "уйте", "айте", "яйте")
+NOT_ORDERS = _words("чай май край рай лай случай урожай трамвай попугай китай дубай буй")
+#: С этих слов просят и спрашивают.
+ASKS = _words("кто где куда откуда сколько почему зачем кого чего кому") | OPEN_VERBS | ORDERS | frozenset(
+    kn.STOP_WORDS + kn.WAKE_SLIP_COMMAND_LEADS
+)
 #: Прилагательное в винительном без существительного: «включи весёлую …». Эти говорят и сами по себе.
 STANDALONE_ADJECTIVES = _words("любую другую следующую предыдущую новую первую вторую третью последнюю")
 _ADJECTIVE_TAIL = ("ую", "юю")
@@ -94,8 +127,44 @@ def is_called(text: str, wake_words: Sequence[str]) -> bool:
     return False
 
 
+def asks(words: Sequence[str]) -> bool:
+    """Просьба ли или вопрос то, что сказано сразу за именем, а не рассказ о роботе."""
+    rest = list(itertools.dropwhile(CALL_FILLERS.__contains__, words))
+    if not rest:
+        return False
+    first = rest[0]
+    if first in MAY_ASK:
+        return not ASKED_ABOUT.isdisjoint(rest[1 : 1 + ASKED_WITHIN])
+    return first in ASKS or (first.endswith(ORDER_ENDINGS) and first not in NOT_ORDERS)
+
+
+def call_in(text: str, wake_words: Sequence[str]) -> str:
+    """Фраза, которой позвали робота: вся, если имя в начале или в конце; с имени, если до него говорили другие. Не звали — пусто.
+
+    Посреди фразы зовут только именем: «рома, включи свет» говорят Роме, хотя начни фраза с «ромы» — это «робот»,
+    услышанный не так. А в начале имя бывает и с ошибкой: «робон, сфотографируй меня».
+    """
+    if is_called(text, wake_words):
+        return text
+    words = [word.lower().replace("ё", "е") for word in _WORD.findall(text)]
+    for number, word in enumerate(words):
+        name = next((name for name in CALL_NAMES if word.endswith(name)), "")
+        if name and has_wake_word(name, wake_words) and asks(words[number + 1 :]):
+            return " ".join([name, *_WORD.findall(text)[number + 1 :]])
+    slipped = slipped_wake_rest(text, wake_words)
+    return f"{CALL_NAMES[0]} {slipped}" if slipped and asks(words[1:]) else ""
+
+
+def for_dialog(text: str, wake_words: Sequence[str]) -> str:
+    """Фраза, какой она уходит в диалог. Имя посреди длинной речи ход принимает за рассказ о роботе: если за ним просьба —
+    отдаём с имени."""
+    return text if wake_addresses(text, wake_words) else call_in(text, wake_words) or text
+
+
 def _dangles(tokens: Tuple[str, ...]) -> bool:
     """Обрывается ли фраза на слове, за которым должно идти ещё одно."""
+    if sum_ask.asked(" ".join(tokens)) is not None:  # «сколько будет семнадцать на три»
+        return False
     last = tokens[-1]
     if last in JOINTS or last in DETERMINERS or last in OPEN_VERBS:
         return True
@@ -106,9 +175,10 @@ def _dangles(tokens: Tuple[str, ...]) -> bool:
 
 def is_finished(text: str, wake_words: Sequence[str]) -> bool:
     """Робота позвали, и просьба сказана целиком. Голый зов и сомнение — «нет»: фраза ждёт полную паузу."""
-    if not is_called(text, wake_words):
+    called = call_in(text, wake_words)
+    if not called:
         return False
-    tokens = _tokens(text, wake_words)
+    tokens = _tokens(called, wake_words)
     if not tokens or _dangles(tokens):
         return False
     return len(tokens) > 1 or tokens[0] not in OPENERS

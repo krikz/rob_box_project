@@ -27,7 +27,7 @@ import time
 from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, NamedTuple, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -57,6 +57,14 @@ WAITING_MAX = 2
 NAME_WAIT_S = 0.35
 #: Сколько ждать его же, когда в ответе облака робота не зовут: фраза иначе уйдёт в бэклог, и человек скажет её снова.
 CALL_WAIT_S = 0.6
+
+
+class Heard(NamedTuple):
+    """Разобранная фраза: слова, за сколько мс и когда от её начала, с, прозвучала каждая буква."""
+
+    text: str
+    ms: int
+    letters: Tuple[Tuple[str, float], ...] = ()
 
 
 def _open(folder: Path = FOLDER) -> Any:
@@ -149,14 +157,14 @@ class OwnStt:
         assert phrase is not None  # с терпением место в очереди есть всегда
         return phrase.result()[0]
 
-    def _listen(self, pcm: bytes) -> tuple[str, int]:
+    def _listen(self, pcm: bytes) -> Heard:
         began = time.monotonic()
         try:
-            text = self._decode(pcm)
+            text, letters = self._decode(pcm)
         except Exception as exc:  # noqa: BLE001 - сообщение декодера может содержать слова фразы
             self._log.warning(f"👂 [own] не разобрал фразу: {type(exc).__name__}")
             raise RuntimeError(type(exc).__name__) from None
-        return text, round((time.monotonic() - began) * 1000)
+        return Heard(text, round((time.monotonic() - began) * 1000), letters)
 
     def compare(self, key: str, cloud: str, names: Sequence[str]) -> None:
         """Только уже запущенный разбор, без второго декодирования и ожидания в потоке диалога."""
@@ -180,18 +188,19 @@ class OwnStt:
     def _score(self, phrase: Future, cloud: str, names: Sequence[str]) -> None:
         if phrase.exception() is not None:
             return  # о неудаче уже сказал _listen
-        text, ms = phrase.result()
-        self._log.info(_metrics(cloud, text, names, ms))
+        heard = phrase.result()
+        self._log.info(_metrics(cloud, heard.text, names, heard.ms))
 
-    def _decode(self, pcm: bytes) -> str:
+    def _decode(self, pcm: bytes) -> Tuple[str, Tuple[Tuple[str, float], ...]]:
         wave = np.frombuffer(pcm[:len(pcm) - len(pcm) % 2], "<i2").astype(np.float32) / 32768.0
         if not len(wave):  # на пустом звуке модель падает
-            return ""
+            return "", ()
         model = self._model.result()
         stream = model.create_stream()
         stream.accept_waveform(RATE, wave)
         model.decode_stream(stream)
-        return stream.result.text.strip()
+        heard = stream.result
+        return heard.text.strip(), tuple(zip(heard.tokens, heard.timestamps))
 
 
 def start(node: Any, string_type: Any = None) -> Optional[OwnStt]:
@@ -226,9 +235,9 @@ def _stop_now(node: Any, phrase: Future, key: str, admission: Any) -> None:
     неё уже сказали другую («стой» - «поезжай на кухню»), или стоп по ней отправлен. В журнал - только время."""
     if phrase.cancelled() or phrase.exception() is not None or node._active_utterance_id != key:
         return
-    text, ms = phrase.result()
-    if stop_passes(text, node.wake_words) and node._interrupts.offer(text, key, admission, first=True):
-        node.get_logger().info(f"⚡ [own-stop] стоп услышан своим распознаванием за {ms} мс, облако не ждём")
+    heard = phrase.result()
+    if stop_passes(heard.text, node.wake_words) and node._interrupts.offer(heard.text, key, admission, first=True):
+        node.get_logger().info(f"⚡ [own-stop] стоп услышан своим распознаванием за {heard.ms} мс, облако не ждём")
 
 
 def compare(node: Any, microphone: bool, key: str, attempts: Sequence[Any]) -> None:
