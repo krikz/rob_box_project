@@ -201,9 +201,9 @@ def test_a_request_said_quietly_and_in_two_breaths_is_one_request(module, robot,
     from rob_box_voice.core.phrase_end import is_called
     from rob_box_voice.core.speech_chunks import SpeechChunks, _on_mark
 
-    said = {AUDIO * size: text for size, text in ((3, "а мы вчера"), (2, "робот"), (1, "который час"))}
+    said = {len(AUDIO) * seconds: text for seconds, text in ((3, "а мы вчера"), (2, "робот"), (1, "который час"))}
     node = robot(lambda: pytest.fail("облаку обычный голос не отдаём"), Model(""))
-    node._own_stt._decode = said.__getitem__
+    node._own_stt._decode = lambda pcm: said[len(pcm)]
     node.wake_words, node._speech_chunks, node.publish_state, node.publish_result = ["робот"], SpeechChunks(), MagicMock(), MagicMock()
     admission = MagicMock(note=None, dropped=False)
     admission.echo.return_value = None
@@ -222,8 +222,8 @@ def test_a_request_said_quietly_and_in_two_breaths_is_one_request(module, robot,
     calls = node._far_calls = FarCalls(
         node._own_stt, lambda text: is_called(text, node.wake_words), lambda: False, send, MagicMock()
     )
-    for pcm in (*said, b""):
-        calls.on_speech(pcm, 0.0)
+    for first, size in ((0.0, 3), (3.0, 2), (5.0, 1), (6.0, 0)):
+        calls.on_speech(AUDIO * size, first)
         node._own_stt._pool.submit(lambda: None).result(10)
     (said_to_robot,) = node.publish_result.call_args_list
     assert said_to_robot.args == ("робот который час",) and said_to_robot.kwargs["provider"] == "gigaam"

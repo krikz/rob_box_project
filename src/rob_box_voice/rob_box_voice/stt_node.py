@@ -662,7 +662,7 @@ class STTNode(Node):
 
         # Subscriber - слушаем только speech_audio (уже готовые фразы)
         self.audio_sub = self.create_subscription(
-            AudioData, "/audio/speech_audio", self.speech_audio_callback, audio_qos
+            AudioData, "/audio/speech_audio", lambda msg: far_calls.on_speech_audio(self, msg), audio_qos
         )
         # #1990 (оператор-agent 05): /audio/quest_in — ЛЕВЫЙ ГРИП (PTT
         # robot-voice). quest-сервер публикует сюда готовую фразу (буфер за
@@ -723,7 +723,7 @@ class STTNode(Node):
         # #6125: куски одной длинной речи (метки audio_node) уходят в диалог одной репликой после последнего
         speech_chunks.watch(self, String)
         self._own_stt = own_stt.start(self, String)  # распознавание на плате: рядом с облаком и вместо него (#7419)
-        far_calls.watch(self, AudioData, String, audio_qos)  # и обычный голос, которого не заметила плата
+        far_calls.watch(self, AudioData, String, Bool, audio_qos)  # и голос, который ухо слышит лучше платы
         self.state_pub = self.create_publisher(String, "/voice/stt/state", 10)
         # Issue #1077 — speaker_tag Yandex едет полем Utterance.speaker_tag; отдельный топик
         # /voice/stt/speaker читал только dialog_node v1 — снят (#4354 A2).

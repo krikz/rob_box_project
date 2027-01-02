@@ -2,14 +2,13 @@
 """ear_node - что, откуда и насколько громко звучит вокруг робота (#7608) и что ему говорят обычным голосом (#7419).
 
 Вход: ``/audio/raw`` (``audio_common_msgs/AudioDataStamped``) - четыре сырых микрофона ReSpeaker и то, что играет сам робот;
-издаёт ``audio_node``, пока слушают (``core/raw_microphones.py``); ``/audio/vad`` (``std_msgs/Bool``) - голос услышала плата.
-Выход:
+издаёт ``audio_node``, пока слушают (``core/raw_microphones.py``). Выход:
 
 * ``/audio/heard`` - раз в ``every_s`` секунд угол, громкость и имена узнанных звуков (``rob_box_nav_common.heard_status``);
 * ``/audio/sound_event`` - стекло, плач, писк датчика дыма: сразу, как узнал (``rob_box_nav_common.sound_event``);
 * ``/audio/voice`` - с какой стороны только что говорили: тем же форматом, как договорили;
-* ``/audio/far_speech`` - сама фраза, без шума робота, если плата её не заметила (``core/far_speech.py``). Дальше ``stt_node`` на этой
-  же плате она не уходит, пока робота не позвали. В остальных темах звука нет.
+* ``/audio/far_speech`` - сама фраза, без шума робота (``core/far_speech.py``), и ``/audio/far_speaking`` (``std_msgs/Bool``) - говорят ли
+  сейчас. Дальше ``stt_node`` на этой же плате фраза не уходит, пока робота не позвали. В остальных темах звука нет.
 
 Свой процесс, а не поток в ``audio_node``: счёт там отбирал бы время у захвата, и терялась бы речь (#1050). Никто не слушает
 узел - и он не слушает микрофоны. Считает :mod:`rob_box_voice.core.ear`.
@@ -39,7 +38,6 @@ EVERY_S = 5
 #: Имена звуков спрашиваем каждую секунду, ровно: стекло бьётся один раз. Фразы - чаще: за ними ждёт ответа человек.
 TICK_S, SPOKEN_S = 1.0, 0.5
 OWN_NOISE_PATH = "/data/ear/own_noise.npz"
-VAD_TOPIC = "/audio/vad"
 
 
 class EarNode(Node):
@@ -54,14 +52,13 @@ class EarNode(Node):
             self._model(SoundTags, "имён звуков не будет, только угол и громкость"),
             self._model(far_speech.SpeechWatch, "обычного голоса не услышу, только громкий"),
         )
-        self._speeches = far_speech.Speeches()
+        self._speech = far_speech.Speech()
+        self._speaking = False
         self._heard = self.create_publisher(String, heard_status.TOPIC, 5)
         self._events = self.create_publisher(String, sound_event.TOPIC, 5)
         self._voices = self.create_publisher(String, heard_status.VOICE_TOPIC, 5)
         self._far = self.create_publisher(AudioDataStamped, far_speech.TOPIC, 10)
-        self.create_subscription(
-            Bool, VAD_TOPIC, lambda message: self._speeches.on_board(bool(message.data), self._now()), 10
-        )
+        self._talk = self.create_publisher(Bool, far_speech.SPEAKING_TOPIC, 10)
         self._raw: Optional[Any] = None
         self._ticks = 0
         self.create_timer(TICK_S, self._tick)
@@ -103,14 +100,20 @@ class EarNode(Node):
             self._heard.publish(String(data=heard_status.payload(status)))
 
     def _tell_spoken(self) -> None:
-        """Договорили фразу - сразу сказать, откуда, а не заметила её плата - отдать и саму."""
-        for phrase in self._ear.phrases():
+        """Заговорили, замолчали, договорили фразу - сказать сразу: за этим ждёт ответа человек."""
+        phrases = self._ear.phrases()
+        for phrase in phrases:
             voice = self._ear.voice(phrase.began, phrase.ended)
             if voice is not None:
                 self._voices.publish(String(data=heard_status.payload(voice)))
-            if self._speeches.ours(phrase.began, phrase.ended):
-                self._send(phrase.first, phrase.sound)
-        if self._speeches.over(self._now(), self._ear.speaking()):
+            self._speech.said(phrase.ended)
+        for phrase in reversed(phrases):  # громкая - последняя, и разобрать её надо первой: роботу говорят громче, чем друг другу
+            self._send(phrase.first, phrase.sound)
+        speaking = self._ear.speaking()
+        if speaking or self._speaking:  # говорят - каждый раз, замолчали - однажды
+            self._talk.publish(Bool(data=speaking))
+        self._speaking = speaking
+        if self._speech.over(self._now(), speaking):
             self._send(self._now(), b"")
 
     def _send(self, first: float, sound: bytes) -> None:

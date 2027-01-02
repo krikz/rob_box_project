@@ -31,9 +31,7 @@ SECONDS = 5.0
 NAMED_S = 3.0
 #: Отстали от звука на столько - дальше отвечаем про последнее, а не догоняем.
 SPARE_S = 1.5
-#: Фразу режем с запасом, но не глубже конца прошлой: начинается она тише, чем её замечает сторож речи, а имя робота - в начале. Помним
-#: столько, чтобы вошла самая длинная.
-BEFORE_S, AFTER_S = 1.5, 0.5
+#: Помним столько, чтобы вошла самая длинная фраза.
 MEMORY_S = far_speech.LONGEST_S + 4.0
 #: Последние мгновения отрезка очищены хуже: сторож услышит их в следующий раз. Робот замолчал - комната ещё звенит, и эхо-окно
 #: ``stt_node`` столько же ему не верит (``echo_window.ECHO_TAIL_S``).
@@ -237,16 +235,19 @@ class Ear:
         edge = len(clip) - int(EDGE_S * RATE)
         sound = sound_clean.hushed(clip[:, :MICROPHONES], own)[edge - fresh : edge]
         spoken = self._watch.hear(sound * (far_speech.OWN_LOUD / sound_clean.own_loudness(own)))
-        return [phrase for began, ended in spoken for phrase in self._phrase(began, ended)]
+        return [phrase for said in spoken for phrase in self._phrase(said)]
 
-    def _phrase(self, began: float, ended: float) -> List[Phrase]:
-        """Вырезать сказанное и очистить целиком: по всей фразе видно лучше, чем по трём секундам, где в ней голос."""
-        cut_from, self._spoken = max(began - BEFORE_S, self._spoken), ended + AFTER_S
-        own, (clip, until) = self._book.own_long(), self._cut(self._spoken - cut_from, self._spoken)
-        if own is None or clip is None:
+    def _phrase(self, said: far_speech.Said) -> List[Phrase]:
+        """Вырезать сказанное, но не глубже конца прошлой фразы, и очистить целиком: по всей видно лучше, чем по трём секундам, где в ней
+        голос."""
+        cut_from, self._spoken = max(said.first, min(self._spoken, said.began)), said.last
+        own, (clip, until) = self._book.own_long(), self._cut(said.last - cut_from, said.last)
+        clip = None if clip is None else _after_own_voice(clip)
+        if own is None or clip is None or len(clip) < VOICE_S * RATE:
             return []
-        sound = sound_clean.speech(_after_own_voice(clip)[:, :MICROPHONES], own)
-        return [Phrase((sound * 32767.0).astype("<i2").tobytes(), until - len(sound) / RATE, began, ended)]
+        sound = sound_clean.speech(clip[:, :MICROPHONES], own) * (far_speech.OWN_PCM / sound_clean.own_loudness(own))
+        pcm = np.clip(np.round(sound * 32767.0), -32767, 32767).astype("<i2").tobytes()
+        return [Phrase(pcm, until - len(sound) / RATE, said.began, said.ended)]
 
     def speaking(self) -> bool:
         """Говорят ли рядом прямо сейчас."""
