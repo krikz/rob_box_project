@@ -1,24 +1,25 @@
-"""Чужой звук без шума самого робота: четыре микрофона - в один канал, его и слушает модель имён (#7610).
+"""Чужой звук без шума самого робота: четыре микрофона - в один канал, его слушают модель имён (#7610) и своё распознавание речи (#7419).
 
 Лидар и вентиляторы стоят в ладони от микрофонов, и в одном сыром канале тихий стук или вода из соседней комнаты в них тонут.
 Но свой шум робот знает (``core/ear.py``, ``QuietBook``): не только сколько его, а и как он приходит к каждому микрофону. Чужой
 звук приходит иначе, поэтому на каждой частоте есть такое сложение четырёх микрофонов, в котором своего меньше всего, а чужого
 больше всего, - его и берём. Где чужой звук, знать не нужно. Что осталось и не громче своего - приглушаем.
 
-И ещё: модель училась на записях обычной громкости, а с микрофонов робота звук приходит раз в сто тише. Поэтому в конце - громче.
+И ещё: модель имён училась на записях обычной громкости, а с микрофонов робота звук приходит раз в сто тише. Поэтому ей - громче.
 Чужого не осталось - отдаём нули: в тишине, сделай её погромче, модели слышится вода.
 
-Сколько это даёт - ``docs/dialog/sound_tags.md``. Чистый модуль: отсчёты и шум - от ``Ear``.
+Сколько это даёт - ``docs/dialog/sound_tags.md`` и ``docs/dialog/far_speech.md``. Чистый модуль: отсчёты и шум - от ``Ear``.
 """
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Optional, Tuple
 
 import numpy as np
 
 from rob_box_voice.core import sound_direction
-from rob_box_voice.core.sound_direction import FRAME, OwnNoise
+from rob_box_voice.core.sound_direction import OwnNoise
 
 #: Какую громкость (среднее квадратичное от полной шкалы) модель слышала, когда училась.
 LOUD = 0.05
@@ -27,12 +28,22 @@ LOUD = 0.05
 FAINT = 0.42
 #: Во сколько раз чужой звук должен быть громче остатка своего, чтобы пройти целиком, и до какой доли приглушаем прочее.
 OVER_OWN, HUSHED = 2.0, 0.1
+#: То же для распознавания речи: к шуму оно привыкло, а к дырам в звуке - нет. И кадр ему длиннее: частоты видны точнее, ошибок в словах
+#: на седьмую часть меньше. Имени звука важнее миг.
+SPEECH_OVER, SPEECH_HUSHED, SPEECH_FRAME = 1.0, 0.5, 1024
 #: Добавка к шуму каждого микрофона, доля: без неё сложение верит в тишину там, где её нет.
 LOAD = 1e-3
-#: Кадры - через половину своей длины: вдвое дешевле, чем ради угла, а имени всё равно.
-STEP = FRAME // 2
-_WINDOW = np.hanning(FRAME + 1)[:-1].astype(np.float32)
 _TINY = 1e-12
+
+
+@lru_cache(maxsize=2)
+def _window(frame: int) -> np.ndarray:
+    return np.hanning(frame + 1)[:-1].astype(np.float32)
+
+
+def _frame(own: OwnNoise) -> int:
+    """Каким кадром снят свой шум: таким же и вычитаем."""
+    return 2 * (own.each.shape[1] - 1)
 
 
 def _apart(own: OwnNoise) -> Tuple[np.ndarray, np.ndarray]:
@@ -51,32 +62,59 @@ def _smooth(power: np.ndarray) -> np.ndarray:
 
 def _sound(spectrum: np.ndarray, size: int) -> np.ndarray:
     """``[кадр, частота]`` - обратно в отсчёты: чётные кадры стоят встык, нечётные - тоже, со сдвигом на полкадра."""
-    frames = np.fft.irfft(spectrum, FRAME, axis=1).astype(np.float32) * _WINDOW
-    out = np.zeros(len(frames) * STEP + FRAME, np.float32)
+    frame = 2 * (spectrum.shape[1] - 1)
+    step, window = frame // 2, _window(frame)
+    frames = np.fft.irfft(spectrum, frame, axis=1).astype(np.float32) * window
+    out = np.zeros(len(frames) * step + frame, np.float32)
     for shift in (0, 1):
         row = frames[shift::2].ravel()
-        out[shift * STEP : shift * STEP + len(row)] += row
-    both = np.square(_WINDOW).reshape(2, STEP).sum(axis=0)
-    out = (out.reshape(-1, STEP) / both).ravel()
+        out[shift * step : shift * step + len(row)] += row
+    both = np.square(window).reshape(2, step).sum(axis=0)
+    out = (out.reshape(-1, step) / both).ravel()
     return np.pad(out, (0, max(size - len(out), 0)))[:size]
 
 
-def clean(clip: np.ndarray, own: Optional[OwnNoise]) -> np.ndarray:
-    """Отрезок ``[отсчёты, 4]`` сырых микрофонов - один канал от -1 до 1; чужого звука нет - нули. Себя робот ещё не узнал (``None``) -
-    первый микрофон как есть."""
-    if own is None:
-        return clip[:, 0].astype(np.float32) / (32768.0 if np.issubdtype(clip.dtype, np.integer) else 1.0)
+def hushed(clip: np.ndarray, own: OwnNoise, over: float = OVER_OWN, floor: float = HUSHED) -> np.ndarray:
+    """Отрезок ``[отсчёты, 4]`` сырых микрофонов - один канал, от -1 до 1: чужой звук так же громко, как его слышит первый микрофон, а
+    что не громче остатка своего в ``over`` раз - приглушено, самое большее до ``floor``."""
+    frame = _frame(own)
     root, back = _apart(own)
-    apart = back @ sound_direction.spectra_of(clip, STEP).transpose(2, 0, 1)  # [частота, микрофон, кадр]
+    apart = back @ sound_direction.spectra_of(clip, frame // 2, frame).transpose(2, 0, 1)  # [частота, микрофон, кадр]
     lead = np.linalg.eigh(apart @ apart.conj().transpose(0, 2, 1))[1][:, :, -1:]  # [частота, микрофон, 1]
     heard = root[:, :1] @ lead  # каким чужой звук слышит первый микрофон: его громкость и оставляем
     mixed = (heard * (lead.conj().transpose(0, 2, 1) @ apart))[:, 0].T  # [кадр, частота]
     left = np.square(np.abs(heard[:, 0, 0]))
-    share = 1.0 - OVER_OWN * left / (_smooth(np.square(np.abs(mixed))) + _TINY)
-    sound = _sound(mixed * np.sqrt(np.clip(share, HUSHED**2, 1.0)), len(clip))
-    loud = float(np.sqrt(np.square(sound).mean()))
-    own_loud = float(np.sqrt(2.0 * own.each[0].sum() / FRAME / np.square(_WINDOW).sum()))
-    return sound * (LOUD / loud) if loud >= FAINT * own_loud else np.zeros_like(sound)
+    share = 1.0 - over * left / (_smooth(np.square(np.abs(mixed))) + _TINY)
+    return _sound(mixed * np.sqrt(np.clip(share, floor**2, 1.0)), len(clip))
 
 
-__all__ = ["FAINT", "HUSHED", "LOUD", "OVER_OWN", "clean"]
+def loudness(sound: np.ndarray) -> float:
+    """Среднее квадратичное."""
+    return float(np.sqrt(np.square(sound).mean()))
+
+
+def own_loudness(own: OwnNoise) -> float:
+    """Громкость самого робота у первого микрофона."""
+    frame = _frame(own)
+    return float(np.sqrt(2.0 * own.each[0].sum() / frame / np.square(_window(frame)).sum()))
+
+
+def clean(clip: np.ndarray, own: Optional[OwnNoise]) -> np.ndarray:
+    """:func:`hushed` для модели имён: громко, как она привыкла; чужого звука нет - нули. Себя робот ещё не узнал (``None``) - первый
+    микрофон как есть."""
+    if own is None:
+        return clip[:, 0].astype(np.float32) / (32768.0 if np.issubdtype(clip.dtype, np.integer) else 1.0)
+    sound = hushed(clip, own)
+    loud = loudness(sound)
+    return sound * (LOUD / loud) if loud >= FAINT * own_loudness(own) else np.zeros_like(sound)
+
+
+def speech(clip: np.ndarray, own: OwnNoise) -> np.ndarray:
+    """:func:`hushed` для распознавания: целая фраза, ``own`` снят кадром :data:`SPEECH_FRAME`."""
+    sound = hushed(clip, own, SPEECH_OVER, SPEECH_HUSHED)
+    return sound * min(LOUD / (loudness(sound) + _TINY), 1.0 / (float(np.abs(sound).max()) + _TINY))
+
+
+__all__ = [
+    "FAINT", "HUSHED", "LOUD", "OVER_OWN", "SPEECH_FRAME", "clean", "hushed", "loudness", "own_loudness", "speech",
+]

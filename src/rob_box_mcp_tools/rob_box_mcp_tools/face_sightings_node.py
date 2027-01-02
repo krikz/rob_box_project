@@ -8,8 +8,7 @@
   ``/rtabmap/localization_pose`` (``PoseWithCovarianceStamped``, ~1 Гц) - где стоит робот. TF узел не слушает:
   постоянный слушатель ``/tf`` в питоне на плате стоит дорого (``map_pose.py``), поза rtabmap - редкая тема;
   ``/audio/heard`` (``std_msgs/String``) - угол и громкость числами от ``ear_node``; ухо выключено - журнал звуков пуст;
-  ``/audio/voice`` (``std_msgs/String``) - с какой стороны только что говорили, от него же;
-  ``/audio/vad`` (``std_msgs/Bool``) - человек заговорил и замолчал.
+  ``/audio/voice`` (``std_msgs/String``) - с какой стороны только что говорили, от него же.
 Выход: строки журнала в базе реестра карт и точек (:class:`rob_box_mcp_tools.sightings_store.SightingsStore`,
 ``map_id`` активной карты) и строка ``📍 встреча`` в журнал узла. Правила - :mod:`rob_box_mcp_tools.core.sightings`,
 работа без ROS - :mod:`rob_box_mcp_tools.sightings_runner`. База открывается при первой записи: узел создаётся и там,
@@ -31,7 +30,7 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rob_box_nav_common import heard_status
 from rob_box_perception_msgs.msg import Observation
-from std_msgs.msg import Bool, String
+from std_msgs.msg import String
 
 from rob_box_mcp_tools.core import board_turn
 from rob_box_mcp_tools.core.sightings import (
@@ -88,7 +87,6 @@ class FaceSightingsNode(Node):
         self.create_subscription(Observation, OBSERVATIONS_TOPIC, self._on_observation, qos_profile_sensor_data)
         self.create_subscription(String, heard_status.TOPIC, lambda message: self.sounds.on_heard(message.data), 5)
         self.create_subscription(String, heard_status.VOICE_TOPIC, lambda message: self._on_voice(message.data), 5)
-        self.create_subscription(Bool, "/audio/vad", lambda message: self.talks.on_vad(bool(message.data)), 10)
         self.create_timer(1.0, self.runner.tick)
         self.get_logger().info(
             f"📍 журнал встреч: база {db_path or 'реестра карт и точек'}, встреча закрывается паузой {tracker.gap_s:.0f} с"

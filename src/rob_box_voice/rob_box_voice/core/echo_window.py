@@ -707,6 +707,14 @@ class EchoWindow:
             self._closed |= self._open | {self.where()}
             self._open = None
 
+    def on_far(self, began: float, ended: float) -> None:
+        """Следующую фразу заметила не плата, а ухо (``core/far_calls.py``), всплесков VAD у неё нет: звучала от ``began`` до ``ended``,
+        часы платы. Ухо слушает, только пока робот молчит: место - эхо-окно или тишина."""
+        now = self._clock() - time.time()
+        after = [moment + now - self.ended_at for moment in (began, ended)]
+        self._closed = {GRACE if 0.0 <= seconds < self.grace_s else FREE for seconds in after}
+        self._began = after[0]
+
     def heard(self) -> Tuple[FrozenSet[str], Optional[float]]:
         """Где звучал голос доставленной фразы и через сколько секунд после конца речи робота он начался (и забыть
         их). Фронтов VAD не было — кусок той же фразы (:data:`CHUNK_GAP_S`) или место в момент доставки (поведение до

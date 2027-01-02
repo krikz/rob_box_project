@@ -30,9 +30,8 @@ SURE = 100.0
 NEED, KEEP = 12, 200
 #: Лицо и звук с того же места (оба ближе) - всё тот же довод: держим столько последних, иначе портрет под радио всех перекричит.
 SAME_RAD, SAME_MOST = math.radians(5.0), 3
-#: Фраза годится: говорили хотя бы столько секунд, лицо стояло на месте, а звук - из одной стороны. Речь длиннее
-#: :data:`LONGEST_S` - не речь, а потерянное «замолчал».
-SPOKEN_S, LONGEST_S = 1.0, 30.0
+#: Фраза годится: говорили хотя бы столько секунд, лицо стояло на месте, а звук - из одной стороны.
+SPOKEN_S = 1.0
 FACES, STILL_RAD = 3, math.radians(10.0)
 ONE_SIDE, SIDE_RAD = 0.5, math.radians(10.0)
 
@@ -104,29 +103,18 @@ class Talks:
         self._log = log
         self._clock = clock
         self._faces: Deque[Tuple[float, float]] = deque(maxlen=200)
-        #: Когда человек начинал и кончал говорить; говорит сейчас - конца ещё нет.
-        self._speech: Deque[List[float]] = deque(maxlen=50)
         self.turn, self._pairs = _read(path)
 
     def on_face(self, bearing: float) -> None:
         """Лицо в кадре: угол от носа робота, плюс - влево, рад."""
         self._faces.append((self._clock(), bearing))
 
-    def on_vad(self, speaking: bool) -> None:
-        """Человек заговорил или замолчал."""
-        now = self._clock()
-        if speaking:
-            self._speech.append([now, now + LONGEST_S])
-        elif self._speech:
-            self._speech[-1][1] = min(self._speech[-1][1], now)
-
     def on_heard(self, status: HeardStatus) -> None:
         """С какой стороны только что говорили (``/audio/voice``); был это разговор с тем, кто в кадре, - ещё одна пара."""
         began = status.ended - status.seconds
         faces = [bearing for at, bearing in self._faces if began <= at <= status.ended]
-        spoken = sum(max(0.0, min(end, status.ended) - max(start, began)) for start, end in self._speech)
         sound = side(status.angles)
-        if len(faces) < FACES or max(faces) - min(faces) > STILL_RAD or spoken < SPOKEN_S or sound is None:
+        if len(faces) < FACES or max(faces) - min(faces) > STILL_RAD or status.seconds < SPOKEN_S or sound is None:
             return
         self._pairs = _with(self._pairs, (sum(faces) / len(faces), sound))
         found = solve(self._pairs)

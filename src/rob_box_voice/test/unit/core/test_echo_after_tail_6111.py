@@ -217,3 +217,21 @@ def test_reply_window_keeps_its_own_verdicts():
     late = ew.decide({ew.GRACE}, speaking=False, duration_s=4.0, aec_mode="hardware", reply_open=True, began_s=1.5)
     early = ew.decide({ew.GRACE}, speaking=False, duration_s=4.0, aec_mode="hardware", reply_open=True, began_s=0.2)
     assert (late.verdict, early.verdict) == (ew.REPLY_AFTER, ew.REPLY)
+
+
+def test_a_phrase_the_ear_noticed_is_judged_by_when_it_sounded(window, clock, monkeypatch):
+    """#7419: у тихой фразы всплесков VAD нет, а доехала она через две секунды, уже за эхо-окном. Когда звучала - говорит ухо."""
+    monkeypatch.setattr(ew.time, "time", clock)
+    _robot(
+        window,
+        clock,
+        [(-1.1, "request", (MORNING_ID, MORNING_LINE)), (0.0, "started", MORNING_ID), (8.9, "finished", MORNING_ID)],
+    )
+    clock.at(12.0)
+    window.on_far(1000.0 + 9.5, 1000.0 + 10.5)
+    admission = window.admit(duration_s=1.0)
+    assert (admission.verdict, admission.heard) == (ew.PASS, frozenset({ew.GRACE}))
+    assert admission.echo("звучит вкусно как спалось", WAKE, 1.0) is not None and admission.echo(MORNING_ANSWER, WAKE, 1.0) is None
+    clock.at(32.0)
+    window.on_far(1000.0 + 29.0, 1000.0 + 30.0)
+    assert window.admit(duration_s=1.0).heard == frozenset({ew.FREE})

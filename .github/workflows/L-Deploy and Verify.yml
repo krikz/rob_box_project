@@ -832,7 +832,7 @@ jobs:
           # старый пак поверх нового — её сняли руками через минуту. Недоставленный пак без маркера `.complete`
           # ставится следующей выкаткой заново.
           ssh -tt $SSH_OPTS ros2@${{ env.sound_pi_ip }} \
-            "sudo -n bash $RESOURCE_PACK --only vosk-ru-small,silero-tts-v5-ru,voice-id-campplus-zh-en,gigaam-v3-ctc,gigaam-v3-ctc-tokens,sound-tags-ced-tiny,sound-tags-ced-tiny-labels < /dev/null" || rp_rc=$?
+            "sudo -n bash $RESOURCE_PACK --only vosk-ru-small,silero-tts-v5-ru,voice-id-campplus-zh-en,gigaam-v3-ctc,gigaam-v3-ctc-tokens,sound-tags-ced-tiny,sound-tags-ced-tiny-labels,speech-watch-silero < /dev/null" || rp_rc=$?
 
           # Проверяем ФАКТ наличия, а не только код возврата (§11.5 плана):
           # sentinel-файлы те же, что проверял Dockerfile до переезда.
@@ -877,6 +877,14 @@ jobs:
               echo "::warning title=Sound tags model missing::$probe не встал на Sound Pi — робот не различает звуков вокруг"
             fi
           done
+
+          # Сторож речи (#7419) — soft: без него робот слышит только громкий голос, как прежде.
+          SPEECH_WATCH="/opt/rob_box/models/silero-vad/silero_vad.onnx"
+          if ssh $SSH_OPTS ros2@${{ env.sound_pi_ip }} "test -f $SPEECH_WATCH"; then
+            echo "✅ $SPEECH_WATCH на месте"
+          else
+            echo "::warning title=Speech watch missing::$SPEECH_WATCH не встал на Sound Pi — обычного голоса робот не слышит"
+          fi
 
           if [ "$rp_rc" -ne 0 ] || [ -n "$MODELS_MISSING" ]; then
             echo "::error title=Resource pack failed::STT/TTS модели не разложены (exit=$rp_rc, missing:$MODELS_MISSING)"

@@ -134,17 +134,17 @@ def _steering() -> np.ndarray:
     return np.exp(2j * math.pi * _frequencies() * tilted[..., None]).astype(np.complex64)
 
 
-def spectra_of(clip: np.ndarray, hop: int = HOP) -> np.ndarray:
-    """Спектры коротких кадров через ``hop`` отсчётов: [микрофон, кадр, частота]."""
+def spectra_of(clip: np.ndarray, hop: int = HOP, frame: int = FRAME) -> np.ndarray:
+    """Спектры кадров по ``frame`` отсчётов через ``hop``: [микрофон, кадр, частота]."""
     if clip.ndim != 2 or clip.shape[1] != len(MICROPHONES):
         raise ValueError(f"нужны отсчёты четырёх микрофонов, пришло {clip.shape}")
-    if len(clip) < FRAME * 4:
-        raise ValueError(f"отрезок короче {FRAME * 4} отсчётов")
+    if len(clip) < frame * 4:
+        raise ValueError(f"отрезок короче {frame * 4} отсчётов")
     sound = clip.T.astype(np.float32)
     if np.issubdtype(clip.dtype, np.integer):
         sound = sound / 32768.0
-    frames = np.lib.stride_tricks.sliding_window_view(sound, FRAME, axis=1)[:, ::hop]
-    return np.fft.rfft(frames * np.hanning(FRAME + 1)[:-1].astype(np.float32), axis=2)
+    frames = np.lib.stride_tricks.sliding_window_view(sound, frame, axis=1)[:, ::hop]
+    return np.fft.rfft(frames * np.hanning(frame + 1)[:-1].astype(np.float32), axis=2)
 
 
 def _agreement(pairs: np.ndarray, weight: np.ndarray) -> np.ndarray:
@@ -192,9 +192,9 @@ def _burst(spectra: np.ndarray, own: Optional[OwnNoise]) -> np.ndarray:
     return _believe(_agreement(pairs, fresh), float(fresh.sum()), BURST)
 
 
-def own_noise(clip: np.ndarray) -> OwnNoise:
-    """Шум самого робота: отрезок (от десятка секунд), снятый стоя в тишине."""
-    spectra = spectra_of(clip)
+def own_noise(clip: np.ndarray, frame: int = FRAME) -> OwnNoise:
+    """Шум самого робота: отрезок (от десятка секунд), снятый стоя в тишине. ``frame`` - каким кадром его потом вычитать."""
+    spectra = spectra_of(clip, frame // 4, frame)
     return OwnNoise(
         each=np.square(np.abs(spectra)).mean(axis=1),
         pairs=np.einsum("ptf,ptf->pf", spectra[_FIRST], spectra[_SECOND].conj()) / spectra.shape[1],

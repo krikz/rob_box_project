@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""ear_node - что, откуда и насколько громко звучит вокруг робота (#7608).
+"""ear_node - что, откуда и насколько громко звучит вокруг робота (#7608) и что ему говорят обычным голосом (#7419).
 
 Вход: ``/audio/raw`` (``audio_common_msgs/AudioDataStamped``) - четыре сырых микрофона ReSpeaker и то, что играет сам робот;
-издаёт ``audio_node``, пока слушают (``core/raw_microphones.py``); ``/audio/vad`` (``std_msgs/Bool``) - заговорили и замолчали.
-Выход (``std_msgs/String``), самого звука в нём нет:
+издаёт ``audio_node``, пока слушают (``core/raw_microphones.py``); ``/audio/vad`` (``std_msgs/Bool``) - голос услышала плата.
+Выход:
 
 * ``/audio/heard`` - раз в ``every_s`` секунд угол, громкость и имена узнанных звуков (``rob_box_nav_common.heard_status``);
 * ``/audio/sound_event`` - стекло, плач, писк датчика дыма: сразу, как узнал (``rob_box_nav_common.sound_event``);
-* ``/audio/voice`` - с какой стороны только что говорили: тем же форматом, как замолчали.
+* ``/audio/voice`` - с какой стороны только что говорили: тем же форматом, как договорили;
+* ``/audio/far_speech`` - сама фраза, без шума робота, если плата её не заметила (``core/far_speech.py``). Дальше ``stt_node`` на этой
+  же плате она не уходит, пока робота не позвали. В остальных темах звука нет.
 
 Свой процесс, а не поток в ``audio_node``: счёт там отбирал бы время у захвата, и терялась бы речь (#1050). Никто не слушает
 узел - и он не слушает микрофоны. Считает :mod:`rob_box_voice.core.ear`.
@@ -15,9 +17,10 @@
 
 from __future__ import annotations
 
+import array
 import math
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import rclpy
 from audio_common_msgs.msg import AudioDataStamped
@@ -28,13 +31,13 @@ from rob_box_mcp_tools.ros_exit import shutdown_rclpy
 from std_msgs.msg import Bool, String
 
 from rob_box_nav_common import heard_status, sound_event
-from rob_box_voice.core import raw_microphones
+from rob_box_voice.core import far_speech, raw_microphones
 from rob_box_voice.core.ear import SECONDS, Ear, QuietBook
 from rob_box_voice.core.sound_tags import SoundTags
 
 EVERY_S = 5
-#: Имена звуков спрашиваем каждую секунду, ровно: стекло бьётся один раз.
-TICK_S = 1.0
+#: Имена звуков спрашиваем каждую секунду, ровно: стекло бьётся один раз. Фразы - чаще: за ними ждёт ответа человек.
+TICK_S, SPOKEN_S = 1.0, 0.5
 OWN_NOISE_PATH = "/data/ear/own_noise.npz"
 VAD_TOPIC = "/audio/vad"
 
@@ -46,30 +49,41 @@ class EarNode(Node):
         super().__init__("ear_node")
         self._every = max(int(self.declare_parameter("every_s", EVERY_S).value), math.ceil(SECONDS))
         book = str(self.declare_parameter("own_noise_path", OWN_NOISE_PATH).value)
-        self._ear = Ear(QuietBook(Path(book) if book else None, self._say), self._names())
+        self._ear = Ear(
+            QuietBook(Path(book) if book else None, self._say),
+            self._model(SoundTags, "имён звуков не будет, только угол и громкость"),
+            self._model(far_speech.SpeechWatch, "обычного голоса не услышу, только громкий"),
+        )
+        self._speeches = far_speech.Speeches()
         self._heard = self.create_publisher(String, heard_status.TOPIC, 5)
         self._events = self.create_publisher(String, sound_event.TOPIC, 5)
         self._voices = self.create_publisher(String, heard_status.VOICE_TOPIC, 5)
-        self._speech_began: Optional[float] = None
-        self.create_subscription(Bool, VAD_TOPIC, lambda message: self._on_vad(bool(message.data)), 10)
+        self._far = self.create_publisher(AudioDataStamped, far_speech.TOPIC, 10)
+        self.create_subscription(
+            Bool, VAD_TOPIC, lambda message: self._speeches.on_board(bool(message.data), self._now()), 10
+        )
         self._raw: Optional[Any] = None
         self._ticks = 0
         self.create_timer(TICK_S, self._tick)
+        self.create_timer(SPOKEN_S, self._tell_spoken)
         self._say(f"👂 ухо: {raw_microphones.TOPIC} → {heard_status.TOPIC} раз в {self._every} с, пока слушают")
 
     def _say(self, line: str) -> None:
         self.get_logger().info(line)
 
-    def _names(self) -> Optional[SoundTags]:
-        """Кто узнаёт звуки по имени; модели на плате нет - обходимся без имён."""
+    def _now(self) -> float:
+        return self.get_clock().now().nanoseconds * 1e-9
+
+    def _model(self, open_model: Callable[[], Any], without: str) -> Optional[Any]:
+        """Модель с платы; нет её - обходимся."""
         try:
-            return SoundTags()
+            return open_model()
         except FileNotFoundError as error:
-            self._say(f"👂 имён звуков не будет, только угол и громкость: {error}")
+            self._say(f"👂 {without}: {error}")
             return None
 
     def _tick(self) -> None:
-        if not any(topic.get_subscription_count() for topic in (self._heard, self._events, self._voices)):
+        if not any(topic.get_subscription_count() for topic in (self._heard, self._events, self._voices, self._far)):
             if self._raw is not None:
                 self.destroy_subscription(self._raw)
                 self._raw = None
@@ -88,13 +102,23 @@ class EarNode(Node):
             self._ticks = 0
             self._heard.publish(String(data=heard_status.payload(status)))
 
-    def _on_vad(self, speaking: bool) -> None:
-        """Человек замолчал - сразу сказать, откуда говорил: через секунду ответит робот, и слышно будет его."""
-        now = self.get_clock().now().nanoseconds * 1e-9
-        began, self._speech_began = self._speech_began, now if speaking else None
-        voice = self._ear.voice(began, now) if began is not None and not speaking else None
-        if voice is not None:
-            self._voices.publish(String(data=heard_status.payload(voice)))
+    def _tell_spoken(self) -> None:
+        """Договорили фразу - сразу сказать, откуда, а не заметила её плата - отдать и саму."""
+        for phrase in self._ear.phrases():
+            voice = self._ear.voice(phrase.began, phrase.ended)
+            if voice is not None:
+                self._voices.publish(String(data=heard_status.payload(voice)))
+            if self._speeches.ours(phrase.began, phrase.ended):
+                self._send(phrase.first, phrase.sound)
+        if self._speeches.over(self._now(), self._ear.speaking()):
+            self._send(self._now(), b"")
+
+    def _send(self, first: float, sound: bytes) -> None:
+        message = AudioDataStamped()
+        message.header.stamp.sec = int(first)
+        message.header.stamp.nanosec = int((first - int(first)) * 1e9)
+        message.audio.data = array.array("B", sound)
+        self._far.publish(message)
 
     def _on_raw(self, message: Any) -> None:
         stamp = message.header.stamp
