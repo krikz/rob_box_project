@@ -10,7 +10,7 @@ import pytest
 from rob_box_nav_common.sound_words import WORDS
 
 from rob_box_voice.core import ear as ear_module
-from rob_box_voice.core import sound_clean
+from rob_box_voice.core import far_speech, sound_clean
 from rob_box_voice.core import sound_direction as sd
 from rob_box_voice.core.ear import CHANNELS, NEED_QUIET, REPEAT_S, SECONDS, URGENT, Ear, QuietBook
 from rob_box_voice.core.sound_direction import RATE
@@ -266,7 +266,8 @@ class Watch:
         self.loud.append(float(np.sqrt(np.square(sound).mean())))
         ready = [phrase for phrase in self.phrases if phrase[1] <= self.until]
         self.phrases = self.phrases[len(ready) :]
-        return ready
+        before, after = far_speech.ROOM_S
+        return [far_speech.Said(began, ended, began - before, ended + after) for began, ended in ready]
 
 
 def acquainted(watch):
@@ -296,20 +297,23 @@ def test_a_quiet_phrase_is_cut_out_with_its_beginning_and_without_the_lidar():
     watch.phrases = [(at + 2.2, at + 4.0)]
     said, _ = half_seconds(ear, from_side(0.0, 6 * RATE, 0.01, 99) + voice, at)
     (phrase, told), = said
-    assert told == pytest.approx(at + 4.5) and phrase.first == pytest.approx(at + 2.2 - ear_module.BEFORE_S, abs=1e-3)
+    room = far_speech.ROOM_S
+    assert told == pytest.approx(at + 4.5) and phrase.first == pytest.approx(at + 2.2 - room[0], abs=1e-3)
     sound = np.frombuffer(phrase.sound, "<i2") / 32768.0
-    assert len(sound) == pytest.approx((4.0 + ear_module.AFTER_S - 2.2 + ear_module.BEFORE_S) * RATE, abs=2)
+    assert len(sound) == pytest.approx((4.0 - 2.2 + sum(room)) * RATE, abs=2)
     before, spoken = sound[: int(1.0 * RATE)], sound[int(1.5 * RATE) : int(3.2 * RATE)]
-    assert np.sqrt(np.square(spoken).mean()) > 2.5 * np.sqrt(np.square(before).mean())
-    assert np.sqrt(np.square(sound).mean()) == pytest.approx(sound_clean.LOUD, rel=0.05)
+    assert sound_clean.loudness(spoken) > 2.5 * sound_clean.loudness(before)
+    assert sound_clean.loudness(spoken) == pytest.approx(far_speech.OWN_PCM, rel=0.3), "по звуку видно, насколько голос громче робота"
 
 
-def test_the_next_phrase_does_not_begin_with_the_previous_one():
+@pytest.mark.parametrize("began, cut_from", [(2.9, 2.5), (2.2, 2.2)])
+def test_the_next_phrase_does_not_begin_with_the_previous_one(began, cut_from):
+    """Но своё начало не теряет, даже если сказана встык."""
     watch = Watch()
     ear, at = acquainted(watch)
-    watch.phrases = [(at + 1.0, at + 2.0), (at + 2.9, at + 4.0)]
+    watch.phrases = [(at + 1.0, at + 2.0), (at + began, at + 4.0)]
     said, _ = half_seconds(ear, from_side(0.0, 6 * RATE, 0.01, 99), at)
-    assert said[1][0].first == pytest.approx(at + 2.0 + ear_module.AFTER_S, abs=1e-3)
+    assert said[1][0].first == pytest.approx(at + cut_from, abs=1e-3)
 
 
 def test_the_watch_hears_everything_once_and_the_robot_not_at_all():

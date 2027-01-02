@@ -110,11 +110,15 @@ def clean(clip: np.ndarray, own: Optional[OwnNoise]) -> np.ndarray:
 
 
 def speech(clip: np.ndarray, own: OwnNoise) -> np.ndarray:
-    """:func:`hushed` для распознавания: целая фраза, ``own`` снят кадром :data:`SPEECH_FRAME`."""
-    sound = hushed(clip, own, SPEECH_OVER, SPEECH_HUSHED)
+    """:func:`hushed` для распознавания: целая фраза, ``own`` снят кадром :data:`SPEECH_FRAME`. Слушать её - через :func:`louder`."""
+    return hushed(clip, own, SPEECH_OVER, SPEECH_HUSHED)
+
+
+def louder(sound: np.ndarray) -> np.ndarray:
+    """Так громко, как привыкли модели, а нигде не срезать."""
     return sound * min(LOUD / (loudness(sound) + _TINY), 1.0 / (float(np.abs(sound).max()) + _TINY))
 
 
 __all__ = [
-    "FAINT", "HUSHED", "LOUD", "OVER_OWN", "SPEECH_FRAME", "clean", "hushed", "loudness", "own_loudness", "speech",
+    "FAINT", "HUSHED", "LOUD", "OVER_OWN", "SPEECH_FRAME", "clean", "hushed", "louder", "loudness", "own_loudness", "speech",
 ]
