@@ -338,6 +338,9 @@ def _recognize_for_source(node, audio_bytes: bytes, source: str):
     if source == _SRC_PTT and grip is not None:
         return grip.recognize(audio_bytes, source)
     if source == _SRC_RESPEAKER:
+        on_board = far_calls.settled(node, audio_bytes)
+        if on_board is not None:  # обычный голос от уха: разобран на плате, облаку не отдаём
+            return on_board
         own_stt.beside(node, audio_bytes)
         with yandex_phases.second_pass_only_in_talk(node):
             return password_stt.recognize(node, audio_bytes)

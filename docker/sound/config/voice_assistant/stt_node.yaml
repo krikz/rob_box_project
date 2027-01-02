@@ -72,8 +72,8 @@ stt_node:
     # память — 380 МБ. false — без него: запасными остаются MiniMax и Vosk.
     own_stt: true
     # #7419: плата слышит только громкий голос, обычный с двух шагов тонет в шуме лидара. Его приносит ухо (ear_node,
-    # /audio/far_speech), слова разбирает своё распознавание на плате, и зовут робота - фраза идёт обычным путём
-    # (core/far_calls.py, docs/dialog/far_speech.md). Не зовут - ни в облако, ни в журнал. false - одна плата.
+    # /audio/far_speech), слова разбирает своё распознавание на плате, и зовут робота - фраза идёт в диалог
+    # (core/far_calls.py, docs/dialog/far_speech.md). Облаку такой голос не отдаём вовсе. false - одна плата.
     far_speech: true
     unclear_phrase: Не расслышал, скажи ещё раз
     unclear_cooldown_s: 5.0
